@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+
+jobs:
+  desktop:
+    name: Build and test hex-desktop (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Check out Hex-App
+        uses: actions/checkout@v4
+        with:
+          path: Hex-App
+
+      # Set HEX_HARNESS_CHECKOUT_TOKEN if the engine repository is private.
+      - name: Check out Harness
+        uses: actions/checkout@v4
+        with:
+          repository: Stewy8506/Hex-Agent
+          ref: main
+          path: Harness
+          token: ${{ secrets.HEX_HARNESS_CHECKOUT_TOKEN || github.token }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native Rust desktop
+        run: cargo build --manifest-path Hex-App/Cargo.toml -p hex-desktop
+
+      - name: Test Rust desktop crate
+        run: cargo test --manifest-path Hex-App/Cargo.toml -p hex-desktop
