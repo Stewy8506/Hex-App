@@ -1,3 +1,5 @@
+//! Global spring registry and lazy per-window frame driver (`MotionSystem`).
+
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -7,14 +9,19 @@ use super::presets::SpringPreset;
 use super::reduced::{reduced_motion, MotionKind, MotionPolicy};
 use super::spring::Spring;
 
+/// Unique spring identifier scoped by owning GPUI entity, surface name, and optional slot hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpringKey {
+    /// Owning GPUI entity notified when this spring steps.
     pub owner: EntityId,
+    /// Static surface namespace (e.g., `"modal_card"`, `"sidebar_width"`).
     pub name: &'static str,
+    /// Dynamic item discriminator (0 for singleton surfaces).
     pub slot: u64,
 }
 
 impl SpringKey {
+    /// Constructs a singleton spring key (`slot = 0`) for `owner` and `name`.
     pub fn new(owner: EntityId, name: &'static str) -> Self {
         Self {
             owner,
@@ -23,6 +30,7 @@ impl SpringKey {
         }
     }
 
+    /// Constructs a slot-scoped spring key for dynamic collections (chips, tool folds, etc.).
     pub fn for_slot(owner: EntityId, name: &'static str, slot: u64) -> Self {
         Self { owner, name, slot }
     }
@@ -38,6 +46,7 @@ struct FrameDriver {
     last_tick: Instant,
 }
 
+/// GPUI global managing all active Tier B springs and per-window `on_next_frame` drivers.
 pub struct MotionSystem {
     springs: HashMap<SpringKey, SpringEntry>,
     drivers: HashMap<WindowId, FrameDriver>,
@@ -53,6 +62,7 @@ impl Default for MotionSystem {
 }
 
 impl MotionSystem {
+    /// Initializes a `MotionSystem` seeded from the operating system's reduced-motion setting.
     pub fn new() -> Self {
         Self {
             springs: HashMap::new(),
@@ -61,6 +71,7 @@ impl MotionSystem {
         }
     }
 
+    /// Initializes a `MotionSystem` with an explicit [`MotionPolicy`] (used by tests and overrides).
     pub fn with_policy(policy: MotionPolicy) -> Self {
         Self {
             springs: HashMap::new(),
@@ -69,11 +80,13 @@ impl MotionSystem {
         }
     }
 
+    /// Returns `true` if `key` is currently registered in the global `MotionSystem`.
     pub fn has(cx: &App, key: SpringKey) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|system| system.springs.contains_key(&key))
     }
 
+    /// Returns the active [`MotionPolicy`], falling back to the OS probe if uninitialized.
     pub fn policy(cx: &App) -> MotionPolicy {
         cx.try_global::<Self>().map_or_else(
             || MotionPolicy::new(reduced_motion()),
@@ -81,10 +94,12 @@ impl MotionSystem {
         )
     }
 
+    /// Convenience helper returning whether reduced motion is currently active.
     pub fn is_reduced(cx: &App) -> bool {
         Self::policy(cx).is_reduced()
     }
 
+    /// Updates the global [`MotionPolicy`], snapping active springs and notifying their owners.
     pub fn set_policy(cx: &mut App, policy: MotionPolicy) {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::with_policy(policy));
@@ -111,28 +126,33 @@ impl MotionSystem {
             .collect()
     }
 
+    /// Reads the current value of `key`, defaulting to `1.0` when unregistered.
     pub fn value(cx: &App, key: SpringKey) -> f32 {
         Self::value_or(cx, key, 1.0)
     }
 
+    /// Reads the current value of `key`, returning `default` when unregistered.
     pub fn value_or(cx: &App, key: SpringKey, default: f32) -> f32 {
         cx.try_global::<Self>()
             .and_then(|system| system.springs.get(&key))
             .map_or(default, |entry| entry.spring.value())
     }
 
+    /// Returns `true` if `key` is unregistered or has settled at its target.
     pub fn is_settled(cx: &App, key: SpringKey) -> bool {
         cx.try_global::<Self>()
             .and_then(|system| system.springs.get(&key))
             .is_none_or(|entry| entry.spring.is_settled())
     }
 
+    /// Removes `key` from the spring map once a transient surface unmounts.
     pub fn remove(cx: &mut App, key: SpringKey) {
         if cx.has_global::<Self>() {
             cx.global_mut::<Self>().springs.remove(&key);
         }
     }
 
+    /// Immediately sets and settles `key` at `target` without scheduling a frame tick.
     pub fn snap(
         window: &mut Window,
         cx: &mut App,
@@ -150,6 +170,7 @@ impl MotionSystem {
         entry.spring.snap(target);
     }
 
+    /// Retargets a spatial spring (`MotionKind::Spatial`), snapping immediately when reduced motion is enabled.
     pub fn set_target(
         window: &mut Window,
         cx: &mut App,
@@ -160,6 +181,7 @@ impl MotionSystem {
         Self::set_target_for_kind(window, cx, key, target, preset, MotionKind::Spatial);
     }
 
+    /// Retargets an opacity spring (`MotionKind::Opacity`), shortening to [`super::REDUCED_OPACITY_FADE`] under reduced motion.
     pub fn set_opacity_target(
         window: &mut Window,
         cx: &mut App,
@@ -220,6 +242,7 @@ impl MotionSystem {
         }
     }
 
+    /// Returns `true` if any spring assigned to `window_id` has not yet settled.
     pub fn driver_active(&self, window_id: WindowId) -> bool {
         self.springs
             .values()
@@ -276,6 +299,7 @@ impl MotionSystem {
         }
     }
 
+    /// Steps all unsettled springs for `window_id` by `dt` and returns affected entity IDs.
     pub fn tick(&mut self, window_id: WindowId, dt: Duration) -> HashSet<EntityId> {
         let mut owners = HashSet::new();
         for (key, entry) in &mut self.springs {

@@ -1,3 +1,5 @@
+//! Bounded scrollable payload containers and copy button helpers.
+
 use std::rc::Rc;
 
 use gpui::*;
@@ -5,9 +7,13 @@ use gpui::*;
 use crate::theme::{HermesTheme, MockupTypeScale};
 use crate::ui::icon_svg;
 
+/// Adds named horizontal, vertical, or bidirectional scrolling behavior to a GPUI `Div`.
 pub trait ScrollablePayload {
+    /// Enables horizontal scroll overflow on `self` using element identity `id`.
     fn scroll_x(self, id: &str) -> Self;
+    /// Enables vertical scroll overflow on `self` using element identity `id`.
     fn scroll_y(self, id: &str) -> Self;
+    /// Enables both horizontal and vertical scroll overflow on `self`.
     fn scroll_both(self, id: &str) -> Self;
 }
 
@@ -32,12 +38,17 @@ impl ScrollablePayload for Div {
     }
 }
 
+/// Callback invoked when clicking a payload or code-block copy button.
 pub type TextCopyHandler = Rc<dyn Fn(&str, &ClickEvent, &mut Window, &mut App)>;
 
+/// Maximum height (`280px`) before scrollable payload previews clip vertically.
 pub const PAYLOAD_MAX_HEIGHT: f32 = 280.0;
+/// Maximum number of lines retained in inline payload previews.
 pub const PAYLOAD_MAX_LINES: usize = 400;
+/// Maximum byte length retained in inline payload previews (`24,000` bytes).
 pub const PAYLOAD_MAX_CHARS: usize = 24_000;
 
+/// Truncates `text` to `max_lines` and [`PAYLOAD_MAX_CHARS`], returning `(preview, was_truncated)`.
 pub fn preview_text(text: &str, max_lines: usize) -> (String, bool) {
     let mut lines = text.lines();
     let mut preview = lines
@@ -57,6 +68,7 @@ pub fn preview_text(text: &str, max_lines: usize) -> (String, bool) {
     (preview, truncated)
 }
 
+/// Renders the footer banner shown when a preview was clipped by [`preview_text`].
 pub fn preview_notice(theme: &HermesTheme) -> Div {
     div()
         .px(px(12.0))
@@ -68,6 +80,7 @@ pub fn preview_notice(theme: &HermesTheme) -> Div {
         .child("Preview truncated — copy for the full payload")
 }
 
+/// Renders an inline copy button that passes the unclipped `text` to `handler`.
 pub fn copy_button(
     id: &str,
     text: &str,

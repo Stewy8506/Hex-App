@@ -3,6 +3,9 @@ name = "hex-desktop"
 version = "0.1.0"
 edition = "2021"
 description = "Native macOS Metal-accelerated desktop cockpit for HEX Agent using GPUI"
+license = "Apache-2.0"
+repository = "https://github.com/Stewy8506/Hex-App"
+readme = "README.md"
 
 [dependencies]
 gpui = "0.2.2"

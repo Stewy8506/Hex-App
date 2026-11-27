@@ -3,7 +3,7 @@
 //! Conforms to Hermes Desktop approval cards and Phase 37 temporal lease architecture:
 //! - Warning/shield header with tool name badge and risk classification tag (R3/R4)
 //! - Command / script preview box
-//! - 3-Way Radio: [1] Allow once (y), [2] Allow again for this session (a), [3] Deny (n)
+//! - 3-Way Radio: `\[1\]` Allow once (`y`), `\[2\]` Allow again for this session (`a`), `\[3\]` Deny (`n`)
 //! - 15-minute lease toggle, valid only for the scoped choice: the grant binds
 //!   to this exact action (B45) and carries a real server-validated TTL (B30)
 //! - Primary Approve and Danger Deny actions

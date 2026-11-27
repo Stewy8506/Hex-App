@@ -1,13 +1,18 @@
+//! Scalar, pixel, and shortest-hue `Hsla` interpolation helpers.
+
 use gpui::{px, Hsla, Pixels};
 
+/// Linearly interpolates between `start` and `end` at `progress`.
 pub fn lerp(start: f32, end: f32, progress: f32) -> f32 {
     start + (end - start) * progress
 }
 
+/// Linearly interpolates between pixel lengths `start` and `end`.
 pub fn lerp_px(start: Pixels, end: Pixels, progress: f32) -> Pixels {
     px(lerp(f32::from(start), f32::from(end), progress))
 }
 
+/// Component-wise `Hsla` interpolation taking the shortest wrap-around path on hue.
 pub fn lerp_hsla(start: Hsla, end: Hsla, progress: f32) -> Hsla {
     if progress <= 0.0 {
         return start;

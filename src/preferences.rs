@@ -1,3 +1,10 @@
+//! Local desktop preferences persisted to `preferences.json`.
+//!
+//! Stores non-secret UI settings (theme, density, motion policy, sidebar state,
+//! custom keybindings, and badge/banner toggles) atomically across macOS,
+//! Windows, and Linux/POSIX using write-and-rename and migrating legacy
+//! `reduce_motion` boolean entries.
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -8,21 +15,31 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::theme::{InterfaceDensity, ThemePreset};
 use crate::ui::motion::MotionPreference;
 
+/// Local user preferences persisted outside the HEX runtime config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopPreferences {
+    /// Whether the left navigation sidebar starts collapsed.
     pub sidebar_collapsed: bool,
+    /// Animation preference (`system`, `reduced`, or `full`), migrating legacy `reduce_motion`.
     #[serde(
         default,
         alias = "reduce_motion",
         deserialize_with = "deserialize_motion_preference"
     )]
     pub motion: MotionPreference,
+    /// Selected color palette preset (`hermes`, `midnight`, or `mono`).
     pub theme: ThemePreset,
+    /// Selected spacing scale (`comfortable` or `compact`).
     pub density: InterfaceDensity,
+    /// Per-action shortcut overrides keyed by [`crate::shortcuts::ShortcutId::id`];
+    /// an empty string explicitly unbinds the action.
     pub keybindings: BTreeMap<String, String>,
+    /// Whether pending approval counts appear on the header bell and sidebar.
     pub approval_badges: bool,
+    /// Whether available updates increment the header notification badge.
     pub update_badges: bool,
+    /// Whether optional cloud update banners render above the active pane.
     pub update_banners: bool,
 }
 
@@ -60,6 +77,7 @@ where
 }
 
 impl DesktopPreferences {
+    /// Loads preferences from the OS-specific `preferences.json` path, returning defaults if absent.
     pub fn load() -> Result<Self, String> {
         let Some(path) = default_path() else {
             return Ok(Self::default());
@@ -67,12 +85,14 @@ impl DesktopPreferences {
         Self::read_from(&path)
     }
 
+    /// Saves preferences atomically to the OS-specific `preferences.json` path.
     pub fn save(&self) -> Result<(), String> {
         let path =
             default_path().ok_or_else(|| "desktop preferences path is unavailable".to_string())?;
         self.write_to(&path)
     }
 
+    /// Reads and parses preferences from `path`, falling back to defaults when missing.
     pub fn read_from(path: &Path) -> Result<Self, String> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -82,6 +102,7 @@ impl DesktopPreferences {
         }
     }
 
+    /// Serializes preferences as pretty JSON and writes atomically via a temporary sibling file.
     pub fn write_to(&self, path: &Path) -> Result<(), String> {
         let parent = path
             .parent()

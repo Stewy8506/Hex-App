@@ -1,5 +1,13 @@
 #![recursion_limit = "1024"]
-//! HEX Desktop: Native macOS Metal-accelerated AI Workbench Cockpit.
+//! HEX Desktop (`hex-desktop`): native GPU-accelerated desktop cockpit for HEX Agent.
+//!
+//! Built on Zed's GPUI (`0.2.2`) and `hex-protocol`, this crate provides:
+//! - [`acp_bridge`]: Async JSON-RPC 2.0 ACP transport, event coalescing, and reconnect recovery.
+//! - [`chat`]: Root [`ChatView`] entity, multiline input handling, and application boot (`init_app`, `open_chat_window`).
+//! - [`preferences`]: Atomic local `preferences.json` persistence (`DesktopPreferences`).
+//! - [`shortcuts`] & [`menu`]: Customizable global keybindings and native macOS application menus.
+//! - [`theme`], [`fonts`], [`window`], & [`platform`]: Design tokens, embedded TTF fonts, window bounds, and OS drag integration.
+//! - [`ui`]: Modular views, Markdown/diff/tool cards, two-tier spring [`ui::motion`] engine, and [`ui::modals`] overlays.
 
 pub mod acp_bridge;
 pub mod chat;

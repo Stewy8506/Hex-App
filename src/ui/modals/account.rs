@@ -1,4 +1,4 @@
-//! Cloud Account modal: sign in / register / device management.
+//! Cloud Account modal: sign in, registration, and enrolled device management.
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -10,6 +10,7 @@ use crate::ui::icon_svg;
 use crate::ui::modals::text_input::{button, select_all, text_field, ButtonTone, ModalClickHandler};
 use crate::ui::modals::MODAL_CARD_WIDTH_WIDE;
 
+/// Active view mode inside [`AccountModal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountMode {
     Login,
@@ -17,6 +18,7 @@ pub enum AccountMode {
     Devices,
 }
 
+/// Completed cloud account action dispatched from [`AccountModal`] to [`crate::ChatView`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum AccountAction {
     SubmitLogin { email: String, password: String },
@@ -31,6 +33,7 @@ enum AccountConfirmation {
     Logout,
 }
 
+/// Pointer interaction emitted by [`AccountModal`] controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountInteraction {
     FocusField(usize),
@@ -41,6 +44,7 @@ pub enum AccountInteraction {
     Cancel,
 }
 
+/// Click handler callback wired into [`AccountModal::render`].
 pub type AccountHandler = std::rc::Rc<
     dyn Fn(AccountInteraction, &ClickEvent, &mut Window, &mut App),
 >;

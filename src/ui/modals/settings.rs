@@ -1,6 +1,6 @@
-//! Editable settings surface driven by the ACP `config/get` / `config/set`
-//! methods. The backend owns the whitelist and validation; desktop descriptors
-//! organize those values into sections and send only changed keys.
+//! Editable settings surface spanning 14 sections across ACP `config/get` /
+//! `config/set`, live `tools/policy/*`, `/skills` & `/skill`, `providers/*`,
+//! `maintenance/gcPreview`, and local [`DesktopPreferences`].
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -22,6 +22,7 @@ use hex_protocol::models::{
     ToolPolicyEntry, ToolPolicyMode, ToolPolicyMutationResponse, ToolsPolicyResponse,
 };
 
+/// Navigation categories displayed in [`SettingsModal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Model,

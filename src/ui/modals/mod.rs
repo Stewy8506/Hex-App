@@ -1,10 +1,15 @@
 //! Modal dialogs and overlay views for HEX Desktop.
 //!
-//! Provides elevated overlay cards with backdrop blur:
-//! - Tool Approval Modal (`approval.rs`): 3-way radio selection, 15m lease auto-approval toggle.
-//! - Command Palette Modal (`palette.rs`): Fuzzy search across actions, navigation, and sessions.
-//! - Model Picker Modal (`model_picker.rs`): Provider-grouped model browser with context badges.
-//! - Account Modal (`account.rs`): Cloud sign in / register / device management.
+//! Provides elevated overlay cards with a spring-animated backdrop scrim and
+//! shared press feedback (`modal_press`, `render_modal_container`):
+//! - Tool Approval (`approval.rs`): 3-way radio selection and 15-minute lease toggle.
+//! - Command Palette (`palette.rs`): Fuzzy search across actions, settings, and sessions.
+//! - Model Picker (`model_picker.rs`): Provider-grouped live model catalog.
+//! - Account (`account.rs`): Cloud sign-in, registration, and device revocation.
+//! - Session Actions & Search (`session_actions.rs`): Rename, pin, archive, delete, and search.
+//! - Settings (`settings.rs`): 14-section runtime, tool/skill/provider, and local preference editor.
+//! - Shared Input & Buttons (`text_input.rs`): Grapheme-aware modal input and button helpers.
+//! - About (`render_about`): Application identity and version dialog.
 
 pub mod account;
 pub mod approval;
@@ -90,12 +95,16 @@ pub const MODAL_CARD_RISE: f32 = 12.0;
 /// Minimum space retained between a modal card and the viewport edges.
 pub const MODAL_VIEWPORT_GUTTER: f32 = 16.0;
 
+/// Motion context passed into modal builders for spring-driven button press feedback.
 #[derive(Clone, Copy)]
 pub struct ModalMotion<'a> {
+    /// Owning view entity whose springs track button state.
     pub owner: EntityId,
+    /// Active GPUI application context.
     pub cx: &'a App,
 }
 
+/// Wraps an interactive modal control with `SNAPPY` spring press feedback.
 pub fn modal_press<T: InteractiveElement + Styled>(
     button: T,
     name: &'static str,
@@ -182,6 +191,7 @@ pub fn render_modal_container(
         )
 }
 
+/// Renders the `ActiveModal::About` application version and identity card.
 pub fn render_about(theme: &HermesTheme) -> Div {
     div()
         .w(px(420.0))

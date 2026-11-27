@@ -1,3 +1,9 @@
+//! UI components, overlays, and two-tier motion engine for HEX Desktop.
+//!
+//! Includes the root [`AppShell`], collapsible [`SidebarView`], [`MessageFeed`],
+//! [`PromptComposer`], Markdown/diff/tool/reasoning renderers, [`motion`], and
+//! [`modals`].
+
 pub mod home;
 pub mod composer;
 pub mod diff_view;

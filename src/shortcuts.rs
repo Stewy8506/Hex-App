@@ -77,6 +77,7 @@ declare_actions!(
     About,
 );
 
+/// User-customizable global desktop shortcuts persisted via [`DesktopPreferences::keybindings`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutId {
     CommandPalette,
@@ -191,12 +192,14 @@ impl ShortcutId {
     }
 }
 
+/// Parses `source` and normalizes it into GPUI's canonical keystroke representation.
 pub fn canonical_keystroke(source: &str) -> Option<String> {
     Keystroke::parse(source)
         .ok()
         .map(|keystroke| keystroke.unparse())
 }
 
+/// Formats `source` for display in UI controls, falling back to the raw string if unparseable.
 pub fn display_keystroke(source: &str) -> String {
     canonical_keystroke(source)
         .and_then(|source| Keystroke::parse(&source).ok())
@@ -204,6 +207,7 @@ pub fn display_keystroke(source: &str) -> String {
         .unwrap_or_else(|| source.to_string())
 }
 
+/// Returns `true` when `source` represents only a bare modifier key (e.g., `shift`, `platform`).
 pub fn is_modifier_only(source: &str) -> bool {
     Keystroke::parse(source).is_ok_and(|keystroke| {
         matches!(
@@ -213,6 +217,7 @@ pub fn is_modifier_only(source: &str) -> bool {
     })
 }
 
+/// Validates that `source` is a single, non-modifier, non-reserved keystroke suitable for binding.
 pub fn validate_keystroke(source: &str) -> Result<(), String> {
     if source.trim().is_empty() {
         return Err("Choose a shortcut or press Backspace to unbind it.".to_string());
@@ -278,6 +283,7 @@ const FIXED_KEYBINDINGS: &[(&str, &str)] = &[
     ("secondary-shift-z", "Redo"),
 ];
 
+/// Returns the conflicting action label if `source` collides with fixed editing keys or another shortcut.
 pub fn keybind_conflict(
     id: ShortcutId,
     source: &str,
@@ -349,6 +355,7 @@ pub fn keybind_conflict(
     None
 }
 
+/// Validates syntax and checks for conflicts before saving a custom binding for `id`.
 pub fn validate_keybinding(
     id: ShortcutId,
     source: &str,
@@ -361,6 +368,7 @@ pub fn validate_keybinding(
     Ok(())
 }
 
+/// Resolves the effective keystroke for `id` (`None` when unavailable on this OS or explicitly unbound).
 pub fn effective_keystroke(preferences: &DesktopPreferences, id: ShortcutId) -> Option<String> {
     if !id.available() {
         return None;
@@ -379,6 +387,7 @@ pub fn effective_keystroke(preferences: &DesktopPreferences, id: ShortcutId) -> 
     canonical_keystroke(source)
 }
 
+/// Returns the map of active shortcut IDs to their resolved canonical keystrokes.
 pub fn resolved_keybindings(preferences: &DesktopPreferences) -> BTreeMap<String, String> {
     ShortcutId::ALL
         .into_iter()

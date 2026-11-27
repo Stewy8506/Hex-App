@@ -1,3 +1,6 @@
+//! Block and inline Markdown parser and URL sanitizer for assistant messages.
+
+/// Parsed block-level Markdown node rendered inside [`crate::ui::AssistantMessageView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownBlock {
     Paragraph(String),
@@ -20,6 +23,7 @@ pub enum MarkdownBlock {
     Rule,
 }
 
+/// Single ordered or unordered item inside [`MarkdownBlock::List`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownListItem {
     pub ordered: bool,
@@ -28,6 +32,7 @@ pub struct MarkdownListItem {
     pub text: String,
 }
 
+/// Inline text span produced by [`parse_inline`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineToken {
     pub text: String,
@@ -37,6 +42,7 @@ pub struct InlineToken {
     pub link: Option<String>,
 }
 
+/// Parses Markdown source into block-level nodes, handling unclosed streaming code fences.
 pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
     let lines: Vec<&str> = input.lines().collect();
     let mut blocks = Vec::new();
@@ -330,6 +336,7 @@ fn split_table_row(line: &str) -> Vec<String> {
     cells
 }
 
+/// Parses inline bold, italic, code, and link spans within a single line or block.
 pub fn parse_inline(input: &str) -> Vec<InlineToken> {
     parse_inline_styled(input, false, false)
 }
@@ -621,6 +628,7 @@ fn find_unescaped(input: &str, marker: &str) -> Option<usize> {
     None
 }
 
+/// Validates that `url` uses an explicit `http://` or `https://` scheme before opening externally.
 pub fn safe_link_url(url: &str) -> Option<String> {
     let url = url.trim();
     if url.is_empty() || url.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {

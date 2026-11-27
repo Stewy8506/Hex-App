@@ -48,7 +48,8 @@ pub struct AppShell {
     pub sidebar_collapsed: bool,
     /// Currently selected session ID, if any.
     pub active_session_id: Option<String>,
-    /// Currently displayed modal overlay (Command Palette, Tool Approval, Model Picker).
+    /// Currently displayed modal overlay (`Approval`, `Palette`, `ModelPicker`,
+    /// `Account`, `SessionAction`, `SessionSearch`, `Settings`, or `About`).
     pub active_modal: ActiveModal,
     /// Modals waiting behind the active one; unresolved approvals are never dropped.
     pub modal_queue: std::collections::VecDeque<ActiveModal>,

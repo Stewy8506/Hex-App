@@ -45,9 +45,9 @@ pub const CONTINUE_PROJECT_SIZE: f32 = 12.0;
 pub const CONTINUE_TIME_SIZE: f32 = 13.0;
 pub const CONTINUE_TIME_WIDTH: f32 = 34.0;
 
-/// Renders the ASCII logo block with the mockup's `rise` entrance (0.9s
-/// cubic-bezier(.2,.7,.2,1), opacity 0→1 and a 6px→0 upward settle simulated
-/// via margin-top), centered. Skipped entirely under reduced motion.
+/// Renders the centered ASCII logo block with a `SMOOTH` (`0.45s`) spring
+/// entrance (`opacity` `0→1` and a `6px→0` upward settle simulated via
+/// `margin-top`). Skipped entirely under reduced motion.
 pub fn render_logo(theme: &HermesTheme, reduced: bool) -> AnyElement {
     let logo = div().flex().flex_col().items_center().mb(px(46.0)).child(
         div()

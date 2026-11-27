@@ -1,3 +1,5 @@
+//! Shared grapheme-aware text input state helpers and button builders for modals.
+
 use std::ops::Range;
 
 use gpui::prelude::{FluentBuilder, InteractiveElement};
@@ -6,10 +8,12 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::HermesTheme;
 
+/// Shared GPUI click callback type used by modal controls.
 pub type ModalClickHandler = std::rc::Rc<
     dyn Fn(&ClickEvent, &mut Window, &mut App),
 >;
 
+/// Clamps `offset` downward to a valid UTF-8 character boundary within `value`.
 pub fn boundary(value: &str, offset: usize) -> usize {
     let mut offset = offset.min(value.len());
     while !value.is_char_boundary(offset) {
@@ -18,6 +22,7 @@ pub fn boundary(value: &str, offset: usize) -> usize {
     offset
 }
 
+/// Returns the ordered byte range covered by `cursor` and `anchor`.
 pub fn selected_range(value: &str, cursor: usize, anchor: usize) -> Range<usize> {
     let cursor = boundary(value, cursor);
     let anchor = boundary(value, anchor);
@@ -28,10 +33,12 @@ pub fn selected_range(value: &str, cursor: usize, anchor: usize) -> Range<usize>
     }
 }
 
+/// Extracts the currently selected substring from `value`.
 pub fn selected_text(value: &str, cursor: usize, anchor: usize) -> String {
     value[selected_range(value, cursor, anchor)].to_string()
 }
 
+/// Replaces the active selection with `text` and collapses `cursor`/`anchor` to the insertion end.
 pub fn replace_selection(
     value: &mut String,
     cursor: &mut usize,
@@ -46,10 +53,12 @@ pub fn replace_selection(
     range
 }
 
+/// Inserts `text` at the current selection or caret position.
 pub fn insert_text(value: &mut String, cursor: &mut usize, anchor: &mut usize, text: &str) -> Range<usize> {
     replace_selection(value, cursor, anchor, text)
 }
 
+/// Finds the start byte index of the grapheme cluster preceding `offset`.
 pub fn previous_grapheme(value: &str, offset: usize) -> usize {
     let offset = boundary(value, offset);
     value
@@ -59,6 +68,7 @@ pub fn previous_grapheme(value: &str, offset: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Finds the start byte index of the grapheme cluster following `offset`.
 pub fn next_grapheme(value: &str, offset: usize) -> usize {
     let offset = boundary(value, offset);
     value
@@ -67,6 +77,7 @@ pub fn next_grapheme(value: &str, offset: usize) -> usize {
         .unwrap_or(value.len())
 }
 
+/// Deletes the active selection or the preceding grapheme cluster; returns `true` if modified.
 pub fn backspace(value: &mut String, cursor: &mut usize, anchor: &mut usize) -> bool {
     let range = selected_range(value, *cursor, *anchor);
     if !range.is_empty() {
@@ -83,6 +94,7 @@ pub fn backspace(value: &mut String, cursor: &mut usize, anchor: &mut usize) -> 
     true
 }
 
+/// Deletes the active selection or the following grapheme cluster; returns `true` if modified.
 pub fn delete(value: &mut String, cursor: &mut usize, anchor: &mut usize) -> bool {
     let range = selected_range(value, *cursor, *anchor);
     if !range.is_empty() {
@@ -97,6 +109,7 @@ pub fn delete(value: &mut String, cursor: &mut usize, anchor: &mut usize) -> boo
     true
 }
 
+/// Moves the caret one grapheme left (`delta < 0`) or right (`delta >= 0`), preserving selection when `selecting`.
 pub fn move_horizontal(
     value: &str,
     cursor: &mut usize,
@@ -125,6 +138,7 @@ pub fn move_horizontal(
     }
 }
 
+/// Moves the caret to byte `offset` (or extends selection when `selecting`).
 pub fn move_to(value: &str, cursor: &mut usize, anchor: &mut usize, offset: usize, selecting: bool) {
     let offset = boundary(value, offset);
     if selecting {
@@ -135,15 +149,18 @@ pub fn move_to(value: &str, cursor: &mut usize, anchor: &mut usize, offset: usiz
     }
 }
 
+/// Moves the caret to the start (`end = false`) or end (`end = true`) of `value`.
 pub fn move_to_edge(value: &str, cursor: &mut usize, anchor: &mut usize, end: bool, selecting: bool) {
     move_to(value, cursor, anchor, if end { value.len() } else { 0 }, selecting);
 }
 
+/// Selects the entire contents of `value`.
 pub fn select_all(value: &str, cursor: &mut usize, anchor: &mut usize) {
     *anchor = 0;
     *cursor = value.len();
 }
 
+/// Granularity unit for cursor navigation and deletion helpers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextUnit {
     Character,
@@ -152,6 +169,7 @@ pub enum TextUnit {
     Document,
 }
 
+/// Computes the target byte offset when moving `cursor` by one `unit` forward or backward.
 pub fn move_target(value: &str, cursor: usize, unit: TextUnit, forward: bool) -> usize {
     let cursor = boundary(value, cursor);
     match unit {
@@ -186,6 +204,7 @@ pub fn move_target(value: &str, cursor: usize, unit: TextUnit, forward: bool) ->
     }
 }
 
+/// Finds the start byte offset of the word preceding `offset`.
 pub fn previous_word_start(value: &str, offset: usize) -> usize {
     let offset = boundary(value, offset);
     value
@@ -196,6 +215,7 @@ pub fn previous_word_start(value: &str, offset: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Finds the end byte offset of the word following `offset`.
 pub fn next_word_end(value: &str, offset: usize) -> usize {
     let offset = boundary(value, offset);
     for (index, word) in value.split_word_bound_indices() {
@@ -209,6 +229,7 @@ pub fn next_word_end(value: &str, offset: usize) -> usize {
     value.len()
 }
 
+/// Finds the start byte offset of the line containing `offset`.
 pub fn line_start(value: &str, offset: usize) -> usize {
     let offset = boundary(value, offset);
     value[..offset]
@@ -217,6 +238,7 @@ pub fn line_start(value: &str, offset: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Finds the end byte offset of the line containing `offset`.
 pub fn line_end(value: &str, offset: usize) -> usize {
     let offset = boundary(value, offset);
     value[offset..]
@@ -225,6 +247,7 @@ pub fn line_end(value: &str, offset: usize) -> usize {
         .unwrap_or(value.len())
 }
 
+/// Returns the byte range removed when deleting by `unit` (or the active selection if non-empty).
 pub fn delete_target(
     value: &str,
     cursor: usize,
@@ -252,6 +275,7 @@ fn caret(accent: Rgba) -> Div {
         .flex_none()
 }
 
+/// Renders the inner text, placeholder, selection highlight, or password bullets for a modal field.
 pub fn input_content(
     value: &str,
     cursor: usize,
@@ -299,6 +323,7 @@ pub fn input_content(
         .child(value[range.end..].to_string())
 }
 
+/// Renders a labeled monospace modal input box with focus and disabled styling.
 pub fn text_field(
     label: &str,
     value: &str,
@@ -374,6 +399,7 @@ pub fn text_field(
     field
 }
 
+/// Visual emphasis variant for [`button`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonTone {
     Neutral,
@@ -381,6 +407,7 @@ pub enum ButtonTone {
     Destructive,
 }
 
+/// Renders a styled modal action button with focus and enabled states.
 pub fn button(
     label: &str,
     tone: ButtonTone,

@@ -1,20 +1,31 @@
+//! Symplectic-Euler spring integrator with mid-flight velocity preservation.
+
 use std::time::Duration;
 
 use super::presets::SpringPreset;
 
+/// Position tolerance within which an idle spring snaps to target.
 pub const SETTLE_POSITION_EPSILON: f32 = 1e-3;
+/// Velocity tolerance within which an idle spring snaps to target.
 pub const SETTLE_VELOCITY_EPSILON: f32 = 1e-2;
 
+/// Interruptible 1-D spring state (`m = 1`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
+    /// Current simulated position.
     pub pos: f32,
+    /// Current simulated velocity.
     pub vel: f32,
+    /// Target equilibrium position.
     pub target: f32,
+    /// Active spring preset driving stiffness and damping.
     pub preset: SpringPreset,
+    /// Whether the spring has settled at `target`.
     pub settled: bool,
 }
 
 impl Spring {
+    /// Creates a settled spring positioned at `pos`.
     pub fn new(pos: f32, preset: SpringPreset) -> Self {
         Self {
             pos,
@@ -25,26 +36,32 @@ impl Spring {
         }
     }
 
+    /// Current simulated position.
     pub const fn value(self) -> f32 {
         self.pos
     }
 
+    /// Current simulated velocity.
     pub const fn velocity(self) -> f32 {
         self.vel
     }
 
+    /// Current target position.
     pub const fn target(self) -> f32 {
         self.target
     }
 
+    /// Active preset configuration.
     pub const fn preset(self) -> SpringPreset {
         self.preset
     }
 
+    /// Returns `true` when the spring has converged and requires no further ticks.
     pub const fn is_settled(self) -> bool {
         self.settled
     }
 
+    /// Retargets the spring while preserving current `pos` and `vel` for continuous reversals.
     pub fn retarget(&mut self, target: f32, preset: SpringPreset) -> bool {
         let target_changed = target != self.target;
         let preset_changed = preset != self.preset;
@@ -56,11 +73,13 @@ impl Spring {
         target_changed || (!self.settled && preset_changed)
     }
 
+    /// Injects external release velocity (for gesture velocity handoff) and wakes the spring.
     pub fn handoff(&mut self, velocity: f32) {
         self.vel = velocity;
         self.settled = false;
     }
 
+    /// Snaps immediately to `target`, zeroes velocity, and marks the spring settled.
     pub fn snap(&mut self, target: f32) {
         self.pos = target;
         self.vel = 0.0;
@@ -68,6 +87,7 @@ impl Spring {
         self.settled = true;
     }
 
+    /// Advances the simulation by `dt` (clamped to `1/30s` max step for stall stability).
     pub fn step(&mut self, dt: Duration) -> bool {
         if self.settled || dt.is_zero() {
             return false;

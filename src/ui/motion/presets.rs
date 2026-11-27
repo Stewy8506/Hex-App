@@ -1,10 +1,16 @@
+//! Standardized spring presets and analytic step-response easing.
+
+/// Perceptual spring configuration defined by settling `duration` (seconds) and `bounce` in `[0, 1)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringPreset {
+    /// Approximate settling time in seconds.
     pub duration: f32,
+    /// Bounciness factor in `[0, 1)`, where `0.0` is critically damped (`ζ = 1.0`).
     pub bounce: f32,
 }
 
 impl SpringPreset {
+    /// Creates a new preset, asserting positive finite `duration` and `bounce` in `[0, 1)`.
     pub fn new(duration: f32, bounce: f32) -> Self {
         assert!(
             duration.is_finite() && duration > 0.0,
@@ -17,46 +23,56 @@ impl SpringPreset {
         Self { duration, bounce }
     }
 
+    /// Returns a copy of this preset with an overridden `duration`.
     pub fn with_duration(self, duration: f32) -> Self {
         Self::new(duration, self.bounce)
     }
 
+    /// Angular natural frequency `ωₙ = 2π / duration`.
     pub fn omega_n(self) -> f32 {
         std::f32::consts::TAU / self.duration
     }
 
+    /// Alias for [`Self::omega_n`].
     pub fn natural_frequency(self) -> f32 {
         self.omega_n()
     }
 
+    /// Derived spring stiffness `k = ωₙ²` for unit mass `m = 1`.
     pub fn stiffness(self) -> f32 {
         self.omega_n().powi(2)
     }
 
+    /// Derived damping coefficient `c = (1 - bounce) · 4π / duration`.
     pub fn damping(self) -> f32 {
         (1.0 - self.bounce) * 4.0 * std::f32::consts::PI / self.duration
     }
 
+    /// Damping ratio `ζ = 1 - bounce` (`1.0` for critically damped presets).
     pub fn zeta(self) -> f32 {
         1.0 - self.bounce
     }
 }
 
+/// Critically damped default (`0.45s`, zero overshoot) for layout, crossfades, and reveals.
 pub const SMOOTH: SpringPreset = SpringPreset {
     duration: 0.45,
     bounce: 0.0,
 };
 
+/// Fast critically damped response (`0.18s`, zero overshoot) for modals and micro-interactions.
 pub const SNAPPY: SpringPreset = SpringPreset {
     duration: 0.18,
     bounce: 0.0,
 };
 
+/// Underdamped gentle bounce (`0.45s`, `bounce = 0.30`) for Tier B delight moments such as banners.
 pub const BOUNCY: SpringPreset = SpringPreset {
     duration: 0.45,
     bounce: 0.30,
 };
 
+/// Evaluates the closed-form unit step response for `preset` at normalized `progress` in `[0, 1]`.
 pub fn spring_easing(preset: SpringPreset, progress: f32) -> f32 {
     if progress <= 0.0 {
         return 0.0;

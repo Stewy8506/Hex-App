@@ -1,3 +1,13 @@
+//! Two-tier physics and ambient motion engine for HEX Desktop.
+//!
+//! - **Tier A ([`spring_easing`], [`breathe_opacity`], [`pulse_opacity`], [`spinner_frame`]):**
+//!   Fire-and-forget monotonic spring step responses and periodic mockup curves driven by GPUI's `AnimationElement`.
+//! - **Tier B ([`MotionSystem`], [`Spring`], [`RevealMotion`], [`ControlMotion`]):**
+//!   Interruptible symplectic-Euler spring simulation keyed by [`SpringKey`] with
+//!   velocity preservation across mid-flight reversals and zero idle frame churn.
+//! - **Policy ([`MotionPolicy`], [`MotionPreference`], [`reduced_motion`]):**
+//!   Centralized reduced-motion enforcement across spatial and opacity channels.
+
 mod ambient;
 mod interaction;
 mod lerp;

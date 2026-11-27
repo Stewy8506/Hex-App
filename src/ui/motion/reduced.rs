@@ -1,23 +1,32 @@
+//! Reduced-motion policy, in-app overrides, and OS accessibility probes.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::presets::SpringPreset;
 
+/// Maximum opacity transition duration permitted when reduced motion is active (`180ms`).
 pub const REDUCED_OPACITY_FADE: Duration = Duration::from_millis(180);
 
+/// User preference controlling whether animations follow the OS or force reduced/full motion.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MotionPreference {
+    /// Respect the operating system reduced-motion setting.
     #[default]
     System,
+    /// Always snap spatial motion and shorten opacity fades.
     Reduced,
+    /// Enable full spring and ambient motion regardless of OS settings.
     Full,
 }
 
 impl MotionPreference {
+    /// All selectable motion preference options in display order.
     pub const ALL: [Self; 3] = [Self::System, Self::Reduced, Self::Full];
 
+    /// Stable serialized preference identifier.
     pub fn id(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -26,6 +35,7 @@ impl MotionPreference {
         }
     }
 
+    /// Human-readable label shown in Settings.
     pub fn label(self) -> &'static str {
         match self {
             Self::System => "System",
@@ -34,6 +44,7 @@ impl MotionPreference {
         }
     }
 
+    /// Short description shown in Settings.
     pub fn description(self) -> &'static str {
         match self {
             Self::System => "Follow the operating system's reduced-motion setting.",
@@ -42,6 +53,7 @@ impl MotionPreference {
         }
     }
 
+    /// Resolves effective reduced-motion status given `system_reduced`.
     pub fn is_reduced(self, system_reduced: bool) -> bool {
         match self {
             Self::System => system_reduced,
@@ -51,30 +63,36 @@ impl MotionPreference {
     }
 }
 
+/// Distinguishes spatial movement (snapped under reduced motion) from opacity crossfades.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionKind {
     Spatial,
     Opacity,
 }
 
+/// Resolved reduced-motion policy applied across `MotionSystem` and Tier A animations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MotionPolicy {
     reduced: bool,
 }
 
 impl MotionPolicy {
+    /// Creates a policy with reduced motion either enabled or disabled.
     pub const fn new(reduced: bool) -> Self {
         Self { reduced }
     }
 
+    /// Returns `true` when reduced motion is active.
     pub const fn is_reduced(self) -> bool {
         self.reduced
     }
 
+    /// Returns `true` when `kind` should snap immediately to its target (`Spatial` when reduced).
     pub const fn snaps(self, kind: MotionKind) -> bool {
         self.reduced && matches!(kind, MotionKind::Spatial)
     }
 
+    /// Clamps `normal` duration to [`REDUCED_OPACITY_FADE`] for opacity transitions when reduced.
     pub fn duration(self, kind: MotionKind, normal: Duration) -> Duration {
         if self.is_reduced() && kind == MotionKind::Opacity && normal > REDUCED_OPACITY_FADE {
             REDUCED_OPACITY_FADE
@@ -83,6 +101,7 @@ impl MotionPolicy {
         }
     }
 
+    /// Adapts `normal` preset to a critically damped short fade for reduced opacity transitions.
     pub fn preset(self, kind: MotionKind, normal: SpringPreset) -> SpringPreset {
         if self.is_reduced() && kind == MotionKind::Opacity {
             SpringPreset::new(
@@ -96,6 +115,7 @@ impl MotionPolicy {
     }
 }
 
+/// Probes the host OS reduced-motion accessibility setting (`NSWorkspace` on macOS, `user32` on Windows).
 pub fn reduced_motion() -> bool {
     #[cfg(windows)]
     {
