@@ -7,7 +7,7 @@ use hex_desktop::ui::{
     format_reasoning_elapsed, format_token_number, line_background, line_foreground, line_prefix,
     provider_dot_color, render_ascii_progress_bar, ApprovalCard, ApprovalCardState, AppShell,
     DiffView, GaugeThreshold, MessageFeed, MessageItem, PromptComposer, ThinkingDisclosure,
-    TokenGaugeWidget, ToolCallCard, ToolStatus, UserMessageCard,
+    TokenGaugeWidget, ToolCallCard, ToolStatus,
 };
 use hex_protocol::diff::DiffLineType;
 
