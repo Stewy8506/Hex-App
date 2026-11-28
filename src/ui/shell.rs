@@ -8,6 +8,7 @@ use crate::acp_bridge::{AcpBridge, AcpEvent};
 use crate::ui::modals::{
     ActiveModal, CommandPaletteModal, ModelPickerModal, ToolApprovalModal,
 };
+use crate::ui::planning::{is_planning_tool, PlanArtifactCard};
 use crate::ui::sidebar::{ProviderState, SidebarView};
 use crate::ui::tool_card::ToolCallCard;
 
@@ -194,13 +195,21 @@ impl AppShell {
             AcpEvent::ModeChanged { .. } => {
                 // Live mode state is owned by ChatView.
             }
+            AcpEvent::TodosUpdated { .. } | AcpEvent::ClarificationRequested(_) => {
+                // Session-scoped planning state is owned by ChatView.
+            }
+            AcpEvent::PlanArtifactReady { plan, .. } => {
+                self.feed.add_plan_artifact(PlanArtifactCard::new(plan.clone()));
+            }
             AcpEvent::ThoughtChunk { .. } => {
                 // Reasoning state is owned by ChatView; the static shell path
                 // renders no thinking disclosure.
             }
             AcpEvent::ToolCall { call_id, tool_name, arguments_json, .. } => {
-                let card = ToolCallCard::new(call_id, tool_name, arguments_json);
-                self.feed.add_tool_call(card);
+                if !is_planning_tool(&tool_name) {
+                    let card = ToolCallCard::new(call_id, tool_name, arguments_json);
+                    self.feed.add_tool_call(card);
+                }
             }
             AcpEvent::ToolResult { call_id, output_text, is_error, diff, .. } => {
                 self.feed.update_tool_result(&call_id, &output_text, is_error, diff.as_deref());

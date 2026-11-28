@@ -15,6 +15,7 @@ pub mod model_pill;
 pub mod motion;
 pub mod payload;
 pub mod pill;
+pub mod planning;
 pub mod reasoning;
 pub mod session_list;
 pub mod shell;
@@ -35,6 +36,10 @@ pub use modals::{
 };
 pub use model_pill::{provider_dot_color, ModelSelectorPill, SendButton};
 pub use pill::{mockup_icon_button, mockup_pill, mockup_pill_chevron};
+pub use planning::{
+    is_planning_tool, render_todo_stack, ClarificationHandlers, ClarifyCard, ClarifyOutcome,
+    PlanAction, PlanActionHandler, PlanArtifactCard, PlanningState,
+};
 pub use reasoning::{format_reasoning_elapsed, ThinkingDisclosure};
 pub use session_list::{
     classify_session_date, format_relative_time, SessionGroupCategory, SessionItem,

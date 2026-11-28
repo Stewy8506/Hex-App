@@ -18,6 +18,7 @@ use crate::ui::icon_svg;
 use crate::ui::message::{ActionBarHandlers, AssistantMessageView, UserMessageCard};
 use crate::ui::motion;
 use crate::ui::payload::ScrollablePayload;
+use crate::ui::planning::{ClarifyCard, PlanActionHandler, PlanArtifactCard};
 use crate::ui::tool_card::{tool_icon, ToolCallCard, ToolStatus};
 
 /// Vertical gap between feed items (mockup `gap:20px`).
@@ -54,6 +55,8 @@ pub enum MessageItem {
     Assistant(AssistantMessageView),
     SystemNotice(String),
     Approval(ApprovalCard),
+    Clarify(ClarifyCard),
+    PlanArtifact(PlanArtifactCard),
 }
 
 /// Operator decision state of an approval surfaced in the feed.
@@ -482,6 +485,18 @@ impl MessageFeed {
         self.auto_scroll_bottom = true;
     }
 
+    pub fn add_clarify_card(&mut self, card: ClarifyCard) {
+        self.messages.push(MessageItem::Clarify(card));
+        self.mark_entrance();
+        self.auto_scroll_bottom = true;
+    }
+
+    pub fn add_plan_artifact(&mut self, card: PlanArtifactCard) {
+        self.messages.push(MessageItem::PlanArtifact(card));
+        self.mark_entrance();
+        self.auto_scroll_bottom = true;
+    }
+
     /// Marks every card matching `approval_id` with the confirmed outcome.
     /// Returns true when at least one card was updated.
     pub fn update_approval_state(&mut self, approval_id: &str, state: ApprovalCardState) -> bool {
@@ -522,6 +537,7 @@ impl MessageFeed {
         cx: &mut App,
         motion_owner: EntityId,
         approval_visuals: &HashMap<String, ApprovalVisual>,
+        plan_handler: Option<PlanActionHandler>,
     ) -> Div {
         let messages = self.messages.clone();
         let item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>> =
@@ -537,6 +553,7 @@ impl MessageFeed {
             cx,
             motion_owner,
             approval_visuals,
+            plan_handler,
         )
     }
 
@@ -552,6 +569,7 @@ impl MessageFeed {
         cx: &mut App,
         motion_owner: EntityId,
         approval_visuals: &HashMap<String, ApprovalVisual>,
+        plan_handler: Option<PlanActionHandler>,
     ) -> Div {
         self.render_scrolled_inner(
             theme,
@@ -562,6 +580,7 @@ impl MessageFeed {
             cx,
             motion_owner,
             approval_visuals,
+            plan_handler,
         )
     }
 
@@ -575,10 +594,12 @@ impl MessageFeed {
         cx: &mut App,
         motion_owner: EntityId,
         approval_visuals: &HashMap<String, ApprovalVisual>,
+        plan_handler: Option<PlanActionHandler>,
     ) -> Div {
         let pending_entrances = std::mem::take(&mut self.pending_entrances);
         let entrance_policy = motion::MotionSystem::policy(cx);
         let approval_visuals = approval_visuals.clone();
+        let plan_handler = plan_handler.clone();
         let mut root = div()
             .flex_1()
             .min_h_0()
@@ -709,6 +730,12 @@ impl MessageFeed {
                         format!("notice_{}_{ix}", motion::slot(notice.as_str()))
                     }
                     Some(MessageItem::Approval(card)) => format!("approval_{}", card.approval_id),
+                    Some(MessageItem::Clarify(card)) => {
+                        format!("clarify_{}", card.request.clarify_id)
+                    }
+                    Some(MessageItem::PlanArtifact(card)) => {
+                        format!("plan_{}", card.instance_id())
+                    }
                     None => format!("empty_{ix}"),
                 };
                 let item: Div = match &current {
@@ -747,6 +774,10 @@ impl MessageFeed {
                         } else {
                             card.render(&theme)
                         }
+                    }
+                    Some(MessageItem::Clarify(card)) => card.render(&theme),
+                    Some(MessageItem::PlanArtifact(card)) => {
+                        card.render(&theme, plan_handler.as_ref())
                     }
                     None => div(),
                 };
@@ -894,6 +925,12 @@ impl MessageFeed {
                 }
                 MessageItem::Approval(card) => {
                     feed_container = feed_container.child(card.render(theme));
+                }
+                MessageItem::Clarify(card) => {
+                    feed_container = feed_container.child(card.render(theme));
+                }
+                MessageItem::PlanArtifact(card) => {
+                    feed_container = feed_container.child(card.render(theme, None));
                 }
             }
         }

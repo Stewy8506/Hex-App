@@ -30,11 +30,12 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
-    ApprovalDecisionResponse, CloudAuthStatus, CloudUpdatePlan, ModelCatalog, PagedSessionLoad,
-    SessionMode, SessionNewResponse, SessionPromptParams, SessionPromptResponse,
-    TeamBlackboardNoteParams, TeamContractChangeParams, TeamPeerQueryParams, TeamRuntimeStatus,
-    TeamScopeClaimParams, TeamScopeReleaseParams, TeamScopeRenewParams, TeamTaskClaimParams,
-    TeamTaskOfferParams, ToolDefinition, ToolsPolicyResponse, VaultStatus, VaultTransferParams,
+    ApprovalDecisionResponse, ClarifyRequestNotification, ClarifyResponseParams, CloudAuthStatus,
+    CloudUpdatePlan, ModelCatalog, PagedSessionLoad, PlanArtifact, SessionMode, SessionNewResponse,
+    SessionPromptParams, SessionPromptResponse, TeamBlackboardNoteParams, TeamContractChangeParams,
+    TeamPeerQueryParams, TeamRuntimeStatus, TeamScopeClaimParams, TeamScopeReleaseParams,
+    TeamScopeRenewParams, TeamTaskClaimParams, TeamTaskOfferParams, TodoItem, ToolDefinition,
+    ToolsPolicyResponse, VaultStatus, VaultTransferParams,
 };
 
 use crate::acp_bridge::{AcpBridge, AcpEvent};
@@ -80,6 +81,10 @@ use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
 use crate::ui::pill::{
     mockup_icon_button, mockup_icon_button_motion, mockup_pill_chevron, text_tooltip,
+};
+use crate::ui::planning::{
+    is_planning_tool, render_todo_stack, ClarificationHandlers, ClarifyCard, ClarifyOutcome,
+    PlanAction, PlanActionHandler, PlanArtifactCard, PlanningState,
 };
 use crate::ui::session_list::SessionItem;
 use crate::ui::shell::AppShell;
@@ -351,6 +356,14 @@ struct SessionState {
     current_model: String,
     current_provider: String,
     mode: SessionMode,
+    planning: PlanningState,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DeferredPlanning {
+    state: PlanningState,
+    plans: Vec<PlanArtifact>,
+    clarify_history: Vec<ClarifyCard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -617,6 +630,8 @@ pub struct ChatView {
     current_model: String,
     current_provider: String,
     session_mode: SessionMode,
+    planning: PlanningState,
+    pending_planning: HashMap<String, DeferredPlanning>,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
     reasoning_effort: String,
@@ -841,6 +856,8 @@ impl ChatView {
             current_model: String::new(),
             current_provider: String::new(),
             session_mode: SessionMode::Agent,
+            planning: PlanningState::default(),
+            pending_planning: HashMap::new(),
             model_id: None,
             model_catalog: cached_models,
             reasoning_effort: String::new(),
@@ -1954,6 +1971,9 @@ impl ChatView {
         self.begin_session_navigation();
         self.clear_session_transition(cx);
         self.sessions.clear();
+        self.pending_planning.clear();
+        self.planning = PlanningState::default();
+        self.session_mode = SessionMode::Agent;
         self.shell.active_session_id = None;
         self.shell.sidebar.session_list.sessions.clear();
         self.shell.sidebar.session_list.selected_session_id = None;
@@ -2514,7 +2534,12 @@ impl ChatView {
             | AcpEvent::TurnComplete { session_id }
             | AcpEvent::ToolCall { session_id, .. }
             | AcpEvent::ToolResult { session_id, .. }
-            | AcpEvent::ApprovalRequest { session_id, .. } => Some(session_id.clone()),
+            | AcpEvent::ApprovalRequest { session_id, .. }
+            | AcpEvent::TodosUpdated { session_id, .. }
+            | AcpEvent::PlanArtifactReady { session_id, .. }
+            | AcpEvent::ClarificationRequested(ClarifyRequestNotification { session_id, .. }) => {
+                Some(session_id.clone())
+            }
             _ => None,
         };
 
@@ -2609,6 +2634,28 @@ impl ChatView {
             return;
         }
 
+        match event {
+            AcpEvent::TodosUpdated { session_id, todos } => {
+                self.apply_todo_snapshot(&session_id, todos);
+                self.sync_transport_state();
+                cx.notify();
+                return;
+            }
+            AcpEvent::PlanArtifactReady { session_id, plan } => {
+                self.apply_plan_artifact(&session_id, plan);
+                self.sync_transport_state();
+                cx.notify();
+                return;
+            }
+            AcpEvent::ClarificationRequested(request) => {
+                self.apply_clarification_request(request);
+                self.sync_transport_state();
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+
         let is_active = self.shell.active_session_id.as_deref() == Some(sid.as_str());
         let running = self.running_turns.contains(&sid);
         let turn_assistant = self.turn_assistants.get(&sid).cloned();
@@ -2687,6 +2734,9 @@ impl ChatView {
                     arguments_json,
                     ..
                 } => {
+                    if is_planning_tool(&tool_name) {
+                        return;
+                    }
                     let card = ToolCallCard::new(call_id, tool_name, arguments_json);
                     let mut changed = false;
                     match turn_assistant
@@ -2724,6 +2774,117 @@ impl ChatView {
         }
 
         self.sync_transport_state();
+    }
+
+    fn apply_todo_snapshot(&mut self, session_id: &str, todos: Vec<TodoItem>) {
+        if self.shell.active_session_id.as_deref() == Some(session_id) {
+            self.planning.todos = todos;
+        } else if let Some(state) = self.sessions.get_mut(session_id) {
+            state.planning.todos = todos;
+        } else {
+            self.pending_planning
+                .entry(session_id.to_string())
+                .or_default()
+                .state
+                .todos = todos;
+        }
+    }
+
+    fn apply_plan_artifact(&mut self, session_id: &str, plan: PlanArtifact) {
+        if self.shell.active_session_id.as_deref() == Some(session_id) {
+            self.shell
+                .feed
+                .add_plan_artifact(PlanArtifactCard::new(plan));
+        } else if let Some(state) = self.sessions.get_mut(session_id) {
+            state.feed.add_plan_artifact(PlanArtifactCard::new(plan));
+        } else {
+            self.pending_planning
+                .entry(session_id.to_string())
+                .or_default()
+                .plans
+                .push(plan);
+        }
+    }
+
+    fn apply_clarification_request(&mut self, request: ClarifyRequestNotification) {
+        let session_id = request.session_id.clone();
+        let replaced = if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
+            self.planning.request_clarification(request)
+        } else if let Some(state) = self.sessions.get_mut(&session_id) {
+            state.planning.request_clarification(request)
+        } else {
+            self.pending_planning
+                .entry(session_id.clone())
+                .or_default()
+                .state
+                .request_clarification(request)
+        };
+        if let Some(previous) = replaced {
+            self.record_clarify_outcome(
+                &session_id,
+                ClarifyCard {
+                    request: previous,
+                    outcome: ClarifyOutcome::Closed(
+                        "Superseded by a new clarification.".to_string(),
+                    ),
+                },
+            );
+        }
+    }
+
+    fn record_clarify_outcome(&mut self, session_id: &str, card: ClarifyCard) {
+        if self.shell.active_session_id.as_deref() == Some(session_id) {
+            self.shell.feed.add_clarify_card(card);
+        } else if let Some(state) = self.sessions.get_mut(session_id) {
+            state.feed.add_clarify_card(card);
+        } else {
+            self.pending_planning
+                .entry(session_id.to_string())
+                .or_default()
+                .clarify_history
+                .push(card);
+        }
+    }
+
+    fn finish_clarification(&mut self, session_id: &str, clarify_id: &str) -> bool {
+        if self.shell.active_session_id.as_deref() == Some(session_id) {
+            self.planning.finish_clarification(clarify_id)
+        } else if let Some(state) = self.sessions.get_mut(session_id) {
+            state.planning.finish_clarification(clarify_id)
+        } else {
+            self.pending_planning
+                .get_mut(session_id)
+                .is_some_and(|deferred| deferred.state.finish_clarification(clarify_id))
+        }
+    }
+
+    fn close_clarification(&mut self, session_id: &str, reason: String) {
+        let request = if self.shell.active_session_id.as_deref() == Some(session_id) {
+            self.planning
+                .clarification
+                .take()
+                .map(|state| state.request)
+        } else if let Some(state) = self.sessions.get_mut(session_id) {
+            state
+                .planning
+                .clarification
+                .take()
+                .map(|state| state.request)
+        } else {
+            self.pending_planning
+                .get_mut(session_id)
+                .and_then(|deferred| deferred.state.clarification.take())
+                .map(|state| state.request)
+        };
+        if let Some(request) = request {
+            self.record_clarify_outcome(
+                session_id,
+                ClarifyCard {
+                    request,
+                    outcome: ClarifyOutcome::Closed(reason),
+                },
+            );
+        }
     }
 
     fn sync_transport_state(&mut self) {
@@ -2775,6 +2936,8 @@ impl ChatView {
             matches!(
                 item,
                 MessageItem::User(_) | MessageItem::Assistant(_) | MessageItem::Approval(_)
+                    | MessageItem::Clarify(_)
+                    | MessageItem::PlanArtifact(_)
             )
         });
         SessionTransition {
@@ -2892,8 +3055,22 @@ impl ChatView {
                     current_model: self.current_model.clone(),
                     current_provider: self.current_provider.clone(),
                     mode: self.session_mode,
+                    planning: std::mem::take(&mut self.planning),
                 },
             );
+        }
+    }
+
+    fn adopt_planning_updates(&mut self, session_id: &str) {
+        let deferred = self.pending_planning.remove(session_id).unwrap_or_default();
+        self.planning = deferred.state;
+        for plan in deferred.plans {
+            self.shell
+                .feed
+                .add_plan_artifact(PlanArtifactCard::new(plan));
+        }
+        for card in deferred.clarify_history {
+            self.shell.feed.add_clarify_card(card);
         }
     }
 
@@ -2910,6 +3087,7 @@ impl ChatView {
         let id = resp.session_id.clone();
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
+        self.adopt_planning_updates(&id);
         self.reset_editor(cx);
         self.shell
             .sidebar
@@ -2952,6 +3130,7 @@ impl ChatView {
         self.turn_assistants.remove(&id);
         self.shell.feed = feed;
         self.force_feed_resync();
+        self.adopt_planning_updates(&id);
         self.reset_editor(cx);
         let existing = self
             .shell
@@ -3045,6 +3224,7 @@ impl ChatView {
             current_model,
             current_provider,
             mode,
+            planning,
         }) = self.sessions.pop(&id)
         {
             self.pending_session_transition = Some(transition);
@@ -3058,6 +3238,7 @@ impl ChatView {
             self.model_id = model_id;
             self.current_provider = current_provider;
             self.session_mode = mode;
+            self.planning = planning;
             self.update_model_identity(
                 self.current_model.clone(),
                 self.current_provider.clone(),
@@ -3510,6 +3691,7 @@ impl ChatView {
         self.pending_home_prompt = None;
         self.show_home = true;
         self.session_mode = SessionMode::Agent;
+        self.planning = PlanningState::default();
         self.home_connection_error = None;
         self.home_continue_expanded = false;
         if !self.draft_model_manual {
@@ -3674,7 +3856,306 @@ impl ChatView {
         true
     }
 
+    fn submit_clarification_choice(&mut self, option: String, cx: &mut Context<Self>) {
+        self.send_clarification_response(option.clone(), Some(option), false, cx);
+    }
+
+    fn skip_clarification(&mut self, cx: &mut Context<Self>) {
+        self.send_clarification_response(String::new(), None, true, cx);
+    }
+
+    fn send_clarification_response(
+        &mut self,
+        answer: String,
+        selected_option: Option<String>,
+        skipped: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.planning.clarification.as_ref() else {
+            return;
+        };
+        if state.submitting {
+            return;
+        }
+        let request = state.request.clone();
+        let answer = answer.trim().to_string();
+        if !skipped {
+            if answer.chars().count() > 4000 {
+                self.shell.feed.add_system_notice(
+                    "Clarification answers must be 4,000 characters or fewer.".to_string(),
+                );
+                cx.notify();
+                return;
+            }
+            if let Some(option) = &selected_option {
+                if !request.options.iter().any(|candidate| candidate == option) {
+                    self.shell.feed.add_system_notice(
+                        "That clarification option is no longer available.".to_string(),
+                    );
+                    cx.notify();
+                    return;
+                }
+            } else if !request.allow_freeform {
+                self.shell.feed.add_system_notice(
+                    "Choose one of the clarification options or skip the question.".to_string(),
+                );
+                cx.notify();
+                return;
+            }
+            if answer.is_empty() && selected_option.is_none() {
+                self.shell.feed.add_system_notice(
+                    "Type a clarification answer or skip the question.".to_string(),
+                );
+                cx.notify();
+                return;
+            }
+        }
+        if !self.bridge.is_connected() {
+            self.close_clarification(
+                &request.session_id,
+                "Clarification closed because the runtime connection was lost.".to_string(),
+            );
+            self.sync_transport_state();
+            cx.notify();
+            return;
+        }
+
+        self.planning
+            .clarification
+            .as_mut()
+            .expect("clarification present")
+            .submitting = true;
+        let session_id = request.session_id.clone();
+        let clarify_id = request.clarify_id.clone();
+        let freeform = selected_option.is_none() && !skipped;
+        let params = ClarifyResponseParams {
+            clarify_id: clarify_id.clone(),
+            session_id: Some(session_id.clone()),
+            answer: answer.clone(),
+            selected_option,
+            skipped,
+        };
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.send_clarify_response(params).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if !view.finish_clarification(&session_id, &clarify_id) {
+                    return;
+                }
+                let outcome = match result {
+                    Ok(Ok(response)) if response.applied != Some(false) => {
+                        if skipped {
+                            ClarifyOutcome::Skipped
+                        } else {
+                            ClarifyOutcome::Answered(answer.clone())
+                        }
+                    }
+                    Ok(Ok(_)) => ClarifyOutcome::Closed(
+                        "Clarification was closed before the response was applied.".to_string(),
+                    ),
+                    Ok(Err(error)) => {
+                        ClarifyOutcome::Closed(format!("Clarification response failed: {error}"))
+                    }
+                    Err(error) => ClarifyOutcome::Closed(format!(
+                        "Clarification response task aborted: {error}"
+                    )),
+                };
+                view.record_clarify_outcome(&session_id, ClarifyCard { request, outcome });
+                if view.shell.active_session_id.as_deref() == Some(session_id.as_str())
+                    && freeform
+                    && view.content.trim() == answer
+                {
+                    view.reset_editor(cx);
+                }
+                view.sync_transport_state();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn latest_plan_card(&self, path: &str) -> Option<PlanArtifactCard> {
+        self.shell
+            .feed
+            .messages
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MessageItem::PlanArtifact(card) if card.plan.path == path => Some(card.clone()),
+                _ => None,
+            })
+    }
+
+    fn handle_plan_action(
+        &mut self,
+        path: &str,
+        action: PlanAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.latest_plan_card(path) else {
+            self.shell
+                .feed
+                .add_system_notice("That plan is no longer available in this session.".to_string());
+            cx.notify();
+            return;
+        };
+        match action {
+            PlanAction::Copy => {
+                let Some(markdown) = card.plan.markdown else {
+                    self.shell.feed.add_system_notice(
+                        "Plan content was not included in the notification.".to_string(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+            }
+            PlanAction::Open => {
+                let Some(target) = card.confined_workspace_path(&self.workspace) else {
+                    self.shell.feed.add_system_notice(
+                        "Plan file is missing or outside the workspace's .hex/plans/ directory."
+                            .to_string(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                #[cfg(target_os = "macos")]
+                {
+                    let rt = self.rt.clone();
+                    cx.spawn(async move |this, cx| {
+                        let result = rt
+                            .spawn(async move {
+                                tokio::process::Command::new("open")
+                                    .arg(target)
+                                    .output()
+                                    .await
+                            })
+                            .await;
+                        this.update(cx, |view, cx| {
+                            if !matches!(result, Ok(Ok(output)) if output.status.success()) {
+                                view.shell.feed.add_system_notice(
+                                    "macOS could not open the plan file.".to_string(),
+                                );
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = target;
+                    self.shell.feed.add_system_notice(
+                        "Opening plan files is supported on macOS only.".to_string(),
+                    );
+                    cx.notify();
+                }
+            }
+            PlanAction::Implement => {
+                if self.active_turn_running() || self.planning.clarification.is_some() {
+                    self.shell.feed.add_system_notice(
+                        "Finish the current turn or clarification before implementing the plan."
+                            .to_string(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                let Some(_) = card.confined_workspace_path(&self.workspace) else {
+                    self.shell.feed.add_system_notice(
+                        "Plan file is missing or outside the workspace's .hex/plans/ directory."
+                            .to_string(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                let Some(session_id) = self.shell.active_session_id.clone() else {
+                    return;
+                };
+                let previous_mode = self.session_mode;
+                self.session_mode = SessionMode::Agent;
+                let prompt = format!(
+                    "Implement the plan at {}. Follow it and complete the work.",
+                    card.plan.path
+                );
+                let bridge = self.bridge.clone();
+                let rt = self.rt.clone();
+                let mode_session_id = session_id.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = rt
+                        .spawn(async move {
+                            bridge.set_session_mode(&mode_session_id, SessionMode::Agent).await
+                        })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        match result {
+                            Ok(Ok(_)) => {
+                                if view.shell.active_session_id.as_deref() == Some(session_id.as_str())
+                                    && !view.active_turn_running()
+                                    && view.planning.clarification.is_none()
+                                {
+                                    view.submit_text(prompt, cx);
+                                }
+                            }
+                            Ok(Err(error)) => {
+                                if view.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
+                                    view.session_mode = previous_mode;
+                                    view.shell.feed.add_system_notice(format!(
+                                        "Could not switch to Agent mode before implementing the plan: {error}"
+                                    ));
+                                    cx.notify();
+                                }
+                            }
+                            Err(error) => {
+                                if view.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
+                                    view.session_mode = previous_mode;
+                                    view.shell.feed.add_system_notice(format!(
+                                        "Mode-switch task aborted before implementing the plan: {error}"
+                                    ));
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                cx.notify();
+            }
+            PlanAction::Refine => {
+                if self.active_turn_running() || self.planning.clarification.is_some() {
+                    self.shell.feed.add_system_notice(
+                        "Finish the current turn or clarification before refining the plan."
+                            .to_string(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                if card.confined_workspace_path(&self.workspace).is_none() {
+                    self.shell.feed.add_system_notice(
+                        "Plan file is missing or outside the workspace's .hex/plans/ directory."
+                            .to_string(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                self.set_session_mode(SessionMode::Plan, cx);
+                self.set_editor_content(format!("Refine the plan at {}: ", card.plan.path), cx);
+                self.focus_handle.focus(window);
+            }
+        }
+    }
+
     fn submit_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.planning.clarification.is_some() {
+            self.send_clarification_response(text, None, false, cx);
+            return;
+        }
         if self.active_turn_running() {
             return;
         }
@@ -3758,6 +4239,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.running_turns.remove(session_id);
+        self.close_clarification(
+            session_id,
+            "Turn ended before the clarification was answered.".to_string(),
+        );
         let is_active = self.shell.active_session_id.as_deref() == Some(session_id);
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
@@ -3894,16 +4379,20 @@ impl ChatView {
         };
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
+        let cancel_session_id = session_id.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
-                .spawn(async move { bridge.cancel_session(&session_id).await })
+                .spawn(async move { bridge.cancel_session(&cancel_session_id).await })
                 .await;
             this.update(cx, |view, cx| {
-                if !matches!(res, Ok(Ok(()))) {
+                if matches!(res, Ok(Ok(()))) {
+                    view.close_clarification(&session_id, "Turn cancelled.".to_string());
+                } else {
                     view.shell.feed.add_system_notice(
                         "Cancel request failed — the runtime did not acknowledge it.",
                     );
                 }
+                view.sync_transport_state();
                 cx.notify();
             })
             .ok();
@@ -4163,6 +4652,25 @@ impl ChatView {
                         card.tool_name,
                         card.state.label()
                     ));
+                }
+                MessageItem::Clarify(card) => {
+                    let outcome = match &card.outcome {
+                        ClarifyOutcome::Answered(answer) => format!("answered: {answer}"),
+                        ClarifyOutcome::Skipped => "skipped".to_string(),
+                        ClarifyOutcome::Closed(reason) => format!("closed: {reason}"),
+                    };
+                    md.push_str(&format!(
+                        "> Clarification — {} ({outcome})\n\n",
+                        card.request.question
+                    ));
+                }
+                MessageItem::PlanArtifact(card) => {
+                    md.push_str(&format!("## Plan: {}\n\n", card.plan.title));
+                    md.push_str(&format!("Path: `{}`\n\n", card.plan.path));
+                    if let Some(markdown) = &card.plan.markdown {
+                        md.push_str(markdown.trim());
+                        md.push_str("\n\n");
+                    }
                 }
             }
         }
@@ -6763,12 +7271,23 @@ impl ChatView {
         self.prune_outgoing_attachments(cx);
 
         let running = self.active_turn_running();
-        let can_send =
-            (!self.content.trim().is_empty() || !self.attachments.is_empty()) && !running;
-        let send_btn = SendButton::new(running, can_send);
+        let clarification = self.planning.clarification.clone();
+        let clarifying = clarification.is_some();
+        let can_send = if let Some(state) = &clarification {
+            !self.content.trim().is_empty() && state.request.allow_freeform && !state.submitting
+        } else {
+            (!self.content.trim().is_empty() || !self.attachments.is_empty()) && !running
+        };
+        let send_btn = SendButton::new(running && !clarifying, can_send);
         let session = variant == ComposerVariant::Session;
         let mode = self.session_mode;
-        let placeholder = if mode == SessionMode::Plan {
+        let placeholder = if let Some(state) = &clarification {
+            if state.request.allow_freeform {
+                "Type your answer...".to_string()
+            } else {
+                "Choose a clarification option above".to_string()
+            }
+        } else if mode == SessionMode::Plan {
             "Describe what to plan...".to_string()
         } else if session {
             SESSION_PLACEHOLDER.to_string()
@@ -7076,7 +7595,9 @@ impl ChatView {
                     send,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if this.active_turn_running() {
+                    if this.planning.clarification.is_some() {
+                        this.submit_prompt(cx);
+                    } else if this.active_turn_running() {
                         this.cancel_turn(cx);
                     } else {
                         this.submit_prompt(cx);
@@ -7110,7 +7631,7 @@ impl ChatView {
             glow_card_with_accent(column, theme, motion::MotionSystem::is_reduced(cx), accent);
 
         let slash_matches = matching_slash_commands(&self.content);
-        let slash_popover = (!slash_matches.is_empty() && !running).then(|| {
+        let slash_popover = (!slash_matches.is_empty() && !running && !clarifying).then(|| {
             let selected = self.slash_selection();
             let mut popover = div()
                 .absolute()
@@ -7179,6 +7700,26 @@ impl ChatView {
         // The context bar only appears once the runtime has reported real
         // usage for this session; before the first turn it would show a
         // fabricated "0% full".
+        let clarification_card = clarification.as_ref().map(|state| {
+            let weak = cx.entity().downgrade();
+            let choose_weak = weak.clone();
+            let skip_weak = weak;
+            let handlers = ClarificationHandlers {
+                choose: Some(Rc::new(move |option, _, _, cx| {
+                    choose_weak
+                        .update(cx, |this, cx| {
+                            this.submit_clarification_choice(option.to_string(), cx)
+                        })
+                        .ok();
+                })),
+                skip: Some(Rc::new(move |_, _, cx| {
+                    skip_weak
+                        .update(cx, |this, cx| this.skip_clarification(cx))
+                        .ok();
+                })),
+            };
+            state.render(theme, &handlers)
+        });
         let mut composer = if session {
             div()
                 .w(px(crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
@@ -7198,6 +7739,11 @@ impl ChatView {
                         theme,
                     ))
                 })
+                .when_some(
+                    render_todo_stack(&self.planning.todos, theme),
+                    |c, stack| c.child(stack),
+                )
+                .when_some(clarification_card, |c, card| c.child(card))
                 .child(div().w_full().child(glow))
         } else {
             glow
@@ -7276,8 +7822,17 @@ impl ChatView {
         let weak = view_entity.downgrade();
         let item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>> =
             Rc::new(move |ix, cx| view_entity.read(cx).shell.feed.messages.get(ix).cloned());
+        let handler_weak = weak.clone();
+        let plan_weak = weak;
         let handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers> =
-            Rc::new(move |id, _| Self::action_bar_handlers_for(weak.clone(), id));
+            Rc::new(move |id, _| Self::action_bar_handlers_for(handler_weak.clone(), id));
+        let plan_handler: PlanActionHandler = Rc::new(move |path, action, _, window, cx| {
+            plan_weak
+                .update(cx, |this, cx| {
+                    this.handle_plan_action(path, action, window, cx)
+                })
+                .ok();
+        });
         let motion_owner = cx.entity().entity_id();
         let feed = self.shell.feed.render_scrolled_lazy(
             theme,
@@ -7288,6 +7843,7 @@ impl ChatView {
             cx,
             motion_owner,
             &self.approval_visuals,
+            Some(plan_handler),
         );
         let incoming_values = self
             .session_incoming_motion
@@ -7320,6 +7876,7 @@ impl ChatView {
                 cx,
                 motion_owner,
                 &HashMap::new(),
+                None,
             );
             let rise = motion::REVEAL_RISE * (1.0 - outgoing_values.spatial);
             layer = layer.child(
@@ -10852,6 +11409,27 @@ mod tests {
         })
     }
 
+    fn clarify_request(session_id: &str, clarify_id: &str) -> ClarifyRequestNotification {
+        ClarifyRequestNotification {
+            session_id: session_id.to_string(),
+            clarify_id: clarify_id.to_string(),
+            question: "Which approach should I use?".to_string(),
+            options: vec!["Tree-sitter".to_string(), "Hand-written".to_string()],
+            context: "Both approaches are present in the repository.".to_string(),
+            allow_freeform: true,
+        }
+    }
+
+    fn todo_item(id: &str, content: &str) -> TodoItem {
+        TodoItem {
+            id: id.to_string(),
+            content: content.to_string(),
+            status: hex_protocol::models::TodoStatus::Pending,
+            parent: None,
+            updated_at: None,
+        }
+    }
+
     #[gpui::test]
     fn stored_preferences_apply_to_the_production_view(cx: &mut TestAppContext) {
         cx.update(init_app);
@@ -11633,6 +12211,7 @@ mod tests {
                         current_model: String::new(),
                         current_provider: String::new(),
                         mode: SessionMode::Agent,
+                        planning: PlanningState::default(),
                     },
                 );
                 view.sessions.put(
@@ -11645,6 +12224,7 @@ mod tests {
                         current_model: String::new(),
                         current_provider: String::new(),
                         mode: SessionMode::Agent,
+                        planning: PlanningState::default(),
                     },
                 );
                 view.sync_session_transition(window, cx);
@@ -12059,6 +12639,123 @@ mod tests {
     }
 
     #[gpui::test]
+    fn early_planning_notifications_survive_session_adoption(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.route_event(
+                    AcpEvent::TodosUpdated {
+                        session_id: "ses_early".to_string(),
+                        todos: vec![todo_item("todo_1", "Inspect parser")],
+                    },
+                    cx,
+                );
+                view.route_event(
+                    AcpEvent::PlanArtifactReady {
+                        session_id: "ses_early".to_string(),
+                        plan: PlanArtifact {
+                            path: ".hex/plans/parser.md".to_string(),
+                            title: "Parser Plan".to_string(),
+                            markdown: Some("# Parser Plan".to_string()),
+                        },
+                    },
+                    cx,
+                );
+                view.route_event(
+                    AcpEvent::ClarificationRequested(clarify_request("ses_early", "clarify_1")),
+                    cx,
+                );
+
+                assert_eq!(view.planning, PlanningState::default());
+                assert!(view.pending_planning.contains_key("ses_early"));
+                view.adopt_planning_updates("ses_early");
+
+                assert_eq!(view.planning.todos.len(), 1);
+                assert_eq!(
+                    view.planning.clarification.as_ref().unwrap().request.clarify_id,
+                    "clarify_1"
+                );
+                assert!(view.shell.feed.messages.iter().any(|item| {
+                    matches!(item, MessageItem::PlanArtifact(card) if card.plan.path == ".hex/plans/parser.md")
+                }));
+                assert!(!view.pending_planning.contains_key("ses_early"));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn clarification_intercepts_prompt_and_closes_when_disconnected(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.show_home = false;
+                view.shell.select_session("ses_clarify".to_string());
+                view.running_turns.insert("ses_clarify".to_string());
+                view.planning
+                    .request_clarification(clarify_request("ses_clarify", "clarify_1"));
+                view.content = "Use Tree-sitter".to_string();
+
+                view.submit_text(view.content.clone(), cx);
+
+                assert!(view.planning.clarification.is_none());
+                assert_eq!(view.content, "Use Tree-sitter");
+                assert!(!view
+                    .shell
+                    .feed
+                    .messages
+                    .iter()
+                    .any(|item| { matches!(item, MessageItem::User(_)) }));
+                assert!(view.shell.feed.messages.iter().any(|item| {
+                    matches!(
+                        item,
+                        MessageItem::Clarify(card)
+                            if matches!(card.outcome, ClarifyOutcome::Closed(_))
+                    )
+                }));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn raw_planning_tools_stay_out_of_the_work_timeline(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.show_home = false;
+                view.shell.select_session("ses_tools".to_string());
+                for (call_id, tool_name) in [
+                    ("call_todo", "todo"),
+                    ("call_clarify", "clarify"),
+                    ("call_plan", "write_plan"),
+                ] {
+                    view.route_event(
+                        AcpEvent::ToolCall {
+                            session_id: "ses_tools".to_string(),
+                            call_id: call_id.to_string(),
+                            tool_name: tool_name.to_string(),
+                            arguments_json: "{}".to_string(),
+                        },
+                        cx,
+                    );
+                }
+                let tool_names: Vec<&str> = view
+                    .shell
+                    .feed
+                    .messages
+                    .iter()
+                    .filter_map(|item| match item {
+                        MessageItem::Assistant(assistant) => Some(assistant.tool_calls.iter()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .map(|call| call.tool_name.as_str())
+                    .collect();
+                assert_eq!(tool_names, vec!["write_plan"]);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn cached_session_switch_preserves_draft_attachments_model_and_mode(cx: &mut TestAppContext) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -12088,6 +12785,15 @@ mod tests {
                 view.current_model = "model-a".to_string();
                 view.current_provider = "Provider A".to_string();
                 view.session_mode = SessionMode::Code;
+                view.planning.todos = vec![todo_item("todo_a", "Draft A task")];
+                view.planning
+                    .request_clarification(clarify_request("a", "clarify_a"));
+                let planning_a = view.planning.clone();
+                let mut planning_b = PlanningState {
+                    todos: vec![todo_item("todo_b", "Draft B task")],
+                    ..PlanningState::default()
+                };
+                planning_b.request_clarification(clarify_request("b", "clarify_b"));
                 view.sessions.put(
                     "b".to_string(),
                     SessionState {
@@ -12098,6 +12804,7 @@ mod tests {
                         current_model: "model-b".to_string(),
                         current_provider: "Provider B".to_string(),
                         mode: SessionMode::Plan,
+                        planning: planning_b.clone(),
                     },
                 );
 
@@ -12107,6 +12814,7 @@ mod tests {
                 assert_eq!(view.shell.composer.model_pill.model_name, "model-b");
                 assert_eq!(view.shell.composer.model_pill.provider_name, "Provider B");
                 assert_eq!(view.session_mode, SessionMode::Plan);
+                assert_eq!(view.planning, planning_b);
 
                 view.switch_session("a".to_string(), cx);
                 assert_eq!(view.content, "Draft A");
@@ -12114,6 +12822,7 @@ mod tests {
                 assert_eq!(view.shell.composer.model_pill.model_name, "model-a");
                 assert_eq!(view.shell.composer.model_pill.provider_name, "Provider A");
                 assert_eq!(view.session_mode, SessionMode::Code);
+                assert_eq!(view.planning, planning_a);
             });
         });
     }
@@ -12137,6 +12846,7 @@ mod tests {
                     current_model: String::new(),
                     current_provider: String::new(),
                     mode: SessionMode::Agent,
+                    planning: PlanningState::default(),
                 };
 
                 for index in 0..SESSION_CACHE_CAPACITY {

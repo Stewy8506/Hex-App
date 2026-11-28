@@ -17,13 +17,14 @@ use std::time::Duration;
 use hex_protocol::client::AcpClient;
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
-    ApprovalDecisionResponse, ApprovalRequestNotification, ClarifyResponseParams,
-    ClarifyResponseResult, ClientInfo, JsonRpcNotification, SessionCommandResponse, SessionMode,
-    SessionPromptParams, SessionUpdateNotification, TeamActivityMutation, TeamActivityStatus,
-    TeamBlackboardNoteParams, TeamConflictReport, TeamContractChangeParams, TeamPeerQueryParams,
-    TeamPeerQueryResult, TeamScopeClaimParams, TeamScopeReleaseParams, TeamScopeRenewParams,
-    TeamTaskClaimParams, TeamTaskClaimResult, TeamTaskList, TeamTaskOfferParams,
-    VaultActivateResult, VaultStatus, VaultTransferParams, VaultTransferResult,
+    ApprovalDecisionResponse, ApprovalRequestNotification, ClarifyRequestNotification,
+    ClarifyResponseParams, ClarifyResponseResult, ClientInfo, JsonRpcNotification, PlanArtifact,
+    SessionCommandResponse, SessionMode, SessionPromptParams, SessionUpdateNotification,
+    TeamActivityMutation, TeamActivityStatus, TeamBlackboardNoteParams, TeamConflictReport,
+    TeamContractChangeParams, TeamPeerQueryParams, TeamPeerQueryResult, TeamScopeClaimParams,
+    TeamScopeReleaseParams, TeamScopeRenewParams, TeamTaskClaimParams, TeamTaskClaimResult,
+    TeamTaskList, TeamTaskOfferParams, TodoItem, VaultActivateResult, VaultStatus,
+    VaultTransferParams, VaultTransferResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, Mutex};
@@ -61,6 +62,18 @@ pub enum AcpEvent {
         session_id: String,
         mode: SessionMode,
     },
+    /// Authoritative replacement snapshot for the session's live checklist.
+    TodosUpdated {
+        session_id: String,
+        todos: Vec<TodoItem>,
+    },
+    /// A durable Markdown plan was written under `.hex/plans/`.
+    PlanArtifactReady {
+        session_id: String,
+        plan: PlanArtifact,
+    },
+    /// The runtime is blocked waiting for an operator clarification.
+    ClarificationRequested(ClarifyRequestNotification),
     /// Agent initiated a tool call
     ToolCall {
         session_id: String,
@@ -361,6 +374,7 @@ impl AcpBridge {
             "session/update" => {
                 if let Some(ref params_val) = notif.params {
                     if let Ok(update) = serde_json::from_value::<SessionUpdateNotification>(params_val.clone()) {
+                        let turn_terminal = update.is_turn_terminal();
                         if update.update_type == "agent_thought" {
                             if let Some(delta) = update.delta.clone() {
                                 if !delta.is_empty() {
@@ -383,6 +397,20 @@ impl AcpBridge {
                             let _ = event_tx.send(AcpEvent::ModeChanged {
                                 session_id: update.session_id.clone(),
                                 mode,
+                            });
+                        }
+
+                        if let Some(todos) = update.todos {
+                            let _ = event_tx.send(AcpEvent::TodosUpdated {
+                                session_id: update.session_id.clone(),
+                                todos,
+                            });
+                        }
+
+                        if let Some(plan) = update.plan {
+                            let _ = event_tx.send(AcpEvent::PlanArtifactReady {
+                                session_id: update.session_id.clone(),
+                                plan,
                             });
                         }
 
@@ -413,7 +441,7 @@ impl AcpBridge {
                             }
                         }
 
-                        if update.is_turn_terminal() {
+                        if turn_terminal {
                             if let Some(usage) = update.usage.clone() {
                                 let _ = event_tx.send(AcpEvent::TurnUsage {
                                     session_id: update.session_id.clone(),
@@ -427,6 +455,15 @@ impl AcpBridge {
                                 session_id: update.session_id,
                             });
                         }
+                    }
+                }
+            }
+            "session/clarifyRequest" => {
+                if let Some(ref params_val) = notif.params {
+                    if let Ok(request) =
+                        serde_json::from_value::<ClarifyRequestNotification>(params_val.clone())
+                    {
+                        let _ = event_tx.send(AcpEvent::ClarificationRequested(request));
                     }
                 }
             }
@@ -1712,6 +1749,87 @@ mod tests {
             }
             other => panic!("expected ToolResult, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn planning_notifications_dispatch_as_structured_events() {
+        let tx = AcpEventBus::default();
+        let mut rx = tx.subscribe();
+        let todos = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "ses_plan",
+                "updateType": "todo",
+                "todos": [{
+                    "id": "todo_1",
+                    "content": "Inspect the parser",
+                    "status": "in_progress",
+                    "parent": null,
+                    "updatedAt": "2026-11-29T12:00:00Z"
+                }]
+            }
+        });
+        AcpBridge::dispatch_notification(&serde_json::from_value(todos).unwrap(), &tx);
+        match rx.try_recv().unwrap() {
+            AcpEvent::TodosUpdated { session_id, todos } => {
+                assert_eq!(session_id, "ses_plan");
+                assert_eq!(todos.len(), 1);
+                assert_eq!(todos[0].content, "Inspect the parser");
+                assert_eq!(
+                    todos[0].status,
+                    hex_protocol::models::TodoStatus::InProgress
+                );
+            }
+            other => panic!("expected TodosUpdated, got {other:?}"),
+        }
+
+        let plan = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "ses_plan",
+                "updateType": "plan",
+                "plan": {
+                    "path": ".hex/plans/parser.md",
+                    "title": "Parser Plan",
+                    "markdown": "# Parser Plan"
+                }
+            }
+        });
+        AcpBridge::dispatch_notification(&serde_json::from_value(plan).unwrap(), &tx);
+        match rx.try_recv().unwrap() {
+            AcpEvent::PlanArtifactReady { session_id, plan } => {
+                assert_eq!(session_id, "ses_plan");
+                assert_eq!(plan.path, ".hex/plans/parser.md");
+                assert_eq!(plan.markdown.as_deref(), Some("# Parser Plan"));
+            }
+            other => panic!("expected PlanArtifactReady, got {other:?}"),
+        }
+
+        let clarify = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/clarifyRequest",
+            "params": {
+                "sessionId": "ses_plan",
+                "clarifyId": "clarify_1",
+                "question": "Which parser?",
+                "options": ["Tree-sitter", "Hand-written"],
+                "context": "Both are already used in the repository.",
+                "allowFreeform": false
+            }
+        });
+        AcpBridge::dispatch_notification(&serde_json::from_value(clarify).unwrap(), &tx);
+        match rx.try_recv().unwrap() {
+            AcpEvent::ClarificationRequested(request) => {
+                assert_eq!(request.session_id, "ses_plan");
+                assert_eq!(request.clarify_id, "clarify_1");
+                assert_eq!(request.options.len(), 2);
+                assert!(!request.allow_freeform);
+            }
+            other => panic!("expected ClarificationRequested, got {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
