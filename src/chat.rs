@@ -51,8 +51,10 @@ use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
 };
 use crate::ui::modals::model_picker::{
-    model_display_name, ModelPickerActions, ModelPickerModal, ModelRetryHandler,
-    ModelSelectHandler,
+    model_display_name, ModelEffortDragStartHandler, ModelEffortHoverHandler, ModelPickerActions,
+    ModelPickerModal, ModelPickerStage, ModelRetryHandler, ModelSelectHandler,
+    ModelStageSwitchHandler, EFFORT_CARD_WIDTH, MODEL_PICKER_CARD_WIDTH, MODEL_PICKER_LIST_HEIGHT,
+    REASONING_EFFORT_OPTIONS,
 };
 use crate::ui::modals::palette::PaletteActionHandler;
 use crate::ui::modals::session_actions::{
@@ -65,8 +67,8 @@ use crate::ui::modals::settings::{
 };
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
-    render_about_with_context, render_modal_container, render_popover_container, AccountModal,
-    ActiveModal, ModalMotion, ModelEntry, PaletteAction, ToolApprovalModal,
+    popover_geometry, render_about_with_context, render_modal_container, render_popover_container,
+    AccountModal, ActiveModal, ModalMotion, ModelEntry, PaletteAction, ToolApprovalModal,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -337,15 +339,6 @@ struct SessionState {
     current_provider: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum HomeDockStyle {
-    /// True tucked-behind drawer sitting underneath `glow_card`'s bottom curve.
-    #[default]
-    OptionA,
-    /// Compact floating capsule with breathing room below `glow_card`'s glow halo.
-    OptionB,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UpdateBannerVisual {
     line: String,
@@ -372,14 +365,25 @@ enum TextEditKind {
     Replace,
 }
 
+fn find_assistant_row_mut<'a>(
+    feed: &'a mut MessageFeed,
+    id: &str,
+) -> Option<(usize, &'a mut AssistantMessageView)> {
+    feed.messages
+        .iter_mut()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, m)| match m {
+            MessageItem::Assistant(a) if a.id == id => Some((idx, a)),
+            _ => None,
+        })
+}
+
 fn find_assistant_mut<'a>(
     feed: &'a mut MessageFeed,
     id: &str,
 ) -> Option<&'a mut AssistantMessageView> {
-    feed.messages.iter_mut().rev().find_map(|m| match m {
-        MessageItem::Assistant(a) if a.id == id => Some(a),
-        _ => None,
-    })
+    find_assistant_row_mut(feed, id).map(|(_, assistant)| assistant)
 }
 
 fn session_title_from_prompt(text: &str) -> String {
@@ -557,9 +561,10 @@ pub struct ChatView {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
-    last_layout: Option<Vec<ShapedLine>>,
+    last_layout: Option<Vec<WrappedLine>>,
     last_bounds: Option<Bounds<Pixels>>,
     last_line_height: Pixels,
+    last_scroll_y: Pixels,
     is_selecting: bool,
     composer_undo: Vec<ComposerSnapshot>,
     composer_redo: Vec<ComposerSnapshot>,
@@ -614,8 +619,6 @@ pub struct ChatView {
     home_connection_error: Option<String>,
     /// Whether Home's Continue list is expanded beyond `CONTINUE_DEFAULT_LIMIT`.
     home_continue_expanded: bool,
-    /// Temporary A/B selector for Home context dock layout (Option A vs Option B).
-    home_dock_style: HomeDockStyle,
     /// Optional user-dragged sidebar width override in logical pixels.
     sidebar_width_override: Option<f32>,
     /// Active `(start_mouse_x, start_width)` while dragging the sidebar divider.
@@ -642,6 +645,8 @@ pub struct ChatView {
     feed_synced_session_id: Option<String>,
     /// Streaming row index synced into `feed_list`, preserved across turn completion so `finish_streaming` can splice instead of resetting all row heights.
     feed_synced_streaming_row: Option<usize>,
+    /// Row index whose disclosure just toggled so only that row remeasures without resetting scroll.
+    feed_pending_splice_row: Option<usize>,
     /// Outgoing feed captured by the latest completed session swap.
     pending_session_transition: Option<SessionTransition>,
     /// Outgoing feed captured while an uncached session is still loading.
@@ -661,6 +666,14 @@ pub struct ChatView {
     thought_starts: HashMap<String, Instant>,
     /// Connected ACP server version string (for the About modal).
     server_version: Option<String>,
+    /// Latest painted bounds of the composer's `model_pill_button` for anchoring the model popover.
+    model_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Latest painted bounds of the effort scrubber tray for pointer drag-to-scrub.
+    effort_track_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// True while dragging along the reasoning effort scrubber tray.
+    effort_drag_active: bool,
+    /// Continuous normalized position `[0.0..1.0]` along the slider while dragging.
+    effort_drag_t: Option<f32>,
     /// Whether the startup "Connected" top popup is actively targeting visible.
     connection_popup_visible: bool,
     /// Keeps the startup "Connected" popup mounted while its exit springs settle.
@@ -775,6 +788,7 @@ impl ChatView {
             last_layout: None,
             last_bounds: None,
             last_line_height: px(20.0),
+            last_scroll_y: px(0.0),
             is_selecting: false,
             composer_undo: Vec::new(),
             composer_redo: Vec::new(),
@@ -819,7 +833,6 @@ impl ChatView {
             pending_home_prompt: None,
             home_connection_error: None,
             home_continue_expanded: false,
-            home_dock_style: HomeDockStyle::OptionA,
             sidebar_width_override: initial_sidebar_width,
             sidebar_resize_drag: None,
             cloud_status: None,
@@ -833,6 +846,7 @@ impl ChatView {
             feed_synced_revision: 0,
             feed_synced_session_id: None,
             feed_synced_streaming_row: None,
+            feed_pending_splice_row: None,
             pending_session_transition: None,
             deferred_session_transition: None,
             outgoing_session_feed: None,
@@ -843,6 +857,10 @@ impl ChatView {
             approval_visuals: HashMap::new(),
             thought_starts: HashMap::new(),
             server_version: None,
+            model_pill_bounds: Rc::new(std::cell::Cell::new(None)),
+            effort_track_bounds: Rc::new(std::cell::Cell::new(None)),
+            effort_drag_active: false,
+            effort_drag_t: None,
             connection_popup_visible: false,
             connection_popup_mounted: false,
             connection_popup_shown_once: false,
@@ -3111,7 +3129,6 @@ impl ChatView {
         let show_continue_toggle =
             hidden_recent > 0 || (self.home_continue_expanded && total_recent > home::CONTINUE_DEFAULT_LIMIT);
 
-        let dock_style = self.home_dock_style;
         let home_dock = {
             let has_proj = self.shell.sidebar.has_active_project;
             let project_label = if has_proj {
@@ -3221,121 +3238,34 @@ impl ChatView {
                         .child(branch_label),
                 );
 
-            match dock_style {
-                HomeDockStyle::OptionA => div()
-                    .absolute()
-                    .top(relative(1.0))
-                    .left_0()
-                    .right_0()
-                    .mt(px(-14.0))
-                    .px(px(24.0))
-                    .child(
-                        div()
-                            .debug_selector(|| "home_context_dock".to_string())
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .pt(px(19.0))
-                            .pb(px(6.0))
-                            .px(px(10.0))
-                            .rounded_b(px(14.0))
-                            .bg(theme.mockup_dock)
-                            .border_1()
-                            .border_t_0()
-                            .border_color(theme.mockup_dock_border)
-                            .child(project_button)
-                            .child(branch_button),
-                    ),
-                HomeDockStyle::OptionB => div()
-                    .debug_selector(|| "home_context_dock".to_string())
-                    .mt(px(12.0))
-                    .px(px(5.0))
-                    .py(px(3.0))
-                    .rounded_full()
-                    .bg(theme.mockup_dock)
-                    .border_1()
-                    .border_color(theme.mockup_dock_border)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(project_button)
-                    .child(div().w(px(1.0)).h(px(14.0)).bg(theme.mockup_border_strong))
-                    .child(branch_button),
-            }
-        };
-        let (tucked_dock, floating_dock) = match dock_style {
-            HomeDockStyle::OptionA => (Some(home_dock), None),
-            HomeDockStyle::OptionB => (None, Some(home_dock)),
-        };
-
-        let ab_option = |id: &'static str,
-                         label: &'static str,
-                         target: HomeDockStyle,
-                         active: bool,
-                         cx: &mut Context<Self>| {
             div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .cursor_pointer()
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .bg(if active {
-                    theme.mockup_seg_active
-                } else {
-                    gpui::rgba(0x00000000)
-                })
-                .text_color(if active {
-                    theme.mockup_text_bright
-                } else {
-                    theme.mockup_text_muted
-                })
-                .hover(|s| s.bg(theme.mockup_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.home_dock_style = target;
-                    cx.notify();
-                }))
-                .child(label)
+                .absolute()
+                .top(relative(1.0))
+                .left_0()
+                .right_0()
+                .mt(px(-14.0))
+                .px(px(24.0))
+                .child(
+                    div()
+                        .debug_selector(|| "home_context_dock".to_string())
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .pt(px(19.0))
+                        .pb(px(6.0))
+                        .px(px(10.0))
+                        .rounded_b(px(14.0))
+                        .bg(theme.mockup_dock)
+                        .border_1()
+                        .border_t_0()
+                        .border_color(theme.mockup_dock_border)
+                        .child(project_button)
+                        .child(branch_button),
+                )
         };
-        let ab_selector = div()
-            .debug_selector(|| "home_dock_ab_selector".to_string())
-            .absolute()
-            .bottom(px(16.0))
-            .right(px(20.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .p(px(3.0))
-            .rounded(px(9.0))
-            .bg(theme.mockup_dock)
-            .border_1()
-            .border_color(theme.mockup_border_strong)
-            .shadow_md()
-            .child(ab_option(
-                "home_dock_style_a",
-                "A · Tucked",
-                HomeDockStyle::OptionA,
-                dock_style == HomeDockStyle::OptionA,
-                cx,
-            ))
-            .child(ab_option(
-                "home_dock_style_b",
-                "B · Floating",
-                HomeDockStyle::OptionB,
-                dock_style == HomeDockStyle::OptionB,
-                cx,
-            ));
 
         // Top-level titlebar owns the Home top bar and navigation cluster so
         // `[◫] [←] [→]` stays pinned beside the macOS traffic lights above the
@@ -3405,7 +3335,7 @@ impl ChatView {
                                     .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                     .max_w_full()
                                     .min_w_0()
-                                    .children(tucked_dock)
+                                    .child(home_dock)
                                     .child(self.render_home_composer(theme, window, cx)),
                             ),
                     )
@@ -3420,17 +3350,12 @@ impl ChatView {
                             .flex_col()
                             .items_center()
                             .justify_start()
-                            .children(floating_dock)
                             .when_some(self.home_connection_error.clone(), |c, msg| {
                                 c.child(
                                     div()
                                         .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                         .max_w_full()
-                                        .mt(px(if dock_style == HomeDockStyle::OptionA {
-                                            34.0
-                                        } else {
-                                            12.0
-                                        }))
+                                        .mt(px(34.0))
                                         .px(px(14.0))
                                         .py(px(8.0))
                                         .rounded(px(10.0))
@@ -3505,7 +3430,6 @@ impl ChatView {
             .bg(theme.mockup_canvas)
             .overflow_hidden()
             .child(center)
-            .child(ab_selector)
     }
 
     /// Home prompt card: the pulsating glow composer with pills and buttons.
@@ -4144,16 +4068,35 @@ impl ChatView {
     /// B32: open the picker immediately from the cached catalog (instant),
     /// while refreshing in the background when connected.
     fn request_model_picker(&mut self, cx: &mut Context<Self>) {
-        self.request_model_picker_with_refresh(false, cx);
+        self.request_model_picker_with_stage(false, ModelPickerStage::Models, cx);
+    }
+
+    fn request_model_picker_effort(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.shell.active_modal, ActiveModal::ModelPicker(_)) {
+            self.shell.dismiss_modal();
+            cx.notify();
+            return;
+        }
+        self.request_model_picker_with_stage(false, ModelPickerStage::Effort, cx);
     }
 
     fn request_model_picker_with_refresh(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
-        let (search_query, effort_menu_target) = match &self.shell.active_modal {
-            ActiveModal::ModelPicker(picker) => (
-                picker.search_query.clone(),
-                picker.effort_menu_target.clone(),
-            ),
-            _ => (String::new(), None),
+        let stage = match &self.shell.active_modal {
+            ActiveModal::ModelPicker(picker) => picker.stage,
+            _ => ModelPickerStage::Models,
+        };
+        self.request_model_picker_with_stage(force_refresh, stage, cx);
+    }
+
+    fn request_model_picker_with_stage(
+        &mut self,
+        force_refresh: bool,
+        stage: ModelPickerStage,
+        cx: &mut Context<Self>,
+    ) {
+        let search_query = match &self.shell.active_modal {
+            ActiveModal::ModelPicker(picker) => picker.search_query.clone(),
+            _ => String::new(),
         };
         let session_id = self.shell.active_session_id.clone();
         let sid = session_id.clone().unwrap_or_else(|| "default".to_string());
@@ -4174,7 +4117,8 @@ impl ChatView {
                 favorites,
                 self.reasoning_effort.clone(),
                 self.custom_base_url.clone(),
-            );
+            )
+            .with_stage(stage);
             cached.request_id = request_id;
             cached.session_id = session_id.clone();
             cached.is_refreshing = self.bridge.is_connected();
@@ -4191,11 +4135,11 @@ impl ChatView {
                 self.reasoning_effort.clone(),
                 self.custom_base_url.clone(),
             )
+            .with_stage(stage)
         };
         if !search_query.is_empty() {
             picker.set_search(search_query);
         }
-        picker.effort_menu_target = effort_menu_target;
         let opened_from_cache = picker.is_ready();
         self.shell.show_model_picker(picker);
 
@@ -4316,13 +4260,7 @@ impl ChatView {
         cx.notify();
     }
 
-    fn apply_reasoning_effort_choice(
-        &mut self,
-        model_id: String,
-        provider: String,
-        effort: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_reasoning_effort_local(&mut self, effort: &str) -> String {
         let normalized = match effort.trim().to_ascii_lowercase().as_str() {
             "" | "auto" => "none".to_string(),
             "ultra" => "max".to_string(),
@@ -4333,14 +4271,14 @@ impl ChatView {
             .composer
             .model_pill
             .set_reasoning_effort(normalized.clone());
-
-        let switching_model =
-            model_id != self.current_model || (!provider.is_empty() && provider != self.current_provider);
-        self.shell.dismiss_modal();
-        if switching_model {
-            self.apply_model_choice(model_id, provider, cx);
+        if let ActiveModal::ModelPicker(picker) = &mut self.shell.active_modal {
+            picker.reasoning_effort = normalized.clone();
+            picker.hovered_effort = None;
         }
+        normalized
+    }
 
+    fn persist_reasoning_effort(&mut self, normalized: String, cx: &mut Context<Self>) {
         if self.bridge.is_connected() {
             let bridge = self.bridge.clone();
             let rt = self.rt.clone();
@@ -4360,6 +4298,53 @@ impl ChatView {
                 }
             })
             .detach();
+        }
+    }
+
+    fn apply_reasoning_effort_choice(
+        &mut self,
+        _model_id: String,
+        _provider: String,
+        effort: String,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = self.set_reasoning_effort_local(&effort);
+        self.persist_reasoning_effort(normalized, cx);
+        cx.notify();
+    }
+
+    fn effort_t_at_x(&self, x: f32) -> Option<f32> {
+        let bounds = self.effort_track_bounds.get()?;
+        let width = f32::from(bounds.size.width);
+        if width <= 1.0 {
+            return None;
+        }
+        let n = REASONING_EFFORT_OPTIONS.len() as f32;
+        let first_center = f32::from(bounds.left()) + width * (0.5 / n);
+        let last_center = f32::from(bounds.right()) - width * (0.5 / n);
+        let span = (last_center - first_center).max(1.0);
+        Some(((x - first_center) / span).clamp(0.0, 1.0))
+    }
+
+    fn effort_index_from_t(t: f32) -> usize {
+        let max_idx = (REASONING_EFFORT_OPTIONS.len() - 1) as f32;
+        ((t.clamp(0.0, 1.0) * max_idx).round() as usize).min(REASONING_EFFORT_OPTIONS.len() - 1)
+    }
+
+    fn finish_effort_drag(&mut self, drop_x: Option<f32>, cx: &mut Context<Self>) {
+        if !self.effort_drag_active {
+            return;
+        }
+        self.effort_drag_active = false;
+        let drop_t = drop_x
+            .and_then(|x| self.effort_t_at_x(x))
+            .or(self.effort_drag_t);
+        self.effort_drag_t = None;
+        if let Some(t) = drop_t {
+            let idx = Self::effort_index_from_t(t);
+            let next = REASONING_EFFORT_OPTIONS[idx].0;
+            let normalized = self.set_reasoning_effort_local(next);
+            self.persist_reasoning_effort(normalized, cx);
         }
         cx.notify();
     }
@@ -4939,6 +4924,20 @@ impl ChatView {
                     self.shell.dismiss_modal();
                     cx.notify();
                     return true;
+                }
+                if picker.stage == ModelPickerStage::Effort && picker.is_ready() {
+                    if let Some(next_effort) = picker.step_effort(key) {
+                        self.set_reasoning_effort_local(&next_effort);
+                        self.persist_reasoning_effort(next_effort, cx);
+                        cx.notify();
+                        return true;
+                    }
+                    if matches!(key, "enter" | "up" | "arrowup" | " " | "space") {
+                        picker.set_stage(ModelPickerStage::Models);
+                        cx.notify();
+                        return true;
+                    }
+                    return false;
                 }
                 if key == "backspace" {
                     let mut query = picker.search_query.clone();
@@ -5751,9 +5750,8 @@ impl ChatView {
 
     fn modal_accepts_text_edit(&self) -> bool {
         match &self.shell.active_modal {
-            ActiveModal::Palette(_)
-            | ActiveModal::ModelPicker(_)
-            | ActiveModal::SessionSearch(_) => true,
+            ActiveModal::ModelPicker(picker) => picker.stage == ModelPickerStage::Models,
+            ActiveModal::Palette(_) | ActiveModal::SessionSearch(_) => true,
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
             ActiveModal::Settings(modal) => modal.accepts_text_edit(),
@@ -6242,9 +6240,62 @@ impl ChatView {
         (line, offset - starts[line])
     }
 
+    fn wrapped_index_for_local(&self, local: Point<Pixels>, lines: &[WrappedLine]) -> usize {
+        if lines.is_empty() {
+            return self.content.len();
+        }
+        let target_y = local.y + self.last_scroll_y;
+        if target_y < px(0.0) {
+            return 0;
+        }
+        let starts = self.line_starts();
+        let line_height = self.last_line_height;
+        let mut para_y = px(0.0);
+        for (i, w) in lines.iter().enumerate() {
+            let para_h = line_height * (w.wrap_boundaries.len() + 1) as f32;
+            if target_y < para_y + para_h || i + 1 == lines.len() {
+                let rel_y = (target_y - para_y).clamp(px(0.0), (para_h - px(0.5)).max(px(0.0)));
+                let col = match w.closest_index_for_position(point(local.x.max(px(0.0)), rel_y), line_height) {
+                    Ok(idx) | Err(idx) => idx,
+                };
+                return (starts.get(i).copied().unwrap_or(0) + col).min(self.content.len());
+            }
+            para_y += para_h;
+        }
+        self.content.len()
+    }
+
     fn move_vertically(&mut self, up: bool, cx: &mut Context<Self>) {
         let cursor = self.cursor_offset();
         let (line, col) = self.line_col(cursor);
+        if let Some(lines) = self.last_layout.as_ref() {
+            if let Some(w) = lines.get(line) {
+                let line_height = self.last_line_height;
+                let para_top: Pixels = lines[..line]
+                    .iter()
+                    .map(|p| line_height * (p.wrap_boundaries.len() + 1) as f32)
+                    .fold(px(0.0), |a, b| a + b);
+                let total_h: Pixels = lines
+                    .iter()
+                    .map(|p| line_height * (p.wrap_boundaries.len() + 1) as f32)
+                    .fold(px(0.0), |a, b| a + b);
+                let pos = w
+                    .position_for_index(col.min(w.len()), line_height)
+                    .unwrap_or(point(px(0.0), px(0.0)));
+                let target_abs_y = para_top + pos.y + line_height * 0.5
+                    + if up { -line_height } else { line_height };
+                if target_abs_y < px(0.0) || target_abs_y >= total_h {
+                    return;
+                }
+                let local = point(pos.x, target_abs_y - self.last_scroll_y);
+                let mut offset = self.wrapped_index_for_local(local, lines);
+                while offset > 0 && !self.content.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                self.move_to(offset, cx);
+                return;
+            }
+        }
         let starts = self.line_starts();
         let target = if up {
             line.saturating_sub(1)
@@ -6269,12 +6320,7 @@ impl ChatView {
         let Some(local) = bounds.localize(&position) else {
             return self.content.len();
         };
-        if local.y < px(0.0) {
-            return 0;
-        }
-        let line = ((local.y / self.last_line_height).floor() as usize).min(lines.len() - 1);
-        let col = lines[line].closest_index_for_x(local.x);
-        (self.line_starts()[line] + col).min(self.content.len())
+        self.wrapped_index_for_local(local, lines)
     }
 
     // ------------------------------------------------------------------
@@ -6287,7 +6333,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(assistant) = find_assistant_mut(&mut self.shell.feed, assistant_id) {
+        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
             if let Some(reasoning) = &mut assistant.reasoning {
                 reasoning.toggle();
                 motion::RevealMotion::for_identity(
@@ -6296,6 +6342,7 @@ impl ChatView {
                     &format!("reasoning_{assistant_id}"),
                 )
                 .set(window, cx, reasoning.is_expanded);
+                self.feed_pending_splice_row = Some(row_idx);
                 self.shell.feed.mark_changed();
                 cx.notify();
             }
@@ -6309,12 +6356,13 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tool) =
-            find_assistant_mut(&mut self.shell.feed, assistant_id).and_then(|assistant| {
+        if let Some((row_idx, tool)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id)
+            .and_then(|(row_idx, assistant)| {
                 assistant
                     .tool_calls
                     .iter_mut()
                     .find(|tool| tool.call_id == call_id)
+                    .map(|tool| (row_idx, tool))
             })
         {
             tool.toggle_input();
@@ -6324,6 +6372,7 @@ impl ChatView {
                 &format!("{call_id}:input"),
             )
             .set(window, cx, tool.input_expanded);
+            self.feed_pending_splice_row = Some(row_idx);
             self.shell.feed.mark_changed();
             cx.notify();
         }
@@ -6336,12 +6385,13 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tool) =
-            find_assistant_mut(&mut self.shell.feed, assistant_id).and_then(|assistant| {
+        if let Some((row_idx, tool)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id)
+            .and_then(|(row_idx, assistant)| {
                 assistant
                     .tool_calls
                     .iter_mut()
                     .find(|tool| tool.call_id == call_id)
+                    .map(|tool| (row_idx, tool))
             })
         {
             tool.toggle_output();
@@ -6351,13 +6401,14 @@ impl ChatView {
                 &format!("{call_id}:output"),
             )
             .set(window, cx, tool.output_expanded);
+            self.feed_pending_splice_row = Some(row_idx);
             self.shell.feed.mark_changed();
             cx.notify();
         }
     }
 
     fn toggle_work_group(&mut self, assistant_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(assistant) = find_assistant_mut(&mut self.shell.feed, assistant_id) {
+        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
             assistant.toggle_work_group();
             motion::RevealMotion::for_identity(
                 cx.entity().entity_id(),
@@ -6365,6 +6416,7 @@ impl ChatView {
                 &format!("work_{assistant_id}"),
             )
             .set(window, cx, assistant.work_expanded);
+            self.feed_pending_splice_row = Some(row_idx);
             self.shell.feed.mark_changed();
             cx.notify();
         }
@@ -6377,7 +6429,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(assistant) = find_assistant_mut(&mut self.shell.feed, assistant_id) {
+        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
             let expanded = assistant.toggle_work_step(step_index);
             motion::RevealMotion::for_identity(
                 cx.entity().entity_id(),
@@ -6385,6 +6437,7 @@ impl ChatView {
                 &format!("{assistant_id}:{step_index}"),
             )
             .set(window, cx, expanded);
+            self.feed_pending_splice_row = Some(row_idx);
             self.shell.feed.mark_changed();
             cx.notify();
         }
@@ -6392,7 +6445,7 @@ impl ChatView {
 
     /// Expands or collapses the Changes card on an assistant message (P4).
     fn toggle_changes(&mut self, assistant_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(assistant) = find_assistant_mut(&mut self.shell.feed, assistant_id) {
+        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
             assistant.changes_expanded = !assistant.changes_expanded;
             motion::RevealMotion::for_identity(
                 cx.entity().entity_id(),
@@ -6400,6 +6453,7 @@ impl ChatView {
                 &format!("changes_{assistant_id}"),
             )
             .set(window, cx, assistant.changes_expanded);
+            self.feed_pending_splice_row = Some(row_idx);
             self.shell.feed.mark_changed();
             cx.notify();
         }
@@ -6701,63 +6755,94 @@ impl ChatView {
                 )),
             )
             .child(div().flex_1())
-            .child(
-                motion::hover_feedback(
-                    motion::press_feedback(
-                        div()
-                            .id("model_pill_button")
-                            .debug_selector(|| "model_pill_button".into())
-                            .tooltip(text_tooltip("Switch model"))
-                            .min_w_0()
-                            .max_w(px(360.0)),
-                        model,
-                        cx,
-                    ),
-                    model,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.request_model_picker(cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(7.0))
-                        .min_w_0()
-                        .max_w(px(360.0))
-                        .rounded(px(8.0))
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .text_size(px(13.5))
-                        .line_height(px(18.0))
-                        .text_color(theme.mockup_text)
-                        .bg(model_values
-                            .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into()))
-                        .child(render_model_brand_icon(
-                            &self.shell.composer.model_pill.provider_name,
-                            &self.shell.composer.model_pill.model_name,
-                            theme,
-                            14.0,
-                        ))
+            .child({
+                let pill_bounds = Rc::clone(&self.model_pill_bounds);
+                let picker_open = matches!(&self.shell.active_modal, ActiveModal::ModelPicker(_));
+                div()
+                    .min_w_0()
+                    .max_w(px(360.0))
+                    .on_children_prepainted(move |children, _window, _cx| {
+                        if let Some(&bounds) = children.first() {
+                            pill_bounds.set(Some(bounds));
+                        }
+                    })
+                    .child(
+                        motion::hover_feedback(
+                            motion::press_feedback(
+                                div()
+                                    .id("model_pill_button")
+                                    .debug_selector(|| "model_pill_button".into())
+                                    .tooltip(text_tooltip("Reasoning effort & model"))
+                                    .min_w_0()
+                                    .max_w(px(360.0)),
+                                model,
+                                cx,
+                            ),
+                            model,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_model_picker_effort(cx);
+                        }))
                         .child(
                             div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(7.0))
                                 .min_w_0()
-                                .truncate()
-                                .child(self.shell.composer.model_pill.clean_display_label()),
-                        )
-                        .when_some(self.shell.composer.model_pill.formatted_effort(), |row, effort| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.mockup_text_dim)
-                                    .child(effort),
-                            )
-                        })
-                        .child(mockup_pill_chevron()),
-                ),
-            )
+                                .max_w(px(360.0))
+                                .rounded(px(8.0))
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .border_1()
+                                .border_color(if picker_open {
+                                    theme.mockup_accent_border
+                                } else {
+                                    gpui::rgba(0x00000000).into()
+                                })
+                                .text_size(px(13.5))
+                                .line_height(px(18.0))
+                                .text_color(theme.mockup_text)
+                                .bg(if picker_open {
+                                    theme.mockup_pill.into()
+                                } else {
+                                    model_values
+                                        .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into())
+                                })
+                                .child(render_model_brand_icon(
+                                    &self.shell.composer.model_pill.provider_name,
+                                    &self.shell.composer.model_pill.model_name,
+                                    theme,
+                                    14.0,
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(
+                                            self.shell.composer.model_pill.clean_display_label(),
+                                        ),
+                                )
+                                .when_some(
+                                    self.shell.composer.model_pill.formatted_effort(),
+                                    |row, effort| {
+                                        row.child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(12.5))
+                                                .text_color(if picker_open {
+                                                    theme.accent_blue()
+                                                } else {
+                                                    theme.mockup_text_dim
+                                                })
+                                                .child(effort),
+                                        )
+                                    },
+                                )
+                                .child(mockup_pill_chevron()),
+                        ),
+                    )
+            })
             .child(
                 motion::hover_feedback(
                     motion::press_feedback(
@@ -6842,7 +6927,10 @@ impl ChatView {
             self.feed_synced_session_id = self.shell.active_session_id.clone();
             self.feed_synced_count = item_count;
             self.feed_synced_revision = feed_revision;
+            self.feed_pending_splice_row = None;
         } else if item_count != self.feed_synced_count {
+            self.feed_pending_splice_row = None;
+            let saved_top = self.feed_list.logical_scroll_top();
             if self.feed_synced_count > 0
                 && item_count > self.feed_synced_count
                 && feed_revision > self.feed_synced_revision
@@ -6853,15 +6941,29 @@ impl ChatView {
                     .min(self.feed_synced_count);
                 self.feed_list
                     .splice(start..self.feed_synced_count, item_count - start);
+                if saved_top.item_ix < item_count {
+                    self.feed_list.scroll_to(saved_top);
+                }
             } else {
                 self.feed_list.reset(item_count);
             }
             self.feed_synced_count = item_count;
             self.feed_synced_revision = feed_revision;
         } else if feed_revision != self.feed_synced_revision {
-            if let Some(index) = streaming_row.or(self.feed_synced_streaming_row) {
+            let edited_row = self.feed_pending_splice_row.take();
+            if let Some(index) = edited_row.filter(|&ix| ix < item_count) {
+                let saved_top = self.feed_list.logical_scroll_top();
+                self.feed_list.splice(index..index + 1, 1);
+                if saved_top.item_ix < item_count {
+                    self.feed_list.scroll_to(saved_top);
+                }
+            } else if let Some(index) = streaming_row.or(self.feed_synced_streaming_row) {
                 if index < item_count {
+                    let saved_top = self.feed_list.logical_scroll_top();
                     self.feed_list.splice(index..index + 1, 1);
+                    if saved_top.item_ix < item_count {
+                        self.feed_list.scroll_to(saved_top);
+                    }
                 } else {
                     self.feed_list.reset(item_count);
                 }
@@ -9035,14 +9137,16 @@ impl Render for ChatView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     this.finish_sidebar_resize(window, cx);
+                    this.finish_effort_drag(Some(f32::from(event.position.x)), cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.finish_sidebar_resize(window, cx);
+                    this.finish_effort_drag(None, cx);
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -9315,6 +9419,7 @@ impl ChatView {
         &mut self,
         active: &ActiveModal,
         theme: &HermesTheme,
+        max_picker_list_height: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Div {
         let motion = ModalMotion {
@@ -9398,6 +9503,9 @@ impl ChatView {
                 let fav_view = view.clone();
                 let effort_menu_view = view.clone();
                 let effort_select_view = view.clone();
+                let effort_hover_view = view.clone();
+                let effort_drag_view = view.clone();
+                let effort_track_bounds = Rc::clone(&self.effort_track_bounds);
                 let retry_session_id = session_id.clone();
                 let on_select: ModelSelectHandler =
                     std::rc::Rc::new(move |model_id, provider, _event, _window, cx| {
@@ -9449,17 +9557,18 @@ impl ChatView {
                             })
                             .ok();
                     });
-                let on_toggle_effort_menu =
-                    std::rc::Rc::new(move |model_id: String, _event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                let on_switch_stage: ModelStageSwitchHandler = std::rc::Rc::new(
+                    move |stage: ModelPickerStage, _event: &ClickEvent, _window: &mut Window, cx: &mut App| {
                         effort_menu_view
                             .update(cx, |this, cx| {
                                 if let ActiveModal::ModelPicker(current) = &mut this.shell.active_modal {
-                                    current.toggle_effort_menu(&model_id);
+                                    current.set_stage(stage);
                                     cx.notify();
                                 }
                             })
                             .ok();
-                    });
+                    },
+                );
                 let on_select_effort = std::rc::Rc::new(
                     move |model_id: String,
                           provider: String,
@@ -9474,6 +9583,41 @@ impl ChatView {
                             .ok();
                     },
                 );
+                let on_hover_effort: ModelEffortHoverHandler = std::rc::Rc::new(
+                    move |hovered: Option<usize>, _window: &mut Window, cx: &mut App| {
+                        effort_hover_view
+                            .update(cx, |this, cx| {
+                                if this.effort_drag_active {
+                                    return;
+                                }
+                                if let ActiveModal::ModelPicker(current) = &mut this.shell.active_modal {
+                                    if current.hovered_effort != hovered {
+                                        current.hovered_effort = hovered;
+                                        cx.notify();
+                                    }
+                                }
+                            })
+                            .ok();
+                    },
+                );
+                let on_effort_drag_start: ModelEffortDragStartHandler = std::rc::Rc::new(
+                    move |event: &MouseDownEvent, _window: &mut Window, cx: &mut App| {
+                        effort_drag_view
+                            .update(cx, |this, cx| {
+                                this.effort_drag_active = true;
+                                this.effort_drag_t =
+                                    this.effort_t_at_x(f32::from(event.position.x));
+                                if let ActiveModal::ModelPicker(current) =
+                                    &mut this.shell.active_modal
+                                {
+                                    current.hovered_effort = None;
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                );
+                let drag_effort_t = self.effort_drag_t;
                 picker.render_with_actions(
                     theme,
                     motion,
@@ -9482,8 +9626,13 @@ impl ChatView {
                         on_retry: Some(on_retry),
                         on_refresh: Some(on_refresh),
                         on_toggle_favorite: Some(on_toggle_favorite),
-                        on_toggle_effort_menu: Some(on_toggle_effort_menu),
+                        on_switch_stage: Some(on_switch_stage),
                         on_select_effort: Some(on_select_effort),
+                        on_hover_effort: Some(on_hover_effort),
+                        on_effort_drag_start: Some(on_effort_drag_start),
+                        effort_track_bounds: Some(effort_track_bounds),
+                        drag_effort_t,
+                        max_list_height: max_picker_list_height,
                     },
                 )
             }
@@ -9622,10 +9771,32 @@ impl ChatView {
         let sidebar_width = self.effective_sidebar_width(window);
         let visible_sidebar =
             sidebar_width * motion::MotionSystem::value(cx, sidebar_width_key).clamp(0.0, 1.0);
+        let pill_bounds = self.model_pill_bounds.get();
 
         let mut stack = div().absolute().inset_0();
         for (instance, active) in modals {
-            let content = self.render_modal_content(&active, theme, cx);
+            let picker_width = match &active {
+                ActiveModal::ModelPicker(picker)
+                    if picker.stage == ModelPickerStage::Effort && picker.is_ready() =>
+                {
+                    EFFORT_CARD_WIDTH
+                }
+                _ => MODEL_PICKER_CARD_WIDTH,
+            };
+            let (bottom_offset, right_offset, max_popover_height) = popover_geometry(
+                window.viewport_size(),
+                visible_sidebar,
+                pill_bounds,
+                picker_width,
+            );
+            let max_picker_list_height =
+                Some((max_popover_height - 64.0).clamp(140.0, MODEL_PICKER_LIST_HEIGHT));
+            let content = self.render_modal_content(
+                &active,
+                theme,
+                max_picker_list_height,
+                cx,
+            );
             let (card, scrim) = Self::modal_spring_keys(cx, instance);
             let card_progress = motion::MotionSystem::value_or(cx, card, 0.0);
             let scrim_progress = motion::MotionSystem::value_or(cx, scrim, 0.0);
@@ -9645,12 +9816,10 @@ impl ChatView {
                 );
                 stack = stack.child(render_popover_container(
                     content,
-                    theme,
                     card_progress,
                     scrim_progress,
-                    window.viewport_size().height,
-                    visible_sidebar,
-                    114.0,
+                    bottom_offset,
+                    right_offset,
                     instance,
                     Some(on_dismiss),
                 ));
@@ -9682,6 +9851,26 @@ impl ChatView {
         }
         overlay
             .track_focus(&self.modal_focus_handle)
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if this.effort_drag_active {
+                    if let Some(t) = this.effort_t_at_x(f32::from(event.position.x)) {
+                        this.effort_drag_t = Some(t);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                    this.finish_effort_drag(Some(f32::from(event.position.x)), cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.finish_effort_drag(None, cx);
+                }),
+            )
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_left))
@@ -9927,11 +10116,17 @@ impl EntityInputHandler for ChatView {
         let range = self.range_from_utf16(&range_utf16);
         let (line, col) = self.line_col(range.start);
         let shaped = lines.get(line)?;
-        let x = shaped.x_for_index(col.min(shaped.text.len()));
+        let para_top: Pixels = lines[..line]
+            .iter()
+            .map(|w| self.last_line_height * (w.wrap_boundaries.len() + 1) as f32)
+            .fold(px(0.0), |a, b| a + b);
+        let pos = shaped
+            .position_for_index(col.min(shaped.len()), self.last_line_height)
+            .unwrap_or(point(px(0.0), px(0.0)));
         Some(Bounds::new(
             point(
-                bounds.left() + x,
-                bounds.top() + self.last_line_height * line as f32,
+                bounds.left() + pos.x,
+                bounds.top() + para_top + pos.y - self.last_scroll_y,
             ),
             size(px(1.0), self.last_line_height),
         ))
@@ -9946,9 +10141,7 @@ impl EntityInputHandler for ChatView {
         let bounds = self.last_bounds?;
         let lines = self.last_layout.as_ref()?;
         let local = bounds.localize(&point)?;
-        let line = ((local.y / self.last_line_height).floor() as usize).min(lines.len() - 1);
-        let col = lines[line].index_for_x(local.x)?;
-        let utf8_index = (self.line_starts()[line] + col).min(self.content.len());
+        let utf8_index = self.wrapped_index_for_local(local, lines);
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -9972,10 +10165,54 @@ struct ComposerElement {
 }
 
 struct ComposerPrepaint {
-    lines: Vec<ShapedLine>,
+    lines: Vec<WrappedLine>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
     line_height: Pixels,
+    scroll_y: Pixels,
+}
+
+fn shape_composer_lines(
+    display_text: &str,
+    marked_range: Option<&Range<usize>>,
+    font: &Font,
+    font_size: Pixels,
+    text_color: Hsla,
+    wrap_width: Pixels,
+    window: &mut Window,
+) -> Vec<WrappedLine> {
+    let mut lines = Vec::new();
+    let mut line_start = 0usize;
+    for line_text in display_text.split('\n') {
+        let runs = if line_text.is_empty() {
+            Vec::new()
+        } else {
+            let base = TextRun {
+                len: line_text.len(),
+                font: font.clone(),
+                color: text_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            line_runs(line_text.len(), line_start, marked_range, &base)
+        };
+        let shaped = window
+            .text_system()
+            .shape_text(
+                line_text.to_string().into(),
+                font_size,
+                &runs,
+                Some(wrap_width),
+                None,
+            )
+            .ok()
+            .and_then(|mut v| (!v.is_empty()).then(|| v.swap_remove(0)))
+            .unwrap_or_default();
+        lines.push(shaped);
+        line_start += line_text.len() + 1;
+    }
+    lines
 }
 
 impl IntoElement for ComposerElement {
@@ -10048,13 +10285,59 @@ impl Element for ComposerElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let line_count = self.view.read(cx).content.split('\n').count().clamp(1, 8);
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = (window.line_height() * line_count as f32).into();
-        (window.request_layout(style, [], cx), ())
+        let style = Style {
+            size: Size {
+                width: relative(1.).into(),
+                height: Length::Auto,
+            },
+            ..Default::default()
+        };
+        let view = self.view.clone();
+        let placeholder = self.placeholder.clone();
+        let layout_id = window.request_measured_layout(
+            style,
+            move |known_dimensions, available_space, window, cx| {
+                let avail_w = match known_dimensions.width.or_else(|| match available_space.width {
+                    AvailableSpace::Definite(w) => Some(w),
+                    _ => None,
+                }) {
+                    Some(w) if w > px(10.0) => w,
+                    _ => px(516.0),
+                };
+                let wrap_width = (avail_w - px(2.0)).max(px(40.0));
+                let style = window.text_style();
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let line_height = window.line_height();
+                let (content, marked) = {
+                    let view_ref = view.read(cx);
+                    (view_ref.content.clone(), view_ref.marked_range.clone())
+                };
+                let display_text = if content.is_empty() {
+                    placeholder.clone()
+                } else {
+                    content
+                };
+                let font = style.font();
+                let lines = shape_composer_lines(
+                    &display_text,
+                    marked.as_ref(),
+                    &font,
+                    font_size,
+                    style.color,
+                    wrap_width,
+                    window,
+                );
+                let total_lines: usize = lines
+                    .iter()
+                    .map(|w| w.wrap_boundaries.len() + 1)
+                    .sum::<usize>()
+                    .clamp(1, 8);
+                size(avail_w, line_height * total_lines as f32)
+            },
+        );
+        (layout_id, ())
     }
 
     fn prepaint(
@@ -10076,6 +10359,7 @@ impl Element for ComposerElement {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
+        let wrap_width = (bounds.size.width - px(2.0)).max(px(40.0));
 
         let (display_text, text_color) = if content.is_empty() {
             // Mockup placeholder tone (#858585).
@@ -10084,58 +10368,88 @@ impl Element for ComposerElement {
             (content.clone(), style.color)
         };
 
-        let mut lines = Vec::new();
-        let mut line_start = 0usize;
-        for line_text in display_text.split('\n') {
-            let base = TextRun {
-                len: line_text.len(),
-                font: style.font(),
-                color: text_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let runs = line_runs(line_text.len(), line_start, marked_range.as_ref(), &base);
-            lines.push(window.text_system().shape_line(
-                line_text.to_string().into(),
-                font_size,
-                &runs,
-                None,
-            ));
-            line_start += line_text.len() + 1;
-        }
+        let font = style.font();
+        let lines = shape_composer_lines(
+            &display_text,
+            marked_range.as_ref(),
+            &font,
+            font_size,
+            text_color,
+            wrap_width,
+            window,
+        );
 
         let mut selections = Vec::new();
-        let mut cursor_quad = None;
-        // Keep the caret solid: blinking would require a perpetual frame loop.
+        let mut cursor_pos: Option<Point<Pixels>> = None;
+        let mut cursor_rel_y = px(0.0);
         let mut start = 0usize;
-        for (i, shaped) in lines.iter().enumerate() {
-            let line_end = start + shaped.text.len();
-            let y = bounds.top() + line_height * i as f32;
+        let mut para_top = px(0.0);
+        for shaped in &lines {
+            let line_end = start + shaped.len();
+            let para_h = line_height * (shaped.wrap_boundaries.len() + 1) as f32;
             if selected_range.is_empty() {
                 if cursor >= start && cursor <= line_end {
-                    let x = shaped.x_for_index(cursor - start);
-                    cursor_quad = Some(fill(
-                        Bounds::new(point(bounds.left() + x, y), size(px(2.0), line_height)),
-                        theme.accent_blue(),
-                    ));
+                    let pos = shaped
+                        .position_for_index(cursor - start, line_height)
+                        .unwrap_or(point(px(0.0), px(0.0)));
+                    cursor_rel_y = para_top + pos.y;
+                    cursor_pos = Some(point(bounds.left() + pos.x, bounds.top() + cursor_rel_y));
                 }
             } else {
                 let sel_start = selected_range.start.max(start);
                 let sel_end = selected_range.end.min(line_end);
                 if sel_start < sel_end {
-                    let x0 = shaped.x_for_index(sel_start - start);
-                    let x1 = shaped.x_for_index(sel_end - start);
-                    selections.push(fill(
-                        Bounds::from_corners(
-                            point(bounds.left() + x0, y),
-                            point(bounds.left() + x1, y + line_height),
-                        ),
-                        rgba(0x7aa7ff40),
-                    ));
+                    let local_s0 = sel_start - start;
+                    let local_s1 = sel_end - start;
+                    let mut boundaries = Vec::with_capacity(shaped.wrap_boundaries.len() + 2);
+                    boundaries.push(0usize);
+                    for b in &shaped.wrap_boundaries {
+                        let glyph_ix =
+                            shaped.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index;
+                        boundaries.push(glyph_ix);
+                    }
+                    boundaries.push(shaped.len());
+                    for (sub_ix, win) in boundaries.windows(2).enumerate() {
+                        let sub_start = win[0];
+                        let sub_end = win[1];
+                        if local_s0 < sub_end && local_s1 > sub_start {
+                            let s0 = local_s0.max(sub_start);
+                            let s1 = local_s1.min(sub_end);
+                            let base_x = shaped.unwrapped_layout.x_for_index(sub_start);
+                            let x0 = shaped.unwrapped_layout.x_for_index(s0) - base_x;
+                            let x1 = shaped.unwrapped_layout.x_for_index(s1) - base_x;
+                            let y = bounds.top() + para_top + line_height * sub_ix as f32;
+                            selections.push(fill(
+                                Bounds::from_corners(
+                                    point(bounds.left() + x0, y),
+                                    point(bounds.left() + x1, y + line_height),
+                                ),
+                                rgba(0x7aa7ff40),
+                            ));
+                        }
+                    }
                 }
             }
             start = line_end + 1;
+            para_top += para_h;
+        }
+
+        let scroll_y = if bounds.size.height > px(0.0) {
+            (cursor_rel_y + line_height - bounds.size.height).max(px(0.0))
+        } else {
+            px(0.0)
+        };
+
+        let cursor_quad = cursor_pos.map(|p| {
+            fill(
+                Bounds::new(point(p.x, p.y - scroll_y), size(px(2.0), line_height)),
+                theme.accent_blue(),
+            )
+        });
+        if scroll_y > px(0.0) {
+            for sel in &mut selections {
+                sel.bounds.origin.y -= scroll_y;
+            }
         }
 
         ComposerPrepaint {
@@ -10143,6 +10457,7 @@ impl Element for ComposerElement {
             cursor: cursor_quad,
             selections,
             line_height,
+            scroll_y,
         }
     }
 
@@ -10163,33 +10478,38 @@ impl Element for ComposerElement {
             cx,
         );
 
-        for selection in prepaint.selections.drain(..) {
-            window.paint_quad(selection);
-        }
-        for (i, line) in prepaint.lines.iter().enumerate() {
-            line.paint(
-                point(
-                    bounds.left(),
-                    bounds.top() + prepaint.line_height * i as f32,
-                ),
-                prepaint.line_height,
-                window,
-                cx,
-            )
-            .unwrap();
-        }
-        if focus_handle.is_focused(window) {
-            if let Some(cursor) = prepaint.cursor.take() {
-                window.paint_quad(cursor);
+        let scroll_y = prepaint.scroll_y;
+        let line_height = prepaint.line_height;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for selection in prepaint.selections.drain(..) {
+                window.paint_quad(selection);
             }
-        }
+            let mut para_top = px(0.0);
+            for line in &prepaint.lines {
+                let para_h = line_height * (line.wrap_boundaries.len() + 1) as f32;
+                let _ = line.paint(
+                    point(bounds.left(), bounds.top() + para_top - scroll_y),
+                    line_height,
+                    TextAlign::Left,
+                    Some(bounds),
+                    window,
+                    cx,
+                );
+                para_top += para_h;
+            }
+            if focus_handle.is_focused(window) {
+                if let Some(cursor) = prepaint.cursor.take() {
+                    window.paint_quad(cursor);
+                }
+            }
+        });
 
         let lines = std::mem::take(&mut prepaint.lines);
-        let line_height = prepaint.line_height;
         self.view.update(cx, |view, _cx| {
             view.last_layout = Some(lines);
             view.last_bounds = Some(bounds);
             view.last_line_height = line_height;
+            view.last_scroll_y = scroll_y;
         });
     }
 }
@@ -11573,7 +11893,116 @@ mod tests {
                     panic!("expected ready model picker");
                 };
                 assert!(picker.is_ready(), "cached catalog must open ready without loading state");
+                assert_eq!(picker.stage, ModelPickerStage::Models);
                 assert_eq!(picker.models.len(), 1);
+
+                // First effort click toggles off an already-open picker; next opens Effort stage first.
+                chat.request_model_picker_effort(cx);
+                assert!(matches!(chat.shell.active_modal, ActiveModal::None));
+                chat.request_model_picker_effort(cx);
+                let ActiveModal::ModelPicker(picker) = &chat.shell.active_modal else {
+                    panic!("expected ready effort selector");
+                };
+                assert!(picker.is_ready());
+                assert_eq!(picker.stage, ModelPickerStage::Effort);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn composer_wraps_long_single_paragraph_prompt(cx: &mut gpui::TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        let prompt = "What can this repo do better than hermes agent or openclaw? Is this a viable alternative for people writing production software every day?";
+        vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                chat.content = prompt.to_string();
+                let end = chat.content.len();
+                chat.selected_range = end..end;
+                cx.notify();
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+        vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                let layout = chat.last_layout.as_ref().expect("shaped layout");
+                assert_eq!(layout.len(), 1);
+                assert!(
+                    !layout[0].wrap_boundaries.is_empty(),
+                    "long prompt must soft-wrap instead of overflowing horizontally"
+                );
+                let bounds = chat.last_bounds.expect("composer bounds");
+                assert!(
+                    bounds.size.height > chat.last_line_height,
+                    "wrapped composer must grow vertically"
+                );
+                let before = chat.cursor_offset();
+                chat.move_vertically(true, cx);
+                assert!(
+                    chat.cursor_offset() < before,
+                    "up arrow must navigate between wrapped visual lines"
+                );
+            });
+            window.refresh();
+        });
+    }
+
+    #[gpui::test]
+    fn disclosure_toggle_preserves_scroll_offset(cx: &mut gpui::TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                chat.show_home = false;
+                chat.shell.active_session_id = Some("ses_scroll".to_string());
+                chat.shell.feed.add_user_message("Question 1");
+                let mut msg = AssistantMessageView::new(
+                    "asst_scroll_1",
+                    vec!["Paragraph line"; 30].join("\n\n"),
+                );
+                msg.reasoning = Some(ThinkingDisclosure::new(
+                    vec!["Reasoning detail line"; 20].join("\n"),
+                ));
+                chat.shell.feed.messages.push(MessageItem::Assistant(msg));
+                chat.shell.feed.add_user_message("Question 2");
+                chat.shell
+                    .feed
+                    .add_assistant_message(vec!["Follow up line"; 30].join("\n\n"));
+                chat.shell.feed.mark_changed();
+                cx.notify();
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+
+        vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                chat.feed_list.scroll_to(gpui::ListOffset {
+                    item_ix: 1,
+                    offset_in_item: px(36.0),
+                });
+                cx.notify();
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+
+        vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                chat.toggle_reasoning("asst_scroll_1", window, cx);
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+
+        vc.update(|_, app| {
+            view.update(app, |chat, _| {
+                let top = chat.feed_list.logical_scroll_top();
+                assert_eq!(top.item_ix, 1, "disclosure toggle must not jump to bottom");
+                assert!(
+                    (top.offset_in_item - px(36.0)).abs() < px(1.0),
+                    "expected static offset_in_item ~36px, got {:?}",
+                    top.offset_in_item
+                );
             });
         });
     }

@@ -24,7 +24,7 @@ use hex_desktop::ui::feed::{ApprovalCard, FeedPaintProbe, MessageItem};
 use hex_desktop::ui::message::AssistantMessageView;
 use hex_desktop::ui::DiffView;
 use hex_desktop::ui::modals::approval::{ToolApprovalChoice, ToolApprovalModal};
-use hex_desktop::ui::modals::model_picker::ModelPickerModal;
+use hex_desktop::ui::modals::model_picker::{ModelPickerModal, ModelPickerStage};
 use hex_desktop::ui::modals::session_actions::{SessionActionMode, SessionActionModal};
 use hex_desktop::ui::modals::settings::{
     InventoryState, ProvidersState, SettingField, SettingsModal, SettingsSection,
@@ -4643,6 +4643,16 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
     });
     finish_motion(&mut vc, &view);
 
+    // Model picker must open cleanly above `model_pill_button` (continuity without covering the pill).
+    let pill_bounds = vc.debug_bounds("model_pill_button").unwrap();
+    let picker_card = vc.debug_bounds("modal_card_scroll").unwrap();
+    assert!(
+        picker_card.bottom() <= pill_bounds.top(),
+        "model picker {:?} must open above model pill {:?}",
+        picker_card,
+        pill_bounds
+    );
+
     click_debug_element(&mut vc, "model_star_0");
     finish_motion(&mut vc, &view);
     assert!(snap(&vc, &view, |v| {
@@ -4652,9 +4662,47 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
         picker.is_favorite("gpt-6-luna")
     }));
 
-    click_debug_element(&mut vc, "model_effort_0");
+    // Codex two-stage flow: Models header back-button returns to the Effort selector;
+    // clicking an effort updates reasoning_effort cleanly while keeping Effort open;
+    // clicking the model name inside Effort returns to the Models list.
+    assert!(vc.debug_bounds("model_effort_0").is_none());
+    click_debug_element(&mut vc, "model_picker_back_effort");
     finish_motion(&mut vc, &view);
+    assert!(snap(&vc, &view, |v| matches!(
+        &v.shell.active_modal,
+        ActiveModal::ModelPicker(picker) if picker.stage == ModelPickerStage::Effort
+    )));
     assert!(vc.debug_bounds("model_effort_submenu").is_some());
+    assert!(vc.debug_bounds("effort_opt_high").is_some());
+
+    click_debug_element(&mut vc, "effort_opt_high");
+    finish_motion(&mut vc, &view);
+    assert_eq!(
+        snap(&vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
+        "high"
+    );
+
+    // Drag and drop the slider from High onto Low: wherever dropped becomes the effort level.
+    let high_center = vc.debug_bounds("effort_opt_high").unwrap().center();
+    let low_center = vc.debug_bounds("effort_opt_low").unwrap().center();
+    vc.simulate_mouse_down(high_center, MouseButton::Left, Modifiers::none());
+    vc.run_until_parked();
+    vc.simulate_mouse_move(low_center, Some(MouseButton::Left), Modifiers::none());
+    vc.run_until_parked();
+    vc.simulate_mouse_up(low_center, MouseButton::Left, Modifiers::none());
+    finish_motion(&mut vc, &view);
+    assert_eq!(
+        snap(&vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
+        "low"
+    );
+
+    click_debug_element(&mut vc, "model_picker_switch_model");
+    finish_motion(&mut vc, &view);
+    assert!(snap(&vc, &view, |v| matches!(
+        &v.shell.active_modal,
+        ActiveModal::ModelPicker(picker) if picker.stage == ModelPickerStage::Models
+    )));
+    assert!(vc.debug_bounds("model_picker_list").is_some());
 
     // 3. Scrolling inside the model picker list must never scroll the chat feed behind it.
     vc.update(|_window, app| {
@@ -4814,26 +4862,16 @@ async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut
     });
     finish_motion(&mut vc, &view);
 
-    // Option A (Tucked behind composer): overlaps cleanly below the composer bottom edge,
+    // Tucked-behind context dock overlaps cleanly below the composer bottom edge,
     // inset past CARD_RADIUS (24px), with project left and branch right.
     let composer = vc.debug_bounds("home_composer_slot").unwrap();
-    let dock_a = vc.debug_bounds("home_context_dock").unwrap();
-    let project_a = vc.debug_bounds("home_project_dock_button").unwrap();
-    let branch_a = vc.debug_bounds("home_branch_dock_button").unwrap();
-    assert!(dock_a.bottom() > composer.bottom());
-    assert!(dock_a.top() < composer.bottom());
-    assert!(dock_a.size.width <= px(512.0));
-    assert!(branch_a.left() > project_a.right());
-    assert_px_close(project_a.center().y, branch_a.center().y);
-
-    // Toggle to Option B via the A/B selector and confirm clean gap below glow + compact pill.
-    click_debug_element(&mut vc, "home_dock_style_b");
-    finish_motion(&mut vc, &view);
-    let dock_b = vc.debug_bounds("home_context_dock").unwrap();
-    let project_b = vc.debug_bounds("home_project_dock_button").unwrap();
-    let branch_b = vc.debug_bounds("home_branch_dock_button").unwrap();
-    assert!(dock_b.top() >= composer.bottom() + px(10.0));
-    assert!(dock_b.size.width < dock_a.size.width);
-    assert!(branch_b.left() > project_b.right());
-    assert_px_close(project_b.center().y, branch_b.center().y);
+    let dock = vc.debug_bounds("home_context_dock").unwrap();
+    let project = vc.debug_bounds("home_project_dock_button").unwrap();
+    let branch = vc.debug_bounds("home_branch_dock_button").unwrap();
+    assert!(dock.bottom() > composer.bottom());
+    assert!(dock.top() < composer.bottom());
+    assert!(dock.size.width <= px(512.0));
+    assert!(branch.left() > project.right());
+    assert_px_close(project.center().y, branch.center().y);
+    assert!(vc.debug_bounds("home_dock_ab_selector").is_none());
 }

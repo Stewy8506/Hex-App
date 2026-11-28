@@ -20,12 +20,14 @@ use crate::ui::modals::text_input::{
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 use crate::ui::model_pill::{
-    format_reasoning_effort_label, model_display_parts, render_model_brand_icon,
+    clean_model_display_label, model_display_parts, render_model_brand_icon,
 };
 
+pub const MODEL_PICKER_CARD_WIDTH: f32 = 340.0;
 pub const MODEL_PICKER_ROW_HEIGHT: f32 = 34.0;
 pub const MODEL_PICKER_HEADER_HEIGHT: f32 = 26.0;
 pub const MODEL_PICKER_LIST_HEIGHT: f32 = 340.0;
+pub const EFFORT_CARD_WIDTH: f32 = 264.0;
 pub const REASONING_EFFORT_OPTIONS: [(&str, &str); 7] = [
     ("none", "None"),
     ("minimal", "Minimal"),
@@ -35,6 +37,44 @@ pub const REASONING_EFFORT_OPTIONS: [(&str, &str); 7] = [
     ("xhigh", "XHigh"),
     ("max", "Max"),
 ];
+
+/// Compact tick labels aligned beneath each scrubber segment.
+pub fn reasoning_effort_short_label(value: &str) -> &'static str {
+    match value {
+        "none" => "None",
+        "minimal" => "Min",
+        "low" => "Low",
+        "medium" => "Med",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        _ => "Med",
+    }
+}
+
+/// Concise behavioral summary displayed for the active or hovered effort level.
+pub fn reasoning_effort_description(value: &str) -> &'static str {
+    match value {
+        "none" => "Direct response without reasoning tokens",
+        "minimal" => "Fastest pass with minimal thinking",
+        "low" => "Light reasoning for straightforward tasks",
+        "medium" => "Balanced reasoning depth and speed",
+        "high" => "Thorough analysis for complex problems",
+        "xhigh" => "Deep extended reasoning for hard tasks",
+        "max" => "Maximum reasoning budget per turn",
+        _ => "Balanced reasoning depth and speed",
+    }
+}
+
+/// Active popover stage when opening the model selector from the composer pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelPickerStage {
+    /// Stage 1: Compact Codex-style effort slider + `<model name> >` switcher trigger.
+    Effort,
+    /// Stage 2: Searchable full model catalog list.
+    #[default]
+    Models,
+}
 
 /// Model entry representation in the picker dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,19 +170,26 @@ pub type ModelSelectHandler =
     Rc<dyn Fn(String, String, &ClickEvent, &mut Window, &mut App)>;
 pub type ModelRetryHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type ModelFavoriteHandler = Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>;
-pub type ModelEffortMenuHandler = Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>;
+pub type ModelStageSwitchHandler = Rc<dyn Fn(ModelPickerStage, &ClickEvent, &mut Window, &mut App)>;
 pub type ModelEffortSelectHandler =
     Rc<dyn Fn(String, String, String, &ClickEvent, &mut Window, &mut App)>;
+pub type ModelEffortHoverHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+pub type ModelEffortDragStartHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
-/// Optional interactive callbacks for the Hermes/Qoder model popover.
+/// Optional interactive callbacks for the model/effort popover.
 #[derive(Clone, Default)]
 pub struct ModelPickerActions {
     pub on_select: Option<ModelSelectHandler>,
     pub on_retry: Option<ModelRetryHandler>,
     pub on_refresh: Option<ModelRetryHandler>,
     pub on_toggle_favorite: Option<ModelFavoriteHandler>,
-    pub on_toggle_effort_menu: Option<ModelEffortMenuHandler>,
+    pub on_switch_stage: Option<ModelStageSwitchHandler>,
     pub on_select_effort: Option<ModelEffortSelectHandler>,
+    pub on_hover_effort: Option<ModelEffortHoverHandler>,
+    pub on_effort_drag_start: Option<ModelEffortDragStartHandler>,
+    pub effort_track_bounds: Option<Rc<std::cell::Cell<Option<Bounds<Pixels>>>>>,
+    pub drag_effort_t: Option<f32>,
+    pub max_list_height: Option<f32>,
 }
 
 /// Model Picker popover state and rendering.
@@ -161,8 +208,9 @@ pub struct ModelPickerModal {
     pub warning: Option<String>,
     pub favorite_models: HashSet<String>,
     pub reasoning_effort: String,
+    pub hovered_effort: Option<usize>,
     pub custom_base_url: String,
-    pub effort_menu_target: Option<String>,
+    pub stage: ModelPickerStage,
     pub is_refreshing: bool,
     scroll_handle: UniformListScrollHandle,
 }
@@ -182,8 +230,9 @@ impl PartialEq for ModelPickerModal {
             && self.warning == other.warning
             && self.favorite_models == other.favorite_models
             && self.reasoning_effort == other.reasoning_effort
+            && self.hovered_effort == other.hovered_effort
             && self.custom_base_url == other.custom_base_url
-            && self.effort_menu_target == other.effort_menu_target
+            && self.stage == other.stage
             && self.is_refreshing == other.is_refreshing
     }
 }
@@ -219,8 +268,9 @@ impl ModelPickerModal {
             warning: None,
             favorite_models: HashSet::new(),
             reasoning_effort: String::new(),
+            hovered_effort: None,
             custom_base_url: String::new(),
-            effort_menu_target: None,
+            stage: ModelPickerStage::Models,
             is_refreshing: false,
             scroll_handle: UniformListScrollHandle::new(),
         };
@@ -248,11 +298,53 @@ impl ModelPickerModal {
             warning: None,
             favorite_models: HashSet::new(),
             reasoning_effort: String::new(),
+            hovered_effort: None,
             custom_base_url: String::new(),
-            effort_menu_target: None,
+            stage: ModelPickerStage::Models,
             is_refreshing: true,
             scroll_handle: UniformListScrollHandle::new(),
         }
+    }
+
+    pub fn with_stage(mut self, stage: ModelPickerStage) -> Self {
+        self.stage = stage;
+        self
+    }
+
+    pub fn set_stage(&mut self, stage: ModelPickerStage) {
+        self.stage = stage;
+        self.hovered_effort = None;
+        if stage == ModelPickerStage::Models {
+            self.recompute_highlight();
+        }
+    }
+
+    /// Resolve the current reasoning effort index in `REASONING_EFFORT_OPTIONS`.
+    pub fn active_effort_index(&self) -> usize {
+        let norm = self.reasoning_effort.trim().to_ascii_lowercase();
+        REASONING_EFFORT_OPTIONS
+            .iter()
+            .position(|(v, _)| *v == norm)
+            .unwrap_or(3)
+    }
+
+    /// Step the reasoning effort via keyboard navigation and return the newly chosen effort value.
+    pub fn step_effort(&mut self, key: &str) -> Option<String> {
+        let current = self.active_effort_index();
+        let next = match key.to_ascii_lowercase().as_str() {
+            "left" | "arrowleft" => current.saturating_sub(1),
+            "right" | "arrowright" => (current + 1).min(REASONING_EFFORT_OPTIONS.len() - 1),
+            "home" => 0,
+            "end" => REASONING_EFFORT_OPTIONS.len() - 1,
+            _ => return None,
+        };
+        if next == current {
+            return None;
+        }
+        let value = REASONING_EFFORT_OPTIONS[next].0.to_string();
+        self.reasoning_effort = value.clone();
+        self.hovered_effort = None;
+        Some(value)
     }
 
     pub fn with_preferences(
@@ -295,14 +387,6 @@ impl ModelPickerModal {
         };
         self.recompute_highlight();
         added
-    }
-
-    pub fn toggle_effort_menu(&mut self, model_id: &str) {
-        if self.effort_menu_target.as_deref() == Some(model_id) {
-            self.effort_menu_target = None;
-        } else {
-            self.effort_menu_target = Some(model_id.to_string());
-        }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -562,9 +646,19 @@ impl ModelPickerModal {
         }
     }
 
-    /// Handle keyboard input (Up, Down, Home, End, Enter).
+    /// Handle keyboard input (Up, Down, Home, End, Enter, stage switch).
     pub fn handle_key(&mut self, key: &str) -> Option<String> {
-        match key.to_lowercase().as_str() {
+        let lower = key.to_lowercase();
+        if self.stage == ModelPickerStage::Effort {
+            match lower.as_str() {
+                "enter" | "up" | "arrowup" | " " | "space" => {
+                    self.set_stage(ModelPickerStage::Models);
+                }
+                _ => {}
+            }
+            return None;
+        }
+        match lower.as_str() {
             "up" | "arrowup" => {
                 self.move_up();
                 None
@@ -582,14 +676,10 @@ impl ModelPickerModal {
                 self.move_to(total.saturating_sub(1));
                 None
             }
-            "right" | "arrowright" => {
-                if let Some(model) = self.highlighted_model().map(|m| m.id.clone()) {
-                    self.effort_menu_target = Some(model);
-                }
-                None
-            }
             "left" | "arrowleft" => {
-                self.effort_menu_target = None;
+                if self.search_query.is_empty() && self.is_ready() {
+                    self.set_stage(ModelPickerStage::Effort);
+                }
                 None
             }
             "enter" => self.select_highlighted(),
@@ -616,14 +706,19 @@ impl ModelPickerModal {
         )
     }
 
-    /// Render the compact Hermes/Qoder-style model selector popover + optional
-    /// inline Reasoning Effort submenu.
+    /// Render the Codex-style two-stage popover:
+    /// - `ModelPickerStage::Effort`: compact effort pill slider + `<model name> >` switcher.
+    /// - `ModelPickerStage::Models`: searchable provider-grouped model catalog list.
     pub fn render_with_actions(
         &self,
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         actions: ModelPickerActions,
     ) -> Div {
+        if self.stage == ModelPickerStage::Effort && self.status == ModelPickerStatus::Ready {
+            return self.render_effort_card(theme, &actions);
+        }
+
         let filtered = self
             .filtered_models()
             .into_iter()
@@ -637,7 +732,28 @@ impl ModelPickerModal {
             .py(px(9.0))
             .border_b_1()
             .border_color(theme.mockup_border)
-            .gap_2p5()
+            .gap_2();
+        if self.status == ModelPickerStatus::Ready {
+            if let Some(on_switch) = actions.on_switch_stage.clone() {
+                header = header.child(
+                    div()
+                        .id("model_picker_back_effort")
+                        .debug_selector(|| "model_picker_back_effort".to_string())
+                        .cursor_pointer()
+                        .size(px(22.0))
+                        .rounded(px(5.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(theme.mockup_hover))
+                        .on_click(move |event, window, cx| {
+                            on_switch(ModelPickerStage::Effort, event, window, cx);
+                        })
+                        .child(icon_svg("arrow-left", 12.0).text_color(theme.mockup_text_dim)),
+                );
+            }
+        }
+        header = header
             .child(icon_svg("search", 13.0).text_color(theme.mockup_text_dim))
             .child(
                 input_content(
@@ -688,13 +804,23 @@ impl ModelPickerModal {
                 .child("Esc"),
         );
 
+        let list_height = actions
+            .max_list_height
+            .unwrap_or(MODEL_PICKER_LIST_HEIGHT)
+            .clamp(140.0, MODEL_PICKER_LIST_HEIGHT);
         let mut card = div()
-            .w(px(360.0))
+            .debug_selector(|| "modal_card_scroll".to_string())
+            .w(px(MODEL_PICKER_CARD_WIDTH))
             .max_w_full()
-            .max_h(px(440.0))
+            .max_h(px(list_height + 64.0))
             .flex()
             .flex_col()
+            .rounded(px(14.0))
             .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .shadow_lg()
+            .overflow_hidden()
             .child(header);
 
         if let Some(warning) = &self.warning {
@@ -716,6 +842,7 @@ impl ModelPickerModal {
                 "Querying the providers configured for this session.".to_string(),
                 None,
                 theme,
+                list_height,
             ),
             ModelPickerStatus::Error(message) => {
                 let on_retry = actions.on_retry.clone();
@@ -735,7 +862,13 @@ impl ModelPickerModal {
                 if let Some(cb) = on_retry {
                     retry = retry.on_click(move |event, window, cx| cb(event, window, cx));
                 }
-                render_picker_message("Could not load models", message.clone(), Some(retry), theme)
+                render_picker_message(
+                    "Could not load models",
+                    message.clone(),
+                    Some(retry),
+                    theme,
+                    list_height,
+                )
             }
             ModelPickerStatus::Ready if filtered.is_empty() => render_picker_message(
                 "No models found",
@@ -746,31 +879,243 @@ impl ModelPickerModal {
                 },
                 None,
                 theme,
+                list_height,
             ),
-            ModelPickerStatus::Ready => self.render_list(filtered.clone(), theme, motion, &actions),
+            ModelPickerStatus::Ready => {
+                self.render_list(filtered, theme, motion, &actions, list_height)
+            }
         };
 
-        card = card.child(body);
+        card.child(body)
+    }
 
-        if let Some(target_id) = &self.effort_menu_target {
-            if let Some(target_model) = filtered.iter().find(|m| &m.id == target_id) {
-                let submenu = render_effort_submenu(
-                    target_model,
-                    &self.reasoning_effort,
-                    theme,
-                    actions.on_select_effort.clone(),
-                );
-                return div()
-                    .flex()
-                    .flex_row()
-                    .items_end()
-                    .gap(px(8.0))
-                    .child(card)
-                    .child(submenu);
+    fn render_effort_card(&self, theme: &HermesTheme, actions: &ModelPickerActions) -> Div {
+        let active_idx = self.active_effort_index();
+        let max_idx = (REASONING_EFFORT_OPTIONS.len() - 1) as f32;
+        let drag_idx = actions
+            .drag_effort_t
+            .map(|t| (t.clamp(0.0, 1.0) * max_idx).round() as usize);
+        let preview_idx = drag_idx
+            .or_else(|| {
+                self.hovered_effort
+                    .filter(|&idx| idx < REASONING_EFFORT_OPTIONS.len())
+            })
+            .unwrap_or(active_idx);
+        let (_, preview_label) = REASONING_EFFORT_OPTIONS[preview_idx];
+
+        let raw_model_label =
+            model_display_name(&self.selected_model_id, &self.selected_provider, &self.models);
+        let clean_name = clean_model_display_label(&raw_model_label);
+        let model_label = if clean_name.is_empty() {
+            "Choose model".to_string()
+        } else {
+            clean_name
+        };
+
+        let mut card = div()
+            .debug_selector(|| "modal_card_scroll".to_string())
+            .relative()
+            .w(px(EFFORT_CARD_WIDTH))
+            .max_w_full()
+            .rounded(px(16.0))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .shadow_lg()
+            .px(px(16.0))
+            .pt(px(14.0))
+            .pb(px(14.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(12.0));
+
+        if let Some(on_refresh) = actions.on_refresh.clone() {
+            let mut refresh_btn = div()
+                .id("model_picker_refresh")
+                .absolute()
+                .top(px(12.0))
+                .right(px(12.0))
+                .cursor_pointer()
+                .size(px(24.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(theme.mockup_hover))
+                .on_click(move |event, window, cx| on_refresh(event, window, cx))
+                .child(icon_svg("refresh", 13.0).text_color(if self.is_refreshing {
+                    theme.accent_blue()
+                } else {
+                    theme.mockup_text_dim
+                }));
+            if self.is_refreshing {
+                refresh_btn = refresh_btn.opacity(0.75);
             }
+            card = card.child(refresh_btn);
         }
 
-        card
+        let mut model_trigger = div()
+            .id("model_picker_switch_model")
+            .debug_selector(|| "model_picker_switch_model".to_string())
+            .cursor_pointer()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(6.0))
+            .hover(|s| s.bg(theme.mockup_hover))
+            .child(render_model_brand_icon(
+                &self.selected_provider,
+                &self.selected_model_id,
+                theme,
+                13.0,
+            ))
+            .child(
+                div()
+                    .max_w(px(176.0))
+                    .truncate()
+                    .text_size(px(13.5))
+                    .text_color(theme.mockup_text_muted)
+                    .child(model_label),
+            )
+            .child(icon_svg("chevron-right", 12.0).text_color(theme.mockup_text_dim));
+        if let Some(on_switch) = actions.on_switch_stage.clone() {
+            model_trigger = model_trigger.on_click(move |event, window, cx| {
+                on_switch(ModelPickerStage::Models, event, window, cx);
+            });
+        }
+
+        let n = REASONING_EFFORT_OPTIONS.len() as f32;
+        let track_w = actions
+            .effort_track_bounds
+            .as_ref()
+            .and_then(|cell| cell.get())
+            .map(|b| f32::from(b.size.width))
+            .unwrap_or(EFFORT_CARD_WIDTH - 34.0)
+            .max(120.0);
+        let pad = 2.0_f32;
+        let knob_d = 26.0_f32;
+        let first_center = (track_w * (0.5 / n)).max(pad + knob_d * 0.5);
+        let last_center = (track_w * ((n - 0.5) / n)).min(track_w - pad - knob_d * 0.5);
+        let t = actions
+            .drag_effort_t
+            .unwrap_or_else(|| active_idx as f32 / max_idx)
+            .clamp(0.0, 1.0);
+        let knob_center = first_center + t * (last_center - first_center);
+        let knob_left = (knob_center - knob_d * 0.5).clamp(pad, track_w - pad - knob_d);
+        let fill_w = if t <= 0.005 {
+            0.0
+        } else {
+            (knob_left + knob_d - pad).min(track_w - 2.0 * pad)
+        };
+
+        let mut dots_row = div()
+            .debug_selector(|| "model_effort_submenu".to_string())
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_center();
+
+        for (idx, (value, _label)) in REASONING_EFFORT_OPTIONS.iter().enumerate() {
+            let is_passed = idx < preview_idx && fill_w > 0.0;
+
+            let mut stop = div()
+                .id(SharedString::from(format!("effort_opt_{value}")))
+                .debug_selector(move || format!("effort_opt_{value}"))
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size(px(4.0))
+                        .rounded_full()
+                        .bg(if is_passed {
+                            rgba(0xffffff77)
+                        } else {
+                            theme.mockup_text_dim.into()
+                        })
+                        .opacity(if is_passed { 1.0 } else { 0.55 }),
+                );
+
+            if let Some(on_hover) = actions.on_hover_effort.clone() {
+                stop = stop.on_hover(move |hovered, window, cx| {
+                    on_hover(hovered.then_some(idx), window, cx);
+                });
+            }
+            dots_row = dots_row.child(stop);
+        }
+
+        let mut inner_stage = div().w_full().h_full().relative();
+        if fill_w > 0.0 {
+            inner_stage = inner_stage.child(
+                div()
+                    .absolute()
+                    .top(px(pad))
+                    .bottom(px(pad))
+                    .left(px(pad))
+                    .w(px(fill_w))
+                    .rounded_full()
+                    .bg(theme.accent_blue()),
+            );
+        }
+        let mut dots_holder = div().w_full().h_full();
+        if let Some(bounds_cell) = actions.effort_track_bounds.clone() {
+            dots_holder = dots_holder.on_children_prepainted(move |children, _window, _cx| {
+                if let Some(&bounds) = children.first() {
+                    bounds_cell.set(Some(bounds));
+                }
+            });
+        }
+        inner_stage = inner_stage.child(dots_holder.child(dots_row)).child(
+            div()
+                .absolute()
+                .top(px(pad))
+                .left(px(knob_left))
+                .size(px(knob_d))
+                .rounded_full()
+                .bg(rgb(0xf5f5f5))
+                .shadow_sm(),
+        );
+
+        let mut track_box = div()
+            .id("model_effort_track")
+            .w_full()
+            .h(px(32.0))
+            .rounded_full()
+            .bg(theme.mockup_track)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .cursor_pointer()
+            .child(inner_stage);
+        if let Some(on_drag_start) = actions.on_effort_drag_start.clone() {
+            track_box = track_box.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                on_drag_start(event, window, cx);
+            });
+        }
+
+        card.child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.accent_blue())
+                        .child(preview_label),
+                )
+                .child(model_trigger),
+        )
+        .child(track_box)
     }
 
     fn render_list(
@@ -779,6 +1124,7 @@ impl ModelPickerModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         actions: &ModelPickerActions,
+        list_height: f32,
     ) -> Div {
         let theme = theme.clone();
         let rows = self.rows_for_entries(&models);
@@ -831,7 +1177,7 @@ impl ModelPickerModal {
         let mut wrap = div()
             .debug_selector(|| "model_picker_list".to_string())
             .w_full()
-            .h(px(MODEL_PICKER_LIST_HEIGHT))
+            .h(px(list_height))
             .overflow_hidden()
             .occlude()
             .child(list);
@@ -891,7 +1237,7 @@ fn render_model_row(
     selected_provider: &str,
     is_highlighted: bool,
     is_favorite: bool,
-    reasoning_effort: &str,
+    _reasoning_effort: &str,
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
     actions: &ModelPickerActions,
@@ -912,11 +1258,6 @@ fn render_model_row(
         .map(String::as_str)
         .filter(|tag| !matches!(*tag, "Free" | "Latest"))
         .collect();
-    let effort_badge = if is_selected {
-        format_reasoning_effort_label(reasoning_effort)
-    } else {
-        None
-    };
 
     let mut star_btn = div()
         .id(SharedString::from(format!("model_star_{index}")))
@@ -1015,20 +1356,7 @@ fn render_model_row(
     }
 
     let mut right = div().flex().items_center().gap_1p5().flex_none();
-    if let Some(effort) = effort_badge {
-        right = right.child(
-            div()
-                .px_1p5()
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(theme.mockup_border_strong)
-                .text_size(px(9.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text_muted)
-                .child(effort.to_ascii_uppercase()),
-        );
-    } else if model.is_local {
+    if model.is_local {
         right = right.child(
             div()
                 .px_1p5()
@@ -1040,27 +1368,9 @@ fn render_model_row(
                 .child("LOCAL"),
         );
     }
-
-    let mut chevron_btn = div()
-        .id(SharedString::from(format!("model_effort_{index}")))
-        .debug_selector(move || format!("model_effort_{index}"))
-        .w(px(20.0))
-        .h(px(22.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.mockup_seg_active))
-        .child(icon_svg("chevron-right", 12.0).text_color(theme.mockup_text_dim));
-    if let Some(on_effort_menu) = actions.on_toggle_effort_menu.clone() {
-        let effort_model_id = model.id.clone();
-        chevron_btn = chevron_btn.on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            on_effort_menu(effort_model_id.clone(), event, window, cx);
-        });
+    if is_selected {
+        right = right.child(icon_svg("check", 13.0).text_color(theme.mockup_text_bright));
     }
-    right = right.child(chevron_btn);
 
     let mut row = div()
         .h_full()
@@ -1075,6 +1385,7 @@ fn render_model_row(
         } else {
             gpui::rgba(0x00000000)
         })
+        .hover(|s| s.bg(theme.mockup_hover))
         .child(left)
         .child(right);
     if is_highlighted {
@@ -1097,91 +1408,16 @@ fn render_model_row(
     item
 }
 
-fn render_effort_submenu(
-    model: &ModelEntry,
-    active_effort: &str,
-    theme: &HermesTheme,
-    on_select_effort: Option<ModelEffortSelectHandler>,
-) -> Div {
-    let norm_active = active_effort.trim().to_ascii_lowercase();
-    let mut panel = div()
-        .debug_selector(|| "model_effort_submenu".to_string())
-        .w(px(164.0))
-        .flex()
-        .flex_col()
-        .p_1p5()
-        .gap(px(2.0))
-        .rounded(px(10.0))
-        .bg(theme.mockup_surface)
-        .border_1()
-        .border_color(theme.mockup_border_strong)
-        .shadow_lg()
-        .child(
-            div()
-                .px_2()
-                .py_1()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.mockup_text_dim)
-                .child("REASONING EFFORT"),
-        );
-
-    for (value, label) in REASONING_EFFORT_OPTIONS {
-        let is_active = norm_active == value;
-        let model_id = model.id.clone();
-        let provider = model.provider.clone();
-        let val = value.to_string();
-        let mut row = div()
-            .id(SharedString::from(format!("effort_opt_{}", if value.is_empty() { "auto" } else { value })))
-            .w_full()
-            .px_2()
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .bg(if is_active {
-                theme.mockup_hover
-            } else {
-                gpui::rgba(0x00000000)
-            })
-            .hover(|s| s.bg(theme.mockup_hover))
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(if is_active {
-                        theme.mockup_text_bright
-                    } else {
-                        theme.mockup_text_base
-                    })
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.accent_blue())
-                    .child(if is_active { "✓" } else { "" }),
-            );
-        if let Some(cb) = on_select_effort.clone() {
-            row = row.on_click(move |event, window, cx| {
-                cb(model_id.clone(), provider.clone(), val.clone(), event, window, cx);
-            });
-        }
-        panel = panel.child(row);
-    }
-    panel
-}
-
 fn render_picker_message(
     title: impl Into<String>,
     detail: String,
     action: Option<Stateful<Div>>,
     theme: &HermesTheme,
+    list_height: f32,
 ) -> Div {
     let title = title.into();
     let mut message = div()
-        .h(px(MODEL_PICKER_LIST_HEIGHT))
+        .h(px(list_height))
         .w_full()
         .flex()
         .flex_col()
@@ -1372,14 +1608,21 @@ mod tests {
                 ModelPickerRow::Model(1),
             ]
         );
-        picker.handle_key("right");
-        assert_eq!(picker.effort_menu_target.as_deref(), Some("gpt-6-luna"));
+        picker.set_stage(ModelPickerStage::Effort);
+        assert_eq!(picker.stage, ModelPickerStage::Effort);
+        assert_eq!(picker.step_effort("left").as_deref(), Some("high"));
+        assert_eq!(picker.step_effort("right").as_deref(), Some("xhigh"));
+        assert_eq!(picker.step_effort("home").as_deref(), Some("none"));
+        assert_eq!(picker.step_effort("end").as_deref(), Some("max"));
+        picker.handle_key("enter");
+        assert_eq!(picker.stage, ModelPickerStage::Models);
         picker.handle_key("left");
-        assert_eq!(picker.effort_menu_target, None);
+        assert_eq!(picker.stage, ModelPickerStage::Effort);
     }
 
     #[test]
     fn reasoning_effort_options_match_backend_values() {
+        use crate::ui::model_pill::format_reasoning_effort_label;
         let values: Vec<&str> = REASONING_EFFORT_OPTIONS.iter().map(|(v, _)| *v).collect();
         assert_eq!(
             values,
@@ -1387,6 +1630,8 @@ mod tests {
         );
         for (value, label) in REASONING_EFFORT_OPTIONS {
             assert_eq!(format_reasoning_effort_label(value), Some(label));
+            assert!(!reasoning_effort_short_label(value).is_empty());
+            assert!(!reasoning_effort_description(value).is_empty());
         }
     }
 }

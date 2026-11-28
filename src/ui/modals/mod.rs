@@ -196,29 +196,48 @@ pub fn render_modal_container(
         )
 }
 
-/// Anchored bottom popover container for the composer model selector (Hermes/Qoder style).
+/// Popover geometry anchored right above `anchor_bounds` (typically `model_pill_button`).
+pub fn popover_geometry(
+    viewport_size: Size<Pixels>,
+    left_inset: f32,
+    anchor_bounds: Option<Bounds<Pixels>>,
+    card_width: f32,
+) -> (f32, f32, f32) {
+    let gutter = MODAL_VIEWPORT_GUTTER;
+    let vp_w = f32::from(viewport_size.width);
+    let vp_h = f32::from(viewport_size.height);
+
+    let (bottom_offset, right_offset) = if let Some(anchor) = anchor_bounds {
+        let bottom = (vp_h - f32::from(anchor.top()) + 6.0).max(gutter);
+        let max_right = (vp_w - left_inset - gutter - card_width).max(gutter);
+        let right = (vp_w - f32::from(anchor.right())).clamp(gutter, max_right);
+        (bottom, right)
+    } else {
+        let right = ((vp_w - left_inset - 560.0).max(0.0) * 0.5 + gutter).max(gutter);
+        (114.0, right)
+    };
+    let max_height = (vp_h - bottom_offset - gutter).max(180.0);
+    (bottom_offset, right_offset, max_height)
+}
+
+/// Anchored popover container positioned directly above the composer's model trigger.
 pub fn render_popover_container(
     content: Div,
-    theme: &HermesTheme,
     card_progress: f32,
     scrim_progress: f32,
-    viewport_height: Pixels,
-    left_inset: f32,
     bottom_offset: f32,
+    right_offset: f32,
     instance: u64,
     on_dismiss: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 ) -> Div {
     let card_progress = card_progress.clamp(0.0, 1.0);
     let scrim_progress = scrim_progress.clamp(0.0, 1.0);
-    let gutter = px(MODAL_VIEWPORT_GUTTER);
-    let max_height = (viewport_height - px(bottom_offset) - gutter * 2.0).max(px(180.0));
 
     let mut backdrop = div()
         .id(SharedString::from(format!("popover_backdrop_{instance}")))
         .absolute()
         .inset_0()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .bg(rgba(0x00000018));
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
     if let Some(on_dismiss) = on_dismiss {
         backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
     }
@@ -230,42 +249,15 @@ pub fn render_popover_container(
         .child(backdrop)
         .child(
             div()
+                .id(SharedString::from(format!("popover_card_{instance}")))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .absolute()
-                .bottom(px(bottom_offset))
-                .left(px(left_inset))
-                .right_0()
-                .px(gutter)
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("popover_card_{instance}")))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                        .w(px(560.0))
-                        .max_w_full()
-                        .flex()
-                        .justify_end()
-                        .mb(px(-8.0 * (1.0 - card_progress)))
-                        .opacity(scrim_progress)
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "modal_card_scroll_{instance}"
-                                )))
-                                .debug_selector(|| "modal_card_scroll".to_string())
-                                .max_h(max_height)
-                                .max_w_full()
-                                .overflow_hidden()
-                                .bg(theme.mockup_surface)
-                                .border_1()
-                                .border_color(theme.mockup_border_strong)
-                                .rounded(px(12.0))
-                                .shadow_lg()
-                                .child(content),
-                        ),
-                ),
+                .bottom(px(bottom_offset - 6.0 * (1.0 - card_progress)))
+                .right(px(right_offset))
+                .opacity(scrim_progress)
+                .child(content),
         )
 }
 
