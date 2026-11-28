@@ -61,6 +61,15 @@ The application is currently distributed as a source build. Prebuilt release bin
 - Registered-project listing, creation, switching, and removal through ACP.
 - Responsive project-grouped sidebar with live running and approval indicators.
 
+### Planning and Clarification
+
+- Live Plan / Agent / Code controls in the composer, command palette, and `/plan`, `/agent`, `/code`, and `/mode` slash commands.
+- `Shift+Tab` cycles Plan → Agent → Code → Plan while the composer is focused.
+- New, reloaded, and restarted sessions default to Agent; switching between cached sessions preserves each live session's mode.
+- Session-scoped todo snapshots and blocking clarification cards, including option selection, freeform answers, and Skip.
+- Durable `.hex/plans/*.md` artifact cards with Copy, Open, Implement Plan, and Refine Plan actions.
+- Plan mode is read-only in the runtime except for plan artifacts and planning checklists; Implement Plan waits for a successful Agent-mode switch before submitting.
+
 ### Approvals and Security
 
 - Risk-graded approval dialogs with exact tool parameters and commands.
@@ -97,7 +106,7 @@ Teams are peer-executed and Coordinator-sequenced. The backend remains authorita
 Hex Desktop (Rust / GPUI)
   ChatView
   ├── AppShell, project navigator, session list
-  ├── Feed, composer, messages, tool cards, diffs
+  ├── Feed, composer, planning cards, messages, tools, diffs
   ├── MotionSystem and reduced-motion policy
   ├── Modal queue and DesktopPreferences
   └── AcpBridge
@@ -129,6 +138,7 @@ See [Architecture](docs/architecture.md) and [ACP Integration](docs/acp-integrat
 | `⌘,` | Settings | Yes |
 | `Enter` or `⌘Enter` | Submit prompt in the composer | `⌘Enter` binding is customizable |
 | `Shift+Enter` | Insert a newline in the composer | Context binding |
+| `Shift+Tab` | Cycle Plan → Agent → Code → Plan | Composer context binding |
 | `⌘W` | Close window | Yes |
 | `⌘H` | Hide app on macOS | Yes |
 | `⌘Q` | Quit on macOS | Yes |
@@ -170,6 +180,7 @@ Delivered:
 
 - ACP chat, lossless coalesced streaming, reasoning, tool diffs, approvals, attachments, and real token usage.
 - Session lifecycle, search, paged history, durable titles, and registered-project navigation.
+- Plan / Agent / Code controls, structured todos, blocking clarification, and durable plan artifact actions.
 - Revision-checked settings, provider credentials/endpoints, tool policy, and cloud account controls.
 - Teams, shared task queue, remote approvals, replication controls, and provider-key vault.
 - AN1–AN4 motion and reduced-motion support.
@@ -195,6 +206,7 @@ Hex-App/
 │   │   ├── modals/             # Approvals, settings, account, pickers
 │   │   ├── teams.rs            # Live Teams workspace
 │   │   ├── feed.rs             # Conversation feed
+│   │   ├── planning.rs         # Todos, clarification, and plan artifacts
 │   │   ├── composer.rs         # Prompt editor
 │   │   ├── sidebar.rs          # Registered-project navigation
 │   │   └── ...                 # Messages, Markdown, diffs, tools

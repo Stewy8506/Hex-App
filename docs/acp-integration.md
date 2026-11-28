@@ -48,6 +48,10 @@ Candidates must successfully import the runtime CLI and YAML support.
 | `session/update` with text delta | `TokenChunk` |
 | `session/update` with tool start | `ToolCall` |
 | `session/update` with tool completion/error | `ToolResult`, including optional diff |
+| `session/update` with `mode` | `ModeChanged`; updates the active or cached session |
+| `session/update` with `todos` | `TodosUpdated`; replaces that session's checklist snapshot |
+| `session/update` with `plan` | `PlanArtifactReady`; appends a durable plan card |
+| `session/clarifyRequest` | `ClarificationRequested`; opens a blocking clarification card |
 | Terminal `session/update` with usage | `TurnUsage`, then `TurnComplete` |
 | `session/approvalRequest` or `approval/request` | `ApprovalRequest`; queued ahead of secondary modals |
 | `status` or `provider/status` | `StatusUpdate` |
@@ -62,11 +66,12 @@ The desktop bridge exposes typed methods for the following domains. The Python r
 
 | Domain | Representative bridge methods | Wire actions |
 | :--- | :--- | :--- |
-| Sessions | `new_session`, `load_session_paged`, `list_sessions`, rename/delete/archive/pin | `session/new`, `session/load`, `session/list`, and session mutation actions |
+| Sessions | `new_session`, `load_session_paged`, `list_sessions`, `set_session_mode`, rename/delete/archive/pin | `session/new`, `session/load`, `session/list`, `session/command`, and session mutation actions |
 | Projects | `project_list`, `project_add`, `project_switch`, `project_remove` | `project/list`, `project/add`, `project/switch`, `project/remove` |
 | Turns | `send_prompt`, `send_prompt_params`, `send_prompt_with_attachments`, `cancel_session` | `session/prompt`, `session/cancel` |
 | Canonical history | `fetch_canonical_final`, `history_content_page` | Paged `session/historyContent` recovery |
 | Approvals | `send_approval_decision` | `session/approvalDecision` |
+| Clarification | `send_clarify_response` | `session/clarifyResponse` |
 | Models | `list_models`, `set_session_model` | `session/models`, `session/command` |
 | Configuration | `get_config`, `set_config` | Revision-checked `config/get`, `config/set` |
 | Providers | `providers_list`, credential set/delete, endpoint set | `providers/*` |
@@ -94,6 +99,16 @@ If the final response advertises paging metadata, `fetch_canonical_final` retrie
 Operator decisions round-trip through `session/approvalDecision`. The optional integer `leaseTtlSeconds` is validated by the runtime. Allow-again decisions receive an exact-invocation, task/session-bound lease; once-only approvals never widen authority.
 
 The desktop's 15-minute toggle sends `leaseTtlSeconds=900`. Remote Team approvals use a separate signed RBAC request flow and do not reuse local approval leases.
+
+### Planning Modes, Todos, and Clarification
+
+Every `session/prompt` carries the live `Plan`, `Agent`, or `Code` mode. Mode is session-scoped UI/runtime state, not durable session metadata: new, reloaded, and restarted sessions start in Agent, while cached live sessions retain their current mode. Runtime `mode` notifications update the matching active or cached session without changing the currently displayed session.
+
+The runtime enforces Plan mode as read-only except for checklist updates and Markdown artifacts under `<workspace>/.hex/plans/`. `todo` notifications are authoritative replacement snapshots for the session checklist. `plan` notifications carry the artifact path, title, and Markdown; raw `todo` and `clarify` tool cards are hidden in favor of these structured surfaces.
+
+`session/clarifyRequest` blocks the runtime turn until `session/clarifyResponse` arrives, times out, is canceled, or is superseded by a follow-up prompt. The runtime enforces session ownership; the desktop validates answer length, listed options, freeform policy, and conflicting answer/option fields before responding. Option buttons and Skip respond immediately; freeform composer submission becomes the answer. Resolved, skipped, closed, and superseded requests remain in the feed as clarification cards.
+
+Plan cards support Copy, Open, Implement Plan, and Refine Plan. Open is macOS-only and revalidates that the canonical target is an existing Markdown file beneath the workspace's canonical `.hex/plans/` directory, rejecting absolute paths, traversal, missing files, and symlink escapes before invoking `open` without a shell. Implement Plan submits only after the runtime confirms Agent mode; Refine Plan switches to Plan and prefills the composer.
 
 ### Reconnect
 
