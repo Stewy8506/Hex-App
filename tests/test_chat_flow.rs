@@ -1582,6 +1582,68 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
 }
 
+/// Exercises the production Tokio configuration against a feed large enough
+/// to make render-path work visible. The limit is deliberately generous: it
+/// catches scheduler starvation without turning normal CI jitter into a
+/// failure.
+#[gpui::test]
+async fn test_single_worker_runtime_keeps_long_conversation_responsive(
+    cx: &mut TestAppContext,
+) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap();
+    let (client_read, server_write) = tokio::io::duplex(64 * 1024);
+    let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+    let state = Arc::new(MockState::default());
+    rt.spawn(run_mock_server(server_read, server_write, state));
+
+    let bridge = AcpBridge::new();
+    rt.block_on(bridge.connect_streams(client_read, client_write))
+        .expect("ACP handshake");
+    cx.update(init_app);
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(bridge, rt.handle().clone(), std::env::temp_dir(), cx)
+    });
+    vc.update(|_window, app| view.update(app, |view, cx| view.start_backend(cx)));
+    pump_until(&mut *vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+    });
+
+    vc.simulate_input("seed conversation");
+    vc.simulate_keystrokes("enter");
+    pump_until(&mut *vc, &view, "seed turn completion", |view| {
+        !view.shell.composer.is_streaming && last_assistant(view).is_some()
+    });
+    vc.update(|_window, app| {
+        view.update(app, |view, _| {
+            let body = "long history ".repeat(180);
+            for _ in 0..250 {
+                view.shell.feed.add_user_message(body.clone());
+                view.shell.feed.add_assistant_message(body.clone());
+            }
+        });
+    });
+
+    let started = Instant::now();
+    vc.simulate_input("response after long history");
+    vc.simulate_keystrokes("enter");
+    pump_until(&mut *vc, &view, "long-history turn completion", |view| {
+        !view.shell.composer.is_streaming
+            && last_assistant(view)
+                .is_some_and(|assistant| assistant.content == "Hello world")
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "single-worker runtime took {:?} to complete a turn after 500 history rows",
+        started.elapsed()
+    );
+}
+
 fn launch_connected_chat_with_state<'a>(
     cx: &'a mut TestAppContext,
 ) -> (

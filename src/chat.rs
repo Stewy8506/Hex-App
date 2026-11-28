@@ -13,6 +13,7 @@
 //!   honest system notices for cancelled/failed/error states.
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -220,7 +221,10 @@ pub fn composer_keybindings() -> Vec<KeyBinding> {
     bindings
 }
 
-const MAX_UNDO_HISTORY: usize = 100;
+const MAX_UNDO_HISTORY: usize = 30;
+/// Fully hydrated inactive sessions retained locally for instant switching.
+/// All other sessions remain available from durable backend history.
+const SESSION_CACHE_CAPACITY: usize = 5;
 const SESSION_TITLE_HYDRATION_CONCURRENCY: usize = 4;
 
 #[derive(Default)]
@@ -279,7 +283,10 @@ pub fn app_runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .enable_io()
+            .enable_time()
             .build()
             .expect("failed to build tokio runtime for HEX Desktop")
     })
@@ -583,7 +590,7 @@ pub struct ChatView {
     preferences: DesktopPreferences,
     persist_preferences: bool,
 
-    sessions: HashMap<String, SessionState>,
+    sessions: lru::LruCache<String, SessionState>,
     session_load_generation: u64,
     session_list_generation: u64,
     model_picker_generation: u64,
@@ -805,7 +812,10 @@ impl ChatView {
             workspace,
             preferences,
             persist_preferences,
-            sessions: HashMap::new(),
+            sessions: lru::LruCache::new(
+                NonZeroUsize::new(SESSION_CACHE_CAPACITY)
+                    .expect("session cache capacity must be non-zero"),
+            ),
             session_load_generation: 0,
             session_list_generation: 0,
             model_picker_generation: 0,
@@ -2136,7 +2146,15 @@ impl ChatView {
                     .active_session_id
                     .clone()
                     .filter(|id| listed_ids.contains(id));
-                view.sessions.retain(|id, _| listed_ids.contains(id));
+                let stale: Vec<String> = view
+                    .sessions
+                    .iter()
+                    .filter(|(id, _)| !listed_ids.contains(*id))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in stale {
+                    view.sessions.pop(&id);
+                }
                 view.schedule_session_title_hydration(cx);
                 cx.notify();
             })
@@ -2841,7 +2859,7 @@ impl ChatView {
             let feed = std::mem::replace(&mut self.shell.feed, MessageFeed::new());
             let draft = self.content.clone();
             let attachments = self.attachments.clone();
-            self.sessions.insert(
+            self.sessions.put(
                 current,
                 SessionState {
                     feed,
@@ -2998,7 +3016,7 @@ impl ChatView {
             model_id,
             current_model,
             current_provider,
-        }) = self.sessions.remove(&id)
+        }) = self.sessions.pop(&id)
         {
             self.pending_session_transition = Some(transition);
             self.save_active_session();
@@ -8570,7 +8588,7 @@ impl ChatView {
         let was_active = self.shell.active_session_id.as_deref() == Some(session_id);
         self.running_turns.remove(session_id);
         self.turn_assistants.remove(session_id);
-        self.sessions.remove(session_id);
+        self.sessions.pop(session_id);
         self.shell.sidebar.session_list.delete_session(session_id);
         if was_active {
             self.begin_session_navigation();
@@ -11322,7 +11340,7 @@ mod tests {
                 feed_b.add_user_message("From B");
                 let mut feed_c = MessageFeed::new();
                 feed_c.add_user_message("From C");
-                view.sessions.insert(
+                view.sessions.put(
                     "b".to_string(),
                     SessionState {
                         feed: feed_b,
@@ -11333,7 +11351,7 @@ mod tests {
                         current_provider: String::new(),
                     },
                 );
-                view.sessions.insert(
+                view.sessions.put(
                     "c".to_string(),
                     SessionState {
                         feed: feed_c,
@@ -11718,7 +11736,7 @@ mod tests {
                 view.model_id = Some("model-a".to_string());
                 view.current_model = "model-a".to_string();
                 view.current_provider = "Provider A".to_string();
-                view.sessions.insert(
+                view.sessions.put(
                     "b".to_string(),
                     SessionState {
                         feed: MessageFeed::new(),
@@ -11741,6 +11759,43 @@ mod tests {
                 assert_eq!(view.attachments, vec!["a.txt".to_string()]);
                 assert_eq!(view.shell.composer.model_pill.model_name, "model-a");
                 assert_eq!(view.shell.composer.model_pill.provider_name, "Provider A");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn inactive_session_cache_evicts_only_the_least_recently_used_feed(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                let state = |label: &str| SessionState {
+                    feed: {
+                        let mut feed = MessageFeed::new();
+                        feed.add_user_message(label);
+                        feed
+                    },
+                    draft: label.to_string(),
+                    attachments: Vec::new(),
+                    model_id: None,
+                    current_model: String::new(),
+                    current_provider: String::new(),
+                };
+
+                for index in 0..SESSION_CACHE_CAPACITY {
+                    let id = format!("session-{index}");
+                    view.sessions.put(id.clone(), state(&id));
+                }
+                // Touch the oldest entry so session-1 becomes the eviction candidate.
+                assert!(view.sessions.get(&"session-0".to_string()).is_some());
+                view.sessions
+                    .put("session-new".to_string(), state("new"));
+
+                assert_eq!(view.sessions.len(), SESSION_CACHE_CAPACITY);
+                assert!(view.sessions.contains(&"session-0".to_string()));
+                assert!(!view.sessions.contains(&"session-1".to_string()));
+                assert!(view.sessions.contains(&"session-new".to_string()));
             });
         });
     }

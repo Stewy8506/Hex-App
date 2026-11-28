@@ -169,9 +169,9 @@ struct TextRunsCacheEntry {
     runs: Vec<TextRun>,
 }
 
-const MARKDOWN_CACHE_CAP: usize = 128;
-const INLINE_CACHE_CAP: usize = 1024;
-const TEXT_RUNS_CACHE_CAP: usize = 1024;
+const MARKDOWN_CACHE_CAP: usize = 32;
+const INLINE_CACHE_CAP: usize = 128;
+const TEXT_RUNS_CACHE_CAP: usize = 128;
 
 thread_local! {
     static MARKDOWN_CACHE: RefCell<VecDeque<MarkdownCacheEntry>> = RefCell::new(VecDeque::with_capacity(MARKDOWN_CACHE_CAP));
