@@ -2535,6 +2535,7 @@ impl ChatView {
             | AcpEvent::ToolCall { session_id, .. }
             | AcpEvent::ToolResult { session_id, .. }
             | AcpEvent::ApprovalRequest { session_id, .. }
+            | AcpEvent::ModeChanged { session_id, .. }
             | AcpEvent::TodosUpdated { session_id, .. }
             | AcpEvent::PlanArtifactReady { session_id, .. }
             | AcpEvent::ClarificationRequested(ClarifyRequestNotification { session_id, .. }) => {
@@ -2625,11 +2626,7 @@ impl ChatView {
         }
 
         if let AcpEvent::ModeChanged { session_id, mode } = &event {
-            if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
-                self.session_mode = *mode;
-            } else if let Some(state) = self.sessions.get_mut(session_id) {
-                state.mode = *mode;
-            }
+            self.apply_session_mode(session_id, *mode);
             self.sync_transport_state();
             return;
         }
@@ -3785,6 +3782,14 @@ impl ChatView {
         params.with_mode(self.session_mode)
     }
 
+    fn apply_session_mode(&mut self, session_id: &str, mode: SessionMode) {
+        if self.shell.active_session_id.as_deref() == Some(session_id) {
+            self.session_mode = mode;
+        } else if let Some(state) = self.sessions.get_mut(session_id) {
+            state.mode = mode;
+        }
+    }
+
     fn set_session_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
         self.session_mode = mode;
         if let Some(session_id) = self.shell.active_session_id.clone() {
@@ -4077,8 +4082,6 @@ impl ChatView {
                 let Some(session_id) = self.shell.active_session_id.clone() else {
                     return;
                 };
-                let previous_mode = self.session_mode;
-                self.session_mode = SessionMode::Agent;
                 let prompt = format!(
                     "Implement the plan at {}. Follow it and complete the work.",
                     card.plan.path
@@ -4095,6 +4098,7 @@ impl ChatView {
                     this.update(cx, |view, cx| {
                         match result {
                             Ok(Ok(_)) => {
+                                view.apply_session_mode(&session_id, SessionMode::Agent);
                                 if view.shell.active_session_id.as_deref() == Some(session_id.as_str())
                                     && !view.active_turn_running()
                                     && view.planning.clarification.is_none()
@@ -4104,7 +4108,6 @@ impl ChatView {
                             }
                             Ok(Err(error)) => {
                                 if view.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
-                                    view.session_mode = previous_mode;
                                     view.shell.feed.add_system_notice(format!(
                                         "Could not switch to Agent mode before implementing the plan: {error}"
                                     ));
@@ -4113,7 +4116,6 @@ impl ChatView {
                             }
                             Err(error) => {
                                 if view.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
-                                    view.session_mode = previous_mode;
                                     view.shell.feed.add_system_notice(format!(
                                         "Mode-switch task aborted before implementing the plan: {error}"
                                     ));
@@ -4121,6 +4123,7 @@ impl ChatView {
                                 }
                             }
                         }
+                        cx.notify();
                     })
                     .ok();
                 })
@@ -12609,6 +12612,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn runtime_mode_notifications_update_active_and_cached_sessions(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.show_home = false;
+                view.shell.select_session("ses_mode_active".to_string());
+                view.sessions.put(
+                    "ses_mode_cached".to_string(),
+                    SessionState::default(),
+                );
+
+                view.route_event(
+                    AcpEvent::ModeChanged {
+                        session_id: "ses_mode_active".to_string(),
+                        mode: SessionMode::Plan,
+                    },
+                    cx,
+                );
+                assert_eq!(view.session_mode, SessionMode::Plan);
+
+                view.route_event(
+                    AcpEvent::ModeChanged {
+                        session_id: "ses_mode_cached".to_string(),
+                        mode: SessionMode::Code,
+                    },
+                    cx,
+                );
+                assert_eq!(view.session_mode, SessionMode::Plan);
+                assert_eq!(
+                    view.sessions.get(&"ses_mode_cached".to_string()).unwrap().mode,
+                    SessionMode::Code
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
     fn home_plan_prompt_keeps_its_mode_when_the_session_is_adopted(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, false);
         vc.update(|_, app| {
@@ -12751,6 +12791,67 @@ mod tests {
                     .map(|call| call.tool_name.as_str())
                     .collect();
                 assert_eq!(tool_names, vec!["write_plan"]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn failed_plan_implementation_preserves_inactive_session_mode(cx: &mut TestAppContext) {
+        let workspace = tempfile::tempdir().unwrap();
+        let plans = workspace.path().join(".hex/plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        std::fs::write(plans.join("bridge.md"), "# Bridge\n").unwrap();
+        cx.update(init_app);
+        let (view, vc) = cx.add_window_view(|_, cx| {
+            ChatView::new(
+                AcpBridge::new(),
+                app_runtime().handle().clone(),
+                workspace.path().to_path_buf(),
+                cx,
+            )
+        });
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.show_home = false;
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("plan_session", "Plan"));
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("other_session", "Other"));
+                view.shell.select_session("plan_session".to_string());
+                view.session_mode = SessionMode::Plan;
+                view.sessions.put(
+                    "other_session".to_string(),
+                    SessionState::default(),
+                );
+                view.shell.feed.add_plan_artifact(PlanArtifactCard::new(PlanArtifact {
+                    path: ".hex/plans/bridge.md".to_string(),
+                    title: "Bridge".to_string(),
+                    markdown: Some("# Bridge\n".to_string()),
+                }));
+
+                view.handle_plan_action(
+                    ".hex/plans/bridge.md",
+                    PlanAction::Implement,
+                    window,
+                    cx,
+                );
+                view.switch_session("other_session".to_string(), cx);
+            });
+        });
+        vc.run_until_parked();
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                assert_eq!(
+                    view.sessions.get(&"plan_session".to_string()).unwrap().mode,
+                    SessionMode::Plan
+                );
+                view.switch_session("plan_session".to_string(), cx);
+                assert_eq!(view.session_mode, SessionMode::Plan);
+                assert!(!view.shell.feed.messages.iter().any(|item| {
+                    matches!(item, MessageItem::User(_))
+                }));
             });
         });
     }
