@@ -17,7 +17,8 @@ use std::time::Duration;
 use hex_protocol::client::AcpClient;
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
-    ApprovalDecisionResponse, ApprovalRequestNotification, ClientInfo, JsonRpcNotification,
+    ApprovalDecisionResponse, ApprovalRequestNotification, ClarifyResponseParams,
+    ClarifyResponseResult, ClientInfo, JsonRpcNotification, SessionCommandResponse, SessionMode,
     SessionPromptParams, SessionUpdateNotification, TeamActivityMutation, TeamActivityStatus,
     TeamBlackboardNoteParams, TeamConflictReport, TeamContractChangeParams, TeamPeerQueryParams,
     TeamPeerQueryResult, TeamScopeClaimParams, TeamScopeReleaseParams, TeamScopeRenewParams,
@@ -54,6 +55,11 @@ pub enum AcpEvent {
         output_tokens: u64,
         model_id: Option<String>,
         context_limit: Option<u64>,
+    },
+    /// Runtime changed the live session execution mode.
+    ModeChanged {
+        session_id: String,
+        mode: SessionMode,
     },
     /// Agent initiated a tool call
     ToolCall {
@@ -371,6 +377,13 @@ impl AcpBridge {
                                     text: delta,
                                 });
                             }
+                        }
+
+                        if let Some(mode) = update.mode {
+                            let _ = event_tx.send(AcpEvent::ModeChanged {
+                                session_id: update.session_id.clone(),
+                                mode,
+                            });
                         }
 
                         if update.update_type == "tool" {
@@ -832,6 +845,33 @@ impl AcpBridge {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
             client.session_command(session_id, "model", Some(model_id)).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Apply a live-session execution mode through the ACP `/mode` command.
+    pub async fn set_session_mode(
+        &self,
+        session_id: &str,
+        mode: SessionMode,
+    ) -> Result<SessionCommandResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.session_set_mode(session_id, mode).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Resolve or skip a blocking runtime clarification request.
+    pub async fn send_clarify_response(
+        &self,
+        params: ClarifyResponseParams,
+    ) -> Result<ClarifyResponseResult, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.session_clarify_response(params).await
         } else {
             Err(AcpError::ConnectionClosed)
         }
@@ -1624,6 +1664,24 @@ mod tests {
             }
         );
         assert!(rx.try_recv().is_err(), "thought must not double-route as TokenChunk");
+
+        let mode_notif = JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "session/update".to_string(),
+            params: Some(serde_json::json!({
+                "sessionId": "ses_9",
+                "updateType": "mode",
+                "mode": "plan"
+            })),
+        };
+        AcpBridge::dispatch_notification(&mode_notif, &tx);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            AcpEvent::ModeChanged {
+                session_id: "ses_9".to_string(),
+                mode: hex_protocol::models::SessionMode::Plan,
+            }
+        );
 
         // tool complete with a diff carries it through to ToolResult.
         let notif_tool = JsonRpcNotification {

@@ -8,6 +8,7 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use hex_protocol::models::SessionMode;
 use serde::{Deserialize, Serialize};
 
 use crate::theme::HermesTheme;
@@ -46,6 +47,7 @@ pub enum PaletteAction {
     ClearHistory,
     ExportTranscript,
     SwitchModel,
+    SwitchMode(SessionMode),
     OpenSettings,
     OpenSetting(String),
     ToggleSidebar,
@@ -195,6 +197,22 @@ impl CommandPaletteModal {
             PaletteItem::new("act_model", "Switch Model", PaletteCategory::Actions, "search", PaletteAction::SwitchModel)
                 .with_subtitle("Pick the active model from the live backend catalog"),
         );
+        for (mode, summary) in [
+            (SessionMode::Plan, "Inspect and specify without changing the workspace"),
+            (SessionMode::Agent, "Allow autonomous implementation and tool execution"),
+            (SessionMode::Code, "Use direct code execution for focused changes"),
+        ] {
+            items.push(
+                PaletteItem::new(
+                    format!("act_mode_{}", mode.as_str()),
+                    format!("{} Mode", mode.label()),
+                    PaletteCategory::Actions,
+                    "settings",
+                    PaletteAction::SwitchMode(mode),
+                )
+                .with_subtitle(summary),
+            );
+        }
         items.push(
             PaletteItem::new("act_add_project", "Add Project...", PaletteCategory::Actions, "folder", PaletteAction::AddProject)
                 .with_subtitle("Open or register a HEX project workspace"),

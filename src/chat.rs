@@ -31,10 +31,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
     ApprovalDecisionResponse, CloudAuthStatus, CloudUpdatePlan, ModelCatalog, PagedSessionLoad,
-    SessionNewResponse, SessionPromptParams, SessionPromptResponse, TeamBlackboardNoteParams,
-    TeamContractChangeParams, TeamPeerQueryParams, TeamScopeClaimParams, TeamScopeReleaseParams,
-    TeamScopeRenewParams, TeamRuntimeStatus, TeamTaskClaimParams, TeamTaskOfferParams,
-    ToolDefinition, ToolsPolicyResponse, VaultStatus, VaultTransferParams,
+    SessionMode, SessionNewResponse, SessionPromptParams, SessionPromptResponse,
+    TeamBlackboardNoteParams, TeamContractChangeParams, TeamPeerQueryParams, TeamRuntimeStatus,
+    TeamScopeClaimParams, TeamScopeReleaseParams, TeamScopeRenewParams, TeamTaskClaimParams,
+    TeamTaskOfferParams, ToolDefinition, ToolsPolicyResponse, VaultStatus, VaultTransferParams,
 };
 
 use crate::acp_bridge::{AcpBridge, AcpEvent};
@@ -42,9 +42,14 @@ use crate::fonts;
 use crate::menu::init_menus;
 use crate::platform;
 use crate::preferences::DesktopPreferences;
-use crate::shortcuts::{self, init_shortcuts, About, CloseWindow, Hide, Quit, Redo, Undo};
+use crate::shortcuts::{
+    self, init_shortcuts, About, CloseWindow, CycleSessionMode, Hide, Quit, Redo, Undo,
+};
 use crate::theme::{HermesTheme, MockupTypeScale};
-use crate::ui::composer::{context_bar, glow_card, COMPOSER_COLUMN_GAP, SESSION_PLACEHOLDER};
+use crate::ui::composer::{
+    context_bar, glow_card_with_accent, matching_slash_commands, parse_slash_dispatch,
+    SlashDispatch, COMPOSER_COLUMN_GAP, SESSION_PLACEHOLDER,
+};
 use crate::ui::feed::{ApprovalCard, ApprovalCardState, ApprovalVisual, MessageFeed, MessageItem};
 use crate::ui::message::{ActionBarHandlers, AssistantMessageView};
 use crate::ui::modals::account::{AccountAction, AccountHandler};
@@ -212,6 +217,7 @@ pub fn composer_keybindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new("enter", shortcuts::SubmitPrompt, Some("Composer")),
         KeyBinding::new("shift-enter", InsertNewline, Some("Composer")),
+        KeyBinding::new("shift-tab", CycleSessionMode, Some("Composer")),
         // Modal overlay owns focus while open; the same keys drive modal
         // navigation/confirmation instead of the editor underneath.
         KeyBinding::new("enter", shortcuts::SubmitPrompt, Some("Modal")),
@@ -344,6 +350,7 @@ struct SessionState {
     model_id: Option<String>,
     current_model: String,
     current_provider: String,
+    mode: SessionMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -577,6 +584,7 @@ pub struct ChatView {
     composer_redo: Vec<ComposerSnapshot>,
     composer_edit_group: Option<(TextEditKind, Instant)>,
     composer_undo_break: bool,
+    slash_selected: usize,
     modal_undo: Vec<ActiveModal>,
     modal_redo: Vec<ActiveModal>,
     modal_edit_group: Option<(TextEditKind, Instant)>,
@@ -608,6 +616,7 @@ pub struct ChatView {
     turn_assistants: HashMap<String, String>,
     current_model: String,
     current_provider: String,
+    session_mode: SessionMode,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
     reasoning_effort: String,
@@ -801,6 +810,7 @@ impl ChatView {
             composer_redo: Vec::new(),
             composer_edit_group: None,
             composer_undo_break: false,
+            slash_selected: 0,
             modal_undo: Vec::new(),
             modal_redo: Vec::new(),
             modal_edit_group: None,
@@ -830,6 +840,7 @@ impl ChatView {
             turn_assistants: HashMap::new(),
             current_model: String::new(),
             current_provider: String::new(),
+            session_mode: SessionMode::Agent,
             model_id: None,
             model_catalog: cached_models,
             reasoning_effort: String::new(),
@@ -2396,6 +2407,7 @@ impl ChatView {
             self.shell.composer.is_streaming,
             self.shell.composer.token_gauge.current_tokens,
             self.shell.composer.token_gauge.max_tokens,
+            self.session_mode,
             self.shell.sidebar.provider_status.state,
             std::mem::discriminant(&self.shell.active_modal),
             self.shell.modal_queue.len(),
@@ -2417,6 +2429,7 @@ impl ChatView {
             self.shell.composer.is_streaming,
             self.shell.composer.token_gauge.current_tokens,
             self.shell.composer.token_gauge.max_tokens,
+            self.session_mode,
             self.shell.sidebar.provider_status.state,
             std::mem::discriminant(&self.shell.active_modal),
             self.shell.modal_queue.len(),
@@ -2582,6 +2595,16 @@ impl ChatView {
                 summary,
                 risk_level,
             ));
+            self.sync_transport_state();
+            return;
+        }
+
+        if let AcpEvent::ModeChanged { session_id, mode } = &event {
+            if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
+                self.session_mode = *mode;
+            } else if let Some(state) = self.sessions.get_mut(session_id) {
+                state.mode = *mode;
+            }
             self.sync_transport_state();
             return;
         }
@@ -2868,6 +2891,7 @@ impl ChatView {
                     model_id: self.model_id.clone(),
                     current_model: self.current_model.clone(),
                     current_provider: self.current_provider.clone(),
+                    mode: self.session_mode,
                 },
             );
         }
@@ -2894,6 +2918,9 @@ impl ChatView {
         let provider =
             self.provider_for_model(&resp.model, resp.provider.clone().unwrap_or_default());
         self.update_model_identity(resp.model.clone(), provider);
+        // A Home slash command selects the mode before the session exists.
+        let home_mode = self.pending_home_prompt.as_ref().map(|_| self.session_mode);
+        self.session_mode = home_mode.unwrap_or_else(|| resp.mode.unwrap_or(SessionMode::Agent));
         self.home_connection_error = None;
         let home_prompt = self.pending_home_prompt.take();
         if let Some(text) = home_prompt {
@@ -2980,6 +3007,7 @@ impl ChatView {
             }
         }
         self.update_model_identity(load.model.clone(), String::new());
+        self.session_mode = SessionMode::Agent;
         self.request_model_identity(cx);
         self.sync_transport_state();
         cx.notify();
@@ -3016,6 +3044,7 @@ impl ChatView {
             model_id,
             current_model,
             current_provider,
+            mode,
         }) = self.sessions.pop(&id)
         {
             self.pending_session_transition = Some(transition);
@@ -3028,6 +3057,7 @@ impl ChatView {
             self.current_model = current_model;
             self.model_id = model_id;
             self.current_provider = current_provider;
+            self.session_mode = mode;
             self.update_model_identity(
                 self.current_model.clone(),
                 self.current_provider.clone(),
@@ -3479,6 +3509,7 @@ impl ChatView {
         self.outgoing_attachments.clear();
         self.pending_home_prompt = None;
         self.show_home = true;
+        self.session_mode = SessionMode::Agent;
         self.home_connection_error = None;
         self.home_continue_expanded = false;
         if !self.draft_model_manual {
@@ -3569,11 +3600,85 @@ impl ChatView {
             .team_workspace
             .live_status()
             .map(|status| status.project_session_id.clone());
-        params
+        params.with_mode(self.session_mode)
+    }
+
+    fn set_session_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
+        self.session_mode = mode;
+        if let Some(session_id) = self.shell.active_session_id.clone() {
+            let bridge = self.bridge.clone();
+            let rt = self.rt.clone();
+            let sid = session_id.clone();
+            cx.spawn(async move |this, cx| {
+                let result = rt
+                    .spawn(async move { bridge.set_session_mode(&sid, mode).await })
+                    .await;
+                this.update(cx, |view, cx| {
+                    let error = match result {
+                        Ok(Ok(_)) => None,
+                        Ok(Err(error)) => Some(error.to_string()),
+                        Err(error) => Some(error.to_string()),
+                    };
+                    if let Some(error) = error {
+                        if view.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
+                            view.shell.feed.add_system_notice(format!(
+                                "Could not apply {} mode to the runtime: {error}",
+                                mode.label()
+                            ));
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn route_slash_command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(dispatch) = parse_slash_dispatch(text) else {
+            return false;
+        };
+        self.reset_editor(cx);
+        match dispatch {
+            SlashDispatch::SetMode { mode, goal } => {
+                self.set_session_mode(mode, cx);
+                if goal.is_empty() {
+                    let detail = match mode {
+                        SessionMode::Plan => "Read-only planning enabled.",
+                        SessionMode::Agent => "Autonomous agent execution enabled.",
+                        SessionMode::Code => "Direct code execution enabled.",
+                    };
+                    self.shell.feed.add_system_notice(detail);
+                    cx.notify();
+                } else {
+                    self.submit_text(goal, cx);
+                }
+            }
+            SlashDispatch::CycleMode => {
+                let mode = self.session_mode.next();
+                self.set_session_mode(mode, cx);
+                self.shell
+                    .feed
+                    .add_system_notice(format!("Switched to {} mode.", mode.label()));
+                cx.notify();
+            }
+            SlashDispatch::InvalidMode(mode) => {
+                self.shell.feed.add_system_notice(format!(
+                    "Unknown mode \"{mode}\". Choose /plan, /agent, or /code."
+                ));
+                cx.notify();
+            }
+        }
+        true
     }
 
     fn submit_text(&mut self, text: String, cx: &mut Context<Self>) {
         if self.active_turn_running() {
+            return;
+        }
+        if self.route_slash_command(&text, cx) {
             return;
         }
         if self.show_home {
@@ -3992,6 +4097,7 @@ impl ChatView {
             PaletteAction::AddProject => self.add_project_via_picker(cx),
             PaletteAction::SelectSession(id) => self.switch_session(id, cx),
             PaletteAction::SwitchModel => self.request_model_picker(cx),
+            PaletteAction::SwitchMode(mode) => self.set_session_mode(mode, cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar_and_save(cx),
             PaletteAction::ClearHistory => {
                 self.shell.feed.clear();
@@ -5205,6 +5311,18 @@ impl ChatView {
         self.submit_prompt(cx);
     }
 
+    fn on_cycle_session_mode(
+        &mut self,
+        _: &CycleSessionMode,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_turn_running() || self.shell.active_modal.is_open() || self.show_teams {
+            return;
+        }
+        self.set_session_mode(self.session_mode.next(), cx);
+    }
+
     fn on_new_chat(&mut self, _: &shortcuts::NewChat, _: &mut Window, cx: &mut Context<Self>) {
         self.request_new_chat(cx);
     }
@@ -5398,8 +5516,41 @@ impl ChatView {
         self.move_to(starts[line] + self.line_len(line), cx);
     }
 
+    fn slash_selection(&self) -> usize {
+        let count = matching_slash_commands(&self.content).len();
+        if count == 0 {
+            0
+        } else {
+            self.slash_selected % count
+        }
+    }
+
+    fn move_slash_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = matching_slash_commands(&self.content).len();
+        if count == 0 {
+            return;
+        }
+        self.slash_selected =
+            (self.slash_selection() as isize + delta).rem_euclid(count as isize) as usize;
+        cx.notify();
+    }
+
+    fn accept_slash_completion(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_editor_content(format!("{command} "), cx);
+        self.focus_handle.focus(window);
+    }
+
     fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("up", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if !matching_slash_commands(&self.content).is_empty() {
+            self.move_slash_selection(-1, cx);
             return;
         }
         self.move_vertically(true, cx);
@@ -5407,6 +5558,10 @@ impl ChatView {
 
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("down", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if !matching_slash_commands(&self.content).is_empty() {
+            self.move_slash_selection(1, cx);
             return;
         }
         self.move_vertically(false, cx);
@@ -5596,6 +5751,7 @@ impl ChatView {
         self.composer_redo.clear();
         self.composer_edit_group = None;
         self.composer_undo_break = false;
+        self.slash_selected = 0;
         self.content = text;
         let len = self.content.len();
         self.selected_range = len..len;
@@ -6611,7 +6767,10 @@ impl ChatView {
             (!self.content.trim().is_empty() || !self.attachments.is_empty()) && !running;
         let send_btn = SendButton::new(running, can_send);
         let session = variant == ComposerVariant::Session;
-        let placeholder = if session {
+        let mode = self.session_mode;
+        let placeholder = if mode == SessionMode::Plan {
+            "Describe what to plan...".to_string()
+        } else if session {
             SESSION_PLACEHOLDER.to_string()
         } else {
             self.shell.composer.placeholder.clone()
@@ -6730,11 +6889,18 @@ impl ChatView {
 
         let owner = cx.entity().entity_id();
         let attach = motion::ControlMotion::for_identity(owner, "composer_control", "attach");
+        let mode_motion = motion::ControlMotion::for_identity(owner, "composer_control", "mode");
         let model = motion::ControlMotion::for_identity(owner, "composer_control", "model");
         let send = motion::ControlMotion::for_identity(owner, "composer_control", "send");
         let attach_values = attach.values(cx);
+        let mode_values = mode_motion.values(cx);
         let model_values = model.values(cx);
         let send_values = send.values(cx);
+        let mode_color = match mode {
+            SessionMode::Plan => theme.warning_amber(),
+            SessionMode::Agent => theme.accent_blue(),
+            SessionMode::Code => theme.sage_fg(),
+        };
         let send_background: Hsla = if running {
             theme.rose_fg().into()
         } else {
@@ -6771,6 +6937,43 @@ impl ChatView {
                     None,
                     attach_values,
                 )),
+            )
+            .child(
+                motion::hover_feedback(
+                    motion::press_feedback(
+                        div()
+                            .id("composer_mode")
+                            .debug_selector(|| "composer_mode".into())
+                            .tooltip(text_tooltip("Session mode — click or Shift+Tab to cycle")),
+                        mode_motion,
+                        cx,
+                    ),
+                    mode_motion,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.active_turn_running() {
+                        this.set_session_mode(this.session_mode.next(), cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .rounded(px(8.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .border_1()
+                        .border_color(mode_color)
+                        .bg(mode_values
+                            .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into()))
+                        .text_size(px(12.5))
+                        .line_height(px(17.0))
+                        .text_color(theme.mockup_text)
+                        .child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(mode_color))
+                        .child(mode.label()),
+                ),
             )
             .child(div().flex_1())
             .child({
@@ -6898,12 +7101,85 @@ impl ChatView {
             .child(input_area)
             .child(toolbar);
 
-        let glow = glow_card(column, theme, motion::MotionSystem::is_reduced(cx));
+        let accent = if mode == SessionMode::Plan {
+            theme.warning_amber()
+        } else {
+            theme.accent_blue()
+        };
+        let glow =
+            glow_card_with_accent(column, theme, motion::MotionSystem::is_reduced(cx), accent);
+
+        let slash_matches = matching_slash_commands(&self.content);
+        let slash_popover = (!slash_matches.is_empty() && !running).then(|| {
+            let selected = self.slash_selection();
+            let mut popover = div()
+                .absolute()
+                .left_0()
+                .bottom(px(150.0))
+                .w(px(380.0))
+                .max_w_full()
+                .max_h(px(220.0))
+                .p_1()
+                .rounded(px(12.0))
+                .bg(theme.mockup_surface)
+                .border_1()
+                .border_color(theme.mockup_accent_border)
+                .shadow(vec![BoxShadow {
+                    color: gpui::rgba(0x00000066).into(),
+                    offset: point(px(0.0), px(8.0)),
+                    blur_radius: px(24.0),
+                    spread_radius: px(0.0),
+                }])
+                .debug_selector(|| "composer_slash_commands".into());
+            for (index, command) in slash_matches.into_iter().enumerate() {
+                let is_selected = index == selected;
+                popover = popover.child(
+                    div()
+                        .id(SharedString::from(format!("slash_{}", command.name)))
+                        .debug_selector(move || format!("slash_{}", command.name))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(if is_selected {
+                            theme.mockup_accent_chip_bg
+                        } else {
+                            gpui::rgba(0x00000000)
+                        })
+                        .hover(|this| this.bg(theme.mockup_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.accept_slash_completion(command.name, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .font_family(theme.font_mono()[0].clone())
+                                .text_size(px(13.0))
+                                .text_color(if is_selected {
+                                    theme.accent_blue()
+                                } else {
+                                    theme.mockup_text
+                                })
+                                .child(command.name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.mockup_text_dim)
+                                .child(command.summary),
+                        ),
+                );
+            }
+            popover
+        });
 
         // The context bar only appears once the runtime has reported real
         // usage for this session; before the first turn it would show a
         // fabricated "0% full".
-        if session {
+        let mut composer = if session {
             div()
                 .w(px(crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
                 .max_w_full()
@@ -6925,7 +7201,12 @@ impl ChatView {
                 .child(div().w_full().child(glow))
         } else {
             glow
+        };
+        composer = composer.relative();
+        if let Some(popover) = slash_popover {
+            composer = composer.child(popover);
         }
+        composer
     }
 
     fn render_main_pane(
@@ -9128,6 +9409,7 @@ impl Render for ChatView {
             .bg(theme.mockup_canvas)
             .key_context("ChatView")
             .on_action(cx.listener(Self::on_submit))
+            .on_action(cx.listener(Self::on_cycle_session_mode))
             .on_action(cx.listener(Self::on_new_chat))
             .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::on_about))
@@ -10031,6 +10313,7 @@ impl EntityInputHandler for ChatView {
         self.content =
             self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+        self.slash_selected = 0;
         self.marked_range.take();
         cx.notify();
     }
@@ -11349,6 +11632,7 @@ mod tests {
                         model_id: None,
                         current_model: String::new(),
                         current_provider: String::new(),
+                        mode: SessionMode::Agent,
                     },
                 );
                 view.sessions.put(
@@ -11360,6 +11644,7 @@ mod tests {
                         model_id: None,
                         current_model: String::new(),
                         current_provider: String::new(),
+                        mode: SessionMode::Agent,
                     },
                 );
                 view.sync_session_transition(window, cx);
@@ -11708,7 +11993,73 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cached_session_switch_preserves_draft_attachments_and_model(cx: &mut TestAppContext) {
+    fn planning_controls_cycle_and_route_without_persisting(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                assert_eq!(view.session_mode, SessionMode::Agent);
+                view.on_cycle_session_mode(&CycleSessionMode, window, cx);
+                assert_eq!(view.session_mode, SessionMode::Code);
+                view.on_cycle_session_mode(&CycleSessionMode, window, cx);
+                assert_eq!(view.session_mode, SessionMode::Plan);
+
+                view.set_editor_content("/mode agent".to_string(), cx);
+                assert!(view.route_slash_command("/mode agent", cx));
+                assert_eq!(view.session_mode, SessionMode::Agent);
+                assert!(view.content.is_empty());
+
+                view.set_session_mode(SessionMode::Plan, cx);
+                view.request_new_chat(cx);
+                assert_eq!(view.session_mode, SessionMode::Agent);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn prompt_params_carry_the_live_session_mode(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                view.session_mode = SessionMode::Plan;
+                let params = view.prompt_params("ses_plan", "Inspect the parser", Vec::new());
+                assert_eq!(params.mode, Some(SessionMode::Plan));
+                assert_eq!(params.session_id, "ses_plan");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn home_plan_prompt_keeps_its_mode_when_the_session_is_adopted(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.show_home = true;
+                view.session_mode = SessionMode::Plan;
+                view.pending_home_prompt = Some("Inspect the parser".to_string());
+                view.adopt_session(
+                    SessionNewResponse {
+                        session_id: "ses_home_plan".to_string(),
+                        cwd: String::new(),
+                        model: "test-model".to_string(),
+                        mode: Some(SessionMode::Agent),
+                        provider: None,
+                        tools_count: None,
+                        skills_count: None,
+                        cow_backend: None,
+                        splash_text: None,
+                    },
+                    true,
+                    cx,
+                );
+                assert!(!view.show_home);
+                assert_eq!(view.session_mode, SessionMode::Plan);
+                assert!(view.pending_home_prompt.is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn cached_session_switch_preserves_draft_attachments_model_and_mode(cx: &mut TestAppContext) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -11736,6 +12087,7 @@ mod tests {
                 view.model_id = Some("model-a".to_string());
                 view.current_model = "model-a".to_string();
                 view.current_provider = "Provider A".to_string();
+                view.session_mode = SessionMode::Code;
                 view.sessions.put(
                     "b".to_string(),
                     SessionState {
@@ -11745,6 +12097,7 @@ mod tests {
                         model_id: Some("model-b".to_string()),
                         current_model: "model-b".to_string(),
                         current_provider: "Provider B".to_string(),
+                        mode: SessionMode::Plan,
                     },
                 );
 
@@ -11753,12 +12106,14 @@ mod tests {
                 assert_eq!(view.attachments, vec!["b.txt".to_string()]);
                 assert_eq!(view.shell.composer.model_pill.model_name, "model-b");
                 assert_eq!(view.shell.composer.model_pill.provider_name, "Provider B");
+                assert_eq!(view.session_mode, SessionMode::Plan);
 
                 view.switch_session("a".to_string(), cx);
                 assert_eq!(view.content, "Draft A");
                 assert_eq!(view.attachments, vec!["a.txt".to_string()]);
                 assert_eq!(view.shell.composer.model_pill.model_name, "model-a");
                 assert_eq!(view.shell.composer.model_pill.provider_name, "Provider A");
+                assert_eq!(view.session_mode, SessionMode::Code);
             });
         });
     }
@@ -11781,6 +12136,7 @@ mod tests {
                     model_id: None,
                     current_model: String::new(),
                     current_provider: String::new(),
+                    mode: SessionMode::Agent,
                 };
 
                 for index in 0..SESSION_CACHE_CAPACITY {

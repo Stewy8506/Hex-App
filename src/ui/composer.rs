@@ -11,6 +11,7 @@
 use std::sync::{Arc, Mutex};
 
 use gpui::*;
+use hex_protocol::models::SessionMode;
 
 use crate::theme::HermesTheme;
 use crate::ui::token_gauge::TokenGaugeWidget;
@@ -73,6 +74,81 @@ pub const CONTEXT_LABEL_SIZE: f32 = 13.0;
 /// Session-screen composer placeholder (the Start screen uses the
 /// `PromptComposer` default).
 pub const SESSION_PLACEHOLDER: &str = "Ask a follow-up...";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub mode: Option<SessionMode>,
+}
+
+pub const SLASH_COMMANDS: [SlashCommand; 4] = [
+    SlashCommand {
+        name: "/plan",
+        summary: "Plan a goal without changing the workspace",
+        mode: Some(SessionMode::Plan),
+    },
+    SlashCommand {
+        name: "/mode",
+        summary: "Show or switch the live session mode",
+        mode: None,
+    },
+    SlashCommand {
+        name: "/agent",
+        summary: "Switch to autonomous agent execution",
+        mode: Some(SessionMode::Agent),
+    },
+    SlashCommand {
+        name: "/code",
+        summary: "Switch to direct code execution",
+        mode: Some(SessionMode::Code),
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlashDispatch {
+    SetMode { mode: SessionMode, goal: String },
+    CycleMode,
+    InvalidMode(String),
+}
+
+pub fn matching_slash_commands(input: &str) -> Vec<&'static SlashCommand> {
+    let query = input;
+    if !query.starts_with('/') || query.chars().any(char::is_whitespace) {
+        return Vec::new();
+    }
+    SLASH_COMMANDS
+        .iter()
+        .filter(|command| command.name.starts_with(&query.to_ascii_lowercase()))
+        .collect()
+}
+
+pub fn parse_slash_dispatch(input: &str) -> Option<SlashDispatch> {
+    let trimmed = input.trim();
+    let (name, goal) = trimmed
+        .split_once(char::is_whitespace)
+        .map_or((trimmed, ""), |(name, rest)| (name, rest.trim()));
+    let command = SLASH_COMMANDS
+        .iter()
+        .find(|command| command.name.eq_ignore_ascii_case(name))?;
+    if command.name == "/mode" && goal.is_empty() {
+        return Some(SlashDispatch::CycleMode);
+    }
+    if command.name == "/mode" {
+        return Some(
+            SessionMode::parse(goal)
+                .map(|mode| SlashDispatch::SetMode {
+                    mode,
+                    goal: String::new(),
+                })
+                .unwrap_or_else(|| SlashDispatch::InvalidMode(goal.to_string())),
+        );
+    }
+    command.mode.map(|mode| SlashDispatch::SetMode {
+        mode,
+        goal: goal.to_string(),
+    })
+}
 
 /// Maps a linear animation phase to the mockup's ease-in-out breathing curve.
 pub fn breathe_easing(t: f32) -> f32 {
@@ -153,8 +229,10 @@ impl Global for GlowCardProbe {}
 /// card padding (20px 22px 14px 22px). `inner` is the composer column
 /// (input row + toolbar); the column supplies its own 30px gap.
 pub fn glow_card(inner: Div, theme: &HermesTheme, reduced: bool) -> Div {
-    let accent = theme.accent_blue();
+    glow_card_with_accent(inner, theme, reduced, theme.accent_blue())
+}
 
+pub fn glow_card_with_accent(inner: Div, theme: &HermesTheme, reduced: bool, accent: Rgba) -> Div {
     let card = div()
         .relative()
         .w_full()
@@ -311,6 +389,66 @@ impl PromptComposer {
 
     pub fn can_send(&self) -> bool {
         !self.input_text.trim().is_empty() && !self.is_streaming
+    }
+}
+
+#[cfg(test)]
+mod planning_tests {
+    use super::{matching_slash_commands, parse_slash_dispatch, SlashDispatch};
+    use hex_protocol::models::SessionMode;
+
+    #[test]
+    fn slash_autocomplete_matches_planning_commands() {
+        let names: Vec<_> = matching_slash_commands("/")
+            .into_iter()
+            .map(|command| command.name)
+            .collect();
+        assert_eq!(names, vec!["/plan", "/mode", "/agent", "/code"]);
+        assert_eq!(matching_slash_commands("/pl")[0].name, "/plan");
+        assert!(matching_slash_commands("/plan ").is_empty());
+        assert!(matching_slash_commands("plan").is_empty());
+    }
+
+    #[test]
+    fn slash_dispatch_switches_modes_and_preserves_goals() {
+        assert_eq!(
+            parse_slash_dispatch("/plan split the parser"),
+            Some(SlashDispatch::SetMode {
+                mode: SessionMode::Plan,
+                goal: "split the parser".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_slash_dispatch("/agent fix the bug"),
+            Some(SlashDispatch::SetMode {
+                mode: SessionMode::Agent,
+                goal: "fix the bug".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_slash_dispatch("/code update tests"),
+            Some(SlashDispatch::SetMode {
+                mode: SessionMode::Code,
+                goal: "update tests".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn mode_slash_cycles_or_selects_a_valid_mode() {
+        assert_eq!(parse_slash_dispatch("/mode"), Some(SlashDispatch::CycleMode));
+        assert_eq!(
+            parse_slash_dispatch("/MODE ask"),
+            Some(SlashDispatch::SetMode {
+                mode: SessionMode::Plan,
+                goal: String::new(),
+            })
+        );
+        assert_eq!(
+            parse_slash_dispatch("/mode turbo"),
+            Some(SlashDispatch::InvalidMode("turbo".to_string()))
+        );
+        assert_eq!(parse_slash_dispatch("/unknown"), None);
     }
 }
 

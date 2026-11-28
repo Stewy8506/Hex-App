@@ -191,6 +191,9 @@ impl AppShell {
                 // Gauge update is owned by ChatView's route_event; shell keeps
                 // no gauge state of its own.
             }
+            AcpEvent::ModeChanged { .. } => {
+                // Live mode state is owned by ChatView.
+            }
             AcpEvent::ThoughtChunk { .. } => {
                 // Reasoning state is owned by ChatView; the static shell path
                 // renders no thinking disclosure.
