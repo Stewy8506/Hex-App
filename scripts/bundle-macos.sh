@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="HEX Desktop.app"
+APP_NAME="HEX.app"
 BUILD_PROFILE="${1:-release}"
 
 echo "Building hex-desktop (${BUILD_PROFILE})..."
