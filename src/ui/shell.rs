@@ -13,8 +13,8 @@ use crate::ui::tool_card::ToolCallCard;
 
 // --- Mockup session-header metrics (docs/design mockups-desktop) ---
 
-/// Header height in px.
-pub const HEADER_HEIGHT: f32 = 60.0;
+/// Header height in px (44px aligns nav controls vertically with traffic lights at y=22px).
+pub const HEADER_HEIGHT: f32 = 44.0;
 /// Space reserved for macOS window controls when no sidebar covers them.
 pub const TRAFFIC_LIGHT_GUTTER: f32 = 80.0;
 /// Header horizontal padding.
@@ -221,6 +221,9 @@ impl AppShell {
             AcpEvent::CloudAccount(_) => {
                 // Routed by ChatView (footer + notices); shell keeps no state.
             }
+            AcpEvent::Team(_) => {
+                // Routed by ChatView into the live Teams workspace.
+            }
         }
     }
 
@@ -261,7 +264,7 @@ mod tests {
     #[test]
     fn test_header_tokens_match_mockup() {
         let theme = HermesTheme::default();
-        assert_eq!(HEADER_HEIGHT, 60.0);
+        assert_eq!(HEADER_HEIGHT, 44.0);
         assert_eq!(HEADER_PADDING_X, 20.0);
         assert_eq!(HEADER_ICON, 16.0);
         assert_eq!(SEGMENTED_RADIUS, 12.0);

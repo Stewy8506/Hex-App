@@ -16,7 +16,7 @@ use crate::ui::diff_view::DiffView;
 use crate::ui::icon_svg;
 use crate::ui::motion::{self, RevealMotion, RevealValues};
 use crate::ui::payload::{
-    copy_button, preview_notice, preview_text, ScrollablePayload, TextCopyHandler,
+    copy_button, preview_notice, preview_text_shared, ScrollablePayload, TextCopyHandler,
     PAYLOAD_MAX_HEIGHT,
 };
 
@@ -73,8 +73,104 @@ pub fn tool_icon(name: &str) -> &'static str {
         "write_file" | "edit_file" | "patch" => "pencil",
         "read_file" | "list_directory" | "find_files" => "notebooks",
         "web_search" | "browser" => "search",
+        "web_extract" | "fetch_url" | "read_url" => "browser",
         "delegate" | "subagent" => "team",
         _ => "settings",
+    }
+}
+
+/// Returns the subtle inline category icon shown next to a compact timeline verb.
+pub fn tool_timeline_icon(name: &str) -> &'static str {
+    match name {
+        "run_command" | "execute_command" | "bash" | "shell" => "terminal",
+        "write_file" | "edit_file" | "patch" => "pencil",
+        "read_file" => "files",
+        "list_directory" | "find_files" | "list_dir" => "folder",
+        "web_search" => "search",
+        "web_extract" | "fetch_url" | "read_url" | "browser" => "browser",
+        "delegate" | "subagent" => "team",
+        _ => "settings",
+    }
+}
+
+/// Returns a concise human action verb matching the timeline mockup
+/// (`Terminal command ran`, `Searched web`, `Read file`, etc.).
+pub fn tool_action_label(name: &str, running: bool, failed: bool) -> String {
+    match (name, running, failed) {
+        ("run_command" | "execute_command" | "bash" | "shell", true, _) => {
+            "Running terminal command".to_string()
+        }
+        ("run_command" | "execute_command" | "bash" | "shell", false, true) => {
+            "Terminal command failed".to_string()
+        }
+        ("run_command" | "execute_command" | "bash" | "shell", false, false) => {
+            "Terminal command ran".to_string()
+        }
+        ("web_search", true, _) => "Searching web".to_string(),
+        ("web_search", false, _) => "Searched web".to_string(),
+        ("web_extract" | "fetch_url" | "read_url", true, _) => "Extracting page".to_string(),
+        ("web_extract" | "fetch_url" | "read_url", false, _) => "Extracted page".to_string(),
+        ("read_file", true, _) => "Reading file".to_string(),
+        ("read_file", false, _) => "Read file".to_string(),
+        ("write_file", true, _) => "Writing file".to_string(),
+        ("write_file", false, _) => "Wrote file".to_string(),
+        ("edit_file" | "patch", true, _) => "Editing file".to_string(),
+        ("edit_file" | "patch", false, _) => "Edited file".to_string(),
+        ("list_directory" | "find_files" | "list_dir", true, _) => "Listing files".to_string(),
+        ("list_directory" | "find_files" | "list_dir", false, _) => "Listed files".to_string(),
+        _ => name.replace('_', " "),
+    }
+}
+
+/// Extracts a clean single-line argument summary (`cmd`, `query`, `url`, `path`, …)
+/// for compact timeline rows.
+pub fn tool_summary_preview(arguments_json: &str) -> String {
+    let trimmed = arguments_json.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return String::new();
+    }
+    let single_line = if let Ok(serde_json::Value::Object(map)) =
+        serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        let preferred_keys = [
+            "CommandLine",
+            "command",
+            "cmd",
+            "query",
+            "url",
+            "Path",
+            "path",
+            "file_path",
+            "pattern",
+            "Prompt",
+            "prompt",
+        ];
+        preferred_keys
+            .iter()
+            .find_map(|k| map.get(*k).and_then(|v| v.as_str()))
+            .map(str::to_string)
+            .or_else(|| {
+                map.values()
+                    .find_map(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| trimmed.to_string())
+    } else {
+        trimmed.to_string()
+    };
+    let collapsed = single_line
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let max_chars = 110;
+    if collapsed.chars().count() > max_chars {
+        let mut s: String = collapsed.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    } else {
+        collapsed
     }
 }
 
@@ -88,6 +184,7 @@ pub struct ToolCallCard {
     pub diff: Option<DiffView>,
     pub status: ToolStatus,
     pub duration_ms: Option<u64>,
+    pub details_expanded: bool,
     pub input_expanded: bool,
     pub output_expanded: bool,
 }
@@ -106,9 +203,19 @@ impl ToolCallCard {
             diff: None,
             status: ToolStatus::Running,
             duration_ms: None,
+            details_expanded: false,
             input_expanded: false,
             output_expanded: true,
         }
+    }
+
+    pub fn with_details_expanded(mut self, expanded: bool) -> Self {
+        self.details_expanded = expanded;
+        self
+    }
+
+    pub fn toggle_details(&mut self) {
+        self.details_expanded = !self.details_expanded;
     }
 
     pub fn with_output(mut self, output: impl Into<String>) -> Self {
@@ -357,8 +464,8 @@ impl ToolCallCard {
         on_copy: Option<&TextCopyHandler>,
     ) -> Div {
         let (preview, truncated) = on_copy
-            .map(|_| preview_text(text, 400))
-            .unwrap_or_else(|| (text.to_string(), false));
+            .map(|_| preview_text_shared(text, 400))
+            .unwrap_or_else(|| (SharedString::from(text.to_string()), false));
         let mut block = div()
             .w_full()
             .min_w_0()
@@ -430,6 +537,94 @@ impl ToolCallCard {
             Some((input, cx)),
             Some((output, cx)),
         )
+    }
+
+    /// Renders the compact inline details drawer shown when a single timeline
+    /// tool row is expanded (`Parameters`, optional `Diff`, and `Output`).
+    pub fn render_details_drawer(
+        &self,
+        theme: &HermesTheme,
+        on_input: Option<ToolFoldClickHandler>,
+        on_output: Option<ToolFoldClickHandler>,
+        on_copy: Option<TextCopyHandler>,
+    ) -> Div {
+        self.render_drawer_inner(theme, on_input, on_output, on_copy, None, None)
+    }
+
+    pub fn render_details_drawer_motion(
+        &self,
+        theme: &HermesTheme,
+        on_input: Option<ToolFoldClickHandler>,
+        on_output: Option<ToolFoldClickHandler>,
+        on_copy: Option<TextCopyHandler>,
+        window: &mut Window,
+        cx: &mut App,
+        owner: EntityId,
+    ) -> Div {
+        let input =
+            RevealMotion::for_identity(owner, "tool_reveal", &format!("{}:input", self.call_id));
+        let output =
+            RevealMotion::for_identity(owner, "tool_reveal", &format!("{}:output", self.call_id));
+        input.ensure(window, cx, f32::from(self.input_expanded));
+        output.ensure(window, cx, f32::from(self.output_expanded));
+        self.render_drawer_inner(
+            theme,
+            on_input,
+            on_output,
+            on_copy,
+            Some((input, cx)),
+            Some((output, cx)),
+        )
+    }
+
+    fn render_drawer_inner(
+        &self,
+        theme: &HermesTheme,
+        on_input: Option<ToolFoldClickHandler>,
+        on_output: Option<ToolFoldClickHandler>,
+        on_copy: Option<TextCopyHandler>,
+        input_reveal: Option<(RevealMotion, &App)>,
+        output_reveal: Option<(RevealMotion, &App)>,
+    ) -> Div {
+        let mut card = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.mockup_border)
+            .bg(theme.mockup_surface)
+            .overflow_hidden()
+            .child(self.render_input_fold(
+                theme,
+                on_input.as_ref(),
+                on_copy.as_ref(),
+                input_reveal,
+            ));
+
+        if let Some(diff_view) = &self.diff {
+            card = card.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .border_t_1()
+                    .border_color(theme.mockup_border)
+                    .child(diff_view.render_with_copy(
+                        theme,
+                        on_copy.as_ref(),
+                        &format!("tool_diff_{}", self.call_id),
+                    )),
+            );
+        }
+
+        if let Some(output_fold) =
+            self.render_output_fold(theme, on_output.as_ref(), on_copy.as_ref(), output_reveal)
+        {
+            card = card.child(output_fold);
+        }
+
+        card
     }
 
     fn render_inner(

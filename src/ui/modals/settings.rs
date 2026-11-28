@@ -17,9 +17,10 @@ use crate::ui::modals::text_input::{
 use crate::ui::modals::{modal_press, ModalMotion};
 use crate::ui::motion::MotionPreference;
 use hex_protocol::models::{
-    ConfigGetResponse, GcPreviewResponse, ProviderCredentialSource, ProviderCredentialStorage,
-    ProviderDescriptor, ProviderEndpointSource, ProvidersListResponse, ToolDefinition,
-    ToolPolicyEntry, ToolPolicyMode, ToolPolicyMutationResponse, ToolsPolicyResponse,
+    CleanArtifactsResponse, ConfigGetResponse, GcPreviewResponse, ProviderCredentialSource,
+    ProviderCredentialStorage, ProviderDescriptor, ProviderEndpointSource, ProvidersListResponse,
+    StorageBreakdownResponse, ToolDefinition, ToolPolicyEntry, ToolPolicyMode,
+    ToolPolicyMutationResponse, ToolsPolicyResponse,
 };
 
 /// Navigation categories displayed in [`SettingsModal`].
@@ -179,7 +180,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 39] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 44] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -388,6 +389,13 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 39] = [
     },
     SettingDescriptor {
         section: SettingsSection::Retention,
+        key: "desktop.action.storageScan",
+        label: "Inspect disk & build caches",
+        description: "Measure .hex/data storage, free disk space, and git-untracked build caches (such as target/).",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Retention,
         key: "desktop.action.gcPreview",
         label: "Preview cleanup sweep",
         description: "Run a read-only dry-run sweep that reports what a retention cleanup would reclaim. Nothing is deleted.",
@@ -395,9 +403,37 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 39] = [
     },
     SettingDescriptor {
         section: SettingsSection::Retention,
+        key: "desktop.action.gcRun",
+        label: "Run HEX retention cleanup",
+        description: "Prune expired task workspaces, CoW snapshots, and unreferenced CAS blobs now (two-step confirm).",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Retention,
+        key: "desktop.action.cleanArtifacts",
+        label: "Clean project build caches",
+        description: "Dry-run then safely remove git-untracked derived build caches (such as Cargo target/).",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Retention,
+        key: "desktop.info.storageBreakdown",
+        label: "Storage & cache inventory",
+        description: "Disk usage across .hex/data and derived project build caches.",
+        kind: SettingKind::Info,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Retention,
         key: "desktop.info.gcPreview",
         label: "Cleanup preview",
-        description: "Last dry-run sweep result for this runtime's data directory.",
+        description: "Last retention sweep report for this runtime's data directory.",
+        kind: SettingKind::Info,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Retention,
+        key: "desktop.info.cleanArtifacts",
+        label: "Build cache cleanup",
+        description: "Dry-run inspection or cleanup report for derived project build caches.",
         kind: SettingKind::Info,
     },
     SettingDescriptor {
@@ -444,6 +480,16 @@ fn is_desktop_setting(key: &str) -> bool {
     key.starts_with("desktop.")
 }
 
+fn action_badge_label(key: &str) -> &'static str {
+    match key {
+        "desktop.action.storageScan" => "Scan",
+        "desktop.action.gcPreview" => "Dry-run",
+        "desktop.action.gcRun" => "Prune",
+        "desktop.action.cleanArtifacts" => "Clean",
+        _ => "Open",
+    }
+}
+
 fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
     let theme_options: Vec<String> = ThemePreset::ALL
         .iter()
@@ -468,7 +514,7 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
             fields.push(SettingField::Action {
                 key: descriptor.key,
                 label: descriptor.label,
-                value: "Open".to_string(),
+                value: action_badge_label(descriptor.key).to_string(),
             });
             continue;
         }
@@ -690,17 +736,32 @@ fn provider_fields(state: &ProvidersState) -> Vec<SettingField> {
     }
 }
 
-fn gc_preview_fields(preview: Option<&GcPreviewResponse>) -> Vec<SettingField> {
+fn gc_preview_fields(preview: Option<&GcPreviewResponse>, is_dry_run: bool) -> Vec<SettingField> {
     let Some(preview) = preview else {
         return Vec::new();
     };
-    let mut description = format!(
-        "Would prune {} workspaces, {} snapshots, and {} CAS blobs in {} ms. Nothing was deleted.",
-        preview.workspaces_deleted,
-        preview.snapshots_deleted,
-        preview.cas_blobs_deleted,
-        preview.duration_ms
-    );
+    let mut description = if is_dry_run {
+        format!(
+            "Would prune {} workspaces, {} snapshots, and {} CAS blobs in {} ms. Nothing was deleted.",
+            preview.workspaces_deleted,
+            preview.snapshots_deleted,
+            preview.cas_blobs_deleted,
+            preview.duration_ms
+        )
+    } else {
+        format!(
+            "Pruned {} workspaces, {} snapshots, and {} CAS blobs (vacuum: {}) in {} ms.",
+            preview.workspaces_deleted,
+            preview.snapshots_deleted,
+            preview.cas_blobs_deleted,
+            if preview.vacuum_mode.is_empty() {
+                "none"
+            } else {
+                preview.vacuum_mode.as_str()
+            },
+            preview.duration_ms
+        )
+    };
     if !preview.errors.is_empty() {
         description.push_str(&format!(
             " The sweep reported {} error(s).",
@@ -709,8 +770,90 @@ fn gc_preview_fields(preview: Option<&GcPreviewResponse>) -> Vec<SettingField> {
     }
     vec![SettingField::Info {
         key: "desktop.info.gcPreview",
-        label: "Cleanup preview (dry-run)".to_string(),
+        label: if is_dry_run {
+            "Cleanup preview (dry-run)".to_string()
+        } else {
+            "HEX retention cleanup completed".to_string()
+        },
         value: preview.total_reclaimed_human.clone(),
+        description,
+    }]
+}
+
+fn storage_breakdown_fields(breakdown: Option<&StorageBreakdownResponse>) -> Vec<SettingField> {
+    let Some(info) = breakdown else {
+        return Vec::new();
+    };
+    let caches_summary = if info.build_caches.is_empty() {
+        "No project build caches detected.".to_string()
+    } else {
+        let top = &info.build_caches[0];
+        format!(
+            "{} build cache(s) ({}) · top: {} ({}, {} tracked files)",
+            info.build_caches.len(),
+            info.total_build_cache_human,
+            top.id,
+            top.size_human,
+            top.git_tracked_files
+        )
+    };
+    vec![SettingField::Info {
+        key: "desktop.info.storageBreakdown",
+        label: "Disk usage (.hex/data & caches)".to_string(),
+        value: format!(
+            "{} hex · {} caches · {} free",
+            info.total_hex_human, info.total_build_cache_human, info.disk_free_human
+        ),
+        description: format!(
+            "Ledger: {:.1} MB · Snapshots: {:.1} MB · CAS: {:.1} MB. {}",
+            info.ledger_db_bytes as f64 / (1024.0 * 1024.0),
+            info.snapshots_bytes as f64 / (1024.0 * 1024.0),
+            info.cas_bytes as f64 / (1024.0 * 1024.0),
+            caches_summary,
+        ),
+    }]
+}
+
+fn clean_artifacts_fields(report: Option<&CleanArtifactsResponse>) -> Vec<SettingField> {
+    let Some(rep) = report else {
+        return Vec::new();
+    };
+    let mut description = if rep.dry_run {
+        format!(
+            "Dry-run: {} target(s) ({} files, {} logical) ready to clean safely. Activate Clean again to delete.",
+            rep.targets_cleaned.len(),
+            rep.files_removed,
+            rep.logical_reclaimed_human
+        )
+    } else {
+        format!(
+            "Removed {} files across [{}] ({} logical, {} physical disk freed; {} free now) in {} ms.",
+            rep.files_removed,
+            rep.targets_cleaned.join(", "),
+            rep.logical_reclaimed_human,
+            rep.physical_reclaimed_human,
+            rep.disk_free_after_human,
+            rep.duration_ms
+        )
+    };
+    if !rep.warnings.is_empty() {
+        description.push_str(&format!(" Warnings: {}", rep.warnings.join("; ")));
+    }
+    if !rep.errors.is_empty() {
+        description.push_str(&format!(" Blocked/Errors: {}", rep.errors.join("; ")));
+    }
+    vec![SettingField::Info {
+        key: "desktop.info.cleanArtifacts",
+        label: if rep.dry_run {
+            "Build cache dry-run".to_string()
+        } else {
+            "Build cache cleaned".to_string()
+        },
+        value: if rep.dry_run {
+            rep.logical_reclaimed_human.clone()
+        } else {
+            format!("{} freed", rep.physical_reclaimed_human)
+        },
         description,
     }]
 }
@@ -1101,6 +1244,11 @@ pub struct SettingsModal {
     pub skills: InventoryState,
     pub providers: ProvidersState,
     pub gc_preview: Option<GcPreviewResponse>,
+    pub gc_last_was_dry_run: bool,
+    pub storage_breakdown: Option<StorageBreakdownResponse>,
+    pub clean_report: Option<CleanArtifactsResponse>,
+    pub gc_confirm_armed: bool,
+    pub clean_confirm_armed: bool,
     provider_drafts: HashMap<String, ProviderDraft>,
     tool_policy_drafts: HashMap<String, ToolPolicyMode>,
     tool_policy_active: bool,
@@ -1140,6 +1288,11 @@ impl PartialEq for SettingsModal {
             && self.skills == other.skills
             && self.providers == other.providers
             && self.gc_preview == other.gc_preview
+            && self.gc_last_was_dry_run == other.gc_last_was_dry_run
+            && self.storage_breakdown == other.storage_breakdown
+            && self.clean_report == other.clean_report
+            && self.gc_confirm_armed == other.gc_confirm_armed
+            && self.clean_confirm_armed == other.clean_confirm_armed
             && self.provider_drafts == other.provider_drafts
             && self.tool_policy_drafts == other.tool_policy_drafts
             && self.tool_policy_active == other.tool_policy_active
@@ -1193,6 +1346,11 @@ impl Default for SettingsModal {
             skills,
             providers,
             gc_preview: None,
+            gc_last_was_dry_run: true,
+            storage_breakdown: None,
+            clean_report: None,
+            gc_confirm_armed: false,
+            clean_confirm_armed: false,
             provider_drafts: HashMap::new(),
             tool_policy_drafts: HashMap::new(),
             tool_policy_active: false,
@@ -1305,7 +1463,7 @@ impl SettingsModal {
             SettingKind::Action => SettingField::Action {
                 key: descriptor.key,
                 label: descriptor.label,
-                value: "Open".to_string(),
+                value: action_badge_label(descriptor.key).to_string(),
             },
             SettingKind::Info => SettingField::Info {
                 key: descriptor.key,
@@ -1359,7 +1517,9 @@ impl SettingsModal {
         fields.extend(tool_info_fields(&self.tools));
         fields.extend(skill_info_fields(&self.skills));
         fields.extend(provider_fields(&self.providers));
-        fields.extend(gc_preview_fields(self.gc_preview.as_ref()));
+        fields.extend(gc_preview_fields(self.gc_preview.as_ref(), self.gc_last_was_dry_run));
+        fields.extend(storage_breakdown_fields(self.storage_breakdown.as_ref()));
+        fields.extend(clean_artifacts_fields(self.clean_report.as_ref()));
 
         let mut originals = HashMap::new();
         for field in &fields {
@@ -1573,11 +1733,100 @@ impl SettingsModal {
 
     pub fn set_gc_preview(&mut self, preview: GcPreviewResponse) {
         self.gc_preview = Some(preview);
+        self.gc_last_was_dry_run = true;
+        self.gc_confirm_armed = false;
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
         self.status = Some("Preview complete — nothing was deleted.".to_string());
         self.scroll_selected_into_view();
+    }
+
+    pub fn arm_gc_run(&mut self, preview: GcPreviewResponse) {
+        let summary = preview.total_reclaimed_human.clone();
+        let count = preview.workspaces_deleted + preview.snapshots_deleted + preview.cas_blobs_deleted;
+        self.gc_preview = Some(preview);
+        self.gc_last_was_dry_run = true;
+        self.gc_confirm_armed = true;
+        self.refresh_inventory_fields();
+        self.busy = false;
+        self.error = None;
+        self.status = Some(format!(
+            "Ready to prune {count} item(s) ({summary}). Activate 'Run HEX retention cleanup' again to confirm."
+        ));
+        self.scroll_selected_into_view();
+    }
+
+    pub fn set_gc_run(&mut self, report: GcPreviewResponse) {
+        let summary = report.total_reclaimed_human.clone();
+        self.gc_preview = Some(report);
+        self.gc_last_was_dry_run = false;
+        self.gc_confirm_armed = false;
+        self.refresh_inventory_fields();
+        self.busy = false;
+        self.error = None;
+        self.status = Some(format!("HEX retention cleanup complete — reclaimed {summary}."));
+        self.scroll_selected_into_view();
+    }
+
+    pub fn set_storage_breakdown(&mut self, breakdown: StorageBreakdownResponse) {
+        let summary = format!(
+            "{} hex · {} build caches · {} free",
+            breakdown.total_hex_human,
+            breakdown.total_build_cache_human,
+            breakdown.disk_free_human
+        );
+        self.storage_breakdown = Some(breakdown);
+        self.refresh_inventory_fields();
+        self.busy = false;
+        self.error = None;
+        self.status = Some(format!("Storage scan complete: {summary}."));
+        self.scroll_selected_into_view();
+    }
+
+    pub fn set_clean_preview(&mut self, report: CleanArtifactsResponse) {
+        let armable = !report.targets_cleaned.is_empty() && report.errors.is_empty();
+        let summary = if armable {
+            format!(
+                "Dry-run verified {} file(s) ({}) with 0 tracked files. Activate 'Clean project build caches' again to remove.",
+                report.files_removed, report.logical_reclaimed_human
+            )
+        } else if !report.errors.is_empty() {
+            format!("Cleanup check blocked: {}", report.errors.join("; "))
+        } else {
+            "No cleanable project build caches found.".to_string()
+        };
+        self.clean_report = Some(report);
+        self.clean_confirm_armed = armable;
+        self.refresh_inventory_fields();
+        self.busy = false;
+        self.error = None;
+        self.status = Some(summary);
+        self.scroll_selected_into_view();
+    }
+
+    pub fn set_clean_executed(&mut self, report: CleanArtifactsResponse) {
+        let summary = format!(
+            "Cleaned {} file(s) — {} logical ({} physical disk freed, {} free now).",
+            report.files_removed,
+            report.logical_reclaimed_human,
+            report.physical_reclaimed_human,
+            report.disk_free_after_human
+        );
+        self.clean_report = Some(report);
+        self.clean_confirm_armed = false;
+        self.refresh_inventory_fields();
+        self.busy = false;
+        self.error = None;
+        self.status = Some(summary);
+        self.scroll_selected_into_view();
+    }
+
+    pub fn fail_maintenance(&mut self, message: impl Into<String>) {
+        self.busy = false;
+        self.gc_confirm_armed = false;
+        self.clean_confirm_armed = false;
+        self.error = Some(message.into());
     }
 
     pub fn set_tools_error(&mut self, message: impl Into<String>) {
@@ -1779,7 +2028,11 @@ impl SettingsModal {
         self.fields.extend(skill_info_fields(&self.skills));
         self.fields.extend(provider_fields(&self.providers));
         self.fields
-            .extend(gc_preview_fields(self.gc_preview.as_ref()));
+            .extend(gc_preview_fields(self.gc_preview.as_ref(), self.gc_last_was_dry_run));
+        self.fields
+            .extend(storage_breakdown_fields(self.storage_breakdown.as_ref()));
+        self.fields
+            .extend(clean_artifacts_fields(self.clean_report.as_ref()));
         if let Some(key) = selected_info_key {
             self.selected = self
                 .fields
@@ -2333,6 +2586,8 @@ impl SettingsModal {
             .iter()
             .position(|field| setting_descriptor(field.key()).section == section)
             .unwrap_or(self.fields.len());
+        self.gc_confirm_armed = false;
+        self.clean_confirm_armed = false;
         self.selection_anchor = 0;
         self.scroll_selected_into_view();
     }
@@ -2345,6 +2600,8 @@ impl SettingsModal {
         self.clear_search();
         self.selected = index.min(self.fields.len());
         self.provider_delete_confirmation = None;
+        self.gc_confirm_armed = false;
+        self.clean_confirm_armed = false;
         if let Some(field) = self.fields.get(self.selected) {
             self.active_section = setting_descriptor(field.key()).section;
         }
@@ -4001,7 +4258,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 30 + keyboard_count);
+        assert_eq!(modal.fields.len(), 33 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 14);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -4855,6 +5112,54 @@ mod tests {
     }
 
     #[test]
+    fn test_storage_breakdown_and_two_step_clean_arming() {
+        let mut modal = SettingsModal::loading();
+        modal.apply_view(&sample_view());
+        assert!(!modal.gc_confirm_armed);
+        assert!(!modal.clean_confirm_armed);
+
+        modal.set_storage_breakdown(StorageBreakdownResponse {
+            total_hex_human: "2.40 GB".to_string(),
+            total_build_cache_human: "13.00 GB".to_string(),
+            disk_free_human: "222.00 GB".to_string(),
+            build_caches: vec![hex_protocol::models::BuildCacheEntry {
+                id: "target".to_string(),
+                size_human: "13.00 GB".to_string(),
+                git_tracked_files: 0,
+                safe_to_clean: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(modal
+            .fields
+            .iter()
+            .any(|f| matches!(f, SettingField::Info { key: "desktop.info.storageBreakdown", value, .. } if value.contains("13.00 GB caches"))));
+
+        modal.arm_gc_run(GcPreviewResponse {
+            dry_run: true,
+            total_reclaimed_human: "120.0 MB".to_string(),
+            workspaces_deleted: 2,
+            ..Default::default()
+        });
+        assert!(modal.gc_confirm_armed);
+
+        modal.set_clean_preview(CleanArtifactsResponse {
+            dry_run: true,
+            targets_cleaned: vec!["target".to_string()],
+            files_removed: 404_013,
+            logical_reclaimed_human: "68.40 GB".to_string(),
+            ..Default::default()
+        });
+        assert!(modal.clean_confirm_armed);
+
+        // Switching sections resets destructive confirmations cleanly.
+        modal.select_section(SettingsSection::Model);
+        assert!(!modal.gc_confirm_armed);
+        assert!(!modal.clean_confirm_armed);
+    }
+
+    #[test]
     fn test_skill_status_rows_toggle_and_dispatch_runtime_command() {
         let output = "Registered Skills (3):\n  • audit_code (gate: ALLOW, status: active)\n  • offline_pack (gate: ALLOW, status: disabled)\n  • quarantine_me (gate: QUARANTINE, status: quarantined)";
         let skills = parse_skills_output(output).unwrap();
@@ -5091,7 +5396,7 @@ mod tests {
         );
         assert_eq!(
             modal.section_indices().last(),
-            Some(&(modal.fields.len() - 8))
+            Some(&(modal.fields.len() - 11))
         );
         assert_eq!(modal.selected, 14);
 
@@ -5100,7 +5405,7 @@ mod tests {
         assert_eq!(modal.section_indices().first(), Some(&20));
         assert_eq!(
             modal.section_indices().last(),
-            Some(&(modal.fields.len() - 11))
+            Some(&(modal.fields.len() - 14))
         );
         assert_eq!(modal.selected, 20);
 

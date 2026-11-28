@@ -1,93 +1,132 @@
-# Contributing to `Hex-App` (`hex-desktop`)
+# Contributing
 
-Thank you for contributing to **`hex-desktop`**, the native GPU-accelerated desktop cockpit for HEX Agent.
+Thanks for your interest in contributing to **Hex Desktop** — the native GPU-accelerated desktop client for HEX Agent.
 
 ---
 
-## 1. Prerequisites & Sibling Workspace Layout
+## Getting Started
 
-`hex-desktop` path-depends on `hex-protocol` from the sibling [`Stewy8506/Hex-Agent`](https://github.com/Stewy8506/Hex-Agent) repository (`Cargo.toml` expects `../Harness/crates/hex-protocol`) and spawns that repository's Python ACP server at runtime.
+### Prerequisites
 
-- **Rust toolchain:** Stable Rust & Cargo (Edition `2021`).
-- **macOS (primary CI target):** Full Xcode with the Metal shader toolchain (`xcrun metal`). Note that `.cargo/config.toml` sets `DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer"`; if you use standard Xcode, override it in your environment:
-  ```bash
-  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-  ```
-- **Sibling `Harness` checkout & Python 3.10+:** Required for building (`hex-protocol`) and running the live desktop app against `harness_core.client.cli acp`.
+| Requirement | Details |
+|:---|:---|
+| **Rust** | Stable toolchain (Edition 2021) |
+| **macOS + Xcode** | Full Xcode with Metal shader toolchain (`xcrun metal`) |
+| **Python 3.10+** | For the HEX Agent runtime (optional for build, required for `cargo run`) |
 
-### Clone & Set Up
+> [!NOTE]
+> `.cargo/config.toml` sets `DEVELOPER_DIR` to Xcode-beta. If you use standard Xcode:
+> ```bash
+> export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+> ```
+
+### Setup
 
 ```bash
-mkdir -p hex-workspace && cd hex-workspace
+# Clone both repos as siblings
+mkdir hex-workspace && cd hex-workspace
 git clone https://github.com/Stewy8506/Hex-Agent.git Harness
-git clone https://github.com/Stewy8506/Hex-App.git Hex-App
+git clone https://github.com/Stewy8506/Hex-App.git  Hex-App
 
-# Optional: set up the Harness Python runtime for launching `cargo run -p hex-desktop`
+# Optional: set up the Python runtime for running the app
 cd Harness
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[full]"
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[full]"
 cd ../Hex-App
 ```
 
-If your `Harness` checkout lives outside `../Harness` at runtime, set `HEX_REPO_ROOT=/path/to/Harness` (and optionally `HEX_PYTHON_BIN=/path/to/python`).
+If your `Harness` checkout isn't at `../Harness`, set `HEX_REPO_ROOT=/path/to/Harness`.
 
 ---
 
-## 2. Development & Verification Commands
+## Development Commands
 
-Run all commands from the `Hex-App` repository root:
+Run everything from the `Hex-App` root:
 
 ```bash
-# Type-check and lint
+# Type-check
 cargo check -p hex-desktop
+
+# Lint (must be clean)
 cargo clippy -p hex-desktop --all-targets
 
-# Build API documentation (must produce zero warnings)
+# Build docs (zero warnings required)
 cargo doc -p hex-desktop --no-deps
 
-# Run all unit and GPUI integration tests (302 tests)
+# Full test suite
 cargo test -p hex-desktop
 
-# Run unit tests only
-cargo test -p hex-desktop --lib
-
-# Run integration test binaries only
-cargo test -p hex-desktop --tests
-
-# Launch the desktop application (requires a working Harness Python runtime)
+# Launch the app
 cargo run -p hex-desktop
 ```
 
 ---
 
-## 3. Architectural & Quality Conventions
+## Conventions
 
-### UI, Design Tokens, & Assets
-- **Theme & contrast:** Preserve the token definitions in `src/theme.rs` (`ThemePreset::Hermes`, `ThemePreset::Midnight`, `ThemePreset::Mono`) and `InterfaceDensity` scaling (`HermesTheme::space`). Contrast ratios are enforced by `tests/test_theme_and_window.rs`.
-- **Fonts:** Embedded static TTFs in `assets/fonts/` (`ApfelGrotezk-{Regular,Bold}.ttf`, `GeistMono-{Regular,Medium}.ttf`) must retain valid SFNT `OS/2` weight classes for Windows DirectWrite compatibility (`tests/test_fonts.rs`).
-- **SVG icons:** All icons in `assets/icons/` must remain `16×16` stroke SVGs (`stroke="currentColor"`, `stroke-width="1.3"`), verified by `tests/test_icons.rs`.
+### Themes & Design Tokens
+
+- Preserve the three `ThemePreset` definitions in `src/theme.rs` and `InterfaceDensity` scaling
+- Contrast ratios are enforced by `tests/test_theme_and_window.rs` — don't weaken them
+
+### Fonts
+
+- Embedded TTFs in `assets/fonts/` must retain valid SFNT `OS/2` weight classes for Windows DirectWrite compatibility
+- Validated by `tests/test_fonts.rs`
+
+### Icons
+
+- All SVGs in `assets/icons/` must be 16×16 stroke icons with `stroke="currentColor"` and `stroke-width="1.3"`
+- Validated by `tests/test_icons.rs`
 
 ### Motion & Accessibility
-- Route all spatial and opacity animations through `MotionSystem` (`src/ui/motion/system.rs`) or `RevealMotion` / `ControlMotion` (`src/ui/motion/interaction.rs`), using the standardized `SMOOTH`, `SNAPPY`, and `BOUNCY` presets (`src/ui/motion/presets.rs`).
-- Never animate per-chunk streaming text deltas (`src/chat.rs`).
-- Respect `MotionPolicy` / `MotionPreference` (`System`, `Reduced`, `Full`) on every animated surface.
+
+- Route all animations through `MotionSystem` or `RevealMotion`/`ControlMotion` using standardized presets (`SMOOTH`, `SNAPPY`, `BOUNCY`)
+- **Never** animate per-chunk streaming text
+- Respect `MotionPolicy` / `MotionPreference` on every animated surface
+- See [Motion Architecture](docs/motion-architecture.md)
 
 ### Shortcuts & Preferences
-- Global shortcuts (`src/shortcuts.rs`) must validate fixed OS/text-editing reservations (`validate_keybinding` / `keybind_conflict`) and stay isolated from native text inputs.
-- Desktop-only preferences belong in `DesktopPreferences` (`src/preferences.rs`), serialized atomically via temp-file + rename and preserving backward-compatible deserialization.
 
-### Documentation & Rustdoc
-- Document new public modules with `//!` headers and public types, variants, constants, and methods with concise `///` doc comments.
-- Keep `README.md` and `docs/` synchronized with shipping code, and ensure `cargo doc -p hex-desktop --no-deps` completes with zero broken intra-doc links or warnings.
+- Global shortcuts must validate against OS/text-editing reservations via `validate_keybinding`
+- Desktop preferences go in `DesktopPreferences`, serialized atomically via temp-file rename
+
+### Documentation
+
+- Document new public modules with `//!` headers
+- Document public types, variants, constants, and methods with `///` doc comments
+- Keep `README.md` and `docs/` in sync with shipping code
+- `cargo doc -p hex-desktop --no-deps` must complete with zero warnings
 
 ---
 
-## 4. Commit & Pull Request Guidelines
+## Commit Format
 
-- **Commit format:** Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, `docs(scope): ...`, `refactor(scope): ...`, `test(scope): ...`).
-- **Pull requests:**
-  - Describe the user-visible behavior, protocol/preference impact, and verification performed.
-  - Attach passing `cargo test -p hex-desktop`, `cargo clippy -p hex-desktop --all-targets`, and `cargo doc -p hex-desktop --no-deps` results.
-  - Note any cross-repo dependency changes if your PR requires a matching update in `Stewy8506/Hex-Agent` (`hex-protocol`).
-  - Keep changes focused; avoid mixing unrelated cleanups into feature or bugfix PRs.
+We use [Conventional Commits](https://www.conventionalcommits.org/):
+
+```
+feat(scope): add new feature
+fix(scope): correct a bug
+docs(scope): update documentation
+refactor(scope): restructure without behavior change
+test(scope): add or update tests
+```
+
+---
+
+## Pull Request Checklist
+
+Before submitting your PR, make sure:
+
+- [ ] `cargo test -p hex-desktop` passes
+- [ ] `cargo clippy -p hex-desktop --all-targets` is clean
+- [ ] `cargo doc -p hex-desktop --no-deps` produces zero warnings
+- [ ] PR description covers user-visible behavior and verification performed
+- [ ] Cross-repo impacts noted (if your change requires a matching `hex-protocol` update)
+- [ ] Changes are focused — no unrelated cleanups mixed in
+
+---
+
+## Questions?
+
+Open an issue on [Stewy8506/Hex-App](https://github.com/Stewy8506/Hex-App/issues) or reach out to `@Stewy8506`.

@@ -1,75 +1,121 @@
-# ACP Integration & Transport (`AcpBridge`)
+# ACP Integration
 
-`src/acp_bridge.rs` wraps `hex-protocol`'s `AcpClient` inside a GPUI-friendly async bridge (`AcpBridge`) backed by an unbounded lossless notification bus (`AcpEventBus`) and supervised reconnection.
+Hex Desktop communicates with the HEX Agent runtime through `AcpBridge` (`src/acp_bridge.rs`), a GPUI-friendly wrapper around the shared Rust `hex-protocol` client. The wire protocol is JSON-RPC 2.0 over a local child process's stdio.
 
----
+## 1. Startup and Discovery
 
-## 1. Startup Transport & Python Discovery
-
-At startup, `ChatView::start_backend` invokes `AcpBridge::connect_auto()`, which executes `AcpBridge::connect_server()` -> `AcpClient::spawn_acp_server(workspace_root)` over stdio:
+`ChatView` starts the runtime with:
 
 ```text
 <python> -m harness_core.client.cli acp [--workspace <path>]
 ```
 
-*   **Security boundary:** `connect_auto()` **never** probes or auto-adopts ambient Unix domain sockets (`connect_socket` exists strictly as an explicit programmatic API and returns an unsupported error on Windows).
-*   **`Harness` checkout discovery** (`hex-protocol/src/client.rs`):
-    1. `HEX_REPO_ROOT` environment variable
-    2. Ancestor directories from `workspace_root` / `current_dir`
-    3. Ancestor directories from `current_exe`
-    4. Sibling `Harness` or `hex-agent` folder adjacent to the `Cargo.toml` + `src/main.rs` root
-    5. `.git` / `pyproject.toml` fallback
-*   **Python interpreter discovery** (`hex-protocol/src/client.rs`):
-    1. `HEX_PYTHON_BIN`
-    2. `VIRTUAL_ENV` (`Scripts/python.exe` on Windows, `bin/python` on POSIX)
-    3. `<repo_root>/.venv`
-    4. `python3`, then `python`
-    Every candidate is validated by running `import harness_core.client.cli, yaml`.
+### Harness Discovery
 
----
+The protocol crate locates the engine checkout using:
 
-## 2. Inbound Events & Coalescing
+1. `HEX_REPO_ROOT`, when set;
+2. ancestors of the workspace root or current directory;
+3. ancestors of the current executable;
+4. a sibling `Harness` or `hex-agent` directory;
+5. repository and `pyproject.toml` fallback heuristics.
 
-`AcpBridge::dispatch_notification` maps incoming JSON-RPC notifications into `AcpEvent` variants pushed onto `AcpEventBus`:
+### Python Discovery
 
-| JSON-RPC Notification | `AcpEvent` Variant | Notes |
+Interpreter candidates are checked in this order:
+
+1. `HEX_PYTHON_BIN`;
+2. the active `VIRTUAL_ENV`;
+3. `<repo_root>/.venv`;
+4. system `python3`, then `python`.
+
+Candidates must successfully import the runtime CLI and YAML support.
+
+### No Ambient Socket Adoption
+
+`connect_auto()` does not probe or adopt ambient Unix sockets. `connect_socket()` is an explicit programmatic API and is unsupported on Windows. This prevents silent attachment to an impersonated local service.
+
+## 2. Transport and Event Delivery
+
+`AcpBridge` owns a supervised Tokio transport and an unbounded lossless `AcpEventBus`. The GPUI thread drains the bus on 16ms ticks. Adjacent token and thought deltas are coalesced per session before rendering.
+
+### Inbound Notifications
+
+| Notification | Typed event / effect |
+| :--- | :--- |
+| Handshake and stream lifecycle | `Connected` / `Disconnected`; reconnect supervision |
+| `session/update` with `agent_thought` | `ThoughtChunk` |
+| `session/update` with text delta | `TokenChunk` |
+| `session/update` with tool start | `ToolCall` |
+| `session/update` with tool completion/error | `ToolResult`, including optional diff |
+| Terminal `session/update` with usage | `TurnUsage`, then `TurnComplete` |
+| `session/approvalRequest` or `approval/request` | `ApprovalRequest`; queued ahead of secondary modals |
+| `status` or `provider/status` | `StatusUpdate` |
+| `cloud/event` for `team/*` | `Team` |
+| Other `cloud/event` | `CloudAccount` |
+
+Malformed notifications are ignored at the dispatch boundary rather than being allowed to corrupt UI state.
+
+## 3. Outbound RPC Surface
+
+The desktop bridge exposes typed methods for the following domains. The Python runtime may support additional RPCs that have no desktop caller.
+
+| Domain | Representative bridge methods | Wire actions |
 | :--- | :--- | :--- |
-| Internal handshake | `Connected { server_name, server_version }` | Emitted upon `initialize` completion |
-| Stream close / error | `Disconnected { reason }` | Triggers supervised reconnect in `ChatView` |
-| `session/update` (`agent_thought`) | `ThoughtChunk { session_id, text }` | Drives `ThinkingDisclosure` (`<think>` fold) |
-| `session/update` (text delta) | `TokenChunk { session_id, text }` | Coalesced across consecutive chunks per session |
-| `session/update` (tool start) | `ToolCall { session_id, call_id, tool_name, arguments_json }` | Opens or updates `ToolCallCard` |
-| `session/update` (tool complete/error) | `ToolResult { session_id, call_id, output_text, is_error, diff }` | Finalizes `ToolCallCard` + optional unified diff |
-| `session/update` (`usage`) | `TurnUsage { session_id, input_tokens, output_tokens, model_id, context_limit }` | Drives `TokenGaugeWidget` & message usage badge |
-| `session/update` (`stream_end`) | `TurnComplete { session_id }` | Ends active turn streaming state |
-| `session/approvalRequest` / `approval/request` | `ApprovalRequest { session_id, approval_id, tool_name, risk_level, command, description }` | Queues `ToolApprovalModal` + in-feed `ApprovalCard` |
-| `status` / `provider/status` | `StatusUpdate { provider_name, is_healthy, latency_ms }` | Updates header transport status pill |
-| `cloud/event` | `CloudAccount(CloudEvent)` | Refreshes signed-in cloud account state / notices |
+| Sessions | `new_session`, `load_session_paged`, `list_sessions`, rename/delete/archive/pin | `session/new`, `session/load`, `session/list`, and session mutation actions |
+| Projects | `project_list`, `project_add`, `project_switch`, `project_remove` | `project/list`, `project/add`, `project/switch`, `project/remove` |
+| Turns | `send_prompt`, `send_prompt_params`, `send_prompt_with_attachments`, `cancel_session` | `session/prompt`, `session/cancel` |
+| Canonical history | `fetch_canonical_final`, `history_content_page` | Paged `session/historyContent` recovery |
+| Approvals | `send_approval_decision` | `session/approvalDecision` |
+| Models | `list_models`, `set_session_model` | `session/models`, `session/command` |
+| Configuration | `get_config`, `set_config` | Revision-checked `config/get`, `config/set` |
+| Providers | `providers_list`, credential set/delete, endpoint set | `providers/*` |
+| Tools and skills | `tools_list`, policy get/set, `list_skills`, `toggle_skill` | `tools/*`, `session/command` |
+| Maintenance | `gc_preview` | Read-only `maintenance/gcPreview` |
+| Cloud account | Auth status/register/login/logout, device list/revoke, update check, config evaluation | `cloud/*` |
+| Teams lifecycle | `team_start`, `team_status`, `team_stop`, `team_connect`, `team_disconnect`, `team_handoff`, `team_flush` | `team/*` |
+| Team approvals and activity | Approval status/respond, activity status, scope claim/release/renew, blackboard, contract change, peer query | `team/*` |
+| Team task queue | `team_task_offer`, `team_task_claim`, `team_task_list` | `team/*` |
+| Team conflicts | `team_conflict_report` | `team/*` |
+| Provider-key vault | `vault_status`, `vault_push`, `vault_pull`, `vault_activate` | `vault/*` |
 
-`ChatView` drains `AcpEventBus` on 16ms UI ticks and merges back-to-back `TokenChunk` or `ThoughtChunk` notifications via `AcpEvent::coalesce` so streaming remains smooth under bursty token rates.
+Personal sync, signaling, registry, telemetry, support, and notification RPCs are runtime capabilities. They are not wired into the current desktop UI. Some Python RPCs also lack named convenience methods in the Rust `AcpClient`; integrators must use the protocol client's generic request API when appropriate.
 
----
+## 4. Prompt, Approval, and Recovery Semantics
 
-## 3. Outbound JSON-RPC Methods (`AcpBridge`)
+### Prompts and Streaming
 
-| Domain | `AcpBridge` Method(s) | JSON-RPC / Wire Action |
-| :--- | :--- | :--- |
-| **Sessions** | `new_session_full`, `new_session`, `load_session_paged`, `list_sessions`, `rename_session`, `delete_session`, `archive_session`, `pin_session`, `history_content_page` | `session/new`, `session/load`, `session/list`, `session/rename`, `session/delete`, `session/archive`, `session/pin`, `session/historyContent` |
-| **Turns & Approvals** | `send_prompt`, `send_prompt_with_attachments`, `cancel_session`, `send_approval_decision`, `fetch_canonical_final` | `session/prompt`, `session/cancel`, `session/approvalDecision` (with optional `leaseTtlSeconds`) |
-| **Models** | `list_models`, `set_session_model` | `session/models`, `session/command` (`model`) |
-| **Configuration** | `get_config`, `set_config` | `config/get`, `config/set` (revision-checked) |
-| **Providers** | `providers_list`, `set_provider_credential`, `delete_provider_credential`, `set_provider_endpoint` | `providers/list`, `providers/credential/set`, `providers/credential/delete`, `providers/endpoint/set` |
-| **Tools & Skills** | `tools_list`, `tools_policy_get`, `tools_policy_set`, `list_skills`, `toggle_skill` | `tools/list`, `tools/policy/get`, `tools/policy/set`, `session/command` (`/skills`, `/skill`) |
-| **Maintenance** | `gc_preview` | `maintenance/gcPreview` (dry-run reclaim preview) |
-| **Cloud & Updates** | `cloud_auth_status`, `cloud_auth_register`, `cloud_auth_login`, `cloud_auth_logout`, `cloud_devices_list`, `cloud_devices_revoke`, `cloud_update_check`, `cloud_config_evaluate` | `cloud/auth/*`, `cloud/devices/*`, `cloud/update/check`, `cloud/config/evaluate` |
+`session/prompt` produces the authoritative final response while `session/update` notifications stream intermediate text, reasoning, tool activity, and usage. Attachments are local paths; the runtime performs bounded reads and includes their contents in the turn.
 
----
+If the final response advertises paging metadata, `fetch_canonical_final` retrieves and validates every page before replacing the streamed display. It rejects inconsistent totals, offsets, or non-advancing pages rather than presenting a partial answer as final.
 
-## 4. Resilience, Recovery & Known Unwired Paths
+### Approval Decisions
 
-- **Supervised reconnect:** `reconnect_with_backoff` retries disconnections with exponential backoff from `500ms` up to `30s`.
-- **Canonical recovery:** `fetch_canonical_final` and `load_session_paged` recover persisted turn content if a stream disconnects mid-turn; `history_content_page` hydrates turn-0 prompts for untitled historical sessions (`ChatView` title hydration, concurrency `4`).
-- **Currently unwired bridge APIs:**
-  - `AcpBridge::cloud_config_evaluate` (`cloud/config/evaluate`) is implemented on the bridge and tested at the protocol level, with no caller in `ChatView` yet.
-  - `AcpBridge::connect_socket` is available for explicit callers only and is not invoked by the desktop UI.
-- **Stubbed / hidden surfaces:** `PaletteAction::Custom(label)` reports `"{label} is not available in the desktop yet."`, and secondary workspace tabs (`Files`, `Browser`, `Terminal`) and `Team` surfaces remain hidden in `ChatView` and `SidebarView`.
+Operator decisions round-trip through `session/approvalDecision`. The optional integer `leaseTtlSeconds` is validated by the runtime. Allow-again decisions receive an exact-invocation, task/session-bound lease; once-only approvals never widen authority.
+
+The desktop's 15-minute toggle sends `leaseTtlSeconds=900`. Remote Team approvals use a separate signed RBAC request flow and do not reuse local approval leases.
+
+### Reconnect
+
+Disconnects are retried with exponential backoff from 500ms to a 30s maximum. After reconnect, the desktop restores paged session history and requests any missing canonical final content. Reconnect restores durable runtime state; it does not replay secrets into UI state.
+
+## 5. Credential and Teams Boundaries
+
+- Provider credential methods are write-only from the desktop's perspective. ACP responses contain provider identity and mutation metadata, never key values.
+- The runtime stores provider-key values in the OS keychain under its provider-key vault service.
+- Vault push/pull transfers occur directly between authenticated enrolled peers over E2EE. ACP carries transfer metadata and results, not plaintext keys in responses.
+- Team status may include peer signing public keys as routing metadata. These are not provider credentials.
+- Desktop handoff eligibility hints are advisory. Backend role and session authorization remain authoritative.
+- Team replication uses verified copy-on-write deltas in the runtime. The desktop does not speak a separate UI-feed or delta network protocol.
+
+See [Teams Architecture](teams-architecture.md) and [Security](../SECURITY.md).
+
+## 6. APIs Without a Current Desktop Caller
+
+| API | Status |
+| :--- | :--- |
+| `cloud_config_evaluate` | Implemented bridge method; no current UI caller |
+| `connect_socket` | Explicit programmatic use only |
+| `team_replication_doctor` / `team_replication_prune` | Exposed by the shared protocol client; no desktop bridge/UI caller |
+| `PaletteAction::Custom(label)` | Reports that the action is unavailable in the desktop |
+| Personal sync, registry, telemetry, support, notifications | Runtime/CLI surfaces, not current desktop UI features |

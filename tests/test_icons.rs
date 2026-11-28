@@ -58,10 +58,10 @@ fn test_missing_mockup_icons_now_exist() {
 fn test_palette_icon_references_resolve() {
     // palette.rs action rows reference these names via icon_svg(); both were
     // invisible before P0.3 added the assets.
-    for name in ["chat", "trash"] {
+    for name in ["chat", "trash", "folder", "git-branch", "cloud"] {
         assert!(
             icons_dir().join(format!("{name}.svg")).is_file(),
-            "palette references missing icon: {name}.svg"
+            "palette/dock references missing icon: {name}.svg"
         );
     }
 }
@@ -88,4 +88,42 @@ fn test_every_icon_asset_parses_as_mockup_svg() {
         count >= 30,
         "expected the full 30-icon manifest (15 existing + 15 added), found {count}"
     );
+}
+
+#[test]
+fn test_brand_logos_exist_and_parse() {
+    let brands_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/brands");
+    for name in [
+        "openai",
+        "nvidia",
+        "gemini",
+        "anthropic",
+        "glm",
+        "qwen",
+        "deepseek",
+        "meta",
+        "mistral",
+        "xai",
+    ] {
+        let path = brands_dir.join(format!("{name}.svg"));
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("missing/unreadable brand svg {name}.svg: {e}"));
+        let trimmed = text.trim();
+        assert!(
+            trimmed.starts_with(r#"<svg width="16" height="16" viewBox="0 0 24 24""#),
+            "{name}.svg missing expected dimensions/viewBox header"
+        );
+        assert!(
+            trimmed.contains("currentColor"),
+            "{name}.svg must tint with currentColor"
+        );
+        assert!(
+            trimmed.contains("<path ") || trimmed.contains("<rect "),
+            "{name}.svg missing vector geometry"
+        );
+        assert!(
+            trimmed.ends_with("</svg>"),
+            "{name}.svg missing closing </svg>"
+        );
+    }
 }

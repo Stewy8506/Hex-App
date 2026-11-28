@@ -42,6 +42,7 @@ impl PaletteCategory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaletteAction {
     NewChat,
+    AddProject,
     ClearHistory,
     ExportTranscript,
     SwitchModel,
@@ -193,6 +194,10 @@ impl CommandPaletteModal {
         items.push(
             PaletteItem::new("act_model", "Switch Model", PaletteCategory::Actions, "search", PaletteAction::SwitchModel)
                 .with_subtitle("Pick the active model from the live backend catalog"),
+        );
+        items.push(
+            PaletteItem::new("act_add_project", "Add Project...", PaletteCategory::Actions, "folder", PaletteAction::AddProject)
+                .with_subtitle("Open or register a HEX project workspace"),
         );
 
         // Navigation

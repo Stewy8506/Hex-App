@@ -35,6 +35,30 @@ pub fn on_titlebar_mouse_down(event: &MouseDownEvent, window: &mut Window, cx: &
 }
 
 #[cfg(target_os = "macos")]
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/branding/AppIcon.png");
+
+/// Install the embedded HEX Desktop icon onto `NSApplication` so `cargo run`
+/// shows the proper brand icon in the macOS Dock and Cmd+Tab switcher even
+/// without an `.app` bundle wrapper.
+pub fn set_app_icon() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{AnyThread, MainThreadMarker};
+        use objc2_app_kit::{NSApplication, NSImage};
+        use objc2_foundation::NSData;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let data = NSData::with_bytes(APP_ICON_PNG);
+        if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+            let app = NSApplication::sharedApplication(mtm);
+            unsafe { app.setApplicationIconImage(Some(&image)) };
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn begin_window_drag() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;

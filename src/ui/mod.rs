@@ -19,6 +19,7 @@ pub mod reasoning;
 pub mod session_list;
 pub mod shell;
 pub mod sidebar;
+pub mod teams;
 pub mod token_gauge;
 pub mod tool_card;
 
@@ -27,7 +28,7 @@ pub use composer::{
 };
 pub use diff_view::{line_background, line_foreground, line_prefix, DiffView};
 pub use feed::{ApprovalCard, ApprovalCardState, MessageFeed, MessageItem};
-pub use message::{AssistantMessageView, UserMessageCard};
+pub use message::{AssistantMessageView, UserMessageCard, WorkStep};
 pub use modals::{
     render_modal_container, ActiveModal, CommandPaletteModal, ModelEntry, ModelPickerModal,
     PaletteAction, PaletteItem, ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult,
@@ -55,6 +56,18 @@ pub fn icon_svg(name: &str, size: f32) -> gpui::Svg {
     // `.text_color(...)`; the mockup's default muted icon tone is #9a9a9a.
     svg()
         .path(format!("icons/{name}.svg"))
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .text_color(rgb(0x9a9a9a))
+}
+
+/// Renders a bundled monochrome brand SVG from `assets/brands/{name}.svg`,
+/// tinted via `text_color` on the returned `Svg` element.
+pub fn brand_icon_svg(name: &str, size: f32) -> gpui::Svg {
+    use gpui::{px, rgb, svg, Styled};
+    svg()
+        .path(format!("brands/{name}.svg"))
         .w(px(size))
         .h(px(size))
         .flex_none()

@@ -5,6 +5,7 @@
 use gpui::*;
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, open_chat_window};
+use hex_desktop::preferences::{resolve_startup_workspace, DesktopPreferences};
 
 /// Filesystem asset source so `svg().path("icons/…")` resolves against the
 /// crate's `assets/` directory when running from a source checkout.
@@ -54,18 +55,39 @@ impl log::Log for StderrLogger {
 
 static LOGGER: StderrLogger = StderrLogger;
 
+fn resolve_assets_base() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(macos_dir) = exe.parent() {
+            let bundled = macos_dir.join("../Resources/assets");
+            if bundled.is_dir() {
+                return bundled;
+            }
+        }
+    }
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
+}
+
 fn main() {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Warn);
 
     let app = Application::new().with_assets(FsAssets {
-        base: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"),
+        base: resolve_assets_base(),
     });
     app.run(|cx: &mut App| {
         init_app(cx);
+        hex_desktop::platform::set_app_icon();
 
-        let workspace = std::env::current_dir().unwrap_or_default();
-        let bridge = AcpBridge::with_workspace(workspace.clone());
+        let cli_workspace = std::env::args_os()
+            .nth(1)
+            .map(std::path::PathBuf::from);
+        let cwd = std::env::current_dir().ok();
+        let prefs = DesktopPreferences::load().unwrap_or_default();
+        let resolved = resolve_startup_workspace(cli_workspace, cwd, &prefs);
+        let (bridge, workspace) = match resolved {
+            Some(ws) => (AcpBridge::with_workspace(ws.clone()), ws),
+            None => (AcpBridge::new(), std::path::PathBuf::new()),
+        };
         let rt = app_runtime().handle().clone();
 
         if let Err(err) = open_chat_window(cx, bridge, rt, workspace) {

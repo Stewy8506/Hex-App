@@ -6,9 +6,43 @@
 //! - `.ib`: 32×32 radius-8 icon button, tint `#9a9a9a`; hover bg `#1e1e1e`,
 //!   tint `#e6e6e6`
 
-use gpui::*;
+pub use gpui::*;
 
 use crate::theme::HermesTheme;
+
+/// Minimal themed tooltip view for icon buttons and header pills.
+struct TextTooltip {
+    label: SharedString,
+}
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = HermesTheme::get(cx);
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .text_size(px(11.5))
+            .text_color(theme.mockup_text)
+            .shadow_md()
+            .whitespace_nowrap()
+            .child(self.label.clone())
+    }
+}
+
+/// Builds a GPUI `.tooltip(...)` closure showing a crisp themed label.
+pub fn text_tooltip(
+    label: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let label: SharedString = label.into();
+    move |_, cx| {
+        let label = label.clone();
+        cx.new(|_| TextTooltip { label }).into()
+    }
+}
 
 /// Horizontal pill padding in px (`.pill` padding 5px 14px).
 pub const PILL_PADDING_X: f32 = 14.0;

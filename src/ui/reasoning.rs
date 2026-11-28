@@ -26,8 +26,9 @@ pub fn format_reasoning_elapsed(seconds: f64) -> String {
     } else if seconds < 60.0 {
         format!("{:.0}s", seconds)
     } else {
-        let mins = (seconds / 60.0).floor() as u64;
-        let rem_secs = (seconds % 60.0).round() as u64;
+        let total = seconds.round() as u64;
+        let mins = total / 60;
+        let rem_secs = total % 60;
         if rem_secs > 0 {
             format!("{}m {}s", mins, rem_secs)
         } else {

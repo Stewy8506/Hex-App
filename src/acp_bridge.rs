@@ -17,8 +17,12 @@ use std::time::Duration;
 use hex_protocol::client::AcpClient;
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
-    ApprovalDecisionResponse, ApprovalRequestNotification, ClientInfo,
-    JsonRpcNotification, SessionUpdateNotification,
+    ApprovalDecisionResponse, ApprovalRequestNotification, ClientInfo, JsonRpcNotification,
+    SessionPromptParams, SessionUpdateNotification, TeamActivityMutation, TeamActivityStatus,
+    TeamBlackboardNoteParams, TeamConflictReport, TeamContractChangeParams, TeamPeerQueryParams,
+    TeamPeerQueryResult, TeamScopeClaimParams, TeamScopeReleaseParams, TeamScopeRenewParams,
+    TeamTaskClaimParams, TeamTaskClaimResult, TeamTaskList, TeamTaskOfferParams,
+    VaultActivateResult, VaultStatus, VaultTransferParams, VaultTransferResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, Mutex};
@@ -84,6 +88,8 @@ pub enum AcpEvent {
     },
     /// Cloud account lifecycle change pushed by the backend (`cloud/event`)
     CloudAccount(hex_protocol::models::CloudEvent),
+    /// Verified team runtime lifecycle, peer, and turn event.
+    Team(hex_protocol::models::TeamEvent),
 }
 
 impl AcpEvent {
@@ -145,14 +151,14 @@ pub struct AcpBridge {
     client: Arc<Mutex<Option<AcpClient>>>,
     event_tx: AcpEventBus,
     is_connected: Arc<AtomicBool>,
-    workspace_root: Option<PathBuf>,
+    workspace_root: Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 
 impl std::fmt::Debug for AcpBridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AcpBridge")
             .field("is_connected", &self.is_connected())
-            .field("workspace_root", &self.workspace_root)
+            .field("workspace_root", &self.workspace_root())
             .finish()
     }
 }
@@ -176,7 +182,7 @@ impl AcpBridge {
             client: Arc::new(Mutex::new(None)),
             event_tx: AcpEventBus::default(),
             is_connected: Arc::new(AtomicBool::new(false)),
-            workspace_root: None,
+            workspace_root: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -186,7 +192,19 @@ impl AcpBridge {
             client: Arc::new(Mutex::new(None)),
             event_tx: AcpEventBus::default(),
             is_connected: Arc::new(AtomicBool::new(false)),
-            workspace_root: Some(workspace_root.into()),
+            workspace_root: Arc::new(std::sync::Mutex::new(Some(workspace_root.into()))),
+        }
+    }
+
+    /// Current workspace root passed to `spawn_acp_server` on connect/reconnect.
+    pub fn workspace_root(&self) -> Option<PathBuf> {
+        self.workspace_root.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Update the workspace root used when spawning or reconnecting the ACP child.
+    pub fn set_workspace_root(&self, workspace_root: Option<PathBuf>) {
+        if let Ok(mut guard) = self.workspace_root.lock() {
+            *guard = workspace_root;
         }
     }
 
@@ -259,7 +277,8 @@ impl AcpBridge {
 
     /// Spawn the Python backend ACP server via stdio (`python -m harness_core.client.cli acp`).
     pub async fn connect_server(&self) -> Result<(), AcpError> {
-        let client = AcpClient::spawn_acp_server(self.workspace_root.as_deref()).await?;
+        let workspace_root = self.workspace_root();
+        let client = AcpClient::spawn_acp_server(workspace_root.as_deref()).await?;
         let resp = client
             .initialize(Some(ClientInfo {
                 name: "HEX Desktop Cockpit".to_string(),
@@ -428,7 +447,13 @@ impl AcpBridge {
             "cloud/event" => {
                 if let Some(ref params_val) = notif.params {
                     if let Ok(event) = serde_json::from_value::<hex_protocol::models::CloudEvent>(params_val.clone()) {
-                        let _ = event_tx.send(AcpEvent::CloudAccount(event));
+                        if event.kind.starts_with("team/") {
+                            if let Ok(team) = serde_json::from_value::<hex_protocol::models::TeamEvent>(params_val.clone()) {
+                                let _ = event_tx.send(AcpEvent::Team(team));
+                            }
+                        } else {
+                            let _ = event_tx.send(AcpEvent::CloudAccount(event));
+                        }
                     }
                 }
             }
@@ -474,6 +499,65 @@ impl AcpBridge {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
             client.session_list().await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// List registered HEX projects (`~/.hex/projects.json`) from the runtime.
+    pub async fn project_list(
+        &self,
+    ) -> Result<hex_protocol::models::ProjectListResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.project_list().await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Register a directory as a HEX project and optionally switch to it.
+    pub async fn project_add(
+        &self,
+        path: &str,
+        name: Option<&str>,
+        switch: bool,
+    ) -> Result<hex_protocol::models::ProjectMutationResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            let resp = client.project_add(path, name, switch).await?;
+            if switch {
+                self.set_workspace_root(Some(PathBuf::from(&resp.active_workspace)));
+            }
+            Ok(resp)
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Switch the ACP server's active workspace to another registered project.
+    pub async fn project_switch(
+        &self,
+        path_or_id: &str,
+    ) -> Result<hex_protocol::models::ProjectMutationResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            let resp = client.project_switch(path_or_id).await?;
+            self.set_workspace_root(Some(PathBuf::from(&resp.active_workspace)));
+            Ok(resp)
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Remove a project from `~/.hex/projects.json` without touching files on disk.
+    pub async fn project_remove(
+        &self,
+        path_or_id: &str,
+    ) -> Result<hex_protocol::models::ProjectRemoveResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.project_remove(path_or_id).await
         } else {
             Err(AcpError::ConnectionClosed)
         }
@@ -700,6 +784,44 @@ impl AcpBridge {
         }
     }
 
+    /// Execute HEX retention garbage collection (`maintenance/gcRun`).
+    pub async fn gc_run(
+        &self,
+        full_vacuum: bool,
+    ) -> Result<hex_protocol::models::GcPreviewResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.gc_run(full_vacuum).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Inspect `.hex/data` storage footprint and project build caches (`maintenance/storageBreakdown`).
+    pub async fn storage_breakdown(
+        &self,
+    ) -> Result<hex_protocol::models::StorageBreakdownResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.storage_breakdown().await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Preview or safely remove derived build caches (`maintenance/cleanArtifacts`).
+    pub async fn clean_artifacts(
+        &self,
+        params: hex_protocol::models::CleanArtifactsParams,
+    ) -> Result<hex_protocol::models::CleanArtifactsResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.clean_artifacts(params).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
     /// Apply a model selection to the session via the backend `/model` command.
     /// Success carries the confirmed canonical model/provider identity.
     pub async fn set_session_model(
@@ -713,6 +835,229 @@ impl AcpBridge {
         } else {
             Err(AcpError::ConnectionClosed)
         }
+    }
+
+    /// Start a project-scoped Teams runtime on the local agent.
+    pub async fn team_start(
+        &self,
+        team_id: &str,
+        project_session_id: &str,
+    ) -> Result<hex_protocol::models::TeamRuntimeStatus, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_start(team_id, project_session_id).await
+    }
+
+    /// Read live runtime status for a project-scoped Teams session.
+    pub async fn team_status(
+        &self,
+        project_session_id: &str,
+    ) -> Result<hex_protocol::models::TeamRuntimeStatus, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let value = client.team_status(Some(project_session_id)).await?;
+        serde_json::from_value(value).map_err(Into::into)
+    }
+
+    /// Stop a Teams runtime while preserving its durable outbox and history.
+    pub async fn team_stop(&self, project_session_id: &str) -> Result<(), AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_stop(Some(project_session_id)).await?;
+        Ok(())
+    }
+
+    /// Connect an eligible enrolled peer through authenticated E2EE transport.
+    pub async fn team_connect(
+        &self,
+        project_session_id: &str,
+        device_record_id: &str,
+        transport: &str,
+    ) -> Result<(), AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_connect(project_session_id, device_record_id, transport).await?;
+        Ok(())
+    }
+
+    /// Transfer Coordinator authority through a verified backend lease.
+    pub async fn team_handoff(
+        &self,
+        params: hex_protocol::models::TeamHandoffParams,
+    ) -> Result<hex_protocol::models::TeamRuntimeStatus, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_handoff(params).await
+    }
+
+    /// Read pending Team approvals without exposing tool arguments.
+    pub async fn team_approval_status(
+        &self,
+        project_session_id: &str,
+    ) -> Result<hex_protocol::models::TeamApprovalStatus, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_approval_status(project_session_id).await
+    }
+
+    /// Sign and deliver a one-time Team approval decision.
+    pub async fn team_approval_respond(
+        &self,
+        params: hex_protocol::models::TeamApprovalRespondParams,
+    ) -> Result<hex_protocol::models::TeamApprovalResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_approval_respond(params).await
+    }
+
+    /// Disconnect a peer without stopping the durable team session.
+    pub async fn team_disconnect(
+        &self,
+        project_session_id: &str,
+        device_record_id: &str,
+    ) -> Result<(), AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_disconnect(project_session_id, device_record_id).await?;
+        Ok(())
+    }
+
+    /// Flush durable team turns through authenticated peer delivery.
+    pub async fn team_flush(&self, project_session_id: &str) -> Result<(), AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_flush(project_session_id).await?;
+        Ok(())
+    }
+
+    /// Read signed fast-lane state for one explicitly selected session.
+    pub async fn team_activity_status(
+        &self,
+        project_session_id: &str,
+        limit: u32,
+    ) -> Result<TeamActivityStatus, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_activity_status(project_session_id, limit).await
+    }
+
+    /// Claim a soft file/symbol scope for a local task.
+    pub async fn team_scope_claim(
+        &self,
+        project_session_id: &str,
+        params: TeamScopeClaimParams,
+    ) -> Result<TeamActivityMutation, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_scope_claim(project_session_id, params).await
+    }
+
+    /// Release an owned soft scope.
+    pub async fn team_scope_release(
+        &self,
+        project_session_id: &str,
+        params: TeamScopeReleaseParams,
+    ) -> Result<TeamActivityMutation, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_scope_release(project_session_id, params).await
+    }
+
+    /// Extend an active soft scope without changing its identity.
+    pub async fn team_scope_renew(
+        &self,
+        project_session_id: &str,
+        params: TeamScopeRenewParams,
+    ) -> Result<TeamActivityMutation, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_scope_renew(project_session_id, params).await
+    }
+
+    /// Publish a redacted architectural note to the shared blackboard.
+    pub async fn team_blackboard_note(
+        &self,
+        project_session_id: &str,
+        params: TeamBlackboardNoteParams,
+    ) -> Result<TeamActivityMutation, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_blackboard_note(project_session_id, params).await
+    }
+
+    /// Publish a public interface contract change.
+    pub async fn team_contract_change(
+        &self,
+        project_session_id: &str,
+        params: TeamContractChangeParams,
+    ) -> Result<TeamActivityMutation, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_contract_change(project_session_id, params).await
+    }
+
+    /// Ask an enrolled peer a bounded one-hop question and cache its answer.
+    pub async fn team_peer_query(
+        &self,
+        project_session_id: &str,
+        params: TeamPeerQueryParams,
+    ) -> Result<TeamPeerQueryResult, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_peer_query(project_session_id, params).await
+    }
+
+    /// Publish a signed shared task-queue offer for the team.
+    pub async fn team_task_offer(
+        &self,
+        project_session_id: &str,
+        params: TeamTaskOfferParams,
+    ) -> Result<TeamActivityMutation, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_task_offer(project_session_id, params).await
+    }
+
+    /// Claim a shared task offer; omitting the task id claims a non-overlapping open offer.
+    pub async fn team_task_claim(
+        &self,
+        project_session_id: &str,
+        params: TeamTaskClaimParams,
+    ) -> Result<TeamTaskClaimResult, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_task_claim(project_session_id, params).await
+    }
+
+    /// List open shared task-queue offers.
+    pub async fn team_task_list(
+        &self,
+        project_session_id: &str,
+        limit: u32,
+    ) -> Result<TeamTaskList, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_task_list(project_session_id, limit).await
+    }
+
+    /// Check the workspace for `jj` conflicts that need team reconciliation.
+    pub async fn team_conflict_report(
+        &self,
+        project_session_id: &str,
+    ) -> Result<TeamConflictReport, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.team_conflict_report(project_session_id).await
+    }
+
+    /// List provider keys stored in the OS keychain vault (`cloud/vault/status`).
+    pub async fn vault_status(&self) -> Result<VaultStatus, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.vault_status().await
+    }
+
+    /// Push vaulted provider keys to an enrolled peer over the E2EE session.
+    pub async fn vault_push(
+        &self,
+        params: VaultTransferParams,
+    ) -> Result<VaultTransferResult, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.vault_push(params).await
+    }
+
+    /// Pull vaulted provider keys from an enrolled peer over the E2EE session.
+    pub async fn vault_pull(
+        &self,
+        params: VaultTransferParams,
+    ) -> Result<VaultTransferResult, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.vault_pull(params).await
+    }
+
+    /// Copy one vaulted provider key into the local credentials store.
+    pub async fn vault_activate(&self, provider: &str) -> Result<VaultActivateResult, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.vault_activate(provider).await
     }
 
     /// Fetch local cloud account/device status (`cloud/auth/status`).
@@ -843,6 +1188,18 @@ impl AcpBridge {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
             client.session_prompt(session_id, prompt).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    pub async fn send_prompt_params(
+        &self,
+        params: SessionPromptParams,
+    ) -> Result<hex_protocol::models::SessionPromptResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.session_prompt_params(params).await
         } else {
             Err(AcpError::ConnectionClosed)
         }

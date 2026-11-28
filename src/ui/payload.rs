@@ -1,6 +1,11 @@
 //! Bounded scrollable payload containers and copy button helpers.
 
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::*;
 
@@ -27,6 +32,9 @@ impl ScrollablePayload for Div {
     fn scroll_y(mut self, id: &str) -> Self {
         self.interactivity().element_id = Some(ElementId::Name(SharedString::from(id.to_owned())));
         self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
+        self.interactivity().occlude_mouse();
+        self.interactivity()
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
         self
     }
 
@@ -34,6 +42,9 @@ impl ScrollablePayload for Div {
         self.interactivity().element_id = Some(ElementId::Name(SharedString::from(id.to_owned())));
         self.interactivity().base_style.overflow.x = Some(Overflow::Scroll);
         self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
+        self.interactivity().occlude_mouse();
+        self.interactivity()
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
         self
     }
 }
@@ -66,6 +77,63 @@ pub fn preview_text(text: &str, max_lines: usize) -> (String, bool) {
         truncated = true;
     }
     (preview, truncated)
+}
+
+struct PreviewCacheEntry {
+    hash: u64,
+    max_lines: usize,
+    source: Arc<str>,
+    preview: SharedString,
+    truncated: bool,
+}
+
+const PREVIEW_CACHE_CAP: usize = 256;
+
+thread_local! {
+    static PREVIEW_CACHE: RefCell<VecDeque<PreviewCacheEntry>> = RefCell::new(VecDeque::with_capacity(PREVIEW_CACHE_CAP));
+}
+
+/// Cached variant of [`preview_text`] returning a ref-counted [`SharedString`]
+/// so scrolling and frame ticks avoid re-splitting and re-joining large payloads.
+pub fn preview_text_shared(text: &str, max_lines: usize) -> (SharedString, bool) {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    max_lines.hash(&mut hasher);
+    let hash = hasher.finish();
+
+    if let Some(hit) = PREVIEW_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache.iter().position(|entry| {
+            entry.hash == hash
+                && entry.max_lines == max_lines
+                && entry.source.len() == text.len()
+                && entry.source.as_ref() == text
+        })?;
+        let entry = cache.remove(pos).expect("valid cache position");
+        let result = (entry.preview.clone(), entry.truncated);
+        cache.push_back(entry);
+        Some(result)
+    }) {
+        return hit;
+    }
+
+    let (preview, truncated) = preview_text(text, max_lines);
+    let shared = SharedString::from(preview);
+    let source: Arc<str> = Arc::from(text);
+    PREVIEW_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= PREVIEW_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(PreviewCacheEntry {
+            hash,
+            max_lines,
+            source,
+            preview: shared.clone(),
+            truncated,
+        });
+    });
+    (shared, truncated)
 }
 
 /// Renders the footer banner shown when a preview was clipped by [`preview_text`].

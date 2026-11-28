@@ -1712,7 +1712,8 @@ async fn test_title_hydration_is_bounded_and_drains_the_queue(cx: &mut TestAppCo
     assert_eq!(state.history_started.load(Ordering::SeqCst), 4);
     assert!(state.renames.lock().unwrap().is_empty());
 
-    gates[0].notify_one();
+    // Sessions sort most-recent first (created_at 105..=100), so `gates[5]` is one of the 4 in-flight lookups.
+    gates[5].notify_one();
     pump_until(&mut vc, &view, "queued title lookup started", |_| {
         state.history_started.load(Ordering::SeqCst) == 5
     });

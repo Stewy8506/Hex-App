@@ -1,62 +1,93 @@
-# Testing & Verification
+# Testing and Verification
 
-`hex-desktop` carries **302 automated tests** (`228` unit tests in `src/lib.rs` + `74` integration/acceptance tests across `tests/*.rs`), alongside `cargo clippy` and `cargo doc` validation.
+Hex Desktop combines module-level Rust tests with headless GPUI acceptance tests. Test inventories change as features land; this guide describes coverage areas rather than freezing exact counts.
 
----
+## Commands
 
-## 1. Quick Verification Commands
-
-Run all commands from the `Hex-App` repository root (with sibling `../Harness` present for `hex-protocol`):
+Run from the `Hex-App` repository root:
 
 ```bash
-# Run the full test suite (unit + integration)
+# Build and run all unit and integration tests
 cargo test -p hex-desktop
 
-# Run library unit tests only (228 tests)
+# Unit tests colocated with src/ modules
 cargo test -p hex-desktop --lib
 
-# Run integration test binaries only (74 tests across 7 suites)
+# Integration/acceptance suites under tests/
 cargo test -p hex-desktop --tests
 
-# Run a single integration test file
+# One acceptance suite
 cargo test -p hex-desktop --test test_chat_flow
 
-# Type-check, lint, and verify zero Rustdoc warnings
-cargo check -p hex-desktop
+# Lint and API documentation
 cargo clippy -p hex-desktop --all-targets
 cargo doc -p hex-desktop --no-deps
 ```
 
-> **macOS Metal Toolchain Note:** `.cargo/config.toml` sets `DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer"`. Override `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` when using standard Xcode.
+When using standard Xcode instead of Xcode-beta, select the Metal toolchain explicitly:
 
----
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+```
 
-## 2. Test Suite Inventory
+## Unit Coverage
 
-### Library Unit Tests (`src/lib.rs` — 228 tests)
+Unit tests live beside their implementation modules and cover:
 
-Unit tests live alongside implementation modules and verify:
-- **Motion math & frame simulation (`src/ui/motion/`):** Preset identities (`SMOOTH`, `SNAPPY`, `BOUNCY`), critically damped monotonicity, bounded `BOUNCY` overshoot, mid-flight `retarget` continuity, `handoff` momentum, `1/30s` `dt` clamping, `MotionSystem::tick` zero-idle-driver shutdown, shortest-hue `lerp_hsla`, and `MotionPolicy` reduced-motion rules.
-- **ACP transport (`src/acp_bridge.rs`):** Notification parsing (`session/update`, `session/approvalRequest`, `cloud/event`), stream delta coalescing (`AcpEvent::coalesce`), paged resume, and reconnect state transitions.
-- **Preferences & shortcuts (`src/preferences.rs`, `src/shortcuts.rs`):** Atomic `preferences.json` round-trips, legacy `reduce_motion` boolean migration, explicitly unbound shortcuts, and OS/text-editing conflict rejection.
-- **UI & theme logic (`src/theme.rs`, `src/ui/`):** Contrast ratios, Markdown AST/inline parsing, `safe_link_url` sanitization, diff classification, token formatting, session grouping, and modal state machines (`settings.rs`, `palette.rs`, `model_picker.rs`, `approval.rs`, `account.rs`, `session_actions.rs`, `text_input.rs`).
+- spring preset behavior, monotonicity, overshoot, retarget continuity, handoff, dt clamping, settle thresholds, and idle shutdown;
+- color interpolation and reduced-motion policy;
+- ACP notification parsing, coalescing, recovery validation, and reconnect transitions;
+- atomic preference persistence, migration, shortcut validation, and conflict rejection;
+- Markdown parsing, link sanitization, diff classification, token formatting, and session grouping;
+- theme tokens, type scale, window configuration, and contrast assertions;
+- font and icon asset validation;
+- Teams workspace state transitions, task queue state, and vault result handling.
 
-### Integration & GPUI Acceptance Suites (`tests/` — 74 tests)
+## Acceptance Suites
 
-| Test Binary | Tests | What It Verifies |
-| :--- | ---: | :--- |
-| `tests/test_chat_flow.rs` | 32 | Full `ChatView` vertical slice over duplex ACP pipes: streaming, tool cards, diffs, copy/retry, Command Palette, session switching & drafts, cancel/failures, all modals, `SettingsSection` flows (`providers`, `tools`, `skills`, `gcPreview`, `Appearance`, `MotionDisplay`, `Keyboard`, `Notifications`), `AN1`–`AN4` spring behavior, clipboard isolation, undo/redo, header drag, and viewport clamping |
-| `tests/test_reconnect_catalog_resume.rs` | 15 | Startup model identity, supervised exponential-backoff reconnect, Home-to-Session model forwarding, live `session/models` refresh/switch, paged `session/load` resume, out-of-order response guards, and bounded background title hydration |
-| `tests/test_feed_and_composer.rs` | 9 | `TokenGaugeWidget`, `ThinkingDisclosure`, `DiffView`, `MessageFeed`, `ApprovalCard` lifecycle, file attachments, `PromptComposer`, and `AppShell` |
-| `tests/test_theme_and_window.rs` | 7 | Byte-exact palette tokens, `MockupTypeScale`, WCAG contrast ratios, `WindowConfig` bounds/titlebar options, and `AppShell` inside GPUI test context |
-| `tests/test_desktop_integration.rs` | 6 | Mock ACP stdio handshake, `AppShell` streaming, 15m approval lease payload (`leaseTtlSeconds`), Command Palette, Model Picker, and shortcuts/menus |
-| `tests/test_icons.rs` | 4 | Validates all 30 bundled SVGs in `assets/icons/` conform to `16×16` `stroke="currentColor"` formatting and palette icon resolution |
-| `tests/test_fonts.rs` | 1 | Validates embedded static TTF registration (`init_app`) and SFNT/`OS/2` weight classes (`400`/`500`/`700`) for Windows DirectWrite compatibility |
+| Suite | Coverage |
+| :--- | :--- |
+| `test_chat_flow` | Vertical ACP flows: streaming, reasoning, tools, diffs, approvals, attachments, sessions, settings, Teams, motion, clipboard isolation, undo/redo, layout |
+| `test_reconnect_catalog_resume` | Startup model identity, reconnect backoff, model forwarding/refresh, paged resume, out-of-order response guards, title hydration |
+| `test_feed_and_composer` | Feed, composer, context presentation, disclosure state, diff rendering, approval lifecycle, AppShell |
+| `test_theme_and_window` | Palette and type tokens, contrast ratios, window bounds and titlebar behavior, GPUI shell context |
+| `test_desktop_integration` | Synthetic ACP stdio handshake, streaming shell, approval lease payload, palette, model picker, shortcuts and menus |
+| `test_icons` | SVG dimensions, stroke conventions, palette icon resolution |
+| `test_fonts` | Embedded TTF registration, SFNT structure, and OS/2 weight classes |
 
----
+## Headless GPUI Testing
 
-## 3. Headless GPUI Testing & CI Scope
+Acceptance tests use GPUI's `TestAppContext` and `VisualTestContext` with test support enabled:
 
-- **Headless test platform:** `#[gpui::test]` suites run against GPUI's `TestAppContext` / `VisualTestContext` (`test-support` feature in `Cargo.toml`) using synthetic duplex ACP pipes and `NoopTextSystem` (`tests/test_fonts.rs`).
-- **Continuous Integration (`.github/workflows/ci.yml`):** Runs on `macos-latest` on pushes and PRs to `master`, checks out `Hex-App` and `Stewy8506/Hex-Agent` (`main` -> `Harness`) as siblings, and runs `cargo build` and `cargo test` against `Hex-App/Cargo.toml`.
-- **Platform caveat:** Interactive Metal window rendering, live Python ACP subprocess execution, and Windows/Linux target builds are verified manually outside CI.
+- synthetic duplex ACP pipes replace the real Python subprocess;
+- `NoopTextSystem` supplies deterministic text measurement without a GPU;
+- `MotionSystem::tick` advances springs without real frame callbacks;
+- fixture events exercise state transitions and rendering structures deterministically.
+
+This makes protocol and UI-state regressions testable in CI without a display server. It does not validate Metal output, native window chrome, font rasterization, animation smoothness, or assistive technology.
+
+## Continuous Integration
+
+`.github/workflows/ci.yml` runs on pushes and pull requests to `master` using `macos-latest`:
+
+1. Check out Hex-App.
+2. Check out `Stewy8506/Hex-Agent` at `main` into the sibling `Harness` directory.
+3. Install the stable Rust toolchain.
+4. Run `cargo build -p hex-desktop`.
+5. Run `cargo test -p hex-desktop`.
+
+CI covers the macOS build, the shared `hex-protocol` dependency, unit tests, and headless GPUI acceptance tests.
+
+## Manual Verification
+
+The following require a native run and are not established by CI:
+
+- interactive Metal rendering, high-DPI layout, native titlebar and window behavior;
+- real Python ACP startup, provider errors, streaming, cancellation, and reconnect;
+- project registration/switching/removal;
+- Teams peer connection, approvals, handoff, task queue, replication flush, and vault transfer;
+- keyboard-only navigation and screen-reader behavior;
+- reduced-motion settings on each supported operating system;
+- Windows and Linux builds, which currently have no CI job.
+
+When reporting verification, distinguish automated results from native visual QA. Do not claim a screen or animation was visually verified unless it was observed in the running application.

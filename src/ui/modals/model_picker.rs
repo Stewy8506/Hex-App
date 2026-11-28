@@ -6,6 +6,7 @@
 //! - Honest Local / Cloud origin tag per entry
 //! - Selection checkmark and keyboard navigation (Up, Down, Enter, Esc)
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::*;
@@ -18,10 +19,22 @@ use crate::ui::modals::text_input::{
     move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
-use crate::ui::model_pill::provider_dot_color;
+use crate::ui::model_pill::{
+    format_reasoning_effort_label, model_display_parts, render_model_brand_icon,
+};
 
-pub const MODEL_PICKER_ROW_HEIGHT: f32 = 40.0;
-pub const MODEL_PICKER_LIST_HEIGHT: f32 = 360.0;
+pub const MODEL_PICKER_ROW_HEIGHT: f32 = 34.0;
+pub const MODEL_PICKER_HEADER_HEIGHT: f32 = 26.0;
+pub const MODEL_PICKER_LIST_HEIGHT: f32 = 340.0;
+pub const REASONING_EFFORT_OPTIONS: [(&str, &str); 7] = [
+    ("none", "None"),
+    ("minimal", "Minimal"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "XHigh"),
+    ("max", "Max"),
+];
 
 /// Model entry representation in the picker dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,16 +73,20 @@ impl ModelEntry {
         model_display_name(&self.id, &self.provider, std::slice::from_ref(self))
     }
 
-    /// Check if model matches a search query.
+    /// Check if model matches a search query (matches both raw id and formatted full name/tags).
     pub fn matches(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
             return true;
         }
 
+        let parts = model_display_parts(&self.display_label());
+        let formatted_tags = parts.tags.join(" ").to_lowercase();
         self.id.to_lowercase().contains(&q)
             || self.display_name.to_lowercase().contains(&q)
             || self.provider.to_lowercase().contains(&q)
+            || parts.name.to_lowercase().contains(&q)
+            || formatted_tags.contains(&q)
     }
 }
 
@@ -112,8 +129,23 @@ enum ModelPickerRow {
 pub type ModelSelectHandler =
     Rc<dyn Fn(String, String, &ClickEvent, &mut Window, &mut App)>;
 pub type ModelRetryHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub type ModelFavoriteHandler = Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>;
+pub type ModelEffortMenuHandler = Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>;
+pub type ModelEffortSelectHandler =
+    Rc<dyn Fn(String, String, String, &ClickEvent, &mut Window, &mut App)>;
 
-/// Model Picker modal state and rendering.
+/// Optional interactive callbacks for the Hermes/Qoder model popover.
+#[derive(Clone, Default)]
+pub struct ModelPickerActions {
+    pub on_select: Option<ModelSelectHandler>,
+    pub on_retry: Option<ModelRetryHandler>,
+    pub on_refresh: Option<ModelRetryHandler>,
+    pub on_toggle_favorite: Option<ModelFavoriteHandler>,
+    pub on_toggle_effort_menu: Option<ModelEffortMenuHandler>,
+    pub on_select_effort: Option<ModelEffortSelectHandler>,
+}
+
+/// Model Picker popover state and rendering.
 #[derive(Debug, Clone)]
 pub struct ModelPickerModal {
     pub models: Vec<ModelEntry>,
@@ -127,6 +159,11 @@ pub struct ModelPickerModal {
     pub request_id: u64,
     pub session_id: Option<String>,
     pub warning: Option<String>,
+    pub favorite_models: HashSet<String>,
+    pub reasoning_effort: String,
+    pub custom_base_url: String,
+    pub effort_menu_target: Option<String>,
+    pub is_refreshing: bool,
     scroll_handle: UniformListScrollHandle,
 }
 
@@ -143,6 +180,11 @@ impl PartialEq for ModelPickerModal {
             && self.request_id == other.request_id
             && self.session_id == other.session_id
             && self.warning == other.warning
+            && self.favorite_models == other.favorite_models
+            && self.reasoning_effort == other.reasoning_effort
+            && self.custom_base_url == other.custom_base_url
+            && self.effort_menu_target == other.effort_menu_target
+            && self.is_refreshing == other.is_refreshing
     }
 }
 
@@ -175,6 +217,11 @@ impl ModelPickerModal {
             request_id: 0,
             session_id: None,
             warning: None,
+            favorite_models: HashSet::new(),
+            reasoning_effort: String::new(),
+            custom_base_url: String::new(),
+            effort_menu_target: None,
+            is_refreshing: false,
             scroll_handle: UniformListScrollHandle::new(),
         };
         picker.scroll_highlighted_into_view();
@@ -199,7 +246,62 @@ impl ModelPickerModal {
             request_id,
             session_id,
             warning: None,
+            favorite_models: HashSet::new(),
+            reasoning_effort: String::new(),
+            custom_base_url: String::new(),
+            effort_menu_target: None,
+            is_refreshing: true,
             scroll_handle: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub fn with_preferences(
+        mut self,
+        favorites: HashSet<String>,
+        reasoning_effort: impl Into<String>,
+        custom_base_url: impl Into<String>,
+    ) -> Self {
+        self.favorite_models = favorites;
+        self.reasoning_effort = reasoning_effort.into();
+        self.custom_base_url = custom_base_url.into();
+        self.recompute_highlight();
+        self
+    }
+
+    fn recompute_highlight(&mut self) {
+        self.highlighted_index = self
+            .filtered_models()
+            .iter()
+            .position(|model| {
+                model.id == self.selected_model_id
+                    && (self.selected_provider.trim().is_empty()
+                        || model.provider.trim() == self.selected_provider.trim())
+            })
+            .unwrap_or(0);
+        self.scroll_highlighted_into_view();
+    }
+
+    pub fn is_favorite(&self, model_id: &str) -> bool {
+        self.favorite_models.contains(model_id)
+    }
+
+    pub fn toggle_favorite(&mut self, model_id: &str) -> bool {
+        let added = if self.favorite_models.contains(model_id) {
+            self.favorite_models.remove(model_id);
+            false
+        } else {
+            self.favorite_models.insert(model_id.to_string());
+            true
+        };
+        self.recompute_highlight();
+        added
+    }
+
+    pub fn toggle_effort_menu(&mut self, model_id: &str) {
+        if self.effort_menu_target.as_deref() == Some(model_id) {
+            self.effort_menu_target = None;
+        } else {
+            self.effort_menu_target = Some(model_id.to_string());
         }
     }
 
@@ -234,22 +336,15 @@ impl ModelPickerModal {
         }
         self.warning = warning;
         self.status = ModelPickerStatus::Ready;
-        self.highlighted_index = self
-            .filtered_models()
-            .iter()
-            .position(|model| {
-                model.id == self.selected_model_id
-                    && (self.selected_provider.trim().is_empty()
-                        || model.provider.trim() == self.selected_provider.trim())
-            })
-            .unwrap_or(0);
-        self.scroll_highlighted_into_view();
+        self.is_refreshing = false;
+        self.recompute_highlight();
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.models.clear();
         self.warning = None;
         self.status = ModelPickerStatus::Error(message.into());
+        self.is_refreshing = false;
         self.highlighted_index = 0;
         self.scroll_to_top();
     }
@@ -338,22 +433,28 @@ impl ModelPickerModal {
         selected_text(&self.search_query, self.search_cursor, self.search_anchor)
     }
 
-    /// Return filtered models matching current query.
+    /// Return filtered models matching current query, pinning starred favorites first.
     pub fn filtered_models(&self) -> Vec<&ModelEntry> {
-        self.models
-            .iter()
-            .filter(|m| m.matches(&self.search_query))
-            .collect()
+        let mut favs = Vec::new();
+        let mut rest = Vec::new();
+        for model in self.models.iter().filter(|m| m.matches(&self.search_query)) {
+            if self.favorite_models.contains(&model.id) {
+                favs.push(model);
+            } else {
+                rest.push(model);
+            }
+        }
+        favs.extend(rest);
+        favs
     }
 
     fn rows(&self) -> Vec<ModelPickerRow> {
-        Self::rows_for(
-            &self
-                .filtered_models()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-        )
+        let filtered = self
+            .filtered_models()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        self.rows_for_entries(&filtered)
     }
 
     fn rows_for(models: &[ModelEntry]) -> Vec<ModelPickerRow> {
@@ -363,6 +464,27 @@ impl ModelPickerModal {
             if current_provider.as_deref() != Some(model.provider.as_str()) {
                 current_provider = Some(model.provider.clone());
                 rows.push(ModelPickerRow::Provider(model.provider.clone()));
+            }
+            rows.push(ModelPickerRow::Model(index));
+        }
+        rows
+    }
+
+    fn rows_for_entries(&self, models: &[ModelEntry]) -> Vec<ModelPickerRow> {
+        if self.favorite_models.is_empty() {
+            return Self::rows_for(models);
+        }
+        let mut rows = Vec::with_capacity(models.len() + 2);
+        let mut current_group: Option<String> = None;
+        for (index, model) in models.iter().enumerate() {
+            let group = if self.favorite_models.contains(&model.id) {
+                "Favorites".to_string()
+            } else {
+                provider_group_label(&model.provider, &self.custom_base_url)
+            };
+            if current_group.as_deref() != Some(group.as_str()) {
+                current_group = Some(group.clone());
+                rows.push(ModelPickerRow::Provider(group));
             }
             rows.push(ModelPickerRow::Model(index));
         }
@@ -460,12 +582,22 @@ impl ModelPickerModal {
                 self.move_to(total.saturating_sub(1));
                 None
             }
+            "right" | "arrowright" => {
+                if let Some(model) = self.highlighted_model().map(|m| m.id.clone()) {
+                    self.effort_menu_target = Some(model);
+                }
+                None
+            }
+            "left" | "arrowleft" => {
+                self.effort_menu_target = None;
+                None
+            }
             "enter" => self.select_highlighted(),
             _ => None,
         }
     }
 
-    /// Render the model picker modal card.
+    /// Render the model picker popover card (legacy entrypoint forwarding to `render_with_actions`).
     pub fn render(
         &self,
         theme: &HermesTheme,
@@ -473,73 +605,108 @@ impl ModelPickerModal {
         on_select: ModelSelectHandler,
         on_retry: ModelRetryHandler,
     ) -> Div {
+        self.render_with_actions(
+            theme,
+            motion,
+            ModelPickerActions {
+                on_select: Some(on_select),
+                on_retry: Some(on_retry),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Render the compact Hermes/Qoder-style model selector popover + optional
+    /// inline Reasoning Effort submenu.
+    pub fn render_with_actions(
+        &self,
+        theme: &HermesTheme,
+        motion: ModalMotion<'_>,
+        actions: ModelPickerActions,
+    ) -> Div {
         let filtered = self
             .filtered_models()
             .into_iter()
             .cloned()
             .collect::<Vec<_>>();
 
+        let mut header = div()
+            .flex()
+            .items_center()
+            .px_3()
+            .py(px(9.0))
+            .border_b_1()
+            .border_color(theme.mockup_border)
+            .gap_2p5()
+            .child(icon_svg("search", 13.0).text_color(theme.mockup_text_dim))
+            .child(
+                input_content(
+                    &self.search_query,
+                    self.search_cursor,
+                    self.search_anchor,
+                    "Filter models...",
+                    false,
+                    true,
+                    theme,
+                )
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.0)),
+            );
+        if let Some(on_refresh) = actions.on_refresh.clone() {
+            let mut refresh_btn = div()
+                .id("model_picker_refresh")
+                .cursor_pointer()
+                .size(px(22.0))
+                .rounded(px(5.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(theme.mockup_hover))
+                .on_click(move |event, window, cx| on_refresh(event, window, cx))
+                .child(icon_svg("refresh", 12.0).text_color(if self.is_refreshing {
+                    theme.accent_blue()
+                } else {
+                    theme.mockup_text_dim
+                }));
+            if self.is_refreshing {
+                refresh_btn = refresh_btn.opacity(0.75);
+            }
+            header = header.child(refresh_btn);
+        }
+        header = header.child(
+            div()
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(4.0))
+                .bg(theme.mockup_hover)
+                .border_1()
+                .border_color(theme.mockup_border)
+                .text_size(px(10.0))
+                .font_family(theme.typography.font_mono[0].clone())
+                .text_color(theme.mockup_text_dim)
+                .child("Esc"),
+        );
+
         let mut card = div()
-            .w(px(540.0))
+            .w(px(360.0))
             .max_w_full()
-            .max_h(px(500.0))
+            .max_h(px(440.0))
             .flex()
             .flex_col()
             .bg(theme.mockup_surface)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(theme.mockup_border)
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .text_color(theme.mockup_text_dim)
-                            .child(icon_svg("bolt", 14.0)),
-                    )
-                    .child(
-                        input_content(
-                            &self.search_query,
-                            self.search_cursor,
-                            self.search_anchor,
-                            "Search models across providers...",
-                            false,
-                            true,
-                            theme,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(13.5)),
-                    )
-                    .child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(3.0))
-                            .bg(theme.mockup_hover)
-                            .border_1()
-                            .border_color(theme.mockup_border)
-                            .text_size(px(10.0))
-                            .font_family(theme.typography.font_mono[0].clone())
-                            .text_color(theme.mockup_text_dim)
-                            .child("Esc"),
-                    ),
-            );
+            .child(header);
 
         if let Some(warning) = &self.warning {
             card = card.child(
                 div()
-                    .px_4()
-                    .py_2()
+                    .px_3()
+                    .py_1p5()
                     .border_b_1()
                     .border_color(theme.mockup_border)
                     .text_size(px(11.0))
                     .text_color(theme.mockup_text_dim)
-                    .child(format!("Some providers could not be queried: {warning}")),
+                    .child(format!("Partial catalog warning: {warning}")),
             );
         }
 
@@ -551,7 +718,8 @@ impl ModelPickerModal {
                 theme,
             ),
             ModelPickerStatus::Error(message) => {
-                let retry = div()
+                let on_retry = actions.on_retry.clone();
+                let mut retry = div()
                     .id("model_picker_retry")
                     .debug_selector(|| "model_picker_retry".to_string())
                     .cursor_pointer()
@@ -563,8 +731,10 @@ impl ModelPickerModal {
                     .border_color(theme.mockup_border_strong)
                     .text_size(px(12.0))
                     .text_color(theme.mockup_text_bright)
-                    .on_click(move |event, window, cx| on_retry(event, window, cx))
                     .child("Try again");
+                if let Some(cb) = on_retry {
+                    retry = retry.on_click(move |event, window, cx| cb(event, window, cx));
+                }
                 render_picker_message("Could not load models", message.clone(), Some(retry), theme)
             }
             ModelPickerStatus::Ready if filtered.is_empty() => render_picker_message(
@@ -577,10 +747,30 @@ impl ModelPickerModal {
                 None,
                 theme,
             ),
-            ModelPickerStatus::Ready => self.render_list(filtered, theme, motion, on_select),
+            ModelPickerStatus::Ready => self.render_list(filtered.clone(), theme, motion, &actions),
         };
 
-        card.child(body)
+        card = card.child(body);
+
+        if let Some(target_id) = &self.effort_menu_target {
+            if let Some(target_model) = filtered.iter().find(|m| &m.id == target_id) {
+                let submenu = render_effort_submenu(
+                    target_model,
+                    &self.reasoning_effort,
+                    theme,
+                    actions.on_select_effort.clone(),
+                );
+                return div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .gap(px(8.0))
+                    .child(card)
+                    .child(submenu);
+            }
+        }
+
+        card
     }
 
     fn render_list(
@@ -588,15 +778,19 @@ impl ModelPickerModal {
         models: Vec<ModelEntry>,
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
-        on_select: ModelSelectHandler,
+        actions: &ModelPickerActions,
     ) -> Div {
         let theme = theme.clone();
-        let rows = Self::rows_for(&models);
+        let rows = self.rows_for_entries(&models);
         let highlighted_index = self.highlighted_index;
         let selected_model_id = self.selected_model_id.clone();
         let selected_provider = self.selected_provider.clone();
+        let favorites = self.favorite_models.clone();
+        let reasoning_effort = self.reasoning_effort.clone();
+        let custom_base_url = self.custom_base_url.clone();
         let scroll_handle = self.scroll_handle.clone();
         let motion_owner = motion.owner;
+        let actions = actions.clone();
         let list = uniform_list(
             "model_picker_rows",
             rows.len(),
@@ -607,18 +801,22 @@ impl ModelPickerModal {
                 };
                 range
                     .map(|row_index| match &rows[row_index] {
-                        ModelPickerRow::Provider(provider) => {
-                            render_provider_row(provider, theme.clone()).into_any_element()
-                        }
+                        ModelPickerRow::Provider(provider) => render_provider_row(
+                            &provider_group_label(provider, &custom_base_url),
+                            theme.clone(),
+                        )
+                        .into_any_element(),
                         ModelPickerRow::Model(index) => render_model_row(
                             &models[*index],
                             *index,
                             &selected_model_id,
                             &selected_provider,
                             *index == highlighted_index,
+                            favorites.contains(&models[*index].id),
+                            &reasoning_effort,
                             &theme,
                             motion,
-                            on_select.clone(),
+                            &actions,
                         )
                         .into_any_element(),
                     })
@@ -630,13 +828,43 @@ impl ModelPickerModal {
         .h_full();
 
         // Headers and rows share fixed-height slots so GPUI can virtualize them.
-        div()
+        let mut wrap = div()
             .debug_selector(|| "model_picker_list".to_string())
             .w_full()
             .h(px(MODEL_PICKER_LIST_HEIGHT))
             .overflow_hidden()
-            .child(list)
+            .occlude()
+            .child(list);
+        wrap.interactivity()
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+        wrap
     }
+}
+
+fn provider_group_label(provider: &str, custom_base_url: &str) -> String {
+    let trimmed = provider.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "favorites" {
+        return "Favorites".to_string();
+    }
+    if (lower == "custom" || lower == "custom_openai" || lower == "custom-openai")
+        && !custom_base_url.trim().is_empty()
+    {
+        if let Some(host) = extract_endpoint_host(custom_base_url) {
+            return host.to_ascii_uppercase();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn extract_endpoint_host(url: &str) -> Option<String> {
+    let rest = url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| url.trim().strip_prefix("http://"))?;
+    let host_port = rest.split('/').next()?;
+    let host = host_port.split(':').next()?.trim();
+    (!host.is_empty()).then(|| host.to_string())
 }
 
 fn model_row_id(model: &ModelEntry) -> SharedString {
@@ -650,7 +878,7 @@ fn render_provider_row(provider: &str, theme: HermesTheme) -> Div {
         .px_3()
         .flex()
         .items_center()
-        .text_size(px(10.0))
+        .text_size(px(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(provider.to_uppercase())
@@ -662,115 +890,287 @@ fn render_model_row(
     selected_model_id: &str,
     selected_provider: &str,
     is_highlighted: bool,
+    is_favorite: bool,
+    reasoning_effort: &str,
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
-    on_select: ModelSelectHandler,
+    actions: &ModelPickerActions,
 ) -> Stateful<Div> {
     let is_selected = model.id == selected_model_id
         && (selected_provider.trim().is_empty()
             || model.provider.trim() == selected_provider.trim());
-    let dot_color = provider_dot_color(&model.provider, theme);
     let model_id = model.id.clone();
     let model_provider = model.provider.clone();
+    let parts = model_display_parts(&model.display_label());
+    let has_latest = parts.tags.iter().any(|tag| tag == "Latest")
+        || model.id.to_ascii_lowercase().ends_with("latest");
+    let has_free = parts.tags.iter().any(|tag| tag == "Free")
+        || model.id.to_ascii_lowercase().ends_with(":free");
+    let variant_label: Vec<&str> = parts
+        .tags
+        .iter()
+        .map(String::as_str)
+        .filter(|tag| !matches!(*tag, "Free" | "Latest"))
+        .collect();
+    let effort_badge = if is_selected {
+        format_reasoning_effort_label(reasoning_effort)
+    } else {
+        None
+    };
+
+    let mut star_btn = div()
+        .id(SharedString::from(format!("model_star_{index}")))
+        .debug_selector(move || format!("model_star_{index}"))
+        .w(px(20.0))
+        .h(px(22.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.mockup_seg_active))
+        .child(
+            icon_svg("star", 12.0).text_color(if is_favorite {
+                rgb(0xf59e0b)
+            } else {
+                theme.mockup_text_dim
+            }),
+        );
+    if let Some(on_toggle_fav) = actions.on_toggle_favorite.clone() {
+        let fav_id = model.id.clone();
+        star_btn = star_btn.on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            on_toggle_fav(fav_id.clone(), event, window, cx);
+        });
+    }
+
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .flex_1()
+        .child(star_btn)
+        .child(render_model_brand_icon(&model.provider, &model.id, theme, 13.0))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .font_weight(if is_selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if is_selected {
+                    theme.mockup_text_bright
+                } else if is_highlighted {
+                    theme.mockup_text
+                } else {
+                    theme.mockup_text_base
+                })
+                .child(parts.name.clone()),
+        );
+    if !variant_label.is_empty() {
+        left = left.child(
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(theme.mockup_text_dim)
+                .child(variant_label.join(" · ")),
+        );
+    }
+    if has_free {
+        left = left.child(
+            div()
+                .flex_none()
+                .px_1p5()
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.sage_bg())
+                .border_1()
+                .border_color(theme.mockup_border)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.sage_fg())
+                .child("FREE"),
+        );
+    }
+    if has_latest {
+        left = left.child(
+            div()
+                .flex_none()
+                .px_1p5()
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.mockup_hover)
+                .border_1()
+                .border_color(theme.mockup_border)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.mockup_text_dim)
+                .child("LATEST"),
+        );
+    }
+
+    let mut right = div().flex().items_center().gap_1p5().flex_none();
+    if let Some(effort) = effort_badge {
+        right = right.child(
+            div()
+                .px_1p5()
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.mockup_border_strong)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.mockup_text_muted)
+                .child(effort.to_ascii_uppercase()),
+        );
+    } else if model.is_local {
+        right = right.child(
+            div()
+                .px_1p5()
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.sage_bg())
+                .text_size(px(9.5))
+                .text_color(theme.sage_fg())
+                .child("LOCAL"),
+        );
+    }
+
+    let mut chevron_btn = div()
+        .id(SharedString::from(format!("model_effort_{index}")))
+        .debug_selector(move || format!("model_effort_{index}"))
+        .w(px(20.0))
+        .h(px(22.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.mockup_seg_active))
+        .child(icon_svg("chevron-right", 12.0).text_color(theme.mockup_text_dim));
+    if let Some(on_effort_menu) = actions.on_toggle_effort_menu.clone() {
+        let effort_model_id = model.id.clone();
+        chevron_btn = chevron_btn.on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            on_effort_menu(effort_model_id.clone(), event, window, cx);
+        });
+    }
+    right = right.child(chevron_btn);
+
     let mut row = div()
         .h_full()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
-        .px_3()
+        .px_2()
         .rounded(px(6.0))
         .bg(if is_highlighted {
             theme.mockup_hover
         } else {
             gpui::rgba(0x00000000)
         })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .min_w_0()
-                .flex_1()
-                .child(
-                    div()
-                        .w(px(7.0))
-                        .h(px(7.0))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(dot_color),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(if is_selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if is_selected {
-                            theme.accent_blue()
-                        } else if is_highlighted {
-                            theme.mockup_text_bright
-                        } else {
-                            theme.mockup_text_muted
-                        })
-                        .child(model.display_label()),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .flex_none()
-                .child(
-                    div()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(3.0))
-                        .bg(if model.is_local {
-                            theme.sage_bg()
-                        } else {
-                            theme.mockup_hover
-                        })
-                        .text_size(px(10.0))
-                        .text_color(if model.is_local {
-                            theme.sage_fg()
-                        } else {
-                            theme.mockup_text_dim
-                        })
-                        .child(if model.is_local { "Local" } else { "Cloud" }),
-                )
-                .child(
-                    div()
-                        .w(px(16.0))
-                        .text_size(px(12.0))
-                        .text_color(if is_selected {
-                            theme.accent_blue()
-                        } else {
-                            gpui::rgba(0x00000000)
-                        })
-                        .child(if is_selected { "✓" } else { "" }),
-                ),
-        );
+        .child(left)
+        .child(right);
     if is_highlighted {
         row = modal_press(row, "model_picker_selected_press", motion);
     }
 
-    div()
+    let on_select = actions.on_select.clone();
+    let mut item = div()
         .id(model_row_id(model))
         .debug_selector(move || format!("model_{index}"))
         .h(px(MODEL_PICKER_ROW_HEIGHT))
         .w_full()
         .cursor_pointer()
-        .on_click(move |event, window, cx| {
-            on_select(model_id.clone(), model_provider.clone(), event, window, cx)
-        })
-        .child(row)
+        .child(row);
+    if let Some(cb) = on_select {
+        item = item.on_click(move |event, window, cx| {
+            cb(model_id.clone(), model_provider.clone(), event, window, cx)
+        });
+    }
+    item
+}
+
+fn render_effort_submenu(
+    model: &ModelEntry,
+    active_effort: &str,
+    theme: &HermesTheme,
+    on_select_effort: Option<ModelEffortSelectHandler>,
+) -> Div {
+    let norm_active = active_effort.trim().to_ascii_lowercase();
+    let mut panel = div()
+        .debug_selector(|| "model_effort_submenu".to_string())
+        .w(px(164.0))
+        .flex()
+        .flex_col()
+        .p_1p5()
+        .gap(px(2.0))
+        .rounded(px(10.0))
+        .bg(theme.mockup_surface)
+        .border_1()
+        .border_color(theme.mockup_border_strong)
+        .shadow_lg()
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.mockup_text_dim)
+                .child("REASONING EFFORT"),
+        );
+
+    for (value, label) in REASONING_EFFORT_OPTIONS {
+        let is_active = norm_active == value;
+        let model_id = model.id.clone();
+        let provider = model.provider.clone();
+        let val = value.to_string();
+        let mut row = div()
+            .id(SharedString::from(format!("effort_opt_{}", if value.is_empty() { "auto" } else { value })))
+            .w_full()
+            .px_2()
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .bg(if is_active {
+                theme.mockup_hover
+            } else {
+                gpui::rgba(0x00000000)
+            })
+            .hover(|s| s.bg(theme.mockup_hover))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(if is_active {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text_base
+                    })
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.accent_blue())
+                    .child(if is_active { "✓" } else { "" }),
+            );
+        if let Some(cb) = on_select_effort.clone() {
+            row = row.on_click(move |event, window, cx| {
+                cb(model_id.clone(), provider.clone(), val.clone(), event, window, cx);
+            });
+        }
+        panel = panel.child(row);
+    }
+    panel
 }
 
 fn render_picker_message(
@@ -945,5 +1345,48 @@ mod tests {
             model_row_id(&catalog()[1])
         );
         assert_ne!(stable_id, model_row_id(&catalog()[1]));
+    }
+
+    #[test]
+    fn favorites_pin_to_top_and_custom_endpoint_uses_host_header() {
+        let models = vec![
+            ModelEntry::new("gpt-6-luna", "gpt-6-luna (Custom OpenAI-Compatible Endpoint)", "custom", false),
+            ModelEntry::new("aion-3.0", "Aion 3.0", "custom", false),
+        ];
+        let mut favs = HashSet::new();
+        favs.insert("aion-3.0".to_string());
+        let mut picker = ModelPickerModal::new("gpt-6-luna", "custom", models).with_preferences(
+            favs,
+            "xhigh",
+            "https://api.experientiallabs.ai/v1",
+        );
+
+        let filtered = picker.filtered_models();
+        assert_eq!(filtered[0].id, "aion-3.0");
+        assert_eq!(
+            picker.rows(),
+            vec![
+                ModelPickerRow::Provider("Favorites".into()),
+                ModelPickerRow::Model(0),
+                ModelPickerRow::Provider("API.EXPERIENTIALLABS.AI".into()),
+                ModelPickerRow::Model(1),
+            ]
+        );
+        picker.handle_key("right");
+        assert_eq!(picker.effort_menu_target.as_deref(), Some("gpt-6-luna"));
+        picker.handle_key("left");
+        assert_eq!(picker.effort_menu_target, None);
+    }
+
+    #[test]
+    fn reasoning_effort_options_match_backend_values() {
+        let values: Vec<&str> = REASONING_EFFORT_OPTIONS.iter().map(|(v, _)| *v).collect();
+        assert_eq!(
+            values,
+            vec!["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+        for (value, label) in REASONING_EFFORT_OPTIONS {
+            assert_eq!(format_reasoning_effort_label(value), Some(label));
+        }
     }
 }

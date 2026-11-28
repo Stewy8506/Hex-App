@@ -105,6 +105,10 @@ impl ProviderStatus {
 pub const SIDEBAR_WIDTH: f32 = 296.0;
 /// Compact sidebar width used when the whole window leaves too little room for chat.
 pub const SIDEBAR_COMPACT_WIDTH: f32 = 260.0;
+/// Minimum user-resizable sidebar width in px.
+pub const SIDEBAR_MIN_WIDTH: f32 = 220.0;
+/// Maximum user-resizable sidebar width in px.
+pub const SIDEBAR_MAX_WIDTH: f32 = 440.0;
 /// Window-width breakpoint below which the compact sidebar is used.
 pub const SIDEBAR_COMPACT_BREAKPOINT: f32 = 1100.0;
 /// Sidebar padding: 18px top, 12px x, 14px bottom.
@@ -162,14 +166,10 @@ fn spinner_epoch_ms() -> u64 {
 }
 
 /// Location/Review chip for a session row: pending approval renders the
-/// mockup's accent "Review" chip; everything else stays the honest "This Mac"
-/// (local-only execution).
-pub fn session_chip(pending_review: bool) -> (&'static str, bool) {
-    if pending_review {
-        ("Review", true)
-    } else {
-        ("This Mac", false)
-    }
+/// mockup's accent "Review" chip; ordinary local/cloud chats omit the redundant
+/// "This Mac" chip so rows stay clean.
+pub fn session_chip(pending_review: bool) -> Option<(&'static str, bool)> {
+    pending_review.then_some(("Review", true))
 }
 
 /// The sidebar session slot glyph: a braille spinner frame while running,
@@ -184,15 +184,55 @@ pub fn session_slot_glyph(running: bool) -> Option<char> {
     }
 }
 
+/// Returns `true` when a project path or stack identifies a cloud/remote repo.
+pub fn is_cloud_project_location(path: &str, stack: &str) -> bool {
+    let lower_path = path.trim().to_ascii_lowercase();
+    let lower_stack = stack.trim().to_ascii_lowercase();
+    lower_stack == "cloud"
+        || lower_path.starts_with("cloud://")
+        || lower_path.starts_with("remote://")
+        || lower_path.starts_with("https://")
+        || lower_path.starts_with("http://")
+        || lower_path.starts_with("ssh://")
+        || lower_path.starts_with("git@")
+}
+
+/// Icon name for a project row: `"cloud"` for cloud repos, `"folder"` otherwise.
+pub fn project_icon_name(is_cloud: bool) -> &'static str {
+    if is_cloud {
+        "cloud"
+    } else {
+        "folder"
+    }
+}
+
+/// Registered project entry displayed in the sidebar navigator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarProject {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub stack: String,
+    pub is_cloud: bool,
+}
+
 /// Click handlers wired by `ChatView` to real backend operations.
 #[derive(Default)]
 pub struct SidebarHandlers {
     pub on_new_chat: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_select_session: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     pub on_needs_you: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Open the live multi-device Teams workspace.
+    pub on_teams: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_search: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_settings: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_toggle_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Open folder picker to register/open a HEX project.
+    pub on_add_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Switch active workspace to another registered project path.
+    pub on_select_project: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
+    /// Remove a project entry from the registry (`~/.hex/projects.json`).
+    pub on_remove_project: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     /// Account footer click: opens the cloud account modal.
     pub on_account: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Per-session row "more" affordance: opens the session action modal.
@@ -204,6 +244,14 @@ pub struct SidebarHandlers {
 pub struct SidebarView {
     pub workspace_name: String,
     pub git_branch: String,
+    /// Registered projects fetched from `Harness` (`project/list`).
+    pub projects: Vec<SidebarProject>,
+    /// Canonical path of the currently active workspace, if any.
+    pub active_project_path: Option<String>,
+    /// Whether the active workspace is a cloud/remote repo (shows `cloud` instead of `folder`).
+    pub active_project_is_cloud: bool,
+    /// False before a valid project is selected (e.g., launched outside a HEX project).
+    pub has_active_project: bool,
     pub session_list: SessionListView,
     pub provider_status: ProviderStatus,
     /// Number of unresolved approvals waiting for the user.
@@ -220,6 +268,8 @@ pub struct SidebarView {
     pub account_label: String,
     /// Account footer secondary line (cloud/local connection state).
     pub account_sub: String,
+    /// Whether the live Teams workspace is the active destination.
+    pub team_active: bool,
 }
 
 impl Default for SidebarView {
@@ -233,6 +283,10 @@ impl SidebarView {
         Self {
             workspace_name: "Harness".to_string(),
             git_branch: "experimental-features".to_string(),
+            projects: Vec::new(),
+            active_project_path: None,
+            active_project_is_cloud: false,
+            has_active_project: true,
             session_list: SessionListView::new(),
             provider_status: ProviderStatus::default(),
             pending_approvals: 0,
@@ -242,6 +296,7 @@ impl SidebarView {
             projects_collapsed: false,
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
+            team_active: false,
         }
     }
 
@@ -252,6 +307,10 @@ impl SidebarView {
         Self {
             workspace_name: workspace_name.into(),
             git_branch: git_branch.into(),
+            projects: Vec::new(),
+            active_project_path: None,
+            active_project_is_cloud: false,
+            has_active_project: true,
             session_list: SessionListView::new(),
             provider_status: ProviderStatus::default(),
             pending_approvals: 0,
@@ -261,7 +320,24 @@ impl SidebarView {
             projects_collapsed: false,
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
+            team_active: false,
         }
+    }
+
+    /// Returns `true` when the currently active workspace is a cloud repo.
+    pub fn active_project_is_cloud(&self) -> bool {
+        if self.active_project_is_cloud {
+            return true;
+        }
+        let Some(active) = self.active_project_path.as_deref() else {
+            return false;
+        };
+        if is_cloud_project_location(active, "") {
+            return true;
+        }
+        self.projects
+            .iter()
+            .any(|p| p.path == active && (p.is_cloud || is_cloud_project_location(&p.path, &p.stack)))
     }
 
     /// Reflect the cloud account session in the footer (email / local mode).
@@ -394,8 +470,25 @@ impl SidebarView {
         row
     }
 
-    /// Projects header: padding 0 10px 4px, label 13.5 `#858585`.
-    fn render_projects_header(&self, theme: &HermesTheme) -> Div {
+    /// Projects header: padding 0 10px 4px, label 13.5 `#858585`, plus a right-aligned
+    /// `+` button to add/open a project directory.
+    fn render_projects_header(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Div {
+        let mut add_btn = div()
+            .id("sidebar_add_project")
+            .debug_selector(|| "sidebar_add_project".to_string())
+            .size(px(22.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .child(Self::tinted_icon("plus", 13.0, theme.mockup_text_muted));
+        if let Some(on_add) = &handlers.on_add_project {
+            let on_add = on_add.clone();
+            add_btn = add_btn.on_click(move |event, window, cx| on_add(event, window, cx));
+        }
+
         div()
             .w_full()
             .flex()
@@ -410,6 +503,105 @@ impl SidebarView {
                     .text_color(theme.mockup_text_dim)
                     .child("Projects"),
             )
+            .child(add_btn)
+    }
+
+    /// Inactive registered project row: clicking switches active workspace to it.
+    fn render_inactive_project_row(
+        &self,
+        theme: &HermesTheme,
+        project: &SidebarProject,
+        handlers: &SidebarHandlers,
+    ) -> Stateful<Div> {
+        let mut row = Self::mockup_row(theme)
+            .id(SharedString::from(format!("sidebar_proj_{}", project.id)))
+            .group("sidebar_inactive_project")
+            .cursor_pointer()
+            .child(Self::tinted_icon(
+                project_icon_name(
+                    project.is_cloud || is_cloud_project_location(&project.path, &project.stack),
+                ),
+                PROJECT_ICON,
+                theme.mockup_text_dim,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_color(theme.mockup_session_inactive)
+                    .child(project.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .opacity(0.0)
+                    .group_hover("sidebar_inactive_project", |s| s.opacity(1.0))
+                    .child({
+                        let mut remove = div()
+                            .id(SharedString::from(format!("sidebar_proj_rm_{}", project.id)))
+                            .size(px(18.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(theme.mockup_hover))
+                            .child(Self::tinted_icon("x", 11.0, theme.mockup_text_dim));
+                        if let Some(on_remove) = &handlers.on_remove_project {
+                            let on_remove = on_remove.clone();
+                            let path = project.path.clone();
+                            remove = remove.on_click(move |event, window, cx| {
+                                cx.stop_propagation();
+                                on_remove(path.clone(), event, window, cx);
+                            });
+                        }
+                        remove
+                    }),
+            )
+            .when(!project.stack.is_empty() && project.stack != "generic", |r| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(10.5))
+                        .text_color(theme.mockup_text_dim)
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(theme.mockup_chip)
+                        .child(project.stack.clone()),
+                )
+            });
+        if let Some(on_select) = &handlers.on_select_project {
+            let on_select = on_select.clone();
+            let path = project.path.clone();
+            row = row.on_click(move |event, window, cx| on_select(path.clone(), event, window, cx));
+        }
+        row
+    }
+
+    /// Empty-project CTA row when no HEX project is active yet.
+    fn render_no_project_row(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
+        let mut row = Self::mockup_row(theme)
+            .id("sidebar_empty_add_project")
+            .cursor_pointer()
+            .bg(theme.mockup_row_hover)
+            .child(Self::tinted_icon("plus", PROJECT_ICON, theme.accent_blue))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_color(theme.mockup_text)
+                    .child("Add a project..."),
+            );
+        if let Some(on_add) = &handlers.on_add_project {
+            let on_add = on_add.clone();
+            row = row.on_click(move |event, window, cx| on_add(event, window, cx));
+        }
+        row
     }
 
     /// Project `.row`: folder 16 (`#e6e6e6` expanded / `#9a9a9a` collapsed) ·
@@ -451,11 +643,12 @@ impl SidebarView {
                 .into_any_element()
         };
 
+        let active_icon = project_icon_name(self.active_project_is_cloud());
         let mut row = Self::mockup_row(theme)
             .id("sidebar_project_row")
             .cursor_pointer()
             .child(Self::tinted_icon(
-                "folder",
+                active_icon,
                 PROJECT_ICON,
                 if self.projects_collapsed {
                     theme.mockup_text_muted
@@ -501,7 +694,7 @@ impl SidebarView {
     ) -> Stateful<Div> {
         let is_active = self.session_list.selected_session_id.as_deref() == Some(&session.id);
         let running = self.running_sessions.contains(&session.id);
-        let (chip_label, chip_accent) = session_chip(self.review_sessions.contains(&session.id));
+        let chip = session_chip(self.review_sessions.contains(&session.id));
 
         let slot = if running {
             let glyph = div()
@@ -589,22 +782,33 @@ impl SidebarView {
                         more
                     }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(MockupTypeScale::CHIP_SIZE))
-                    .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
-                    .rounded(px(6.0))
-                    .px_2()
-                    .when(chip_accent, |c| {
-                        c.text_color(theme.accent_blue)
-                            .bg(theme.mockup_accent_chip_bg)
-                    })
-                    .when(!chip_accent, |c| {
-                        c.text_color(theme.mockup_text_muted).bg(theme.mockup_chip)
-                    })
-                    .child(chip_label),
-            );
+            .when(session.is_cloud, |r| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(Self::tinted_icon("cloud", 13.0, theme.mockup_text_dim)),
+                )
+            })
+            .when_some(chip, |r, (chip_label, chip_accent)| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                        .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
+                        .rounded(px(6.0))
+                        .px_2()
+                        .when(chip_accent, |c| {
+                            c.text_color(theme.accent_blue)
+                                .bg(theme.mockup_accent_chip_bg)
+                        })
+                        .when(!chip_accent, |c| {
+                            c.text_color(theme.mockup_text_muted).bg(theme.mockup_chip)
+                        })
+                        .child(chip_label),
+                )
+            });
         if let Some(on_select_session) = &handlers.on_select_session {
             let on_select_session = on_select_session.clone();
             let id = session.id.clone();
@@ -694,6 +898,14 @@ impl SidebarView {
             .border_t_1()
             .border_color(theme.mockup_border)
             .child(needs_you)
+            .child(self.feature_row(
+                theme,
+                "teams",
+                "Teams",
+                "team",
+                handlers.on_teams.clone(),
+            ).when(self.team_active, |row| row.bg(theme.mockup_seg_active)
+                .text_color(theme.mockup_text)))
     }
 
     /// One standard feature `.row`: icon 16 `#9a9a9a` · label 14.5 `#cfcfcf`
@@ -727,6 +939,20 @@ impl SidebarView {
     /// Account footer: padding 12px 8px 0, gap 10: avatar 30 circle `#262626`
     /// letter 13 · column lh18 (name 14 `#e6e6e6`, sub 12 `#858585`) · gear 16.
     fn render_account_footer(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
+        let avatar_content = if self.account_label.trim().is_empty()
+            || self.account_label == "Account"
+        {
+            Self::tinted_icon("device", 14.0, theme.mockup_text_muted).into_any_element()
+        } else {
+            let initial = self
+                .account_label
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| "H".to_string());
+            div().child(initial).into_any_element()
+        };
+
         let mut row = div()
             .w_full()
             .flex()
@@ -747,7 +973,7 @@ impl SidebarView {
                     .justify_center()
                     .text_size(px(MockupTypeScale::AVATAR_SIZE))
                     .text_color(theme.mockup_text_base)
-                    .child("A"),
+                    .child(avatar_content),
             )
             .child(
                 div()
@@ -806,7 +1032,8 @@ impl SidebarView {
         ordered.sort_by(|a, b| {
             b.is_pinned
                 .cmp(&a.is_pinned)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
+                .then_with(|| a.id.cmp(&b.id))
         });
         let archived: Vec<&SessionItem> = self
             .session_list
@@ -826,12 +1053,67 @@ impl SidebarView {
             .flex()
             .flex_col()
             .gap(theme.space(2.0))
-            .overflow_y_scroll()
-            .child(self.render_project_row(theme, handlers, ordered.len(), any_running, reduced));
-        if !self.projects_collapsed {
-            for session in &ordered {
-                project_list =
-                    project_list.child(self.render_session_row(theme, session, handlers, reduced));
+            .overflow_y_scroll();
+
+        if !self.projects.is_empty() {
+            let active_path = self.active_project_path.as_deref();
+            let mut rendered_active = false;
+            for project in &self.projects {
+                let is_active = active_path == Some(project.path.as_str())
+                    || (active_path.is_none() && project.name == self.workspace_name);
+                if is_active && !rendered_active {
+                    rendered_active = true;
+                    project_list = project_list.child(self.render_project_row(
+                        theme,
+                        handlers,
+                        ordered.len(),
+                        any_running,
+                        reduced,
+                    ));
+                    if !self.projects_collapsed {
+                        for session in &ordered {
+                            project_list = project_list.child(
+                                self.render_session_row(theme, session, handlers, reduced),
+                            );
+                        }
+                    }
+                } else {
+                    project_list = project_list.child(
+                        self.render_inactive_project_row(theme, project, handlers),
+                    );
+                }
+            }
+            if !rendered_active && self.has_active_project {
+                project_list = project_list.child(self.render_project_row(
+                    theme,
+                    handlers,
+                    ordered.len(),
+                    any_running,
+                    reduced,
+                ));
+                if !self.projects_collapsed {
+                    for session in &ordered {
+                        project_list = project_list.child(
+                            self.render_session_row(theme, session, handlers, reduced),
+                        );
+                    }
+                }
+            }
+        } else if !self.has_active_project {
+            project_list = project_list.child(self.render_no_project_row(theme, handlers));
+        } else {
+            project_list = project_list.child(self.render_project_row(
+                theme,
+                handlers,
+                ordered.len(),
+                any_running,
+                reduced,
+            ));
+            if !self.projects_collapsed {
+                for session in &ordered {
+                    project_list =
+                        project_list.child(self.render_session_row(theme, session, handlers, reduced));
+                }
             }
         }
         if !archived.is_empty() {
@@ -873,16 +1155,9 @@ impl SidebarView {
             .px(theme.space(SIDEBAR_PADDING_X))
             .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
             .font_family(theme.font_sans()[0].clone())
-            .when(cfg!(target_os = "macos"), |sidebar| {
-                sidebar.child(
-                    crate::platform::titlebar_drag_region("sidebar_titlebar_strip")
-                        .h(px(crate::ui::shell::HEADER_HEIGHT - SIDEBAR_PADDING_TOP))
-                        .flex_none(),
-                )
-            })
             .child(self.render_new_chat_row(theme, handlers))
             .child(self.render_search_row(theme, handlers))
-            .child(self.render_projects_header(theme))
+            .child(self.render_projects_header(theme, handlers))
             .child(project_list)
             .child(self.render_features_block(theme, handlers))
             .child(self.render_account_footer(theme, handlers))
@@ -945,6 +1220,8 @@ mod tests {
     #[test]
     fn test_sidebar_metric_tokens_match_mockup() {
         assert_eq!(SIDEBAR_WIDTH, 296.0);
+        assert_eq!(SIDEBAR_MIN_WIDTH, 220.0);
+        assert_eq!(SIDEBAR_MAX_WIDTH, 440.0);
         assert_eq!(SIDEBAR_PADDING_TOP, 18.0);
         assert_eq!(SIDEBAR_PADDING_X, 12.0);
         assert_eq!(SIDEBAR_PADDING_BOTTOM, 14.0);
@@ -987,8 +1264,8 @@ mod tests {
 
     #[test]
     fn test_session_chip_mapping() {
-        assert_eq!(session_chip(false), ("This Mac", false));
-        assert_eq!(session_chip(true), ("Review", true));
+        assert_eq!(session_chip(false), None);
+        assert_eq!(session_chip(true), Some(("Review", true)));
     }
 
     #[test]
@@ -1021,5 +1298,47 @@ mod tests {
             "ctrl K"
         };
         assert_eq!(shortcut_hint(), expected);
+    }
+
+    #[test]
+    fn test_sidebar_multi_project_list_and_add_handler() {
+        let mut sidebar = SidebarView::new();
+        sidebar.has_active_project = true;
+        sidebar.workspace_name = "Harness".into();
+        sidebar.active_project_path = Some("/tmp/Harness".into());
+        sidebar.projects = vec![
+            SidebarProject {
+                id: "proj_1".into(),
+                name: "Harness".into(),
+                path: "/tmp/Harness".into(),
+                stack: "python".into(),
+                is_cloud: false,
+            },
+            SidebarProject {
+                id: "proj_2".into(),
+                name: "ApiHub".into(),
+                path: "/tmp/ApiHub".into(),
+                stack: "rust".into(),
+                is_cloud: false,
+            },
+        ];
+        assert_eq!(sidebar.projects.len(), 2);
+        assert_eq!(sidebar.active_project_path.as_deref(), Some("/tmp/Harness"));
+        assert!(!sidebar.active_project_is_cloud());
+    }
+
+    #[test]
+    fn test_cloud_project_uses_cloud_icon() {
+        assert!(is_cloud_project_location("https://github.com/org/repo", "rust"));
+        assert!(is_cloud_project_location("cloud://workspace/demo", "generic"));
+        assert!(is_cloud_project_location("/tmp/local", "cloud"));
+        assert!(!is_cloud_project_location("/Users/anv./Development/Hex-App", "rust"));
+
+        assert_eq!(project_icon_name(false), "folder");
+        assert_eq!(project_icon_name(true), "cloud");
+
+        let mut sidebar = SidebarView::new();
+        sidebar.active_project_path = Some("cloud://org/repo".into());
+        assert!(sidebar.active_project_is_cloud());
     }
 }

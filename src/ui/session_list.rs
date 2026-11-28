@@ -78,7 +78,8 @@ pub fn sort_project_sessions<'a>(sessions: &'a [SessionItem]) -> Vec<&'a Session
     ordered.sort_by(|a, b| {
         b.is_pinned
             .cmp(&a.is_pinned)
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
+            .then_with(|| a.id.cmp(&b.id))
     });
     ordered
 }
@@ -114,7 +115,9 @@ pub struct SessionItem {
     pub is_archived: bool,
     pub message_count: usize,
     pub model_name: Option<String>,
+    pub cwd: Option<String>,
     pub title_is_explicit: bool,
+    pub is_cloud: bool,
 }
 
 impl SessionItem {
@@ -129,7 +132,9 @@ impl SessionItem {
             is_archived: false,
             message_count: 0,
             model_name: None,
+            cwd: None,
             title_is_explicit: false,
+            is_cloud: false,
         }
     }
 
@@ -157,20 +162,39 @@ impl SessionItem {
             is_archived: false,
             message_count: 0,
             model_name: None,
+            cwd: None,
             title_is_explicit: false,
+            is_cloud: false,
         }
     }
 
+    pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
+        let s = cwd.into();
+        if !s.trim().is_empty() {
+            self.cwd = Some(s);
+        }
+        self
+    }
+
+    pub fn project_name(&self) -> Option<&str> {
+        self.cwd
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+    }
+
+    pub fn effective_timestamp(&self) -> Option<DateTime<Utc>> {
+        self.updated_at.or(self.created_at)
+    }
+
     pub fn relative_time(&self, now: DateTime<Utc>) -> String {
-        self.updated_at
-            .or(self.created_at)
+        self.effective_timestamp()
             .map(|timestamp| format_relative_time(timestamp, now))
             .unwrap_or_else(|| "Unknown date".to_string())
     }
 
     pub fn compact_relative_time(&self, now: DateTime<Utc>) -> String {
-        self.updated_at
-            .or(self.created_at)
+        self.effective_timestamp()
             .map(|timestamp| format_compact_relative_time(timestamp, now))
             .unwrap_or_else(|| "Unknown".to_string())
     }
@@ -182,6 +206,11 @@ impl SessionItem {
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model_name = Some(model.into());
+        self
+    }
+
+    pub fn with_cloud(mut self, is_cloud: bool) -> Self {
+        self.is_cloud = is_cloud;
         self
     }
 }
@@ -341,7 +370,6 @@ impl SessionListView {
         if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
             session.title = new_title.into();
             session.title_is_explicit = true;
-            session.updated_at = Some(Utc::now());
             true
         } else {
             false
@@ -683,5 +711,33 @@ mod tests {
         // Delete
         assert!(list.delete_session("s1"));
         assert_eq!(list.sessions.len(), 2);
+    }
+
+    #[test]
+    fn test_sort_project_sessions_prefers_updated_at_and_falls_back_to_created_at() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 28, 12, 0, 0).unwrap();
+        let older_a = SessionItem::with_optional_timestamps(
+            "aaa_old",
+            "Older chat",
+            Some(now - Duration::days(11)),
+            None,
+        );
+        let newer_z = SessionItem::with_optional_timestamps(
+            "zzz_recent",
+            "Recent chat",
+            Some(now - Duration::hours(3)),
+            None,
+        );
+        let updated_mid = SessionItem::with_optional_timestamps(
+            "mmm_updated",
+            "Updated old chat",
+            Some(now - Duration::days(5)),
+            Some(now - Duration::minutes(10)),
+        );
+
+        let items = [older_a, newer_z, updated_mid];
+        let ordered = sort_project_sessions(&items);
+        let ids: Vec<&str> = ordered.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["mmm_updated", "zzz_recent", "aaa_old"]);
     }
 }

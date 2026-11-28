@@ -21,7 +21,9 @@ pub mod text_input;
 
 pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModal, AccountMode};
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
-pub use model_picker::{ModelEntry, ModelPickerModal};
+pub use model_picker::{
+    ModelEntry, ModelPickerActions, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
+};
 pub use palette::{CommandPaletteModal, PaletteAction, PaletteItem};
 pub use session_actions::{
     SessionActionHandler, SessionActionInteraction, SessionActionModal, SessionActionOutcome,
@@ -31,6 +33,7 @@ pub use settings::{
     SettingsAction, SettingsHandler, SettingsInteraction, SettingsModal, SettingsSection,
 };
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use crate::theme::HermesTheme;
 use crate::ui::motion::{MotionSystem, SpringKey, SNAPPY};
@@ -156,6 +159,7 @@ pub fn render_modal_container(
     div()
         .absolute()
         .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(div().absolute().inset_0().bg(scrim))
         .child(
             div()
@@ -180,6 +184,7 @@ pub fn render_modal_container(
                                 .max_h(max_height)
                                 .max_w_full()
                                 .overflow_y_scroll()
+                                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                                 .bg(theme.mockup_surface)
                                 .border_1()
                                 .border_color(theme.mockup_border_strong)
@@ -191,10 +196,92 @@ pub fn render_modal_container(
         )
 }
 
+/// Anchored bottom popover container for the composer model selector (Hermes/Qoder style).
+pub fn render_popover_container(
+    content: Div,
+    theme: &HermesTheme,
+    card_progress: f32,
+    scrim_progress: f32,
+    viewport_height: Pixels,
+    left_inset: f32,
+    bottom_offset: f32,
+    instance: u64,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+) -> Div {
+    let card_progress = card_progress.clamp(0.0, 1.0);
+    let scrim_progress = scrim_progress.clamp(0.0, 1.0);
+    let gutter = px(MODAL_VIEWPORT_GUTTER);
+    let max_height = (viewport_height - px(bottom_offset) - gutter * 2.0).max(px(180.0));
+
+    let mut backdrop = div()
+        .id(SharedString::from(format!("popover_backdrop_{instance}")))
+        .absolute()
+        .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .bg(rgba(0x00000018));
+    if let Some(on_dismiss) = on_dismiss {
+        backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
+    }
+
+    div()
+        .absolute()
+        .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(backdrop)
+        .child(
+            div()
+                .absolute()
+                .bottom(px(bottom_offset))
+                .left(px(left_inset))
+                .right_0()
+                .px(gutter)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("popover_card_{instance}")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .w(px(560.0))
+                        .max_w_full()
+                        .flex()
+                        .justify_end()
+                        .mb(px(-8.0 * (1.0 - card_progress)))
+                        .opacity(scrim_progress)
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "modal_card_scroll_{instance}"
+                                )))
+                                .debug_selector(|| "modal_card_scroll".to_string())
+                                .max_h(max_height)
+                                .max_w_full()
+                                .overflow_hidden()
+                                .bg(theme.mockup_surface)
+                                .border_1()
+                                .border_color(theme.mockup_border_strong)
+                                .rounded(px(12.0))
+                                .shadow_lg()
+                                .child(content),
+                        ),
+                ),
+        )
+}
+
 /// Renders the `ActiveModal::About` application version and identity card.
 pub fn render_about(theme: &HermesTheme) -> Div {
+    render_about_with_context(theme, None, None)
+}
+
+/// Renders the `ActiveModal::About` card with active project and runtime metadata.
+pub fn render_about_with_context(
+    theme: &HermesTheme,
+    workspace: Option<&str>,
+    runtime_version: Option<&str>,
+) -> Div {
     div()
-        .w(px(420.0))
+        .w(px(440.0))
         .max_w_full()
         .flex()
         .flex_col()
@@ -203,32 +290,81 @@ pub fn render_about(theme: &HermesTheme) -> Div {
         .py(px(22.0))
         .child(
             div()
-                .text_size(px(22.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.mockup_text)
-                .child("HEX Desktop"),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .size(px(44.0))
+                        .rounded(px(11.0))
+                        .bg(theme.mockup_body)
+                        .border_1()
+                        .border_color(theme.mockup_accent_border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .child(
+                            img("branding/AppIcon.png")
+                                .size(px(44.0))
+                                .rounded(px(10.0)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(20.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text)
+                                .child("HEX Desktop"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.mockup_text_muted)
+                                .child("Native GPU-accelerated workbench for HEX Agent"),
+                        ),
+                ),
         )
         .child(
             div()
-                .text_size(px(14.0))
-                .text_color(theme.mockup_text_muted)
-                .child("Autonomous AI workbench"),
+                .mt(px(4.0))
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .bg(theme.mockup_body)
+                .border_1()
+                .border_color(theme.mockup_border)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(12.0))
+                .text_color(theme.mockup_text_dim)
+                .child(format!("Version      {}", env!("CARGO_PKG_VERSION")))
+                .child("Engine       GPUI 0.2.2 · Metal")
+                .when_some(runtime_version, |c, ver| {
+                    c.child(format!("Runtime      {ver}"))
+                })
+                .when_some(workspace, |c, ws| {
+                    c.child(
+                        div()
+                            .truncate()
+                            .child(format!("Project      {ws}")),
+                    )
+                }),
         )
         .child(
             div()
                 .mt(px(4.0))
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(12.0))
+                .text_size(px(11.5))
                 .text_color(theme.mockup_text_dim)
-                .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-        )
-        .child(
-            div()
-                .mt(px(8.0))
-                .font_family(theme.font_mono()[0].clone())
-                .text_size(px(12.0))
-                .text_color(theme.mockup_text_dim)
-                .child("Enter or Esc to close"),
+                .child("Press Enter or Esc to close"),
         )
 }
 

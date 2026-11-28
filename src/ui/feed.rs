@@ -7,6 +7,7 @@
 //! conversations hug the composer and long ones scroll internally.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -422,7 +423,7 @@ impl MessageFeed {
 
     pub fn finish_streaming(&mut self) {
         if let Some(MessageItem::Assistant(ref mut assistant)) = self.messages.last_mut() {
-            assistant.is_streaming = false;
+            assistant.finish_work(None);
         }
         self.is_streaming = false;
         self.mark_changed();
@@ -430,14 +431,16 @@ impl MessageFeed {
 
     pub fn add_tool_call(&mut self, tool: ToolCallCard) {
         if let Some(MessageItem::Assistant(ref mut assistant)) = self.messages.last_mut() {
-            assistant.tool_calls.push(tool);
+            assistant.push_tool_call(tool);
             self.mark_changed();
         } else {
             let mut view = AssistantMessageView::new(
                 format!("msg_{}", chrono::Utc::now().timestamp_millis()),
                 "",
-            );
-            view.tool_calls.push(tool);
+            )
+            .with_streaming(true)
+            .with_tool_call(tool);
+            view.work_expanded = true;
             self.messages.push(MessageItem::Assistant(view));
             self.mark_entrance();
         }
@@ -520,6 +523,59 @@ impl MessageFeed {
         motion_owner: EntityId,
         approval_visuals: &HashMap<String, ApprovalVisual>,
     ) -> Div {
+        let messages = self.messages.clone();
+        let item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>> =
+            Rc::new(move |ix, _| messages.get(ix).cloned());
+        let handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers> =
+            Rc::new(move |id, _| bars.get(id).cloned().unwrap_or_default());
+        self.render_scrolled_inner(
+            theme,
+            list_state,
+            item_at,
+            handlers_for,
+            token_count,
+            cx,
+            motion_owner,
+            approval_visuals,
+        )
+    }
+
+    /// Zero-history-clone scrolled renderer used by `ChatView`: only visible
+    /// list items read and materialize handlers as GPUI lays them out.
+    pub fn render_scrolled_lazy(
+        &mut self,
+        theme: &HermesTheme,
+        list_state: &ListState,
+        item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>>,
+        handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers>,
+        token_count: Option<String>,
+        cx: &mut App,
+        motion_owner: EntityId,
+        approval_visuals: &HashMap<String, ApprovalVisual>,
+    ) -> Div {
+        self.render_scrolled_inner(
+            theme,
+            list_state,
+            item_at,
+            handlers_for,
+            token_count,
+            cx,
+            motion_owner,
+            approval_visuals,
+        )
+    }
+
+    fn render_scrolled_inner(
+        &mut self,
+        theme: &HermesTheme,
+        list_state: &ListState,
+        item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>>,
+        handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers>,
+        token_count: Option<String>,
+        cx: &mut App,
+        motion_owner: EntityId,
+        approval_visuals: &HashMap<String, ApprovalVisual>,
+    ) -> Div {
         let pending_entrances = std::mem::take(&mut self.pending_entrances);
         let entrance_policy = motion::MotionSystem::policy(cx);
         let approval_visuals = approval_visuals.clone();
@@ -549,7 +605,6 @@ impl MessageFeed {
         }
 
         let count = self.messages.len();
-        let messages = self.messages.clone();
         let list_theme = theme.clone();
         let token_count = token_count.clone();
 
@@ -646,22 +701,23 @@ impl MessageFeed {
         } else {
             let list = list(list_state.clone(), move |ix, window, cx| {
                 let theme = list_theme.clone();
-                let entrance_id = match messages.get(ix) {
+                let current = item_at(ix, cx);
+                let entrance_id = match &current {
                     Some(MessageItem::User(card)) => format!("user_{}", card.id),
                     Some(MessageItem::Assistant(view)) => format!("assistant_{}", view.id),
                     Some(MessageItem::SystemNotice(notice)) => {
-                        format!("notice_{}_{ix}", motion::slot(notice))
+                        format!("notice_{}_{ix}", motion::slot(notice.as_str()))
                     }
                     Some(MessageItem::Approval(card)) => format!("approval_{}", card.approval_id),
                     None => format!("empty_{ix}"),
                 };
-                let item: Div = match messages.get(ix) {
+                let item: Div = match &current {
                     Some(MessageItem::User(card)) => card.render(&theme),
                     Some(MessageItem::Assistant(view)) => {
-                        let handlers = bars.get(&view.id);
+                        let handlers = handlers_for(&view.id, cx);
                         view.render_with_action_bar_motion(
                             &theme,
-                            handlers,
+                            Some(&handlers),
                             token_count.clone(),
                             window,
                             cx,

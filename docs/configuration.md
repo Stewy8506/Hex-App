@@ -1,22 +1,33 @@
-# Configuration & Preferences
+# Configuration
 
-`hex-desktop` splits configuration cleanly into **local desktop preferences** (stored on the user's machine in `preferences.json`) and **runtime/agent settings** (read and written over ACP against the HEX Python backend).
+> Everything you can customize in Hex Desktop — from themes to shortcuts to environment variables.
 
 ---
 
-## 1. Local Desktop Preferences (`preferences.json`)
+## Overview
 
-Managed by `DesktopPreferences` (`src/preferences.rs`), local preferences are stored as formatted JSON using atomic write-and-rename (`preferences.json.tmp` → `preferences.json`) and applied immediately on save without restarting the window.
+Hex Desktop splits configuration cleanly into two layers:
 
-### File Paths by OS
+| Layer | Storage | Managed By |
+|:---|:---|:---|
+| **Local desktop preferences** | `preferences.json` on disk | `DesktopPreferences` (`src/preferences.rs`) |
+| **Runtime/agent settings** | HEX Agent backend | ACP `config/get` + `config/set` |
 
-| OS | Location |
-| :--- | :--- |
-| **macOS** | `$HOME/Library/Application Support/hex-desktop/preferences.json` |
+Changes to local preferences apply immediately. Runtime settings are applied through ACP without restarting the desktop; project or session changes may reconnect or replace the active runtime context.
+
+---
+
+## 1. Local Preferences
+
+### File Location
+
+| OS | Path |
+|:---|:---|
+| **macOS** | `~/Library/Application Support/hex-desktop/preferences.json` |
 | **Windows** | `%APPDATA%/hex-desktop/preferences.json` |
-| **Linux / POSIX** | `$XDG_CONFIG_HOME/hex-desktop/preferences.json` (fallback: `$HOME/.config/hex-desktop/preferences.json`) |
+| **Linux** | `$XDG_CONFIG_HOME/hex-desktop/preferences.json` *(fallback: `~/.config/hex-desktop/`)* |
 
-### Schema & Defaults
+### Schema
 
 ```json
 {
@@ -27,92 +38,123 @@ Managed by `DesktopPreferences` (`src/preferences.rs`), local preferences are st
   "keybindings": {},
   "approval_badges": true,
   "update_badges": true,
-  "update_banners": true
+  "update_banners": true,
+  "team_id": "",
+  "project_session_id": "",
+  "active_workspace": "",
+  "recent_projects": []
 }
 ```
 
-*   **Backward-compatible migration:** Legacy `"reduce_motion": true | false | null` entries automatically migrate to `"motion": "reduced" | "full" | "system"`.
-*   **Explicitly unbound shortcuts:** Storing `""` (empty string) for an action ID inside `"keybindings"` disables that shortcut while preserving any custom overrides for other actions.
-*   **No secrets on disk:** Provider API keys and cloud auth tokens are never stored in `preferences.json`.
+> [!IMPORTANT]
+> **No secrets in preferences.** Provider API keys, cloud credentials, and vault values are never stored in `preferences.json`. Provider values are handled by the runtime's OS-keychain vault and transferred peer-to-peer over E2EE; ACP responses expose metadata rather than key values. Modal drafts clear submitted provider secrets.
+
+**Write safety:** Preferences are written via atomic temp-file rename (`preferences.json.tmp` → `preferences.json`), preventing corruption on crash.
+
+**Backward compatibility:** Legacy `"reduce_motion": true|false|null` entries auto-migrate to `"motion": "reduced"|"full"|"system"`.
+
+**Explicitly unbound shortcuts:** Storing `""` for a shortcut ID inside `"keybindings"` disables that shortcut while preserving other custom overrides.
 
 ---
 
-## 2. Themes, Density & Motion Policy
+## 2. Themes
 
-### Theme Presets (`ThemePreset` in `src/theme.rs`)
+| Preset | Canvas | Surface | Accent | Feel |
+|:---|:---|:---|:---|:---|
+| **Hermes** *(default)* | `#141414` | `#171717` | `#7aa7ff` | Focused, professional |
+| **Midnight** | `#10141c` | `#161b26` | `#8ab4ff` | Deep navy, late-night |
+| **Mono** | `#111111` | `#181818` | `#d4d4d4` | Minimal, distraction-free |
 
-| Preset ID | Name | Canvas / Surface / Accent |
-| :--- | :--- | :--- |
-| `hermes` *(default)* | Hermes | `#141414` canvas, `#171717` surface, `#7aa7ff` electric blue accent |
-| `midnight` | Midnight | `#10141c` canvas, `#161b26` surface, `#8ab4ff` accent |
-| `mono` | Mono | `#111111` canvas, `#181818` surface, `#d4d4d4` grayscale accent |
+All theme palettes are verified against WCAG contrast requirements in automated tests.
 
-### Interface Density (`InterfaceDensity` in `src/theme.rs`)
+---
 
-| Density ID | Scale Factor | Effect |
-| :--- | :---: | :--- |
-| `comfortable` *(default)* | `1.00×` | Standard mockup padding and row spacing |
-| `compact` | `0.82×` | Tighter padding and spacing via `HermesTheme::space` without shrinking font sizes |
+## 3. Interface Density
 
-### Motion Preference (`MotionPreference` in `src/ui/motion/reduced.rs`)
+| Mode | Scale | Effect |
+|:---|:---:|:---|
+| **Comfortable** *(default)* | 1.00× | Standard padding and row spacing |
+| **Compact** | 0.82× | Tighter spacing via `HermesTheme::space` — font sizes unchanged |
+
+---
+
+## 4. Motion Preference
 
 | Value | Behavior |
-| :--- | :--- |
-| `system` *(default)* | Follows OS reduced-motion setting (`NSWorkspace` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows) |
-| `reduced` | Snaps spatial springs (`MotionKind::Spatial`), limits opacity fades to `180ms`, disables ambient loops |
-| `full` | Enables all Tier 1 spring physics and Tier 2 ambient animations regardless of OS setting |
+|:---|:---|
+| **`system`** *(default)* | Follows OS reduced-motion setting |
+| **`reduced`** | Snaps spatial springs, limits opacity fades to 180ms, disables ambient loops |
+| **`full`** | All spring physics and ambient animations, regardless of OS setting |
+
+OS detection: `NSWorkspace.accessibilityDisplayShouldReduceMotion` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows.
 
 ---
 
-## 3. Settings Modal (`⌘,`) — 14 Sections
+## 5. Settings Modal (⌘,)
 
-`SettingsModal` (`src/ui/modals/settings.rs`) organizes **14 sections** (`SettingsSection::ALL`) and **39 descriptors** (`SETTING_DESCRIPTORS`), also indexed directly in the Command Palette (`⌘K`):
+The Settings modal organizes **14 sections** with **39 setting descriptors**, all searchable via the Command Palette (⌘K):
 
-| # | Section | Backing Mechanism | Controls & Keys |
-|---:|---|---|---|
-| 1 | **Models** (`models`) | ACP `config/get` + `config/set` + Action | `model.cloudProvider`, `model.cloudModelId`, `model.localModelId`, `model.reasoningEffort`, `model.profile`, `model.compressorMode`, `model.cloudBaseUrl`, plus **Choose a model** action |
-| 2 | **Sessions** (`sessions`) | Action | Opens `SessionSearchModal` to search, resume, rename, pin, archive, or delete sessions |
-| 3 | **Cloud** (`cloud`) | ACP `config/get` + `config/set` + Action | `cloud.baseUrl`, plus **Account & devices** action (`AccountModal`) |
-| 4 | **Tools** (`tools`) | ACP `tools/policy/get` + `tools/policy/set` (fallback `tools/list`) | Live tool inventory, risk class, and per-tool `allow` / `ask` / `deny` policy (revision-checked) |
-| 5 | **Skills** (`skills`) | ACP `session/command` (`/skills`, `/skill`) | Registered skill inventory and enable/disable toggles (requires an active or known session) |
-| 6 | **Providers** (`providers`) | ACP `providers/list`, `providers/credential/{set,delete}`, `providers/endpoint/set` | Write-only API credential entry/removal and custom endpoint URLs |
-| 7 | **Runtime** (`runtime`) | ACP `config/get` + `config/set` | `runtime.maxTurns` (`1..=1000`) |
-| 8 | **Web search** (`web_search`) | ACP `config/get` + `config/set` | `webSearch.provider` (`auto`, `duckduckgo`, `tavily`, `brave`) |
-| 9 | **Learning** (`learning`) | ACP `config/get` + `config/set` | `learning.autoReflect` (`cloud_only`, `idle`, `off`) |
-| 10 | **Retention** (`retention`) | ACP `config/get` + `config/set` + `maintenance/gcPreview` | `retention.workspaceTtl`, `retention.casTtl`, `retention.autoVacuum`, plus dry-run **Preview cleanup sweep** |
-| 11 | **Appearance** (`appearance`) | Local `preferences.json` | `desktop.theme`, `desktop.density` |
-| 12 | **Motion & display** (`motion_display`) | Local `preferences.json` | `desktop.motion`, `desktop.sidebar` (`expanded` / `collapsed`) |
-| 13 | **Keyboard** (`keyboard`) | Local `preferences.json` | Keybind capture for up to 8 `ShortcutId` actions (`Esc` cancels, `Delete` unbinds, `Cmd/Ctrl+R` resets) |
-| 14 | **Notifications** (`notifications`) | Local `preferences.json` + ACP `config/get`/`set` | Local `desktop.notifications.{approval_badges,update_badges,update_banners}`; backend `notifications.approvals` and `notifications.alerts` webhooks |
+| # | Section | Backend | Key Settings |
+|---:|:---|:---|:---|
+| 1 | **Models** | ACP config | Cloud provider, model ID, reasoning effort, profile, compressor mode |
+| 2 | **Sessions** | Action | Search, resume, rename, pin, archive, delete sessions |
+| 3 | **Cloud** | ACP config | Base URL, account & devices management |
+| 4 | **Tools** | ACP tools API | Per-tool risk class and policy (allow / ask / deny) |
+| 5 | **Skills** | ACP commands | Skill inventory with enable/disable toggles |
+| 6 | **Providers** | ACP providers | Write-only API key entry, custom endpoints |
+| 7 | **Runtime** | ACP config | Max turns (1–1000) |
+| 8 | **Web Search** | ACP config | Provider selection (auto, DuckDuckGo, Tavily, Brave) |
+| 9 | **Learning** | ACP config | Auto-reflect mode (cloud_only, idle, off) |
+| 10 | **Retention** | ACP config + maintenance | TTL settings, auto-vacuum, cleanup preview |
+| 11 | **Appearance** | Local prefs | Theme and density |
+| 12 | **Motion & Display** | Local prefs | Motion preference, sidebar state |
+| 13 | **Keyboard** | Local prefs | Shortcut capture with conflict detection |
+| 14 | **Notifications** | Local + ACP | Badge/banner toggles, webhook configuration |
 
-Backend `config/set` requests include the loaded `revision` token so concurrent backend edits trigger an explicit conflict notice instead of silently overwriting values.
-
----
-
-## 4. Customizable Shortcuts (`src/shortcuts.rs`)
-
-Eight actions are user-rebindable under `Settings -> Keyboard`:
-
-| Setting Key | Action | Default (macOS) | Availability |
-|---|---|---|---|
-| `desktop.keybind.command_palette` | Command Palette | `cmd-k` | All platforms |
-| `desktop.keybind.new_chat` | New Chat | `cmd-n` | All platforms |
-| `desktop.keybind.submit_prompt` | Submit Prompt | `cmd-enter` | All platforms |
-| `desktop.keybind.toggle_sidebar` | Toggle Sidebar | `cmd-b` | All platforms |
-| `desktop.keybind.open_settings` | Open Settings | `cmd-,` | All platforms |
-| `desktop.keybind.close_window` | Close Window | `cmd-w` (`alt-f4` non-macOS) | All platforms |
-| `desktop.keybind.quit` | Quit App | `cmd-q` | macOS only |
-| `desktop.keybind.hide` | Hide App | `cmd-h` | macOS only |
-
-Rebinding enforces `validate_keybinding` (`src/shortcuts.rs`) so modifier-only strokes, duplicate desktop bindings, and reserved OS/text-editing chords (`cmd-c`, `cmd-v`, `cmd-x`, `cmd-a`, `cmd-z`, `shift-cmd-z`, `cmd-left`/`right`/`up`/`down`, `escape`, etc.) cannot hijack editing inputs.
+> [!NOTE]
+> Backend `config/set` requests include the loaded `revision` token. Concurrent edits trigger an explicit conflict notice instead of silently overwriting.
 
 ---
 
-## 5. Environment Variables
+## 6. Keyboard Shortcuts
 
-| Variable | Purpose | Defined / Read By |
-| :--- | :--- | :--- |
-| `HEX_REPO_ROOT` | Explicit path to the sibling `Harness` (`Hex-Agent`) checkout if not adjacent to `Hex-App` | `hex-protocol` (`client.rs`) |
-| `HEX_PYTHON_BIN` | Explicit Python interpreter executable for spawning `harness_core.client.cli acp` | `hex-protocol` (`client.rs`) |
-| `VIRTUAL_ENV` | Active virtualenv directory checked after `HEX_PYTHON_BIN` | `hex-protocol` (`client.rs`) |
-| `DEVELOPER_DIR` | Xcode developer directory used for Metal shader compilation (`.cargo/config.toml` defaults to `/Applications/Xcode-beta.app/Contents/Developer`) | Cargo / `.cargo/config.toml` |
+### Customizable Shortcuts
+
+| Setting Key | Action | Default (macOS) |
+|:---|:---|:---|
+| `desktop.keybind.command_palette` | Command Palette | `⌘K` |
+| `desktop.keybind.new_chat` | New Chat | `⌘N` |
+| `desktop.keybind.submit_prompt` | Submit Prompt | `⌘Enter` |
+| `desktop.keybind.toggle_sidebar` | Toggle Sidebar | `⌘B` |
+| `desktop.keybind.open_settings` | Open Settings | `⌘,` |
+| `desktop.keybind.close_window` | Close Window | `⌘W` / `Alt+F4` |
+| `desktop.keybind.quit` | Quit App | `⌘Q` *(macOS only)* |
+| `desktop.keybind.hide` | Hide App | `⌘H` *(macOS only)* |
+
+### Rebinding Rules
+
+Shortcut capture enforces `validate_keybinding` so the following cannot be rebound:
+
+- Modifier-only keystrokes
+- Duplicate desktop bindings
+- Reserved OS chords (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘Z`, `⇧⌘Z`)
+- Reserved text-editing chords (`⌘←/→/↑/↓`, `Escape`)
+
+### Context-Specific Controls
+
+| Context | Controls |
+|:---|:---|
+| **Composer** | `Enter` submit, `Shift+Enter` newline, `⌘Enter` submit through the customizable submit binding |
+| **Tool Approval** | `y`/`1` Once, `a`/`2` Session, `n`/`3` Deny, `l` toggle lease, `Enter` confirm, `Esc` deny |
+| **Settings & Pickers** | Arrow/Tab navigation, section switching |
+
+---
+
+## 7. Environment Variables
+
+| Variable | Purpose | Read By |
+|:---|:---|:---|
+| `HEX_REPO_ROOT` | Explicit path to sibling `Harness` checkout | `hex-protocol` |
+| `HEX_PYTHON_BIN` | Explicit Python interpreter for ACP server | `hex-protocol` |
+| `VIRTUAL_ENV` | Active virtualenv directory | `hex-protocol` |
+| `DEVELOPER_DIR` | Xcode developer directory for Metal shaders | Cargo / `.cargo/config.toml` |

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::theme::{InterfaceDensity, ThemePreset};
+use crate::ui::modals::ModelEntry;
 use crate::ui::motion::MotionPreference;
 
 /// Local user preferences persisted outside the HEX runtime config.
@@ -21,6 +22,8 @@ use crate::ui::motion::MotionPreference;
 pub struct DesktopPreferences {
     /// Whether the left navigation sidebar starts collapsed.
     pub sidebar_collapsed: bool,
+    /// Optional user-resized sidebar width in logical pixels.
+    pub sidebar_width: Option<u32>,
     /// Animation preference (`system`, `reduced`, or `full`), migrating legacy `reduce_motion`.
     #[serde(
         default,
@@ -41,12 +44,25 @@ pub struct DesktopPreferences {
     pub update_badges: bool,
     /// Whether optional cloud update banners render above the active pane.
     pub update_banners: bool,
+    /// Last selected Teams team identifier.
+    pub team_id: String,
+    /// Last selected Teams project session identifier.
+    pub project_session_id: String,
+    /// Last active HEX project workspace path on disk.
+    pub active_workspace: String,
+    /// Recently opened HEX project workspace paths (most recent first).
+    pub recent_projects: Vec<String>,
+    /// Starred/favorite model identifiers pinned to the top of the model selector.
+    pub favorite_models: Vec<String>,
+    /// Last verified model catalog persisted across launches for instant popover open.
+    pub cached_models: Vec<ModelEntry>,
 }
 
 impl Default for DesktopPreferences {
     fn default() -> Self {
         Self {
             sidebar_collapsed: false,
+            sidebar_width: None,
             motion: MotionPreference::default(),
             theme: ThemePreset::default(),
             density: InterfaceDensity::default(),
@@ -54,8 +70,46 @@ impl Default for DesktopPreferences {
             approval_badges: true,
             update_badges: true,
             update_banners: true,
+            team_id: String::new(),
+            project_session_id: String::new(),
+            active_workspace: String::new(),
+            recent_projects: Vec::new(),
+            favorite_models: Vec::new(),
+            cached_models: Vec::new(),
         }
     }
+}
+
+/// Resolve the startup workspace directory without blindly latching onto an
+/// uninitialized source repository root like `Hex-App`.
+///
+/// Order:
+/// 1. Explicit CLI path argument (if it is an existing directory).
+/// 2. Last `preferences.active_workspace` (if it still exists on disk).
+/// 3. Current working directory **only if** it is an initialized HEX project
+///    (`<cwd>/.hex/config.yaml` exists).
+/// 4. `None` — let the ACP bridge spawn in `Harness` and fetch registered
+///    projects from `project/list`.
+pub fn resolve_startup_workspace(
+    cli_arg: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+    preferences: &DesktopPreferences,
+) -> Option<PathBuf> {
+    if let Some(arg) = cli_arg.filter(|p| p.is_dir()) {
+        return Some(arg);
+    }
+    if !preferences.active_workspace.trim().is_empty() {
+        let saved = PathBuf::from(preferences.active_workspace.trim());
+        if saved.is_dir() {
+            return Some(saved);
+        }
+    }
+    if let Some(dir) = cwd {
+        if dir.join(".hex").join("config.yaml").is_file() {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 fn deserialize_motion_preference<'de, D>(deserializer: D) -> Result<MotionPreference, D::Error>
@@ -173,6 +227,8 @@ mod tests {
             approval_badges: false,
             update_badges: false,
             update_banners: false,
+            team_id: "team-alpha".into(),
+            project_session_id: "project-alpha".into(),
             ..DesktopPreferences::default()
         };
 
@@ -229,6 +285,8 @@ mod tests {
         assert!(preferences.approval_badges);
         assert!(preferences.update_badges);
         assert!(preferences.update_banners);
+        assert!(preferences.team_id.is_empty());
+        assert!(preferences.project_session_id.is_empty());
     }
 
     #[test]
@@ -247,6 +305,46 @@ mod tests {
         assert_eq!(
             DesktopPreferences::read_from(&path).expect("read preferences"),
             preferences
+        );
+    }
+
+    #[test]
+    fn startup_workspace_skips_uninitialized_repo_root() {
+        let root = tempfile::tempdir().expect("temp root");
+        let uninitialized = root.path().join("Hex-App");
+        let harness = root.path().join("Harness");
+        fs::create_dir_all(&uninitialized).unwrap();
+        fs::create_dir_all(harness.join(".hex")).unwrap();
+        fs::write(harness.join(".hex/config.yaml"), "name: Harness\n").unwrap();
+
+        // Launching from uninitialized Hex-App with empty prefs returns None
+        // so the app fetches registered projects from Harness instead.
+        let prefs = DesktopPreferences::default();
+        assert_eq!(
+            resolve_startup_workspace(None, Some(uninitialized.clone()), &prefs),
+            None
+        );
+
+        // Launching inside an initialized HEX project selects it directly.
+        assert_eq!(
+            resolve_startup_workspace(None, Some(harness.clone()), &prefs),
+            Some(harness.clone())
+        );
+
+        // Saved active_workspace overrides uninitialized cwd.
+        let saved_prefs = DesktopPreferences {
+            active_workspace: harness.to_string_lossy().to_string(),
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(
+            resolve_startup_workspace(None, Some(uninitialized.clone()), &saved_prefs),
+            Some(harness.clone())
+        );
+
+        // Explicit CLI argument overrides everything.
+        assert_eq!(
+            resolve_startup_workspace(Some(uninitialized.clone()), Some(harness), &saved_prefs),
+            Some(uninitialized)
         );
     }
 }

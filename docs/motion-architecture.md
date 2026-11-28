@@ -1,89 +1,126 @@
-# Motion Architecture (`src/ui/motion/`)
+# Motion Architecture
 
-> **Status:** Implemented (`AN1`–`AN4` complete across `src/ui/motion/`, `src/chat.rs`, `src/ui/modals/`, `src/ui/feed.rs`, `src/ui/home.rs`, `src/ui/message.rs`, `src/ui/reasoning.rs`, and `src/ui/tool_card.rs`). Replaces the earlier `ANIMATIONS_PLAN.md` draft. `AN-U` (GPUI upgrade spike) remains deferred and off the critical path.
+> A two-tier physics-based animation engine built for GPUI 0.2.2.
 
-`hex-desktop` implements a two-tier physics-based motion engine designed around GPUI `0.2.2`'s actual paint and scheduling APIs: springs for interactive state, mandatory mid-flight interruptibility with velocity preservation, opacity + positional offset choreography, and centralized reduced-motion enforcement.
-
----
-
-## 1. GPUI `0.2.2` Ground Truth & Two-Tier Architecture
-
-Inspection of `gpui` `0.2.2` establishes two strict platform constraints:
-
-1. **`AnimationElement` (`with_animation`) is fire-and-forget and monotonic-only:** `AnimationState` cannot retarget mid-flight with preserved velocity, and debug builds assert `(0.0..=1.0).contains(&delta)`. Underdamped springs (`bounce > 0`) overshoot `1.0` and would panic in debug builds inside `AnimationElement`.
-2. **No arbitrary `Div` affine transforms:** `gpui` `0.2.2` exposes `TransformationMatrix` only for `Svg::with_transformation` (`paint_svg`) and not for arbitrary `Div` subtrees. Spatial motion on containers is therefore expressed via `opacity(...)` and positional offsets (`.mt(px(...))`, `.w(px(...))`), while SVG carets use genuine `Transformation::rotate(...)`.
-
-This yields **two execution tiers**:
-
-*   **Tier A (`AnimationElement` + monotonic easing / ambient curves):** Used for one-shot entrances (`home::render_logo`, `MessageFeed` new-row reveal) and deterministic ambient loops (`breathe_opacity`, `pulse_opacity`, `blink_visible`, `spinner_frame`).
-*   **Tier B (`MotionSystem` GPUI `Global` + per-window `Window::on_next_frame` simulator):** The default for all interactive and interruptible state (modals, sidebar collapse, session crossfades, update banner, disclosures, attachment chips, press/hover controls, and approval state crossfades).
+**Status:** Fully implemented (phases AN1–AN4). Replaces the earlier `ANIMATIONS_PLAN.md` draft.
 
 ---
 
-## 2. Spring Physics & Standardized Presets
+## Overview
 
-Physics model (`src/ui/motion/spring.rs`, `src/ui/motion/presets.rs`): unit mass `m = 1`, `F = -k·(pos - target) - c·vel`:
+Hex Desktop implements a **two-tier motion engine** designed around GPUI 0.2.2's actual paint and scheduling APIs. The engine provides:
 
-```text
-ωₙ = 2π / duration
-k  = ωₙ²
-ζ  = 1 - bounce
-c  = (1 - bounce) · (4π / duration)
-```
-
-| Preset | `duration` | `bounce` | `ζ` | Intended Surfaces |
-| :--- | ---: | ---: | ---: | :--- |
-| `SMOOTH` | `0.45s` | `0.00` | `1.00` | Critically damped (zero overshoot): home logo rise, sidebar width/opacity, session crossfades, disclosure/tool/chip/changes reveals |
-| `SNAPPY` | `0.18s` | `0.00` | `1.00` | Fast critically damped response: modal card/scrim transitions, button press/hover feedback, approval card color crossfade |
-| `BOUNCY` | `0.45s` | `0.30` | `0.70` | Gentle overshoot (`Tier B` only): signed update banner entrance |
-
-### Integrator & Interruptibility Contract (`src/ui/motion/spring.rs`)
-*   **Symplectic Euler integration** with `dt` clamped to `1.0 / 30.0` seconds so stalled frames cannot destabilize springs.
-*   **Velocity-preserving retargeting:** Calling `Spring::retarget` updates `target` and `preset` while keeping current `pos` and `vel` intact.
-*   **Velocity handoff:** `Spring::handoff(velocity)` injects release momentum for future gesture integrations.
-*   **Zero idle frame loop:** `MotionSystem` settles springs when `|pos - target| <= 1e-3` (`SETTLE_POSITION_EPSILON`) and `|vel| <= 1e-2` (`SETTLE_VELOCITY_EPSILON`), removing the per-window `FrameDriver` as soon as all springs in that window settle.
+- **Spring-physics animations** for all interactive state transitions
+- **Mandatory mid-flight interruptibility** with velocity preservation
+- **Centralized reduced-motion enforcement** respecting OS and user preferences
+- **Zero idle frame loops** — the engine sleeps when nothing is moving
 
 ---
 
-## 3. Module Breakdown (`src/ui/motion/`)
+## 1. GPUI 0.2.2 Constraints & Two-Tier Design
 
-| File | Purpose |
-| :--- | :--- |
-| `mod.rs` | Public re-exports for presets, integrator, `MotionSystem`, interpolation, reduced-motion policy, interaction helpers, and ambient curves. |
-| `presets.rs` | `SpringPreset`, `SMOOTH`, `SNAPPY`, `BOUNCY`, and analytic `spring_easing` step response. |
-| `spring.rs` | `Spring` state, symplectic Euler `step`, `retarget`, `handoff`, `snap`, and settle epsilons. |
-| `system.rs` | `SpringKey` (`(EntityId, &'static str, slot)`), `MotionSystem` GPUI `Global`, per-window `on_next_frame` scheduler, and synthetic `tick` driver for deterministic tests. |
-| `interaction.rs` | `RevealMotion` / `RevealValues` (`8px` rise + opacity), `ControlMotion` / `ControlValues` (`1px` press offset + `18%` opacity compression + hover color), `press_feedback`, `hover_feedback`, and stable identity hashing (`slot`). |
-| `lerp.rs` | `lerp`, `lerp_px`, and wrap-aware shortest-hue `lerp_hsla`. |
-| `reduced.rs` | `MotionPreference` (`System`, `Reduced`, `Full`), `MotionKind` (`Spatial`, `Opacity`), `MotionPolicy`, `REDUCED_OPACITY_FADE` (`180ms`), and OS probe `reduced_motion()` (`NSWorkspace` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows). |
-| `ambient.rs` | Deterministic mockup loops (`breathe_opacity` 5s, `pulse_opacity` 2s, `blink_visible` 1.1s, `spinner_frame` 0.9s braille, `cubic_bezier`, legacy `rise_progress`). |
+Two strict platform constraints shape the architecture:
 
----
+1. **`AnimationElement` is fire-and-forget:** `AnimationState` cannot retarget mid-flight with preserved velocity. Debug builds assert `(0.0..=1.0).contains(&delta)`, so underdamped springs (which overshoot 1.0) would panic.
 
-## 4. Delivered Choreography (`AN1`–`AN4`)
+2. **No arbitrary `Div` transforms:** GPUI 0.2.2 exposes `TransformationMatrix` only for `Svg::with_transformation`. Spatial motion on containers uses `opacity(...)` and positional offsets (`.mt(px(...))`, `.w(px(...))`).
 
-| Phase | Surface | Tier / Preset | Implementation Anchor |
-|---|---|---|---|
-| **AN1** | Motion engine + Home logo rise | Tier A `SMOOTH` `spring_easing` | `src/ui/motion/*`, `src/ui/home.rs` |
-| **AN2** | Modals & scrim (`ActiveModal`, 8 active variants) + `modal_press` | Tier B `SNAPPY` | `src/chat.rs` (`render_modal_layer`), `src/ui/modals/mod.rs` |
-| **AN3** | Feed message entrance | Tier A `SMOOTH` | `src/ui/feed.rs` |
-| **AN3** | Approval card state color transition (`lerp_hsla`) | Tier B `SNAPPY` | `src/chat.rs`, `src/ui/feed.rs` |
-| **AN3** | `ThinkingDisclosure` body + SVG caret rotation (`π/2`) | Tier B `SMOOTH` (`RevealMotion`) | `src/ui/reasoning.rs`, `src/chat.rs` |
-| **AN3** | `ToolCallCard` `Parameters`/`Output` folds, `"Changes"` fold, attachment chips | Tier B `SMOOTH` (`RevealMotion`) | `src/ui/tool_card.rs`, `src/ui/message.rs`, `src/chat.rs` |
-| **AN3** | Composer attach / model / send press & hover feedback | Tier B `SNAPPY` (`ControlMotion`) | `src/chat.rs`, `src/ui/motion/interaction.rs` |
-| **AN4** | Sidebar collapse width (`296px`/`260px` → `0`) + content opacity | Tier B `SMOOTH` | `src/chat.rs` |
-| **AN4** | Two-layer session switch crossfade | Tier B `SMOOTH` (`RevealMotion`) | `src/chat.rs` |
-| **AN4** | Signed cloud update banner entrance/exit | Tier B `BOUNCY` | `src/chat.rs` (`render_update_banner`) |
+This yields two execution tiers:
 
-### Performance & Accessibility Guardrails
-- **Streaming text never animates per chunk:** Only message container entrance animates; token/thought deltas splice directly.
-- **Centralized reduced motion:** `MotionPolicy` snaps all `MotionKind::Spatial` springs (including sidebar width and card translation) and limits `MotionKind::Opacity` fades to `180ms` critically damped curves; `MotionPreference` (`System`/`Reduced`/`Full`) in `Settings -> Motion & display` overrides the OS probe live.
-- **No audio:** Sound effects are excluded by design.
+| Tier | Engine | Use Cases |
+|:---|:---|:---|
+| **Tier A** | `AnimationElement` + monotonic easing | One-shot entrances (home logo, feed message reveal), deterministic ambient loops |
+| **Tier B** | `MotionSystem` GPUI Global + per-window `on_next_frame` | All interactive/interruptible state: modals, sidebar, crossfades, disclosures, hover/press feedback |
 
 ---
 
-## 5. Deferred `gpui` Upgrade Spike (`AN-U`)
+## 2. Spring Physics
 
-`gpui` `0.2.2` remains the latest published crates.io release (`0.2.0`, `0.2.1`, `0.2.2`). Adopting Zed `git main` for `Interpolate` or `Div` transforms would introduce monorepo path-crate coupling and breaking API churn across `ChatView`, modals, and platform backends.
+### Model
 
-**Decision:** Keep `0.2.2` as the stable baseline. Revisit `AN-U` in an isolated worktree only if a stable `gpui > 0.2.2` release lands on crates.io with subtree transforms or if true `Div` scaling becomes a hard product requirement.
+Unit mass `m = 1`, spring force `F = -k·(pos - target) - c·vel`:
+
+$$\omega_n = \frac{2\pi}{\text{duration}}, \quad k = \omega_n^2, \quad \zeta = 1 - \text{bounce}, \quad c = (1 - \text{bounce}) \cdot \frac{4\pi}{\text{duration}}$$
+
+### Presets
+
+| Preset | Duration | Bounce | ζ | Character |
+|:---|---:|---:|---:|:---|
+| **`SMOOTH`** | 0.45s | 0.00 | 1.00 | Critically damped — zero overshoot. Used for sidebar, crossfades, disclosures. |
+| **`SNAPPY`** | 0.18s | 0.00 | 1.00 | Fast critically damped. Used for modals, button feedback, approval transitions. |
+| **`BOUNCY`** | 0.45s | 0.30 | 0.70 | Gentle overshoot (Tier B only). Used for update banner entrance. |
+
+### Integrator
+
+- **Symplectic Euler** with `dt` clamped to `1/30s` to prevent destabilization on stalled frames
+- **Velocity-preserving retarget:** `Spring::retarget` updates the target while keeping current position and velocity intact
+- **Velocity handoff:** `Spring::handoff(velocity)` injects release momentum for future gesture support
+- **Zero idle loop:** Springs settle at `|pos - target| ≤ 1e-3` and `|vel| ≤ 1e-2`, removing the per-window `FrameDriver`
+
+---
+
+## 3. Module Breakdown
+
+| Module | Purpose |
+|:---|:---|
+| `mod.rs` | Public re-exports for the motion system |
+| `presets.rs` | `SpringPreset` definitions (`SMOOTH`, `SNAPPY`, `BOUNCY`) and analytic `spring_easing` |
+| `spring.rs` | `Spring` state machine: `step`, `retarget`, `handoff`, `snap`, settle detection |
+| `system.rs` | `MotionSystem` GPUI Global, `SpringKey` identity, per-window `on_next_frame` scheduler, deterministic `tick` for tests |
+| `interaction.rs` | `RevealMotion` (8px rise + opacity), `ControlMotion` (1px press + 18% opacity + hover color), stable identity hashing |
+| `lerp.rs` | `lerp`, `lerp_px`, wrap-aware shortest-hue `lerp_hsla` |
+| `reduced.rs` | `MotionPreference`, `MotionKind`, `MotionPolicy`, `REDUCED_OPACITY_FADE` (180ms), OS probe |
+| `ambient.rs` | Deterministic loops: `breathe_opacity` (5s), `pulse_opacity` (2s), `blink_visible` (1.1s), `spinner_frame` (0.9s braille) |
+
+---
+
+## 4. Delivered Choreography
+
+### Phase AN1 — Foundation
+
+| Surface | Tier | Implementation |
+|:---|:---|:---|
+| Motion engine core | — | `src/ui/motion/*` |
+| Home logo spring rise | Tier A `SMOOTH` | `src/ui/home.rs` |
+
+### Phase AN2 — Modals
+
+| Surface | Tier | Implementation |
+|:---|:---|:---|
+| Modal card/scrim transitions (8 variants) | Tier B `SNAPPY` | `src/chat.rs`, `src/ui/modals/mod.rs` |
+| `modal_press` feedback | Tier B `SNAPPY` | `src/ui/modals/mod.rs` |
+
+### Phase AN3 — Feed & Interaction
+
+| Surface | Tier | Implementation |
+|:---|:---|:---|
+| Feed message entrance | Tier A `SMOOTH` | `src/ui/feed.rs` |
+| Approval card color transition | Tier B `SNAPPY` | `src/chat.rs`, `src/ui/feed.rs` |
+| `<think>` disclosure + SVG caret (π/2 rotation) | Tier B `SMOOTH` | `src/ui/reasoning.rs` |
+| Tool card Parameters/Output folds | Tier B `SMOOTH` | `src/ui/tool_card.rs` |
+| Changes fold & attachment chips | Tier B `SMOOTH` | `src/ui/message.rs`, `src/chat.rs` |
+| Composer press & hover feedback | Tier B `SNAPPY` | `src/chat.rs` |
+
+### Phase AN4 — Layout & Transitions
+
+| Surface | Tier | Implementation |
+|:---|:---|:---|
+| Sidebar collapse (width + opacity) | Tier B `SMOOTH` | `src/chat.rs` |
+| Session switch crossfade (two-layer) | Tier B `SMOOTH` | `src/chat.rs` |
+| Cloud update banner entrance/exit | Tier B `BOUNCY` | `src/chat.rs` |
+
+---
+
+## 5. Performance & Accessibility Guardrails
+
+- **Streaming text never animates per chunk** — only message container entrance animates; token and thought deltas splice directly into the DOM
+- **Centralized reduced motion** — `MotionPolicy` snaps all `Spatial` springs instantly and limits `Opacity` fades to 180ms. `MotionPreference` in Settings → Motion & display overrides OS detection live.
+- **No audio** — sound effects are excluded by design
+
+---
+
+## 6. Deferred: GPUI Upgrade Spike (AN-U)
+
+AN-U evaluates a future GPUI upgrade only after a stable release newer than 0.2.2 provides the needed transform or layout primitives. Adopting Zed's moving `main` branch would introduce monorepo coupling and breaking API churn.
+
+**Decision:** Keep 0.2.2 as the stable baseline. Revisit only if a newer stable crates.io release lands with subtree transforms or `Div` scaling support.

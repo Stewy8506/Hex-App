@@ -34,6 +34,7 @@ use hex_desktop::ui::modals::{ActiveModal, ModelEntry};
 use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::reasoning::ThinkingDisclosure;
 use hex_desktop::ui::session_list::SessionItem;
+use hex_desktop::ui::teams::{SetupField, TeamAction};
 use hex_desktop::ui::sidebar::ProviderState;
 use hex_desktop::ui::tool_card::{ToolCallCard, ToolStatus};
 use serde_json::{json, Value};
@@ -51,6 +52,15 @@ struct MockState {
     cancel_flag: AtomicBool,
     cancel_requests: AtomicUsize,
     prompts: StdMutex<Vec<(String, String)>>,
+    prompt_requests: StdMutex<Vec<Value>>,
+    team_starts: StdMutex<Vec<(String, String)>>,
+    team_task_offers: StdMutex<Vec<Value>>,
+    team_claims: StdMutex<Vec<Value>>,
+    team_lists: AtomicUsize,
+    conflict_checks: AtomicUsize,
+    vault_status_requests: AtomicUsize,
+    vault_transfers: StdMutex<Vec<Value>>,
+    vault_activations: StdMutex<Vec<String>>,
     sessions: StdMutex<Vec<Value>>,
     renames: StdMutex<Vec<(String, String)>>,
     tools: StdMutex<Vec<Value>>,
@@ -124,6 +134,32 @@ fn mock_config_result(revision: &str) -> Value {
             }
         },
         "revision": revision
+    })
+}
+
+fn mock_team_status(team_id: &str, project_session_id: &str) -> Value {
+    json!({
+        "running": true,
+        "team_id": team_id,
+        "project_session_id": project_session_id,
+        "local_device_id": "device-test",
+        "mode": "TEAM_PRIMARY_HOST",
+        "host_epoch": 1,
+        "primary_device_record_id": "device-test",
+        "committed_turn_seq": 0,
+        "applied_turn_seq": 0,
+        "pending_turns": 0,
+        "peers": [{
+            "device_record_id": "device-peer",
+            "role": "developer",
+            "host_eligible": true,
+            "transport": "relay",
+            "closed": false,
+            "receiving_turn": false,
+            "signing_public_key": "ed25519:peer-key"
+        }],
+        "connecting": [],
+        "last_error": null
     })
 }
 
@@ -704,10 +740,132 @@ async fn handle_request(
             )
             .await;
         }
+        "team/start" => {
+            let team_id = params["team_id"].as_str().unwrap().to_string();
+            let project_session_id = params["project_session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            state
+                .team_starts
+                .lock()
+                .unwrap()
+                .push((team_id.clone(), project_session_id.clone()));
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": mock_team_status(&team_id, &project_session_id)
+                }),
+            )
+            .await;
+        }
+        "team/status" => {
+            let project_session_id = params["project_session_id"]
+                .as_str()
+                .unwrap_or("projectalpha")
+                .to_string();
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": mock_team_status("teamalpha", &project_session_id)
+                }),
+            )
+            .await;
+        }
+        "team/task/offer" => {
+            state.team_task_offers.lock().unwrap().push(params.clone());
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"accepted": true}}),
+            )
+            .await;
+        }
+        "team/task/claim" => {
+            state.team_claims.lock().unwrap().push(params.clone());
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {
+                        "task_id": params["task_id"].as_str().unwrap_or("task_parser"),
+                        "claim_id": "claim_test",
+                        "state": "claimed",
+                        "claimed_by": "device-test",
+                        "offered_by": "device-peer"
+                    }
+                }),
+            )
+            .await;
+        }
+        "team/task/list" => {
+            state.team_lists.fetch_add(1, Ordering::SeqCst);
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {"offers": [{
+                        "event_id": "evt_parser",
+                        "author_device_record_id": "device-peer",
+                        "created_at": 1800000000,
+                        "paths": ["src/parser.rs"],
+                        "symbols": [],
+                        "data": {
+                            "task_id": "task_parser",
+                            "goal": "Rewrite the parser",
+                            "state": "open",
+                            "claim_id": ""
+                        }
+                    }]}
+                }),
+            )
+            .await;
+        }
+        "team/conflict/report" => {
+            state.conflict_checks.fetch_add(1, Ordering::SeqCst);
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"checked": true, "conflicts": 0, "reported": []}}),
+            )
+            .await;
+        }
+        "cloud/vault/status" => {
+            state.vault_status_requests.fetch_add(1, Ordering::SeqCst);
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"providers": ["anthropic"], "keychain_available": true}}),
+            )
+            .await;
+        }
+        "cloud/vault/push" | "cloud/vault/pull" => {
+            state.vault_transfers.lock().unwrap().push(params.clone());
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"pushed": ["anthropic"], "imported": [], "peer_device_record_id": "device-peer"}}),
+            )
+            .await;
+        }
+        "cloud/vault/activate" => {
+            state
+                .vault_activations
+                .lock()
+                .unwrap()
+                .push(params["provider"].as_str().unwrap_or("").to_string());
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"provider": {"name": "anthropic"}, "activated": true}}),
+            )
+            .await;
+        }
         "session/prompt" => {
             let sid = params["sessionId"].as_str().unwrap().to_string();
             let text = params["prompt"].as_str().unwrap().to_string();
             state.prompts.lock().unwrap().push((sid.clone(), text.clone()));
+            state.prompt_requests.lock().unwrap().push(params.clone());
             {
                 let mut sessions = state.sessions.lock().unwrap();
                 if let Some(session) = sessions
@@ -1160,17 +1318,17 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         assert_eq!(v.composer_text(), "");
     });
 
-    // 2a. Only the live Chat view is exposed. Files, Browser, and Terminal
-    // remain hidden until they have functional panes instead of dead links.
+    // 2a. Nonfunctional pane navigation segments remain hidden.
     vc.run_until_parked();
-    assert!(
-        vc.debug_bounds("segment_chat").is_some(),
-        "the live Chat view indicator must remain visible"
-    );
-    for selector in ["segment_files", "segment_browser", "segment_terminal"] {
+    for selector in [
+        "segment_chat",
+        "segment_files",
+        "segment_browser",
+        "segment_terminal",
+    ] {
         assert!(
             vc.debug_bounds(selector).is_none(),
-            "nonfunctional pane navigation must not render: {selector}"
+            "redundant/nonfunctional pane navigation must not render: {selector}"
         );
     }
 
@@ -1226,15 +1384,13 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         main_bounds.origin.x + (main_bounds.size.width - paints[0].card.size.width) / 2.0,
     );
     let toggle = vc.debug_bounds("header_toggle").unwrap();
-    let indicator = vc.debug_bounds("segment_chat").unwrap();
     let more = vc.debug_bounds("header_more").unwrap();
     assert!(
-        toggle.right() < indicator.left(),
-        "header toggle {:?} overlaps Chat indicator {:?}",
+        toggle.right() < more.left(),
+        "header toggle {:?} overlaps header actions {:?}",
         toggle,
-        indicator
+        more
     );
-    assert!(indicator.right() < more.left());
     assert!(toggle.left() >= px(80.0));
 
     // At the minimum supported width the pane still fills the window and the
@@ -1476,6 +1632,172 @@ fn launch_connected_chat<'a>(
 ) -> (Runtime, Entity<ChatView>, &'a mut VisualTestContext) {
     let (rt, view, vc, _state) = launch_connected_chat_with_state(cx);
     (rt, view, vc)
+}
+
+#[gpui::test]
+async fn live_team_selection_routes_chat_prompts_to_its_project_session(
+    cx: &mut TestAppContext,
+) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.simulate_input("ordinary prompt");
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "ordinary prompt completion", |view| {
+        !view.shell.composer.is_streaming && state.prompt_requests.lock().unwrap().len() == 1
+    });
+    let ordinary = state.prompt_requests.lock().unwrap()[0].clone();
+    assert!(ordinary.get("project_session_id").is_none());
+    assert!(ordinary.get("projectSessionId").is_none());
+
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.select_team_session("teamalpha", "projectalpha");
+            view.open_teams(cx);
+        });
+    });
+    vc.run_until_parked();
+    assert!(snap(vc, &view, |view| view.shell.sidebar.team_active));
+    finish_motion(vc, &view);
+    click_debug_element(vc, "modal_button_start_session");
+    pump_until(vc, &view, "Team runtime start", |_| {
+        state.team_starts.lock().unwrap().len() == 1
+    });
+    vc.run_until_parked();
+
+    vc.update(|_, app| {
+        view.update(app, |view, cx| view.close_teams(cx));
+    });
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        assert!(!view.shell.sidebar.team_active);
+    });
+    assert!(vc.debug_bounds("team_session_header").is_some());
+
+    vc.simulate_input("team prompt");
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "Team prompt completion", |view| {
+        !view.shell.composer.is_streaming && state.prompt_requests.lock().unwrap().len() == 2
+    });
+    let requests = state.prompt_requests.lock().unwrap();
+    assert_eq!(
+        requests[1]["project_session_id"],
+        json!("projectalpha")
+    );
+    assert!(requests[1].get("projectSessionId").is_none());
+    assert_eq!(requests[1]["prompt"], json!("team prompt"));
+    assert_eq!(
+        state.team_starts.lock().unwrap().as_slice(),
+        &[("teamalpha".to_string(), "projectalpha".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.select_team_session("teamalpha", "projectalpha");
+            view.open_teams(cx);
+        });
+    });
+    pump_until(vc, &view, "team start loads queue and vault status", |view| {
+        !view.team_workspace().busy
+            && state.team_lists.load(Ordering::SeqCst) >= 1
+            && state.vault_status_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.update(|_, app| {
+        view.update(app, |view, _| {
+            view.team_edit(SetupField::Task, "task_alpha");
+            view.team_edit(SetupField::Goal, "Rewrite the parser");
+            view.team_edit(SetupField::Providers, "anthropic, openai");
+        });
+    });
+
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.run_team_command(TeamAction::OfferTask, cx));
+    });
+    pump_until(vc, &view, "task offer accepted", |view| {
+        !view.team_workspace().busy
+            && state.team_task_offers.lock().unwrap().len() == 1
+    });
+
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.run_team_command(TeamAction::ClaimTask { task_id: "task_parser".into() }, cx)
+        });
+    });
+    pump_until(vc, &view, "task claim accepted", |view| {
+        !view.team_workspace().busy && state.team_claims.lock().unwrap().len() == 1
+    });
+
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.run_team_command(TeamAction::VaultPush { device_record_id: "device-peer".into() }, cx)
+        });
+    });
+    pump_until(vc, &view, "vault push accepted", |view| {
+        !view.team_workspace().busy && state.vault_transfers.lock().unwrap().len() == 1
+    });
+
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.run_team_command(TeamAction::VaultPull { device_record_id: "device-peer".into() }, cx)
+        });
+    });
+    pump_until(vc, &view, "vault pull accepted", |view| {
+        !view.team_workspace().busy && state.vault_transfers.lock().unwrap().len() == 2
+    });
+
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.run_team_command(TeamAction::VaultActivate("anthropic".into()), cx)
+        });
+    });
+    pump_until(vc, &view, "vault activate accepted", |view| {
+        !view.team_workspace().busy && state.vault_activations.lock().unwrap().len() == 1
+    });
+    assert_eq!(
+        state.vault_activations.lock().unwrap().as_slice(),
+        &["anthropic".to_string()]
+    );
+
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.run_team_command(TeamAction::CheckConflicts, cx));
+    });
+    pump_until(vc, &view, "conflict check accepted", |view| {
+        !view.team_workspace().busy && state.conflict_checks.load(Ordering::SeqCst) == 1
+    });
+
+    let offers = state.team_task_offers.lock().unwrap();
+    assert_eq!(offers[0]["task_id"], json!("task_alpha"));
+    assert_eq!(offers[0]["goal"], json!("Rewrite the parser"));
+    assert_eq!(offers[0]["project_session_id"], json!("projectalpha"));
+    let claims = state.team_claims.lock().unwrap();
+    assert_eq!(claims[0]["task_id"], json!("task_parser"));
+    let transfers = state.vault_transfers.lock().unwrap();
+    assert_eq!(transfers[0]["peer_device_id"], json!("device-peer"));
+    assert_eq!(
+        transfers[0]["peer_signing_public_key"],
+        json!("ed25519:peer-key")
+    );
+    assert_eq!(transfers[0]["providers"], json!(["anthropic", "openai"]));
+    assert_eq!(transfers[1]["peer_device_id"], json!("device-peer"));
 }
 
 #[gpui::test]
@@ -1811,7 +2133,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 14 + keyboard_count);
+        assert_eq!(modal.fields.len(), 17 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -3616,25 +3938,32 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         finish_motion(vc, &view);
 
         assert!(vc.debug_bounds("home_center_scroll").is_some());
-        let home_main = vc.debug_bounds("home_top_bar").unwrap();
+        if sidebar_width > 0.0 {
+            assert_px_close(
+                vc.debug_bounds("animated_sidebar").unwrap().size.width,
+                px(sidebar_width),
+            );
+        }
+        let home_top = vc.debug_bounds("home_top_bar").unwrap();
         assert!(
-            (home_main.size.width - px(width - sidebar_width)).abs() < px(0.5),
-            "Home width at {width}x{height}, collapsed={collapsed}: expected {}, got {:?}",
-            width - sidebar_width,
-            home_main.size.width
+            (home_top.size.width - px(width)).abs() < px(0.5),
+            "Unified Home top bar width at {width}x{height}, collapsed={collapsed}: expected {width}, got {:?}",
+            home_top.size.width
         );
-        assert_px_close(home_main.left(), px(sidebar_width));
+        assert_px_close(home_top.left(), px(0.0));
         let home_controls = [
             vc.debug_bounds("home_sidebar_toggle").unwrap(),
+            vc.debug_bounds("nav_back").unwrap(),
+            vc.debug_bounds("nav_forward").unwrap(),
             vc.debug_bounds("home_search_button").unwrap(),
             vc.debug_bounds("home_bell_button").unwrap(),
             vc.debug_bounds("home_settings_button").unwrap(),
         ];
-        assert!(home_controls[0].left() >= home_main.left() + px(80.0));
+        assert!(home_controls[0].left() >= home_top.left() + px(80.0));
         for pair in home_controls.windows(2) {
-            assert!(pair[0].right() <= pair[1].left());
+            assert!(pair[0].right() <= pair[1].left() + px(0.5));
         }
-        assert!(home_controls.last().unwrap().right() <= home_main.right() - px(20.0));
+        assert!(home_controls.last().unwrap().right() <= home_top.right() - px(20.0));
         clear_glow_probe(vc);
         let home = glow_paints(vc, &view);
         assert_eq!(home.len(), 1, "one Home composer at {width}x{height}");
@@ -3664,10 +3993,16 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
     finish_motion(vc, &view);
     assert!(vc.read(|app| view.read(app).shell.sidebar_collapsed));
     assert_px_close(vc.debug_bounds("home_top_bar").unwrap().size.width, px(900.0));
+    let toggle_collapsed_left = vc.debug_bounds("home_sidebar_toggle").unwrap().left();
+    assert!(toggle_collapsed_left >= px(80.0));
     click_debug_element(vc, "home_sidebar_toggle");
     finish_motion(vc, &view);
     assert!(!vc.read(|app| view.read(app).shell.sidebar_collapsed));
-    assert_px_close(vc.debug_bounds("home_top_bar").unwrap().size.width, px(640.0));
+    assert_px_close(vc.debug_bounds("home_top_bar").unwrap().size.width, px(900.0));
+    assert_px_close(
+        vc.debug_bounds("home_sidebar_toggle").unwrap().left(),
+        toggle_collapsed_left,
+    );
 
     vc.simulate_input("Responsive layout fixture");
     vc.simulate_keystrokes("enter");
@@ -3710,7 +4045,6 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
 
         let controls = [
             vc.debug_bounds("header_toggle").unwrap(),
-            vc.debug_bounds("segment_chat").unwrap(),
             vc.debug_bounds("header_bell").unwrap(),
             vc.debug_bounds("header_device").unwrap(),
             vc.debug_bounds("header_more").unwrap(),
@@ -3961,16 +4295,19 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
     vc.run_until_parked();
     finish_motion(vc, &view);
 
-    click_debug_element(vc, "reasoning_msg_disclosures");
+    click_debug_element(vc, "work_step_msg_disclosures_0");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         let assistant = last_assistant(view).unwrap();
         assert!(assistant.reasoning.as_ref().unwrap().is_expanded);
     });
 
+    click_debug_element(vc, "work_tool_tc_disclosures");
+    finish_motion(vc, &view);
     click_debug_element(vc, "tool_input_tc_disclosures");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
+        assert!(last_assistant(view).unwrap().tool_calls[0].details_expanded);
         assert!(last_assistant(view).unwrap().tool_calls[0].input_expanded);
     });
 
@@ -3979,6 +4316,41 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
     snap(vc, &view, |view| {
         assert!(!last_assistant(view).unwrap().tool_calls[0].output_expanded);
     });
+
+    // Collapsing and expanding the entire Working timeline as a whole:
+    click_debug_element(vc, "work_group_msg_disclosures");
+    finish_motion(vc, &view);
+    vc.read(|app| {
+        assert!(!view.read(app).shell.feed.messages.is_empty());
+        let assistant = last_assistant(view.read(app)).unwrap();
+        assert!(!assistant.work_expanded);
+        assert!(
+            !hex_desktop::ui::motion::RevealMotion::for_identity(
+                view.entity_id(),
+                "work_reveal",
+                "work_msg_disclosures"
+            )
+            .values(app)
+            .is_visible()
+        );
+    });
+
+    click_debug_element(vc, "work_group_msg_disclosures");
+    finish_motion(vc, &view);
+    vc.read(|app| {
+        let assistant = last_assistant(view.read(app)).unwrap();
+        assert!(assistant.work_expanded);
+        assert!(
+            hex_desktop::ui::motion::RevealMotion::for_identity(
+                view.entity_id(),
+                "work_reveal",
+                "work_msg_disclosures"
+            )
+            .values(app)
+            .is_visible()
+        );
+    });
+    assert!(vc.debug_bounds("work_tool_tc_disclosures").is_some());
 }
 
 #[gpui::test]
@@ -4000,6 +4372,7 @@ async fn test_phase3_markdown_links_payload_copy_and_approval_risk(cx: &mut Test
         .join("\n");
     let patch = "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n";
     let mut tool = ToolCallCard::new("tc_phase3", "edit_file", input_text)
+        .with_details_expanded(true)
         .with_output(output_text.clone())
         .with_diff(DiffView::from_patch(patch));
     tool.input_expanded = true;
@@ -4215,7 +4588,7 @@ async fn test_header_empty_space_acts_as_a_native_titlebar(cx: &mut TestAppConte
     assert_px_close(strip.size.height, header.size.height);
     assert_px_close(gutter.left(), header.left());
     assert_px_close(gutter.right(), toggle.left());
-    assert!(strip.left() >= vc.debug_bounds("segment_chat").unwrap().right());
+    assert!(strip.left() >= toggle.right());
     assert!(strip.right() <= vc.debug_bounds("header_bell").unwrap().left());
 
     vc.simulate_click(gutter.center(), Modifiers::none());
@@ -4223,4 +4596,244 @@ async fn test_header_empty_space_acts_as_a_native_titlebar(cx: &mut TestAppConte
     assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "");
     assert!(focus_state(vc, &view) == (true, false));
     assert!(!snap(vc, &view, |v| v.shell.sidebar_collapsed));
+}
+
+#[gpui::test]
+async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
+    let (_rt, view, mut vc) = launch_connected_chat(cx);
+
+    // 1. Navigate Home -> Session, then Back/Forward in the unified titlebar row.
+    vc.simulate_input("First session prompt");
+    vc.simulate_keystrokes("enter");
+    pump_until(&mut vc, &view, "session opened", |v| {
+        v.shell.active_session_id.is_some()
+    });
+    let first_sid = snap(&vc, &view, |v| v.shell.active_session_id.clone().unwrap());
+
+    click_debug_element(&mut vc, "nav_back");
+    finish_motion(&mut vc, &view);
+    assert!(snap(&vc, &view, |v| v.shell.active_session_id.is_none()));
+
+    click_debug_element(&mut vc, "nav_forward");
+    pump_until(&mut vc, &view, "session restored via forward nav", |v| {
+        v.shell.active_session_id.as_deref() == Some(first_sid.as_str())
+    });
+
+    // 2. Hermes-style model popover renders favorite stars, stripped labels, and reasoning effort submenu.
+    let models = vec![
+        ModelEntry::new(
+            "gpt-6-luna",
+            "gpt-6-luna (Custom OpenAI-Compatible Endpoint)",
+            "custom",
+            false,
+        ),
+        ModelEntry::new("gemini-4-neon", "Gemini 4 Neon:Free", "custom", false),
+    ];
+    vc.update(|_window, app| {
+        view.update(app, |view, cx| {
+            view.shell.active_modal = ActiveModal::ModelPicker(
+                ModelPickerModal::new("gpt-6-luna", "custom", models).with_preferences(
+                    Default::default(),
+                    "xhigh",
+                    "https://api.experientiallabs.ai/v1",
+                ),
+            );
+            cx.notify();
+        });
+    });
+    finish_motion(&mut vc, &view);
+
+    click_debug_element(&mut vc, "model_star_0");
+    finish_motion(&mut vc, &view);
+    assert!(snap(&vc, &view, |v| {
+        let ActiveModal::ModelPicker(picker) = &v.shell.active_modal else {
+            return false;
+        };
+        picker.is_favorite("gpt-6-luna")
+    }));
+
+    click_debug_element(&mut vc, "model_effort_0");
+    finish_motion(&mut vc, &view);
+    assert!(vc.debug_bounds("model_effort_submenu").is_some());
+
+    // 3. Scrolling inside the model picker list must never scroll the chat feed behind it.
+    vc.update(|_window, app| {
+        view.update(app, |view, cx| {
+            for i in 0..20 {
+                view.shell.feed.add_assistant_message(format!("Message {i}\n\nLine 2\n\nLine 3"));
+            }
+            cx.notify();
+        });
+    });
+    vc.run_until_parked();
+    let feed_scroll_before = vc.read(|app| view.read(app).feed_scroll_top());
+    let list_bounds = vc
+        .debug_bounds("model_picker_list")
+        .expect("mounted model picker list");
+    vc.simulate_event(gpui::ScrollWheelEvent {
+        position: list_bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-240.0))),
+        ..Default::default()
+    });
+    vc.run_until_parked();
+    let feed_scroll_after = vc.read(|app| view.read(app).feed_scroll_top());
+    assert_eq!(feed_scroll_before, feed_scroll_after);
+}
+
+#[gpui::test]
+async fn test_home_centered_composer_and_continue_limit(cx: &mut TestAppContext) {
+    let (_rt, view, mut vc) = launch_connected_chat(cx);
+    vc.simulate_resize(size(px(1280.0), px(900.0)));
+
+    vc.update(|_window, app| {
+        view.update(app, |view, cx| {
+            view.shell.sidebar.session_list.sessions = (1..=5)
+                .map(|i| {
+                    let mut item = SessionItem::new(format!("s{i}"), format!("Recent chat {i}"));
+                    item.updated_at =
+                        chrono::DateTime::from_timestamp(1_700_000_000 + i as i64 * 100, 0);
+                    item
+                })
+                .collect();
+            cx.notify();
+        });
+    });
+    finish_motion(&mut vc, &view);
+
+    // 1. Composer card is vertically centered within the Home viewport when Continue is compact.
+    let scroll_bounds = vc.debug_bounds("home_center_scroll").unwrap();
+    let composer_bounds = vc.debug_bounds("home_composer_slot").unwrap();
+    let scroll_mid_y = scroll_bounds.top() + scroll_bounds.size.height * 0.5;
+    let composer_mid_y = composer_bounds.top() + composer_bounds.size.height * 0.5;
+    assert_px_close(composer_mid_y, scroll_mid_y);
+
+    // 2. At most 3 recent chats show by default, newest first (s5, s4, s3), plus `+ 2 more`.
+    for id in ["continue_s5", "continue_s4", "continue_s3"] {
+        assert!(vc.debug_bounds(id).is_some(), "expected recent row {id}");
+    }
+    for id in ["continue_s2", "continue_s1"] {
+        assert!(vc.debug_bounds(id).is_none(), "expected hidden row {id}");
+    }
+    let collapsed_toggle = vc
+        .debug_bounds("continue_more_toggle")
+        .expect("collapsed + x more toggle");
+
+    // 3. Clicking `+ 2 more` expands to show the rest; clicking again collapses back to 3.
+    click_debug_element(&mut vc, "continue_more_toggle");
+    finish_motion(&mut vc, &view);
+    for id in [
+        "continue_s5",
+        "continue_s4",
+        "continue_s3",
+        "continue_s2",
+        "continue_s1",
+    ] {
+        assert!(vc.debug_bounds(id).is_some(), "expected expanded row {id}");
+    }
+    let expanded_toggle = vc
+        .debug_bounds("continue_more_toggle")
+        .expect("expanded Show less toggle");
+    assert!(
+        expanded_toggle.top() > collapsed_toggle.top(),
+        "expanding Continue must shift the toggle down past the newly revealed rows"
+    );
+
+    click_debug_element(&mut vc, "continue_more_toggle");
+    finish_motion(&mut vc, &view);
+    let recollapsed_toggle = vc
+        .debug_bounds("continue_more_toggle")
+        .expect("re-collapsed + x more toggle");
+    assert_px_close(recollapsed_toggle.top(), collapsed_toggle.top());
+}
+
+#[gpui::test]
+async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut TestAppContext) {
+    let (_rt, view, mut vc) = launch_connected_chat(cx);
+    vc.simulate_resize(size(px(1280.0), px(900.0)));
+    finish_motion(&mut vc, &view);
+
+    // 1. Model selector sits on the right near the send icon (attach <- spacer -> model_pill send).
+    let attach = vc.debug_bounds("composer_attach").unwrap();
+    let model_pill = vc.debug_bounds("model_pill_button").unwrap();
+    let send = vc.debug_bounds("composer_send").unwrap();
+    assert!(
+        model_pill.left() > attach.right() + px(40.0),
+        "model pill {:?} must sit on the right away from attach {:?}",
+        model_pill,
+        attach
+    );
+    assert!(
+        model_pill.right() <= send.left(),
+        "model pill {:?} must sit left of send {:?}",
+        model_pill,
+        send
+    );
+
+    // 2. Titlebar sidebar cap connects flush with the sidebar divider below it.
+    let cap = vc.debug_bounds("titlebar_sidebar_cap").unwrap();
+    let sidebar = vc.debug_bounds("animated_sidebar").unwrap();
+    assert_px_close(cap.top(), px(0.0));
+    assert_px_close(cap.left(), px(0.0));
+    assert_px_close(cap.size.width, sidebar.size.width);
+
+    // 3. Dragging the sidebar divider resizes both the sidebar and its titlebar cap cleanly.
+    let handle = vc.debug_bounds("sidebar_resize_handle").unwrap();
+    let start = handle.center();
+    vc.simulate_mouse_move(start, None, Modifiers::none());
+    vc.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    vc.simulate_mouse_move(
+        point(start.x + px(84.0), start.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    vc.simulate_mouse_up(
+        point(start.x + px(84.0), start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    finish_motion(&mut vc, &view);
+
+    let resized_cap = vc.debug_bounds("titlebar_sidebar_cap").unwrap();
+    let resized_sidebar = vc.debug_bounds("animated_sidebar").unwrap();
+    assert_px_close(resized_sidebar.size.width, px(380.0));
+    assert_px_close(resized_cap.size.width, px(380.0));
+}
+
+#[gpui::test]
+async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut TestAppContext) {
+    let (_rt, view, mut vc) = launch_connected_chat(cx);
+    vc.simulate_resize(size(px(1280.0), px(900.0)));
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.shell.sidebar.has_active_project = true;
+            view.shell
+                .sidebar
+                .set_workspace("Hex-App", "app-polish");
+            cx.notify();
+        });
+    });
+    finish_motion(&mut vc, &view);
+
+    // Option A (Tucked behind composer): overlaps cleanly below the composer bottom edge,
+    // inset past CARD_RADIUS (24px), with project left and branch right.
+    let composer = vc.debug_bounds("home_composer_slot").unwrap();
+    let dock_a = vc.debug_bounds("home_context_dock").unwrap();
+    let project_a = vc.debug_bounds("home_project_dock_button").unwrap();
+    let branch_a = vc.debug_bounds("home_branch_dock_button").unwrap();
+    assert!(dock_a.bottom() > composer.bottom());
+    assert!(dock_a.top() < composer.bottom());
+    assert!(dock_a.size.width <= px(512.0));
+    assert!(branch_a.left() > project_a.right());
+    assert_px_close(project_a.center().y, branch_a.center().y);
+
+    // Toggle to Option B via the A/B selector and confirm clean gap below glow + compact pill.
+    click_debug_element(&mut vc, "home_dock_style_b");
+    finish_motion(&mut vc, &view);
+    let dock_b = vc.debug_bounds("home_context_dock").unwrap();
+    let project_b = vc.debug_bounds("home_project_dock_button").unwrap();
+    let branch_b = vc.debug_bounds("home_branch_dock_button").unwrap();
+    assert!(dock_b.top() >= composer.bottom() + px(10.0));
+    assert!(dock_b.size.width < dock_a.size.width);
+    assert!(branch_b.left() > project_b.right());
+    assert_px_close(project_b.center().y, branch_b.center().y);
 }

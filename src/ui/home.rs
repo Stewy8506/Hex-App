@@ -18,8 +18,8 @@ pub const ASCII_LOGO: &str = "█ █ █▀▀ ▀▄▀\n█▀█ ██▄ �
 /// `rise` translateY start offset in px (settles to 0).
 pub const RISE_OFFSET: f32 = 6.0;
 
-/// Top bar: h60, padding 0 20px.
-pub const TOP_BAR_HEIGHT: f32 = 60.0;
+/// Top bar: h44 (centers icons at y=22px to match macOS traffic lights), padding 0 20px.
+pub const TOP_BAR_HEIGHT: f32 = 44.0;
 pub const TOP_BAR_PADDING_X: f32 = 20.0;
 /// Header icon-button SVG size (mockup `.ib` svgs are 16px).
 pub const TOP_BAR_ICON_SIZE: f32 = 16.0;
@@ -32,6 +32,8 @@ pub const CONTINUE_WIDTH: f32 = 600.0;
 pub const CONTINUE_MARGIN_TOP: f32 = 48.0;
 pub const CONTINUE_HEADER_PAD_LEFT: f32 = 33.0;
 pub const CONTINUE_HEADER_PAD_BOTTOM: f32 = 4.0;
+/// Maximum recent chats shown in the collapsed Continue list on Home.
+pub const CONTINUE_DEFAULT_LIMIT: usize = 3;
 
 /// Continue `.bt.row` inline overrides: padding 7px 14px, gap 12, radius 10.
 pub const CONTINUE_ROW_PADDING_X: f32 = 14.0;
@@ -41,9 +43,9 @@ pub const CONTINUE_ROW_GAP: f32 = 12.0;
 pub const CONTINUE_DOT_SIZE: f32 = 7.0;
 /// Project column: Geist Mono 12.
 pub const CONTINUE_PROJECT_SIZE: f32 = 12.0;
-/// Time column: 13px, w34 right-aligned.
+/// Time column: 13px, w48 right-aligned so dates like "Nov 17" fit on one line.
 pub const CONTINUE_TIME_SIZE: f32 = 13.0;
-pub const CONTINUE_TIME_WIDTH: f32 = 34.0;
+pub const CONTINUE_TIME_WIDTH: f32 = 48.0;
 
 /// Renders the centered ASCII logo block with a `SMOOTH` (`0.45s`) spring
 /// entrance (`opacity` `0→1` and a `6px→0` upward settle simulated via
@@ -80,21 +82,17 @@ pub struct ContinueRow {
     pub id: String,
     pub title: String,
     pub relative_time: String,
-    pub location_chip: &'static str,
+    pub is_cloud: bool,
     pub project: String,
     pub running: bool,
     pub pending_review: bool,
 }
 
 /// Chip label + accent variant for a Continue row: sessions with a pending
-/// approval get the mockup's accent "Review" chip, everything else keeps the
-/// honest location chip ("This Mac" — local-only execution).
-pub fn continue_chip(row: &ContinueRow) -> (&'static str, bool) {
-    if row.pending_review {
-        ("Review", true)
-    } else {
-        (row.location_chip, false)
-    }
+/// approval get the mockup's accent "Review" chip; normal local/cloud chats
+/// stay clean without a redundant "This Mac" chip.
+pub fn continue_chip(row: &ContinueRow) -> Option<(&'static str, bool)> {
+    row.pending_review.then_some(("Review", true))
 }
 
 /// Renders one Continue row; clicking opens the session via `on_open`.
@@ -104,7 +102,7 @@ pub fn render_continue_row(
     reduced: bool,
     on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (chip_label, chip_accent) = continue_chip(row);
+    let chip = continue_chip(row);
     let dot_slot = if row.running {
         let dot = div().size_full().rounded_full().bg(theme.accent_blue);
         let animated = if reduced {
@@ -161,6 +159,15 @@ pub fn render_continue_row(
                 .text_color(theme.mockup_text)
                 .child(row.title.clone()),
         )
+        .when(row.is_cloud, |r| {
+            r.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(crate::ui::icon_svg("cloud", 13.5).text_color(theme.mockup_text_dim)),
+            )
+        })
         .child(
             div()
                 .font_family(theme.font_mono()[0].clone())
@@ -172,31 +179,71 @@ pub fn render_continue_row(
                 .flex_none()
                 .child(row.project.clone()),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(MockupTypeScale::CHIP_SIZE))
-                .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
-                .rounded(px(6.0))
-                .px_2()
-                .when(chip_accent, |c| {
-                    c.text_color(theme.accent_blue)
-                        .bg(theme.mockup_accent_chip_bg)
-                })
-                .when(!chip_accent, |c| {
-                    c.text_color(theme.mockup_text_muted).bg(theme.mockup_chip)
-                })
-                .child(chip_label),
-        )
+        .when_some(chip, |r, (chip_label, chip_accent)| {
+            r.child(
+                div()
+                    .flex_none()
+                    .text_size(px(MockupTypeScale::CHIP_SIZE))
+                    .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
+                    .rounded(px(6.0))
+                    .px_2()
+                    .when(chip_accent, |c| {
+                        c.text_color(theme.accent_blue)
+                            .bg(theme.mockup_accent_chip_bg)
+                    })
+                    .when(!chip_accent, |c| {
+                        c.text_color(theme.mockup_text_muted).bg(theme.mockup_chip)
+                    })
+                    .child(chip_label),
+            )
+        })
         .child(
             div()
                 .text_size(px(CONTINUE_TIME_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .w(px(CONTINUE_TIME_WIDTH))
                 .flex_none()
+                .whitespace_nowrap()
                 .text_right()
                 .child(row.relative_time.clone()),
         )
+}
+
+/// Label for the Continue list expand/collapse footer (`+ X more` / `Show less`).
+pub fn continue_toggle_label(hidden_count: usize, expanded: bool) -> String {
+    if expanded {
+        "Show less".to_string()
+    } else {
+        format!("+ {hidden_count} more")
+    }
+}
+
+/// Renders the subtle clickable `+ x more` / `Show less` row beneath the
+/// recent chats list, aligned with row titles via the leading dot spacer.
+pub fn render_continue_toggle(
+    theme: &HermesTheme,
+    hidden_count: usize,
+    expanded: bool,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id("continue_more_toggle")
+        .debug_selector(|| "continue_more_toggle".to_string())
+        .cursor_pointer()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(theme.space(CONTINUE_ROW_GAP))
+        .px(theme.space(CONTINUE_ROW_PADDING_X))
+        .py(px(6.0))
+        .rounded(px(10.0))
+        .text_size(px(MockupTypeScale::CONTINUE_HEADER_SIZE))
+        .text_color(theme.mockup_text_dim)
+        .hover(|s| s.text_color(theme.mockup_text_muted).bg(theme.mockup_row_hover))
+        .on_click(move |event, window, cx| on_toggle(event, window, cx))
+        .child(div().w(px(CONTINUE_DOT_SIZE)).h(px(CONTINUE_DOT_SIZE)).flex_none())
+        .child(continue_toggle_label(hidden_count, expanded))
 }
 
 #[cfg(test)]
@@ -211,7 +258,7 @@ mod tests {
 
     #[test]
     fn test_top_bar_and_center_tokens_match_mockup() {
-        assert_eq!(TOP_BAR_HEIGHT, 60.0);
+        assert_eq!(TOP_BAR_HEIGHT, 44.0);
         assert_eq!(TOP_BAR_PADDING_X, 20.0);
         assert_eq!(TOP_BAR_ICON_SIZE, 16.0);
         assert_eq!(CENTER_PADDING_BOTTOM, 96.0);
@@ -230,7 +277,7 @@ mod tests {
         assert_eq!(CONTINUE_DOT_SIZE, 7.0);
         assert_eq!(CONTINUE_PROJECT_SIZE, 12.0);
         assert_eq!(CONTINUE_TIME_SIZE, 13.0);
-        assert_eq!(CONTINUE_TIME_WIDTH, 34.0);
+        assert_eq!(CONTINUE_TIME_WIDTH, 48.0);
     }
 
     #[test]
@@ -239,15 +286,15 @@ mod tests {
             id: "s1".into(),
             title: "Fix flaky test".into(),
             relative_time: "5m".into(),
-            location_chip: "This Mac",
+            is_cloud: false,
             project: "hex-agent".into(),
             running: false,
             pending_review: false,
         };
-        assert_eq!(continue_chip(&row), ("This Mac", false));
+        assert_eq!(continue_chip(&row), None);
 
         row.pending_review = true;
-        assert_eq!(continue_chip(&row), ("Review", true));
+        assert_eq!(continue_chip(&row), Some(("Review", true)));
     }
 
     #[test]
@@ -260,5 +307,12 @@ mod tests {
         assert_eq!(theme.mockup_chip, rgb(0x1d1d1d));
         assert_eq!(theme.accent_blue, rgb(0x7aa7ff));
         assert_eq!(theme.mockup_accent_chip_bg, rgba(0x7aa7ff24));
+    }
+
+    #[test]
+    fn test_continue_default_limit_and_toggle_label() {
+        assert_eq!(CONTINUE_DEFAULT_LIMIT, 3);
+        assert_eq!(continue_toggle_label(2, false), "+ 2 more");
+        assert_eq!(continue_toggle_label(0, true), "Show less");
     }
 }

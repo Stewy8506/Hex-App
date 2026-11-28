@@ -1,33 +1,40 @@
-# `Hex-App` Documentation
+# Hex Desktop Documentation
 
-Technical documentation, configuration guides, architectural specifications, and verification references for **`hex-desktop`** (`Hex-App`).
+Technical documentation for the native GPUI client and its integration with the HEX Agent runtime.
 
----
+## Guides
 
-## Documentation Index
-
-| Document | Audience | Contents |
+| Guide | Audience | Contents |
 | :--- | :--- | :--- |
-| [README.md](../README.md) | All users & contributors | Project overview, sibling `Harness` setup, quick start, feature matrix, shortcuts, and build/test commands |
-| [Architecture](architecture.md) | Engineers & contributors | System data flow, module map across `src/`, GPUI rendering & state architecture, sibling `Harness` boundary, and asset pipeline |
-| [Configuration & Preferences](configuration.md) | Users & operators | `preferences.json` paths/schema, 14 `Settings` sections (39 descriptors), themes, density, motion policy, shortcut remapping, and env vars |
-| [ACP Integration](acp-integration.md) | Runtime & protocol devs | Trusted child spawn, Python discovery order, inbound `AcpEvent` coalescing, outbound JSON-RPC methods, reconnect recovery, and unwired/hidden surfaces |
-| [Motion Architecture](motion-architecture.md) | UI & graphics devs | Implemented two-tier GPUI `0.2.2` spring + ambient motion engine (`src/ui/motion/`), presets, reduced-motion handling, `AN1`–`AN4` delivery, and `AN-U` assessment |
-| [HEX Teams Architecture](teams-architecture.md) | Systems & UI architects | **Proposed (unimplemented)** multi-agent collaborative coding spec: cross-repo `jj` + Iroh QUIC + Graphify design and planned `hex-desktop` UI surface |
-| [Testing & Verification](testing.md) | Contributors & CI maintainers | Unit and GPUI integration suites (302 tests), headless test platform, asset/contrast checks, Rustdoc, Clippy, and GitHub Actions CI |
+| [Architecture](architecture.md) | Engineers and contributors | Repository boundary, runtime topology, module map, threading, assets, platform support |
+| [Configuration](configuration.md) | Users and operators | Preferences, settings sections, themes, shortcuts, motion, environment variables |
+| [ACP Integration](acp-integration.md) | Protocol and runtime developers | Process discovery, typed events, outbound RPCs, reconnect and canonical recovery |
+| [Motion Architecture](motion-architecture.md) | UI engineers | Spring model, presets, scheduler, interaction helpers, reduced motion, delivered choreography |
+| [Teams Architecture](teams-architecture.md) | Systems and UI architects | Delivered desktop/Harness/backend Teams flow, queue, approvals, replication, transports, and provider-key vault |
+| [Testing and Verification](testing.md) | Contributors and CI maintainers | Headless GPUI tests, CI workflow, manual native-QA requirements |
 
----
+## Policies and Standards
 
-## Repository Policies & Standards
+| Document | Contents |
+| :--- | :--- |
+| [Contributing](../CONTRIBUTING.md) | Setup, conventions, commit format, PR checklist |
+| [Security](../SECURITY.md) | ACP, credential, local-storage, Teams, and vault boundaries |
+| [Accessibility](../ACCESSIBILITY.md) | Keyboard workflows, reduced motion, contrast, known limitations |
+| [Code of Conduct](../CODE_OF_CONDUCT.md) | Contributor Covenant v2.1 |
+| [License](../LICENSE) | Apache License 2.0 |
 
-- [LICENSE](../LICENSE) — Apache License 2.0
-- [CONTRIBUTING.md](../CONTRIBUTING.md) — Development setup, conventions, and PR checklist
-- [SECURITY.md](../SECURITY.md) — Vulnerability disclosure and desktop security boundaries
-- [ACCESSIBILITY.md](../ACCESSIBILITY.md) — Keyboard workflows, reduced-motion support, contrast testing, and GPUI limitations
-- [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) — Contributor Covenant v2.1
+## Runtime Boundary
 
----
+Hex Desktop is a thin native cockpit. Intelligence, tool execution, persistence, cloud clients, personal sync, Teams coordination, replication, and provider-key storage belong to the Python runtime or its peer devices—not to the renderer.
 
-## Related Repository
+```text
+Hex Desktop (Rust / GPUI)          HEX Agent (Python)
+ ChatView                           harness_core
+ ├── AppShell                       ├── Models and tools
+ ├── MotionSystem                   ├── Sessions and storage
+ ├── DesktopPreferences             ├── Cloud and personal sync
+ └── AcpBridge ◄── ACP/stdio ──►    ├── Teams runtime and replication
+                                    └── Provider-key vault
+```
 
-The Python agent engine, `hex-protocol` crate, `hex-tui`, and engine-level documentation reside in the sibling [`Stewy8506/Hex-Agent`](https://github.com/Stewy8506/Hex-Agent) (`Harness`) repository.
+The shared Rust wire contract and engine-level documentation live in the sibling [HEX Agent repository](https://github.com/Stewy8506/Hex-Agent).

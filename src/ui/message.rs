@@ -8,7 +8,12 @@
 //!   (Copy / thumbs / Retry, 13.5px `#858585`, no emoji), and a collapsed
 //!   "Changes" button that expands into the turn's diff cards.
 
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::{InteractiveElement, StatefulInteractiveElement};
 use gpui::*;
@@ -18,14 +23,19 @@ use crate::ui::feed::FEED_GAP;
 use crate::ui::markdown::{parse_inline, parse_markdown, InlineToken, MarkdownBlock};
 use crate::ui::motion::{self, RevealMotion, RevealValues};
 use crate::ui::payload::{
-    copy_button, preview_notice, preview_text, ScrollablePayload, TextCopyHandler,
+    copy_button, preview_notice, preview_text_shared, ScrollablePayload, TextCopyHandler,
     PAYLOAD_MAX_HEIGHT,
 };
-use crate::ui::reasoning::{DisclosureClickHandler, ThinkingDisclosure};
-use crate::ui::tool_card::{ToolCallCard, ToolFoldClickHandler};
+use crate::ui::reasoning::{format_reasoning_elapsed, DisclosureClickHandler, ThinkingDisclosure};
+use crate::ui::tool_card::{
+    tool_action_label, tool_summary_preview, tool_timeline_icon, ToolCallCard,
+    ToolFoldClickHandler, ToolStatus,
+};
 
 /// Handler signature for the interactive message action bar.
 pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Handler signature for clicking an individual timeline row inside an assistant message.
+pub type WorkStepClickHandler = Rc<dyn Fn(usize, &ClickEvent, &mut Window, &mut App)>;
 
 /// Per-assistant action handlers wired by `ChatView`. A `None` field renders
 /// the corresponding button without a click action (legacy static path).
@@ -34,6 +44,8 @@ pub struct ActionBarHandlers {
     pub copy: Option<ClickHandler>,
     pub retry: Option<ClickHandler>,
     pub changes: Option<ClickHandler>,
+    pub work_group: Option<ClickHandler>,
+    pub work_step: Option<WorkStepClickHandler>,
     pub reasoning: Option<DisclosureClickHandler>,
     pub tool_input: Option<ToolFoldClickHandler>,
     pub tool_output: Option<ToolFoldClickHandler>,
@@ -124,6 +136,182 @@ fn split_inline_token_lines(tokens: &[InlineToken]) -> Vec<Vec<InlineToken>> {
         lines.pop();
     }
     lines
+}
+
+struct MarkdownCacheEntry {
+    hash: u64,
+    source: Arc<str>,
+    blocks: Arc<Vec<MarkdownBlock>>,
+}
+
+struct InlineTokenCacheEntry {
+    hash: u64,
+    source: Arc<str>,
+    tokens: Arc<Vec<InlineToken>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TextRunsStyleKey {
+    default_bold: bool,
+    default_color_bits: [u32; 4],
+    text_color_bits: [u32; 4],
+    inline_code_bg_bits: [u32; 4],
+    accent_blue_bits: [u32; 4],
+    sans_family: SharedString,
+    mono_family: SharedString,
+}
+
+struct TextRunsCacheEntry {
+    hash: u64,
+    source: Arc<str>,
+    style: TextRunsStyleKey,
+    full_text: SharedString,
+    runs: Vec<TextRun>,
+}
+
+const MARKDOWN_CACHE_CAP: usize = 128;
+const INLINE_CACHE_CAP: usize = 1024;
+const TEXT_RUNS_CACHE_CAP: usize = 1024;
+
+thread_local! {
+    static MARKDOWN_CACHE: RefCell<VecDeque<MarkdownCacheEntry>> = RefCell::new(VecDeque::with_capacity(MARKDOWN_CACHE_CAP));
+    static INLINE_CACHE: RefCell<VecDeque<InlineTokenCacheEntry>> = RefCell::new(VecDeque::with_capacity(INLINE_CACHE_CAP));
+    static TEXT_RUNS_CACHE: RefCell<VecDeque<TextRunsCacheEntry>> = RefCell::new(VecDeque::with_capacity(TEXT_RUNS_CACHE_CAP));
+}
+
+fn hash_str(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn rgba_bits(c: Rgba) -> [u32; 4] {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
+}
+
+fn cached_markdown_blocks(content: &str) -> Arc<Vec<MarkdownBlock>> {
+    let hash = hash_str(content);
+    if let Some(hit) = MARKDOWN_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache.iter().position(|entry| {
+            entry.hash == hash && entry.source.len() == content.len() && entry.source.as_ref() == content
+        })?;
+        let entry = cache.remove(pos).expect("valid cache position");
+        let blocks = Arc::clone(&entry.blocks);
+        cache.push_back(entry);
+        Some(blocks)
+    }) {
+        return hit;
+    }
+
+    let blocks = Arc::new(parse_markdown(content));
+    let source: Arc<str> = Arc::from(content);
+    MARKDOWN_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MARKDOWN_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(MarkdownCacheEntry {
+            hash,
+            source,
+            blocks: Arc::clone(&blocks),
+        });
+    });
+    blocks
+}
+
+fn cached_inline_tokens(text: &str) -> Arc<Vec<InlineToken>> {
+    let hash = hash_str(text);
+    if let Some(hit) = INLINE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache.iter().position(|entry| {
+            entry.hash == hash && entry.source.len() == text.len() && entry.source.as_ref() == text
+        })?;
+        let entry = cache.remove(pos).expect("valid cache position");
+        let tokens = Arc::clone(&entry.tokens);
+        cache.push_back(entry);
+        Some(tokens)
+    }) {
+        return hit;
+    }
+
+    let tokens = Arc::new(parse_inline(text));
+    let source: Arc<str> = Arc::from(text);
+    INLINE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= INLINE_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(InlineTokenCacheEntry {
+            hash,
+            source,
+            tokens: Arc::clone(&tokens),
+        });
+    });
+    tokens
+}
+
+fn cached_text_runs(
+    raw: &str,
+    tokens: &[InlineToken],
+    theme: &HermesTheme,
+    default_bold: bool,
+    default_color: Rgba,
+) -> (SharedString, Vec<TextRun>) {
+    let sans_family = theme
+        .font_sans()
+        .first()
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(".SystemFont"));
+    let mono_family = theme
+        .font_mono()
+        .first()
+        .cloned()
+        .unwrap_or_else(|| SharedString::from("Menlo"));
+    let style = TextRunsStyleKey {
+        default_bold,
+        default_color_bits: rgba_bits(default_color),
+        text_color_bits: rgba_bits(theme.mockup_text),
+        inline_code_bg_bits: rgba_bits(theme.mockup_inline_code_bg),
+        accent_blue_bits: rgba_bits(theme.accent_blue()),
+        sans_family,
+        mono_family,
+    };
+    let hash = hash_str(raw);
+
+    if let Some(hit) = TEXT_RUNS_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pos = cache.iter().position(|entry| {
+            entry.hash == hash
+                && entry.source.len() == raw.len()
+                && entry.style == style
+                && entry.source.as_ref() == raw
+        })?;
+        let entry = cache.remove(pos).expect("valid cache position");
+        let result = (entry.full_text.clone(), entry.runs.clone());
+        cache.push_back(entry);
+        Some(result)
+    }) {
+        return hit;
+    }
+
+    let (full_text, runs) = build_text_runs(tokens, theme, default_bold, default_color);
+    let shared = SharedString::from(full_text);
+    let source: Arc<str> = Arc::from(raw);
+    TEXT_RUNS_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= TEXT_RUNS_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(TextRunsCacheEntry {
+            hash,
+            source,
+            style,
+            full_text: shared.clone(),
+            runs: runs.clone(),
+        });
+    });
+    (shared, runs)
 }
 
 fn build_text_runs(
@@ -261,8 +449,7 @@ fn render_inline_tokens_styled(
     default_color: Rgba,
 ) -> Div {
     let has_links = tokens.iter().any(|t| t.link.is_some());
-    let has_code = tokens.iter().any(|t| t.code);
-    if !has_links && !has_code {
+    if !has_links {
         let (full_text, runs) = build_text_runs(tokens, theme, default_bold, default_color);
         if full_text.is_empty() {
             return div().w_full().min_w_0();
@@ -334,8 +521,30 @@ fn render_inline_tokens_styled(
     container
 }
 
-fn render_inline_tokens(tokens: &[InlineToken], theme: &HermesTheme, id_prefix: &str) -> Div {
-    render_inline_tokens_styled(tokens, theme, id_prefix, false, theme.mockup_text_base)
+fn render_inline_markdown_styled(
+    raw: &str,
+    theme: &HermesTheme,
+    id_prefix: &str,
+    default_bold: bool,
+    default_color: Rgba,
+) -> Div {
+    let tokens = cached_inline_tokens(raw);
+    let has_links = tokens.iter().any(|t| t.link.is_some());
+    if !has_links {
+        let (full_text, runs) = cached_text_runs(raw, &tokens, theme, default_bold, default_color);
+        if full_text.is_empty() {
+            return div().w_full().min_w_0();
+        }
+        return div()
+            .w_full()
+            .min_w_0()
+            .child(StyledText::new(full_text).with_runs(runs));
+    }
+    render_inline_tokens_styled(&tokens, theme, id_prefix, default_bold, default_color)
+}
+
+fn render_inline_markdown(raw: &str, theme: &HermesTheme, id_prefix: &str) -> Div {
+    render_inline_markdown_styled(raw, theme, id_prefix, false, theme.mockup_text_base)
 }
 
 fn render_markdown_table(
@@ -348,38 +557,69 @@ fn render_markdown_table(
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0))
         .max(1);
-    let width = (columns as f32 * 180.0).max(320.0);
+
+    let mut col_weights = vec![10.0_f32; columns];
+    for (col, weight) in col_weights.iter_mut().enumerate() {
+        let mut max_chars = headers.get(col).map(|s| s.chars().count()).unwrap_or(0);
+        for row in rows {
+            if let Some(cell) = row.get(col) {
+                max_chars = max_chars.max(cell.chars().count());
+            }
+        }
+        *weight = (max_chars as f32).clamp(10.0, 38.0);
+    }
+
+    let wide_horizontal = columns > 5;
     let mut inner = div()
         .w_full()
-        .min_w(px(width))
+        .min_w_0()
         .flex()
         .flex_col()
         .text_size(px(MockupTypeScale::DIFF_SIZE))
         .line_height(px(20.0));
+    if wide_horizontal {
+        inner = inner.min_w(px((columns as f32 * 115.0).max(320.0)));
+    }
+
+    let style_table_cell = |mut cell: Div, col: usize, wide: bool| -> Div {
+        if wide {
+            cell = cell.flex_1().min_w(px(110.0));
+        } else {
+            let s = cell.style();
+            s.flex_grow = Some(col_weights[col]);
+            s.flex_shrink = Some(1.0);
+            s.flex_basis = Some(relative(0.0).into());
+            cell = cell.min_w(px(56.0));
+        }
+        cell
+    };
 
     let mut header = div()
         .w_full()
+        .min_w_0()
         .flex()
         .flex_row()
         .bg(theme.mockup_sidebar);
     for index in 0..columns {
         let text = headers.get(index).map(String::as_str).unwrap_or("");
         let cell_id = format!("md_table_cell_{id_prefix}_header_{index}");
-        let mut cell = div()
-            .debug_selector(move || cell_id)
-            .flex_1()
-            .min_w(px(140.0))
-            .px(px(10.0))
-            .py(px(7.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.mockup_text)
-            .child(render_inline_tokens_styled(
-                &parse_inline(text),
-                theme,
-                &format!("{id_prefix}_header_{index}"),
-                true,
-                theme.mockup_text,
-            ));
+        let mut cell = style_table_cell(
+            div()
+                .debug_selector(move || cell_id)
+                .px(px(10.0))
+                .py(px(8.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.mockup_text)
+                .child(render_inline_markdown_styled(
+                    text,
+                    theme,
+                    &format!("{id_prefix}_header_{index}"),
+                    true,
+                    theme.mockup_text,
+                )),
+            index,
+            wide_horizontal,
+        );
         if index + 1 < columns {
             cell = cell.border_r_1().border_color(theme.mockup_border);
         }
@@ -388,26 +628,32 @@ fn render_markdown_table(
     inner = inner.child(header);
 
     for (row_index, row) in rows.iter().enumerate() {
-        let mut table_row = div().w_full().flex().flex_row();
+        let mut table_row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_row();
         for column in 0..columns {
             let text = row.get(column).map(String::as_str).unwrap_or("");
             let cell_id = format!("md_table_cell_{id_prefix}_row_{row_index}_{column}");
-            let mut cell = div()
-                .debug_selector(move || cell_id)
-                .flex_1()
-                .min_w(px(140.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .border_t_1()
-                .border_color(theme.mockup_border)
-                .text_color(theme.mockup_text_base)
-                .child(render_inline_tokens_styled(
-                    &parse_inline(text),
-                    theme,
-                    &format!("{id_prefix}_row_{row_index}_{column}"),
-                    false,
-                    theme.mockup_text_base,
-                ));
+            let mut cell = style_table_cell(
+                div()
+                    .debug_selector(move || cell_id)
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .border_t_1()
+                    .border_color(theme.mockup_border)
+                    .text_color(theme.mockup_text_base)
+                    .child(render_inline_markdown_styled(
+                        text,
+                        theme,
+                        &format!("{id_prefix}_row_{row_index}_{column}"),
+                        false,
+                        theme.mockup_text_base,
+                    )),
+                column,
+                wide_horizontal,
+            );
             if column + 1 < columns {
                 cell = cell.border_r_1().border_color(theme.mockup_border);
             }
@@ -418,16 +664,20 @@ fn render_markdown_table(
 
     let scroll_id = format!("table_{id_prefix}_scroll");
     let debug_id = scroll_id.clone();
-    div()
+    let mut wrapper = div()
         .w_full()
         .min_w_0()
-        .max_h(px(PAYLOAD_MAX_HEIGHT))
-        .scroll_both(&scroll_id)
         .debug_selector(move || debug_id)
         .rounded(px(8.0))
         .border_1()
         .border_color(theme.mockup_border)
-        .child(inner)
+        .bg(theme.mockup_surface);
+    wrapper = if wide_horizontal {
+        wrapper.scroll_x(&scroll_id)
+    } else {
+        wrapper.overflow_hidden()
+    };
+    wrapper.child(inner)
 }
 
 fn render_markdown_block(
@@ -438,12 +688,12 @@ fn render_markdown_block(
 ) -> Div {
     match block {
         MarkdownBlock::Paragraph(text) => {
-            prose_style(theme, 0).child(render_inline_tokens(&parse_inline(text), theme, id_prefix))
+            prose_style(theme, 0).child(render_inline_markdown(text, theme, id_prefix))
         }
         MarkdownBlock::Heading { level, text } => {
             let level = (*level).min(4);
-            prose_style(theme, level).child(render_inline_tokens_styled(
-                &parse_inline(text),
+            prose_style(theme, level).child(render_inline_markdown_styled(
+                text,
                 theme,
                 id_prefix,
                 level > 0,
@@ -488,8 +738,8 @@ fn render_markdown_block(
                                 .debug_selector(move || body_sel)
                                 .flex_1()
                                 .min_w_0()
-                                .child(render_inline_tokens(
-                                    &parse_inline(&item.text),
+                                .child(render_inline_markdown(
+                                    &item.text,
                                     theme,
                                     &format!("{id_prefix}_{index}"),
                                 )),
@@ -552,7 +802,8 @@ pub fn render_markdown(
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
-    render_markdown_blocks(&parse_markdown(content), theme, id_prefix, on_copy)
+    let blocks = cached_markdown_blocks(content);
+    render_markdown_blocks(&blocks, theme, id_prefix, on_copy)
 }
 
 fn render_code_block(
@@ -563,8 +814,8 @@ fn render_code_block(
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
     let (preview, truncated) = on_copy
-        .map(|_| preview_text(code, 400))
-        .unwrap_or_else(|| (code.to_string(), false));
+        .map(|_| preview_text_shared(code, 400))
+        .unwrap_or_else(|| (SharedString::from(code.to_string()), false));
     let label = if language.is_empty() {
         "code"
     } else {
@@ -824,6 +1075,38 @@ fn file_display_name(path: &str) -> String {
         .to_string()
 }
 
+/// Chronological item inside an assistant turn's collapsible Working timeline.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkStep {
+    Thought(ThinkingDisclosure),
+    Tool { call_id: String },
+}
+
+/// Formats total turn duration concisely for restored turns without action logs.
+pub fn format_work_duration_label(seconds: f64) -> String {
+    if seconds < 1.0 {
+        "Worked briefly".to_string()
+    } else {
+        format!("Worked for {}", format_reasoning_elapsed(seconds))
+    }
+}
+
+fn thought_summary_preview(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let max_chars = 110;
+    if first.chars().count() > max_chars {
+        let mut s: String = first.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    } else {
+        first.to_string()
+    }
+}
+
 /// Assistant response view hosting prose, reasoning, tool calls, action bar,
 /// and the Changes card.
 #[derive(Debug, Clone, PartialEq)]
@@ -832,6 +1115,14 @@ pub struct AssistantMessageView {
     pub content: String,
     pub reasoning: Option<ThinkingDisclosure>,
     pub tool_calls: Vec<ToolCallCard>,
+    /// Chronological work steps (thoughts interleaved with tool calls).
+    pub work_steps: Vec<WorkStep>,
+    /// Whether the whole-turn work timeline is expanded. Starts `true` while
+    /// working and collapses automatically when the turn finishes.
+    pub work_expanded: bool,
+    /// Total elapsed work duration for this turn (in seconds), shown concisely
+    /// on restored history turns ("Worked for 12s") when individual actions are omitted.
+    pub work_duration_secs: Option<f64>,
     pub is_streaming: bool,
     pub model_name: String,
     /// Whether the collapsed Changes button is expanded into diff cards.
@@ -845,6 +1136,9 @@ impl AssistantMessageView {
             content: content.into(),
             reasoning: None,
             tool_calls: Vec::new(),
+            work_steps: Vec::new(),
+            work_expanded: false,
+            work_duration_secs: None,
             is_streaming: false,
             // Unknown until the runtime reports it; never invent a model.
             model_name: String::new(),
@@ -852,19 +1146,200 @@ impl AssistantMessageView {
         }
     }
 
+    pub fn with_work_duration(mut self, seconds: f64) -> Self {
+        self.work_duration_secs = Some(seconds);
+        self
+    }
+
     pub fn with_reasoning(mut self, reasoning: ThinkingDisclosure) -> Self {
+        if reasoning.is_expanded {
+            self.work_expanded = true;
+        }
+        self.work_steps.push(WorkStep::Thought(reasoning.clone()));
         self.reasoning = Some(reasoning);
         self
     }
 
     pub fn with_tool_call(mut self, tool_call: ToolCallCard) -> Self {
+        if tool_call.details_expanded || tool_call.input_expanded {
+            self.work_expanded = true;
+        }
+        self.work_steps.push(WorkStep::Tool {
+            call_id: tool_call.call_id.clone(),
+        });
         self.tool_calls.push(tool_call);
         self
     }
 
     pub fn with_streaming(mut self, streaming: bool) -> Self {
         self.is_streaming = streaming;
+        if streaming {
+            self.work_expanded = true;
+        }
         self
+    }
+
+    pub fn with_work_expanded(mut self, expanded: bool) -> Self {
+        self.work_expanded = expanded;
+        self
+    }
+
+    /// Appends streaming thought tokens to the current active thought step (or
+    /// starts a new thought step when a tool call occurred since the last one).
+    pub fn append_thought_chunk(&mut self, chunk: &str) {
+        if let Some(WorkStep::Thought(disclosure)) = self.work_steps.last_mut() {
+            disclosure.is_generating = true;
+            disclosure.append_chunk(chunk);
+        } else {
+            let mut disc = ThinkingDisclosure::new("").with_generating(true);
+            disc.append_chunk(chunk);
+            self.work_steps.push(WorkStep::Thought(disc));
+        }
+        let aggregate = self
+            .reasoning
+            .get_or_insert_with(|| ThinkingDisclosure::new("").with_generating(true));
+        aggregate.append_chunk(chunk);
+        if self.is_streaming {
+            self.work_expanded = true;
+        }
+    }
+
+    /// Appends a tool call chronologically after settling any active thought step.
+    pub fn push_tool_call(&mut self, tool_call: ToolCallCard) {
+        if let Some(WorkStep::Thought(disclosure)) = self.work_steps.last_mut() {
+            disclosure.is_generating = false;
+        }
+        self.work_steps.push(WorkStep::Tool {
+            call_id: tool_call.call_id.clone(),
+        });
+        self.tool_calls.push(tool_call);
+        if self.is_streaming {
+            self.work_expanded = true;
+        }
+    }
+
+    /// Marks the turn's work finished, settles thoughts, and collapses the
+    /// whole work group automatically.
+    pub fn finish_work(&mut self, elapsed_seconds: Option<f64>) {
+        self.is_streaming = false;
+        if let Some(disclosure) = &mut self.reasoning {
+            if let Some(secs) = elapsed_seconds {
+                disclosure.finish(secs);
+            } else {
+                disclosure.is_generating = false;
+            }
+        }
+        for step in &mut self.work_steps {
+            if let WorkStep::Thought(disclosure) = step {
+                disclosure.is_generating = false;
+            }
+        }
+        if let Some(secs) = elapsed_seconds {
+            if let Some(WorkStep::Thought(disclosure)) = self
+                .work_steps
+                .iter_mut()
+                .rev()
+                .find(|s| matches!(s, WorkStep::Thought(_)))
+            {
+                disclosure.finish(secs);
+            }
+        }
+        if !self.work_steps.is_empty() {
+            self.work_expanded = false;
+        }
+        if let Some(secs) = elapsed_seconds {
+            self.work_duration_secs = Some(secs);
+        }
+    }
+
+    pub fn toggle_work_group(&mut self) {
+        self.work_expanded = !self.work_expanded;
+    }
+
+    pub fn toggle_work_step(&mut self, step_index: usize) -> bool {
+        let Some(step) = self.work_steps.get_mut(step_index) else {
+            return false;
+        };
+        match step {
+            WorkStep::Thought(disclosure) => {
+                disclosure.toggle();
+                if let Some(agg) = &mut self.reasoning {
+                    agg.is_expanded = disclosure.is_expanded;
+                }
+                disclosure.is_expanded
+            }
+            WorkStep::Tool { call_id } => {
+                let target_id = call_id.clone();
+                if let Some(tool) = self
+                    .tool_calls
+                    .iter_mut()
+                    .find(|tool| tool.call_id == target_id)
+                {
+                    tool.toggle_details();
+                    tool.details_expanded
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// Effective chronological work steps (handles legacy callers mutating
+    /// `reasoning` or `tool_calls` directly).
+    fn effective_work_steps(&self) -> Vec<WorkStep> {
+        if !self.work_steps.is_empty() {
+            return self.work_steps.clone();
+        }
+        let mut steps = Vec::new();
+        if let Some(reasoning) = &self.reasoning {
+            steps.push(WorkStep::Thought(reasoning.clone()));
+        }
+        for tool in &self.tool_calls {
+            steps.push(WorkStep::Tool {
+                call_id: tool.call_id.clone(),
+            });
+        }
+        steps
+    }
+
+    fn work_group_summary(&self, steps: &[WorkStep]) -> String {
+        let tool_count = self.tool_calls.len();
+        let failed_count = self
+            .tool_calls
+            .iter()
+            .filter(|t| t.status == ToolStatus::Failed)
+            .count();
+        let any_running = self.is_streaming
+            || self
+                .tool_calls
+                .iter()
+                .any(|t| t.status == ToolStatus::Running)
+            || steps
+                .iter()
+                .any(|s| matches!(s, WorkStep::Thought(d) if d.is_generating));
+
+        if tool_count > 0 {
+            let noun = if tool_count == 1 { "tool" } else { "tools" };
+            if any_running {
+                if failed_count > 0 {
+                    format!("Running {tool_count} {noun}, {failed_count} failed…")
+                } else {
+                    format!("Running {tool_count} {noun}…")
+                }
+            } else if failed_count > 0 {
+                format!("Ran {tool_count} {noun}, {failed_count} failed")
+            } else {
+                format!("Ran {tool_count} {noun}")
+            }
+        } else if let Some(reasoning) = &self.reasoning {
+            reasoning.header_label()
+        } else if let Some(WorkStep::Thought(d)) = steps.first() {
+            d.header_label()
+        } else if any_running {
+            "Working…".to_string()
+        } else {
+            "Thought".to_string()
+        }
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
@@ -906,6 +1381,405 @@ impl AssistantMessageView {
         self.render_inner(theme, handlers, token_count, Some((window, cx, owner)))
     }
 
+    fn render_work_timeline(
+        &self,
+        theme: &HermesTheme,
+        handlers: Option<&ActionBarHandlers>,
+        motion: Option<(&mut Window, &mut App, EntityId)>,
+        reduced: bool,
+    ) -> Option<Div> {
+        let steps = self.effective_work_steps();
+        if steps.is_empty() {
+            return None;
+        }
+
+        let summary = self.work_group_summary(&steps);
+        let mut motion = motion;
+        let (group_values, group_progress) = if let Some((window, cx, owner)) = motion.as_mut() {
+            let reveal = RevealMotion::for_identity(
+                *owner,
+                "work_reveal",
+                &format!("work_{}", self.id),
+            );
+            // `set` both initializes new springs cleanly and animates transitions
+            // when `work_expanded` auto-collapses on TurnComplete.
+            reveal.set(window, cx, self.work_expanded);
+            let values = reveal.values(cx);
+            (Some(values), values.spatial.clamp(0.0, 1.0))
+        } else {
+            (None, f32::from(self.work_expanded))
+        };
+
+        let chevron = svg()
+            .path("icons/chevron-right.svg")
+            .w(px(11.0))
+            .h(px(11.0))
+            .flex_none()
+            .text_color(theme.mockup_text_dim)
+            .with_transformation(Transformation::rotate(radians(
+                group_progress * std::f32::consts::FRAC_PI_2,
+            )));
+
+        let toggle_box = div()
+            .w(px(22.0))
+            .h(px(22.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(theme.mockup_border)
+            .bg(theme.mockup_surface)
+            .child(chevron);
+
+        let header = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .py(px(2.0))
+            .rounded(px(6.0))
+            .child(toggle_box)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(theme.mockup_text_muted)
+                    .child(summary),
+            );
+
+        let group_id = self.id.clone();
+        let header: AnyElement = match handlers.and_then(|h| h.work_group.as_ref()) {
+            Some(on_toggle) => {
+                let on_toggle = on_toggle.clone();
+                let selector = format!("work_group_{group_id}");
+                header
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme.mockup_text))
+                    .on_click(move |event, window, cx| on_toggle(event, window, cx))
+                    .into_any_element()
+            }
+            None => header.into_any_element(),
+        };
+
+        let mut container = div().w_full().min_w_0().flex().flex_col().gap(px(4.0)).child(header);
+
+        let body_visible = group_values.map_or(self.work_expanded, RevealValues::is_visible);
+        if body_visible {
+            let mut spine = div()
+                .w_full()
+                .min_w_0()
+                .ml(px(10.5))
+                .pl(px(16.0))
+                .py(px(2.0))
+                .border_l_1()
+                .border_color(theme.mockup_border)
+                .flex()
+                .flex_col()
+                .gap(px(5.0));
+
+            for (idx, step) in steps.iter().enumerate() {
+                spine = spine.child(self.render_work_step_row(
+                    idx,
+                    step,
+                    theme,
+                    handlers,
+                    motion.as_mut().map(|(w, c, o)| (&mut **w, &mut **c, *o)),
+                    reduced,
+                ));
+            }
+
+            if let Some(values) = group_values {
+                spine = values.apply(spine);
+            }
+            container = container.child(spine);
+        }
+
+        Some(container)
+    }
+
+    fn render_work_step_row(
+        &self,
+        idx: usize,
+        step: &WorkStep,
+        theme: &HermesTheme,
+        handlers: Option<&ActionBarHandlers>,
+        mut motion: Option<(&mut Window, &mut App, EntityId)>,
+        reduced: bool,
+    ) -> Div {
+        let on_copy = handlers.and_then(|h| h.copy_payload.clone());
+        let on_step = handlers.and_then(|h| h.work_step.clone());
+        let on_input = handlers.and_then(|h| h.tool_input.clone());
+        let on_output = handlers.and_then(|h| h.tool_output.clone());
+
+        let (
+            row_selector,
+            is_running,
+            is_failed,
+            verb,
+            cat_icon,
+            preview,
+            step_expanded,
+            tool_ref,
+            thought_ref,
+        ) = match step {
+            WorkStep::Thought(disc) => {
+                let sel = format!("work_step_{}_{}", self.id, idx);
+                let verb = if disc.is_generating {
+                    "Thinking".to_string()
+                } else {
+                    "Thought".to_string()
+                };
+                let preview = thought_summary_preview(&disc.thought_text);
+                (
+                    sel,
+                    disc.is_generating,
+                    false,
+                    verb,
+                    None,
+                    preview,
+                    disc.is_expanded,
+                    None,
+                    Some(disc),
+                )
+            }
+            WorkStep::Tool { call_id } => {
+                let tool = self.tool_calls.iter().find(|t| &t.call_id == call_id);
+                let sel = format!("work_tool_{call_id}");
+                if let Some(t) = tool {
+                    let running = t.status == ToolStatus::Running;
+                    let failed = t.status == ToolStatus::Failed;
+                    let verb = tool_action_label(&t.tool_name, running, failed);
+                    let preview = tool_summary_preview(&t.arguments_json);
+                    (
+                        sel,
+                        running,
+                        failed,
+                        verb,
+                        Some(tool_timeline_icon(&t.tool_name)),
+                        preview,
+                        t.details_expanded,
+                        Some(t),
+                        None,
+                    )
+                } else {
+                    (
+                        sel,
+                        false,
+                        false,
+                        "Tool ran".to_string(),
+                        Some("settings"),
+                        String::new(),
+                        false,
+                        None,
+                        None,
+                    )
+                }
+            }
+        };
+
+        let status_badge: AnyElement = if is_running {
+            let spinner = div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(12.0))
+                .text_color(theme.accent_blue());
+            if reduced {
+                spinner
+                    .child(motion::spinner_frame(motion::SPIN_PERIOD).to_string())
+                    .into_any_element()
+            } else {
+                let anim_id = SharedString::from(format!("work_spin_{}_{}", self.id, idx));
+                spinner
+                    .with_animation(
+                        anim_id,
+                        Animation::new(motion::SPIN_PERIOD).repeat(),
+                        |el, phase| {
+                            let elapsed = motion::SPIN_PERIOD.mul_f32(phase);
+                            el.child(motion::spinner_frame(elapsed).to_string())
+                        },
+                    )
+                    .into_any_element()
+            }
+        } else if is_failed {
+            div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.rose_fg())
+                .bg(theme.rose_bg())
+                .child(crate::ui::icon_svg("x", 9.0).text_color(theme.rose_fg()))
+                .into_any_element()
+        } else {
+            div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.sage_fg())
+                .bg(theme.sage_bg())
+                .child(crate::ui::icon_svg("check", 9.0).text_color(theme.sage_fg()))
+                .into_any_element()
+        };
+
+        let mut row_line = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(4.0))
+            .py(px(2.0))
+            .rounded(px(5.0))
+            .child(status_badge)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if is_failed {
+                        theme.rose_fg()
+                    } else {
+                        theme.mockup_text
+                    })
+                    .child(verb),
+            );
+        if let Some(icon_name) = cat_icon {
+            row_line = row_line.child(
+                crate::ui::icon_svg(icon_name, 12.0).text_color(theme.mockup_text_dim),
+            );
+        }
+        if !preview.is_empty() {
+            row_line = row_line.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(format!("· {preview}")),
+            );
+        }
+
+        let sel_clone = row_selector.clone();
+        let row_header: AnyElement = if let Some(on_step) = on_step {
+            row_line
+                .id(SharedString::from(row_selector.clone()))
+                .debug_selector(move || sel_clone.clone())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.mockup_hover))
+                .on_click(move |event, window, cx| on_step(idx, event, window, cx))
+                .into_any_element()
+        } else {
+            row_line
+                .id(SharedString::from(row_selector.clone()))
+                .debug_selector(move || sel_clone.clone())
+                .into_any_element()
+        };
+
+        let mut row_col = div().w_full().min_w_0().flex().flex_col().child(row_header);
+
+        let step_values = if let Some((window, cx, owner)) = motion.as_mut() {
+            let reveal = RevealMotion::for_identity(
+                *owner,
+                "work_step_reveal",
+                &format!("{}:{idx}", self.id),
+            );
+            reveal.set(window, cx, step_expanded);
+            Some(reveal.values(cx))
+        } else {
+            None
+        };
+
+        if step_values.map_or(step_expanded, RevealValues::is_visible) {
+            let mut drawer = div().w_full().min_w_0().pl(px(20.0)).pt(px(4.0)).pb(px(4.0));
+            if let Some(disc) = thought_ref {
+                let thought_box = div()
+                    .w_full()
+                    .min_w_0()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .bg(theme.mockup_surface)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px(px(12.0))
+                            .py(px(4.0))
+                            .border_b_1()
+                            .border_color(theme.mockup_border)
+                            .text_size(px(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child("Thought")
+                            .child(copy_button(
+                                &format!("reasoning_{}", self.id),
+                                &disc.thought_text,
+                                on_copy.as_ref(),
+                                theme,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .max_h(px(PAYLOAD_MAX_HEIGHT))
+                            .scroll_y(&format!("work_thought_{}_{}_scroll", self.id, idx))
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .child(render_markdown(
+                                &disc.thought_text,
+                                theme,
+                                &format!("work_thought_{}_{}", self.id, idx),
+                                on_copy.as_ref(),
+                            )),
+                    );
+                drawer = drawer.child(thought_box);
+            } else if let Some(tool) = tool_ref {
+                let details = if let Some((window, cx, owner)) = motion.as_mut() {
+                    tool.render_details_drawer_motion(
+                        theme, on_input, on_output, on_copy, window, cx, *owner,
+                    )
+                } else {
+                    tool.render_details_drawer(theme, on_input, on_output, on_copy)
+                };
+                drawer = drawer.child(details);
+            }
+
+            if let Some(values) = step_values {
+                drawer = values.apply(drawer);
+            }
+            row_col = row_col.child(drawer);
+        }
+
+        row_col
+    }
+
     fn render_inner(
         &self,
         theme: &HermesTheme,
@@ -919,52 +1793,26 @@ impl AssistantMessageView {
         };
         let mut card = div().w_full().flex().flex_col().gap(px(FEED_GAP));
 
-        if let Some(reasoning) = &self.reasoning {
-            let id = Some(ElementId::Name(SharedString::from(format!(
-                "reasoning_{}",
-                self.id
-            ))));
-            let on_click = handlers.and_then(|h| h.reasoning.clone());
-            let on_copy = handlers.and_then(|h| h.copy_payload.clone());
-            if let Some((window, cx, owner)) = motion.as_mut() {
-                let reveal = RevealMotion::for_identity(
-                    *owner,
-                    "reasoning_reveal",
-                    &format!("reasoning_{}", self.id),
-                );
-                reveal.ensure(window, cx, f32::from(reasoning.is_expanded));
-                card = card.child(reasoning.render_reveal_with_copy(
-                    theme,
-                    id,
-                    on_click,
-                    on_copy,
-                    &format!("reasoning_{}", self.id),
-                    reveal,
-                    cx,
-                ));
-            } else {
-                card = card.child(reasoning.render_with_click_and_copy(
-                    theme,
-                    id,
-                    on_click,
-                    on_copy,
-                    &format!("reasoning_{}", self.id),
-                ));
-            }
-        }
-
-        for tool in &self.tool_calls {
-            let on_input = handlers.and_then(|h| h.tool_input.clone());
-            let on_output = handlers.and_then(|h| h.tool_output.clone());
-            let on_copy = handlers.and_then(|h| h.copy_payload.clone());
-            if let Some((window, cx, owner)) = motion.as_mut() {
-                card = card.child(tool.render_with_fold_handlers_motion(
-                    theme, on_input, on_output, on_copy, window, cx, *owner,
-                ));
-            } else {
-                card =
-                    card.child(tool.render_with_fold_handlers(theme, on_input, on_output, on_copy));
-            }
+        if let Some(timeline) = self.render_work_timeline(
+            theme,
+            handlers,
+            motion.as_mut().map(|(w, c, o)| (&mut **w, &mut **c, *o)),
+            reduced,
+        ) {
+            card = card.child(timeline);
+        } else if let Some(secs) = self.work_duration_secs {
+            let label = format_work_duration_label(secs);
+            card = card.child(
+                div()
+                    .debug_selector({
+                        let id = self.id.clone();
+                        move || format!("work_duration_{id}")
+                    })
+                    .w_full()
+                    .text_size(px(12.5))
+                    .text_color(theme.mockup_text_dim)
+                    .child(label),
+            );
         }
 
         if !self.content.trim().is_empty() {
@@ -1477,7 +2325,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_inline_code_chips_match_with_and_without_links(cx: &mut gpui::TestAppContext) {
+    fn test_inline_code_uses_styled_text_without_links_and_preserves_link_layout(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let second_paragraph = "See [docs](https://example.com) and `read_file`";
         let code_index = parse_inline(second_paragraph)
             .iter()
@@ -1492,37 +2342,53 @@ mod tests {
         vc.update(|window, _| window.refresh());
         vc.run_until_parked();
 
-        let plain_code = vc
-            .debug_bounds(Box::leak(
-                "markdown_code_msg_layout_0_0".to_string().into_boxed_str(),
-            ))
-            .expect("inline code without link bounds");
+        assert!(
+            vc.debug_bounds("markdown_code_msg_layout_0_0").is_none(),
+            "inline code without links should render as a single StyledText instead of Taffy flex-wrap divs"
+        );
         let linked_code_selector = format!("markdown_code_msg_layout_1_{code_index}");
         let linked_code = vc
             .debug_bounds(Box::leak(linked_code_selector.into_boxed_str()))
             .expect("inline code with link bounds");
 
-        assert!(
-            (plain_code.size.width - linked_code.size.width).abs() <= px(0.5),
-            "inline code width changed near a link: {plain_code:?} vs {linked_code:?}"
-        );
-        assert!(
-            (plain_code.size.height - linked_code.size.height).abs() <= px(0.5),
-            "inline code height changed near a link: {plain_code:?} vs {linked_code:?}"
-        );
+        assert!(linked_code.size.width >= px(40.0));
+        assert!(linked_code.size.height > px(0.0) && linked_code.size.height <= px(32.0));
+    }
+
+    #[test]
+    fn test_cached_markdown_and_inline_runs_match_uncached() {
+        let theme = HermesTheme::default();
+        let md = "### Heading\n\nUse `cargo test` in **Hex-App**.\n\n```rust\nfn main() {}\n```";
+        let first_blocks = cached_markdown_blocks(md);
+        let second_blocks = cached_markdown_blocks(md);
+        assert!(Arc::ptr_eq(&first_blocks, &second_blocks));
+        assert_eq!(*first_blocks, parse_markdown(md));
+
+        let line = "Use `cargo test` in **Hex-App**.";
+        let first_tokens = cached_inline_tokens(line);
+        let second_tokens = cached_inline_tokens(line);
+        assert!(Arc::ptr_eq(&first_tokens, &second_tokens));
+        let (cached_text, cached_runs) =
+            cached_text_runs(line, &first_tokens, &theme, false, theme.mockup_text_base);
+        let (uncached_text, uncached_runs) =
+            build_text_runs(&first_tokens, &theme, false, theme.mockup_text_base);
+        assert_eq!(cached_text.as_ref(), uncached_text);
+        assert_eq!(cached_runs.len(), uncached_runs.len());
     }
 
     #[gpui::test]
-    fn test_tall_wide_tables_scroll_within_bounded_viewport(cx: &mut gpui::TestAppContext) {
-        let mut content = String::from("| A | B | C | D |\n| --- | --- | --- | --- |\n");
-        for row in 0..30 {
-            content.push_str(&format!("| row {row} | value | value | value |\n"));
+    fn test_markdown_tables_render_whole_without_vertical_clipping(cx: &mut gpui::TestAppContext) {
+        let mut content = String::from("| Feature | HEX | Hermes | OpenClaw |\n| --- | --- | --- | --- |\n");
+        for row in 0..15 {
+            content.push_str(&format!(
+                "| Row {row} | Copy-on-write sandbox verification | Persistent general agent | Personal assistant gateway |\n"
+            ));
         }
         let (_entity, vc) = cx.add_window_view(|_, _| MarkdownLayoutHarness {
             content,
-            width: 260.0,
+            width: 560.0,
         });
-        vc.simulate_resize(size(px(320.0), px(900.0)));
+        vc.simulate_resize(size(px(640.0), px(1200.0)));
         vc.update(|window, _| window.refresh());
         vc.run_until_parked();
 
@@ -1536,10 +2402,10 @@ mod tests {
             .debug_bounds(Box::leak(
                 "table_msg_layout_0_scroll".to_string().into_boxed_str(),
             ))
-            .expect("bounded table viewport");
+            .expect("full table container");
         let last_cell = vc
             .debug_bounds(Box::leak(
-                "md_table_cell_msg_layout_0_row_29_3"
+                "md_table_cell_msg_layout_0_row_14_3"
                     .to_string()
                     .into_boxed_str(),
             ))
@@ -1547,15 +2413,71 @@ mod tests {
 
         assert!(
             table.size.width <= pane_width + px(0.5),
-            "wide table escaped pane: {table:?} pane={pane_width:?}"
+            "4-column table escaped pane width: {table:?} pane={pane_width:?}"
         );
         assert!(
-            table.size.height <= px(PAYLOAD_MAX_HEIGHT) + px(2.0),
-            "tall table exceeded vertical cap: {table:?}"
+            last_cell.right() <= table.right() + px(0.5),
+            "4-column table clipped right cell: table={table:?} cell={last_cell:?}"
         );
         assert!(
-            last_cell.right() > table.right() && last_cell.bottom() > table.bottom(),
-            "table content did not overflow both scroll axes: table={table:?} cell={last_cell:?}"
+            last_cell.bottom() <= table.bottom() + px(0.5),
+            "table clipped bottom row instead of rendering as a whole: table={table:?} cell={last_cell:?}"
         );
+    }
+
+    #[test]
+    fn test_work_timeline_interleaves_steps_and_auto_collapses_on_finish() {
+        let mut msg = AssistantMessageView::new("msg_wt", "").with_streaming(true);
+        assert!(msg.work_expanded);
+
+        msg.append_thought_chunk("Inspecting the repository.");
+        msg.push_tool_call(
+            ToolCallCard::new("tc_1", "run_command", r#"{"cmd":"git status"}"#)
+                .with_output("clean"),
+        );
+        msg.append_thought_chunk("Checking failing test.");
+        msg.push_tool_call(
+            ToolCallCard::new("tc_2", "web_search", r#"{"query":"gpui reveal"}"#)
+                .with_error("timed out"),
+        );
+
+        assert_eq!(msg.work_steps.len(), 4);
+        assert!(matches!(msg.work_steps[0], WorkStep::Thought(_)));
+        assert!(matches!(msg.work_steps[1], WorkStep::Tool { ref call_id } if call_id == "tc_1"));
+        assert!(matches!(msg.work_steps[2], WorkStep::Thought(_)));
+        assert!(matches!(msg.work_steps[3], WorkStep::Tool { ref call_id } if call_id == "tc_2"));
+        assert!(!msg.tool_calls[0].details_expanded);
+        assert!(!msg.tool_calls[1].details_expanded);
+
+        // Toggle single step individually without touching sibling rows or group.
+        assert!(msg.toggle_work_step(0));
+        assert!(msg.toggle_work_step(1));
+        assert!(msg.tool_calls[0].details_expanded);
+        assert!(!msg.tool_calls[1].details_expanded);
+
+        // Finishing the turn settles thoughts and auto-collapses the whole group.
+        msg.finish_work(Some(3.2));
+        assert!(!msg.is_streaming);
+        assert!(!msg.work_expanded);
+        assert_eq!(
+            msg.work_group_summary(&msg.work_steps),
+            "Ran 2 tools, 1 failed"
+        );
+
+        msg.toggle_work_group();
+        assert!(msg.work_expanded);
+    }
+
+    #[test]
+    fn test_historical_turn_shows_non_collapsible_worked_duration() {
+        assert_eq!(format_work_duration_label(0.4), "Worked briefly");
+        assert_eq!(format_work_duration_label(14.2), "Worked for 14s");
+        assert_eq!(format_work_duration_label(135.0), "Worked for 2m 15s");
+
+        let restored = AssistantMessageView::new("msg_old", "Short summary.")
+            .with_work_duration(42.0);
+        assert!(restored.work_steps.is_empty());
+        assert_eq!(restored.work_duration_secs, Some(42.0));
+        let _ = restored.render(&HermesTheme::default());
     }
 }

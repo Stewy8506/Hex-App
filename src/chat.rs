@@ -30,7 +30,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
     ApprovalDecisionResponse, CloudAuthStatus, CloudUpdatePlan, ModelCatalog, PagedSessionLoad,
-    SessionNewResponse, SessionPromptResponse, ToolDefinition, ToolsPolicyResponse,
+    SessionNewResponse, SessionPromptParams, SessionPromptResponse, TeamBlackboardNoteParams,
+    TeamContractChangeParams, TeamPeerQueryParams, TeamScopeClaimParams, TeamScopeReleaseParams,
+    TeamScopeRenewParams, TeamRuntimeStatus, TeamTaskClaimParams, TeamTaskOfferParams,
+    ToolDefinition, ToolsPolicyResponse, VaultStatus, VaultTransferParams,
 };
 
 use crate::acp_bridge::{AcpBridge, AcpEvent};
@@ -48,7 +51,8 @@ use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
 };
 use crate::ui::modals::model_picker::{
-    model_display_name, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
+    model_display_name, ModelPickerActions, ModelPickerModal, ModelRetryHandler,
+    ModelSelectHandler,
 };
 use crate::ui::modals::palette::PaletteActionHandler;
 use crate::ui::modals::session_actions::{
@@ -61,21 +65,57 @@ use crate::ui::modals::settings::{
 };
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
-    render_about, render_modal_container, AccountModal, ActiveModal, ModalMotion, ModelEntry,
-    PaletteAction, ToolApprovalModal,
+    render_about_with_context, render_modal_container, render_popover_container, AccountModal,
+    ActiveModal, ModalMotion, ModelEntry, PaletteAction, ToolApprovalModal,
 };
-use crate::ui::model_pill::SendButton;
+use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
 use crate::ui::pill::{
-    mockup_icon_button, mockup_icon_button_motion, mockup_pill_base, mockup_pill_chevron,
+    mockup_icon_button, mockup_icon_button_motion, mockup_pill_chevron, text_tooltip,
 };
-use crate::ui::reasoning::ThinkingDisclosure;
 use crate::ui::session_list::SessionItem;
 use crate::ui::shell::AppShell;
-use crate::ui::sidebar::{ProviderState, SidebarHandlers, SIDEBAR_WIDTH};
+use crate::ui::sidebar::{ProviderState, SidebarHandlers, SidebarProject, SIDEBAR_WIDTH};
+use crate::ui::teams::{
+    SetupField, TeamAction, TeamActionHandler, TeamCommandResult, TeamFieldHandler, TeamWorkspace,
+};
 use crate::ui::token_gauge::{format_token_number, DEFAULT_CONTEXT_LIMIT};
 use crate::ui::tool_card::ToolCallCard;
 use crate::window::WindowConfig;
+
+enum PreparedTeamRequest {
+    Runtime(TeamAction),
+    Claim(TeamScopeClaimParams),
+    Release(TeamScopeReleaseParams),
+    Renew(TeamScopeRenewParams),
+    Note(TeamBlackboardNoteParams),
+    Contract(TeamContractChangeParams),
+    Query(TeamPeerQueryParams),
+    OfferTask(TeamTaskOfferParams),
+    ClaimTask(TeamTaskClaimParams),
+    VaultPush(VaultTransferParams),
+    VaultPull(VaultTransferParams),
+    VaultActivate(String),
+    Conflicts,
+    Connect { device_record_id: String, transport: String },
+}
+
+async fn team_loaded(
+    bridge: &AcpBridge,
+    session_id: &str,
+    status: TeamRuntimeStatus,
+) -> Result<TeamCommandResult, AcpError> {
+    let tasks = bridge.team_task_list(session_id, 20).await.ok().map(|list| list.offers);
+    let vault = bridge.vault_status().await.ok().unwrap_or(VaultStatus {
+        providers: Vec::new(),
+        keychain_available: false,
+    });
+    Ok(TeamCommandResult::Loaded {
+        status,
+        tasks: tasks.unwrap_or_default(),
+        vault,
+    })
+}
 
 gpui::actions!(
     hex_chat,
@@ -268,7 +308,7 @@ pub fn open_chat_window(
         .primary_display()
         .map(|display| config.centered_on_display(display.bounds()));
     let options = config.window_options(bounds);
-    cx.open_window(options, move |_window, cx| {
+    let handle = cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| {
             ChatView::with_preferences(
                 bridge.clone(),
@@ -279,8 +319,11 @@ pub fn open_chat_window(
             )
         });
         view.update(cx, |view, cx| view.start_backend(cx));
+        window.activate_window();
         view
-    })
+    })?;
+    cx.activate(true);
+    Ok(handle)
 }
 
 /// Saved state for an inactive session.
@@ -292,6 +335,15 @@ struct SessionState {
     model_id: Option<String>,
     current_model: String,
     current_provider: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum HomeDockStyle {
+    /// True tucked-behind drawer sitting underneath `glow_card`'s bottom curve.
+    #[default]
+    OptionA,
+    /// Compact floating capsule with breathing room below `glow_card`'s glow halo.
+    OptionB,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,7 +412,7 @@ fn apply_authoritative_final(
     match assistant_id.and_then(|id| find_assistant_mut(feed, id)) {
         Some(assistant) => {
             assistant.content = text.to_string();
-            assistant.is_streaming = false;
+            assistant.finish_work(None);
             assistant.model_name = model_name.to_string();
             feed.mark_changed();
         }
@@ -423,6 +475,11 @@ async fn build_restored_feed(
         };
         if !response.is_empty() {
             feed.add_assistant_message(response);
+            if let Some(secs) = paged.turn.duration.filter(|d| *d >= 0.0) {
+                if let Some(MessageItem::Assistant(a)) = feed.messages.last_mut() {
+                    a.work_duration_secs = Some(secs);
+                }
+            }
         }
     }
     if incomplete {
@@ -476,6 +533,13 @@ async fn full_history_field(
 enum SettingsToolsResult {
     List(Vec<ToolDefinition>),
     Policy(ToolsPolicyResponse),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NavTarget {
+    Home,
+    Session(String),
+    Teams,
 }
 
 /// The interactive desktop root: sidebar + feed + composer wired to ACP.
@@ -534,7 +598,12 @@ pub struct ChatView {
     current_provider: String,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
+    reasoning_effort: String,
+    custom_base_url: String,
     draft_model_manual: bool,
+    nav_history: Vec<NavTarget>,
+    nav_index: usize,
+    navigating_history: bool,
     /// B28: one supervised reconnect loop at a time; re-armed on every loss.
     supervisor_active: bool,
     /// Phase 2 routing: the app opens on the Home start screen.
@@ -543,8 +612,19 @@ pub struct ChatView {
     /// `adopt_session` creates the session.
     pending_home_prompt: Option<String>,
     home_connection_error: Option<String>,
+    /// Whether Home's Continue list is expanded beyond `CONTINUE_DEFAULT_LIMIT`.
+    home_continue_expanded: bool,
+    /// Temporary A/B selector for Home context dock layout (Option A vs Option B).
+    home_dock_style: HomeDockStyle,
+    /// Optional user-dragged sidebar width override in logical pixels.
+    sidebar_width_override: Option<f32>,
+    /// Active `(start_mouse_x, start_width)` while dragging the sidebar divider.
+    sidebar_resize_drag: Option<(f32, f32)>,
     /// Cached `cloud/auth/status` for the sidebar footer and header device chip.
     cloud_status: Option<CloudAuthStatus>,
+    /// Live Teams destination and its session-scoped runtime state.
+    show_teams: bool,
+    team_workspace: TeamWorkspace,
     /// Latest verified update plan from `cloud/update/check` (signed in only).
     cloud_update: Option<CloudUpdatePlan>,
     /// Current or exiting banner content kept mounted until its springs settle.
@@ -558,6 +638,10 @@ pub struct ChatView {
     feed_synced_count: usize,
     /// Feed content revision whose row measurements are reflected in `feed_list`.
     feed_synced_revision: u64,
+    /// Session id currently reflected in `feed_list` so session swaps reset measurements.
+    feed_synced_session_id: Option<String>,
+    /// Streaming row index synced into `feed_list`, preserved across turn completion so `finish_streaming` can splice instead of resetting all row heights.
+    feed_synced_streaming_row: Option<usize>,
     /// Outgoing feed captured by the latest completed session swap.
     pending_session_transition: Option<SessionTransition>,
     /// Outgoing feed captured while an uncached session is still loading.
@@ -575,6 +659,21 @@ pub struct ChatView {
     /// When the first reasoning chunk arrived per session, for the
     /// "Thought for Ns" header on turn completion.
     thought_starts: HashMap<String, Instant>,
+    /// Connected ACP server version string (for the About modal).
+    server_version: Option<String>,
+    /// Whether the startup "Connected" top popup is actively targeting visible.
+    connection_popup_visible: bool,
+    /// Keeps the startup "Connected" popup mounted while its exit springs settle.
+    connection_popup_mounted: bool,
+    /// Ensures the startup "Connected" top popup only fires once at launch.
+    connection_popup_shown_once: bool,
+    /// Generation counter cancelling stale auto-dismiss timers for the popup.
+    connection_popup_generation: u64,
+    /// Transient toast notification message + generation counter.
+    toast_message: Option<String>,
+    toast_generation: u64,
+    /// True when the user scrolled up away from the bottom of the feed.
+    feed_scrolled_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Focusable for ChatView {
@@ -613,16 +712,26 @@ impl ChatView {
         persist_preferences: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let workspace_name = workspace
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Workspace".to_string());
+        let has_workspace = !workspace.as_os_str().is_empty();
+        let workspace_name = if has_workspace {
+            workspace
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Workspace".to_string())
+        } else {
+            "No project".to_string()
+        };
 
         let mut shell = AppShell::new().with_acp_bridge(bridge.clone());
         shell.set_sidebar_collapsed(preferences.sidebar_collapsed);
+        shell.sidebar.has_active_project = has_workspace;
+        shell.sidebar.active_project_path = has_workspace
+            .then(|| workspace.to_string_lossy().to_string());
         // B35: the git branch is resolved off the UI thread; show a placeholder
         // until the background lookup completes instead of blocking startup.
-        shell.sidebar.set_workspace(workspace_name, "…");
+        shell
+            .sidebar
+            .set_workspace(workspace_name, if has_workspace { "…" } else { "" });
         shell.sidebar.provider_status.state = if bridge.is_connected() {
             ProviderState::Connected
         } else {
@@ -632,6 +741,24 @@ impl ChatView {
         shell.sidebar.provider_status.provider_name = String::new();
         shell.sidebar.provider_status.model_name = String::new();
         shell.composer.model_pill.set_loading();
+
+        let cached_models = preferences.cached_models.clone();
+        let mut team_workspace = TeamWorkspace::default();
+        team_workspace.team_id = preferences.team_id.clone();
+        team_workspace.project_session_id = preferences.project_session_id.clone();
+
+        let initial_sidebar_width = preferences.sidebar_width.map(|w| w as f32);
+        let feed_scrolled_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let feed_list = ListState::new(0, ListAlignment::Bottom, px(1000.));
+        {
+            let scrolled_flag = std::sync::Arc::clone(&feed_scrolled_up);
+            feed_list.set_scroll_handler(move |event, _window, _cx| {
+                let away = event.is_scrolled
+                    && event.count > 0
+                    && event.visible_range.end < event.count;
+                scrolled_flag.store(away, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
 
         let mut view = Self {
             shell,
@@ -680,19 +807,32 @@ impl ChatView {
             current_model: String::new(),
             current_provider: String::new(),
             model_id: None,
-            model_catalog: Vec::new(),
+            model_catalog: cached_models,
+            reasoning_effort: String::new(),
+            custom_base_url: String::new(),
             draft_model_manual: false,
+            nav_history: vec![NavTarget::Home],
+            nav_index: 0,
+            navigating_history: false,
             supervisor_active: false,
             show_home: true,
             pending_home_prompt: None,
             home_connection_error: None,
+            home_continue_expanded: false,
+            home_dock_style: HomeDockStyle::OptionA,
+            sidebar_width_override: initial_sidebar_width,
+            sidebar_resize_drag: None,
             cloud_status: None,
+            show_teams: false,
+            team_workspace,
             cloud_update: None,
             update_banner_visual: None,
-            feed_list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
+            feed_list,
             outgoing_feed_list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             feed_synced_count: 0,
             feed_synced_revision: 0,
+            feed_synced_session_id: None,
+            feed_synced_streaming_row: None,
             pending_session_transition: None,
             deferred_session_transition: None,
             outgoing_session_feed: None,
@@ -702,10 +842,19 @@ impl ChatView {
             outgoing_attachments: Vec::new(),
             approval_visuals: HashMap::new(),
             thought_starts: HashMap::new(),
+            server_version: None,
+            connection_popup_visible: false,
+            connection_popup_mounted: false,
+            connection_popup_shown_once: false,
+            connection_popup_generation: 0,
+            toast_message: None,
+            toast_generation: 0,
+            feed_scrolled_up,
         };
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
         view.refresh_cloud_status(cx);
+        view.maybe_trigger_startup_connected_popup(cx);
         cx.set_global(KeybindCaptureTarget(Some(cx.entity().downgrade())));
         view
     }
@@ -715,6 +864,14 @@ impl ChatView {
             self.preferences.save()
         } else {
             Ok(())
+        }
+    }
+
+    fn persist_team_selection(&mut self) {
+        self.preferences.team_id = self.team_workspace.team_id.clone();
+        self.preferences.project_session_id = self.team_workspace.project_session_id.clone();
+        if let Err(error) = self.save_desktop_preferences() {
+            log::warn!("failed to save Teams selection: {error}");
         }
     }
 
@@ -746,6 +903,436 @@ impl ChatView {
             log::warn!("failed to save desktop preferences: {error}");
         }
         cx.notify();
+    }
+
+    /// Start, refresh, flush, or stop the explicitly selected Teams session.
+    fn run_team_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        let action = match action {
+            "start" => TeamAction::Start,
+            "stop" => TeamAction::Stop,
+            "flush" => TeamAction::Flush,
+            _ => TeamAction::Refresh,
+        };
+        self.run_team_command(action, cx);
+    }
+
+    fn prepare_team_request(
+        &self,
+        action: TeamAction,
+    ) -> Result<PreparedTeamRequest, String> {
+        match action {
+            TeamAction::Start
+            | TeamAction::Refresh
+            | TeamAction::Stop
+            | TeamAction::Flush
+            | TeamAction::Disconnect(_)
+            | TeamAction::Handoff(_)
+            | TeamAction::Approve(_)
+            | TeamAction::Deny(_) => Ok(PreparedTeamRequest::Runtime(action)),
+            TeamAction::Connect => {
+                let (device_record_id, transport) = self.team_workspace.connect_params()?;
+                Ok(PreparedTeamRequest::Connect { device_record_id, transport })
+            }
+            TeamAction::Claim => self
+                .team_workspace
+                .claim_params()
+                .map(PreparedTeamRequest::Claim),
+            TeamAction::Release { task_id, claim_id } => {
+                Ok(PreparedTeamRequest::Release(TeamScopeReleaseParams {
+                    task_id,
+                    claim_id,
+                    paths: None,
+                    symbols: None,
+                }))
+            }
+            TeamAction::Renew { task_id, claim_id } => self
+                .team_workspace
+                .renew_params(&task_id, &claim_id)
+                .map(PreparedTeamRequest::Renew),
+            TeamAction::Note => self
+                .team_workspace
+                .note_params()
+                .map(PreparedTeamRequest::Note),
+            TeamAction::Contract => self
+                .team_workspace
+                .contract_params()
+                .map(PreparedTeamRequest::Contract),
+            TeamAction::Query => self
+                .team_workspace
+                .query_params(None)
+                .map(PreparedTeamRequest::Query),
+            TeamAction::QueryPeer(device_record_id) => self
+                .team_workspace
+                .query_params(Some(&device_record_id))
+                .map(PreparedTeamRequest::Query),
+            TeamAction::OfferTask => self
+                .team_workspace
+                .task_offer_params()
+                .map(PreparedTeamRequest::OfferTask),
+            TeamAction::ClaimTask { task_id } => self
+                .team_workspace
+                .claim_task_params(&task_id)
+                .map(PreparedTeamRequest::ClaimTask),
+            TeamAction::VaultPush { device_record_id } => self
+                .team_workspace
+                .vault_params(&device_record_id)
+                .map(PreparedTeamRequest::VaultPush),
+            TeamAction::VaultPull { device_record_id } => self
+                .team_workspace
+                .vault_params(&device_record_id)
+                .map(PreparedTeamRequest::VaultPull),
+            TeamAction::VaultActivate(provider) => Ok(PreparedTeamRequest::VaultActivate(provider)),
+            TeamAction::CheckConflicts => Ok(PreparedTeamRequest::Conflicts),
+            TeamAction::TogglePin | TeamAction::ToggleBlackboard | TeamAction::Open => {
+                Err("This Teams action is handled locally.".into())
+            }
+        }
+    }
+
+    pub fn run_team_command(&mut self, action: TeamAction, cx: &mut Context<Self>) {
+        if matches!(action, TeamAction::Open) {
+            self.open_teams(cx);
+            return;
+        }
+        if self.team_workspace.busy {
+            return;
+        }
+        match &action {
+            TeamAction::TogglePin => {
+                self.team_workspace.toggle_pin();
+                cx.notify();
+                return;
+            }
+            TeamAction::ToggleBlackboard => {
+                self.team_workspace.toggle_blackboard();
+                cx.notify();
+                return;
+            }
+            TeamAction::QueryPeer(device_record_id) => {
+                self.team_workspace.select_peer(device_record_id.clone());
+            }
+            _ => {}
+        }
+        let request = match self.prepare_team_request(action) {
+            Ok(request) => request,
+            Err(error) => {
+                self.team_workspace.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let session_id = self.team_workspace.project_session_id.clone();
+        let team_id = self.team_workspace.team_id.clone();
+        if session_id.trim().is_empty()
+            || session_id.contains('\0')
+            || (matches!(request, PreparedTeamRequest::Runtime(TeamAction::Start))
+                && (team_id.trim().is_empty() || team_id.contains('\0')))
+        {
+            self.team_workspace.error = Some("Enter both a team ID and project session ID.".into());
+            cx.notify();
+            return;
+        }
+        self.persist_team_selection();
+        self.team_workspace.busy = true;
+        self.team_workspace.error = None;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let selected_session_id = session_id.clone();
+        let selected_team_id = team_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move {
+                    match request {
+                        PreparedTeamRequest::Runtime(action) => match action {
+                            TeamAction::Start => {
+                                bridge.team_start(&team_id, &session_id).await?;
+                                let status = bridge.team_status(&session_id).await?;
+                                team_loaded(&bridge, &session_id, status).await
+                            }
+                            TeamAction::Refresh => {
+                                let status = bridge.team_status(&session_id).await?;
+                                team_loaded(&bridge, &session_id, status).await
+                            }
+                            TeamAction::Stop => {
+                                bridge.team_stop(&session_id).await?;
+                                Ok(TeamCommandResult::Stopped)
+                            }
+                            TeamAction::Flush => {
+                                bridge.team_flush(&session_id).await?;
+                                let status = bridge.team_status(&session_id).await?;
+                                team_loaded(&bridge, &session_id, status).await
+                            }
+                            TeamAction::Disconnect(device_record_id) => {
+                                bridge.team_disconnect(&session_id, &device_record_id).await?;
+                                Ok(TeamCommandResult::Mutated)
+                            }
+                            TeamAction::Handoff(target_device_id) => {
+                                let status = bridge.team_handoff(hex_protocol::models::TeamHandoffParams {
+                                    project_session_id: session_id.clone(),
+                                    target_device_id,
+                                }).await?;
+                                team_loaded(&bridge, &session_id, status).await
+                            }
+                            TeamAction::Approve(ref request_id) | TeamAction::Deny(ref request_id) => {
+                                let decision = if matches!(action, TeamAction::Approve(_)) { "APPROVE" } else { "DENY" };
+                                bridge.team_approval_respond(hex_protocol::models::TeamApprovalRespondParams {
+                                    project_session_id: session_id.clone(),
+                                    request_id: request_id.clone(),
+                                    decision: decision.into(),
+                                }).await?;
+                                Ok(TeamCommandResult::Mutated)
+                            }
+                            _ => unreachable!("fast-lane actions are prepared separately"),
+                        },
+                        PreparedTeamRequest::Claim(params) => {
+                            bridge.team_scope_claim(&session_id, params).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                        PreparedTeamRequest::Release(params) => {
+                            bridge.team_scope_release(&session_id, params).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                        PreparedTeamRequest::Renew(params) => {
+                            bridge.team_scope_renew(&session_id, params).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                        PreparedTeamRequest::Note(params) => {
+                            bridge.team_blackboard_note(&session_id, params).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                        PreparedTeamRequest::Contract(params) => {
+                            bridge.team_contract_change(&session_id, params).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                        PreparedTeamRequest::Query(params) => {
+                            bridge.team_peer_query(&session_id, params).await.map(TeamCommandResult::Query)
+                        }
+                        PreparedTeamRequest::OfferTask(params) => {
+                            bridge.team_task_offer(&session_id, params).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                        PreparedTeamRequest::ClaimTask(params) => {
+                            bridge.team_task_claim(&session_id, params).await.map(TeamCommandResult::Claim)
+                        }
+                        PreparedTeamRequest::VaultPush(params) => {
+                            bridge.vault_push(params).await.map(TeamCommandResult::Transfer)
+                        }
+                        PreparedTeamRequest::VaultPull(params) => {
+                            bridge.vault_pull(params).await.map(TeamCommandResult::Transfer)
+                        }
+                        PreparedTeamRequest::VaultActivate(provider) => {
+                            bridge.vault_activate(&provider).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                        PreparedTeamRequest::Conflicts => {
+                            bridge.team_conflict_report(&session_id).await.map(TeamCommandResult::Conflicts)
+                        }
+                        PreparedTeamRequest::Connect { device_record_id, transport } => {
+                            bridge.team_connect(&session_id, &device_record_id, &transport).await?;
+                            Ok(TeamCommandResult::Mutated)
+                        }
+                    }
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.team_workspace.busy = false;
+                if !view.team_workspace.matches_selection(&selected_team_id, &selected_session_id) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(TeamCommandResult::Status(status))) => {
+                        view.team_workspace.apply_status(status)
+                    }
+                    Ok(Ok(TeamCommandResult::Loaded { status, tasks, vault })) => {
+                        view.team_workspace.apply_status(status);
+                        view.team_workspace.set_task_queue(tasks);
+                        view.team_workspace.set_vault_status(vault);
+                    }
+                    Ok(Ok(TeamCommandResult::Stopped)) => view.team_workspace.mark_stopped(),
+                    Ok(Ok(TeamCommandResult::Mutated)) => view.run_team_action("refresh", cx),
+                    Ok(Ok(TeamCommandResult::Query(result))) => {
+                        view.team_workspace.set_query_result(result);
+                        view.run_team_action("refresh", cx);
+                    }
+                    Ok(Ok(TeamCommandResult::Claim(result))) => {
+                        view.team_workspace.set_claim_result(result);
+                        view.run_team_action("refresh", cx);
+                    }
+                    Ok(Ok(TeamCommandResult::Transfer(result))) => {
+                        view.team_workspace.set_transfer_result(result);
+                        view.run_team_action("refresh", cx);
+                    }
+                    Ok(Ok(TeamCommandResult::Conflicts(report))) => {
+                        view.team_workspace.set_conflict_report(report);
+                    }
+                    Ok(Err(error)) => {
+                        view.team_workspace.error = Some(error.to_string());
+                    }
+                    Err(error) => {
+                        view.team_workspace.error = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Read-only access to the Teams workspace state (desktop shell + tests).
+    pub fn team_workspace(&self) -> &TeamWorkspace {
+        &self.team_workspace
+    }
+
+    /// Focus one Teams setup field and type text into it.
+    pub fn team_edit(&mut self, field: SetupField, text: &str) {
+        self.team_workspace.focus_field(field);
+        self.team_workspace.insert_text(text);
+    }
+
+    pub fn select_team_session(
+        &mut self,
+        team_id: impl Into<String>,
+        project_session_id: impl Into<String>,
+    ) {
+        self.team_workspace.team_id = team_id.into();
+        self.team_workspace.project_session_id = project_session_id.into();
+    }
+
+    pub fn open_teams(&mut self, cx: &mut Context<Self>) {
+        self.show_teams = true;
+        self.show_home = false;
+        self.shell.sidebar.team_active = true;
+        if !self.team_workspace.project_session_id.is_empty() {
+            self.run_team_action("refresh", cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_teams(&mut self, cx: &mut Context<Self>) {
+        self.persist_team_selection();
+        self.show_teams = false;
+        self.shell.sidebar.team_active = false;
+        cx.notify();
+    }
+
+    fn current_nav_target(&self) -> NavTarget {
+        if self.show_teams {
+            NavTarget::Teams
+        } else if self.show_home {
+            NavTarget::Home
+        } else if let Some(sid) = &self.shell.active_session_id {
+            NavTarget::Session(sid.clone())
+        } else {
+            NavTarget::Home
+        }
+    }
+
+    fn sync_nav_history(&mut self) {
+        let current = self.current_nav_target();
+        if self.navigating_history {
+            if self.nav_history.get(self.nav_index) == Some(&current) {
+                self.navigating_history = false;
+            }
+            return;
+        }
+        if self.nav_history.get(self.nav_index) == Some(&current) {
+            return;
+        }
+        self.nav_history.truncate(self.nav_index + 1);
+        self.nav_history.push(current);
+        if self.nav_history.len() > 64 {
+            self.nav_history.remove(0);
+        }
+        self.nav_index = self.nav_history.len().saturating_sub(1);
+    }
+
+    fn can_go_back(&self) -> bool {
+        self.nav_index > 0
+    }
+
+    fn can_go_forward(&self) -> bool {
+        self.nav_index + 1 < self.nav_history.len()
+    }
+
+    fn navigate_to_history_index(&mut self, target_index: usize, cx: &mut Context<Self>) {
+        let Some(target) = self.nav_history.get(target_index).cloned() else {
+            return;
+        };
+        self.nav_index = target_index;
+        self.navigating_history = true;
+        match target {
+            NavTarget::Home => {
+                self.show_teams = false;
+                self.shell.sidebar.team_active = false;
+                self.request_new_chat(cx);
+                self.navigating_history = false;
+            }
+            NavTarget::Teams => {
+                self.open_teams(cx);
+                self.navigating_history = false;
+            }
+            NavTarget::Session(id) => {
+                self.show_teams = false;
+                self.shell.sidebar.team_active = false;
+                self.switch_session(id, cx);
+                if matches!(self.current_nav_target(), NavTarget::Session(_))
+                    && self.nav_history.get(self.nav_index) == Some(&self.current_nav_target())
+                {
+                    self.navigating_history = false;
+                }
+            }
+        }
+    }
+
+    fn navigate_back(&mut self, cx: &mut Context<Self>) {
+        if self.can_go_back() {
+            self.navigate_to_history_index(self.nav_index - 1, cx);
+        }
+    }
+
+    fn navigate_forward(&mut self, cx: &mut Context<Self>) {
+        if self.can_go_forward() {
+            self.navigate_to_history_index(self.nav_index + 1, cx);
+        }
+    }
+
+    fn refresh_model_config(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt.spawn(async move { bridge.get_config().await }).await;
+            this.update(cx, |view, cx| {
+                if let Ok(Ok(cfg)) = res {
+                    if let Some(model) = &cfg.config.model {
+                        view.apply_runtime_model_settings(model);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_runtime_model_settings(&mut self, model: &hex_protocol::models::ModelSettings) {
+        let effort = model
+            .reasoning_effort
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        self.reasoning_effort = effort.clone();
+        self.shell.composer.model_pill.set_reasoning_effort(effort);
+        self.custom_base_url = model
+            .cloud_base_url
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string();
     }
 
     /// Fetch the local cloud account/device status for the footer + device chip.
@@ -864,6 +1451,9 @@ impl ChatView {
 
     /// Resolve the git branch on a blocking pool instead of the UI thread (B35).
     fn start_git_branch_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+            return;
+        }
         let rt = self.rt.clone();
         let ws = self.workspace.clone();
         let name = self.shell.sidebar.workspace_name.clone();
@@ -958,7 +1548,11 @@ impl ChatView {
             })
             .map(|model| model.provider.clone())
             .unwrap_or_default();
-        self.model_catalog = entries;
+        self.model_catalog = entries.clone();
+        if !entries.is_empty() && self.preferences.cached_models != entries {
+            self.preferences.cached_models = entries;
+            let _ = self.save_desktop_preferences();
+        }
 
         if active_model.is_empty()
             || (preserve_home_draft && self.draft_model_manual && self.model_id.is_some())
@@ -1043,8 +1637,13 @@ impl ChatView {
                 view.shell.composer.model_pill.set_loading();
                 view.shell.sidebar.provider_status.model_name.clear();
                 view.sync_transport_state();
-                view.refresh_session_list(cx);
+                view.maybe_trigger_startup_connected_popup(cx);
+                if !view.workspace.as_os_str().is_empty() {
+                    view.refresh_session_list(cx);
+                }
+                view.refresh_projects_and_sessions(cx);
                 view.request_model_identity(cx);
+                view.refresh_model_config(cx);
                 cx.notify();
             })
             .ok();
@@ -1094,7 +1693,11 @@ impl ChatView {
         let generation = self.begin_session_navigation();
         let Some(previous) = self.shell.active_session_id.clone() else {
             self.shell.sidebar.provider_status.state = ProviderState::Connected;
-            self.refresh_session_list(cx);
+            self.maybe_trigger_startup_connected_popup(cx);
+            if !self.workspace.as_os_str().is_empty() {
+                self.refresh_session_list(cx);
+            }
+            self.refresh_projects_and_sessions(cx);
             if self.model_id.is_none() {
                 self.request_model_identity(cx);
             }
@@ -1135,6 +1738,271 @@ impl ChatView {
                 }
                 view.refresh_session_list(cx);
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Fetch registered projects from `Harness` (`project/list`), auto-select an
+    /// initialized project when none is active (avoiding uninitialized repos like
+    /// `Hex-App`), and populate sessions for the active project.
+    fn refresh_projects_and_sessions(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    tokio::time::timeout(Duration::from_secs(3), bridge.project_list()).await
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                let Ok(Ok(Ok(resp))) = res else {
+                    if !view.workspace.as_os_str().is_empty()
+                        && view.shell.sidebar.session_list.sessions.is_empty()
+                    {
+                        view.refresh_session_list(cx);
+                    }
+                    return;
+                };
+
+                view.shell.sidebar.projects = resp
+                    .projects
+                    .iter()
+                    .map(|p| SidebarProject {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        path: p.path.clone(),
+                        stack: p.stack.clone(),
+                        is_cloud: crate::ui::sidebar::is_cloud_project_location(&p.path, &p.stack),
+                    })
+                    .collect();
+                view.shell.sidebar.active_project_is_cloud = view.shell.sidebar.active_project_is_cloud();
+
+                let current_empty = view.workspace.as_os_str().is_empty();
+                let current_matches_registered = !current_empty
+                    && resp.projects.iter().any(|p| {
+                        std::path::Path::new(&p.path) == view.workspace.as_path()
+                    });
+
+                if current_empty || (!resp.initialized && !current_matches_registered) {
+                    if let Some(first) = resp.projects.first() {
+                        view.switch_project(first.path.clone(), cx);
+                        return;
+                    } else if resp.initialized && !resp.active_workspace.is_empty() {
+                        view.apply_active_workspace(PathBuf::from(&resp.active_workspace), cx);
+                    } else {
+                        view.shell.sidebar.has_active_project = false;
+                        view.shell.sidebar.active_project_path = None;
+                        view.shell.sidebar.set_workspace("No project", "");
+                        cx.notify();
+                        return;
+                    }
+                } else if !current_empty {
+                    let ws_path = view.workspace.clone();
+                    view.apply_active_workspace(ws_path, cx);
+                }
+
+                view.refresh_session_list(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_active_workspace(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let path_str = path.to_string_lossy().to_string();
+        let name = self
+            .shell
+            .sidebar
+            .projects
+            .iter()
+            .find(|p| p.path == path_str)
+            .map(|p| p.name.clone())
+            .or_else(|| path.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "Workspace".to_string());
+
+        let is_cloud = self
+            .shell
+            .sidebar
+            .projects
+            .iter()
+            .find(|p| p.path == path_str)
+            .map(|p| p.is_cloud)
+            .unwrap_or_else(|| crate::ui::sidebar::is_cloud_project_location(&path_str, ""));
+        self.workspace = path.clone();
+        self.bridge.set_workspace_root(Some(path));
+        self.shell.sidebar.has_active_project = true;
+        self.shell.sidebar.active_project_path = Some(path_str.clone());
+        self.shell.sidebar.active_project_is_cloud = is_cloud;
+        self.shell.sidebar.set_workspace(name, "…");
+        self.start_git_branch_lookup(cx);
+
+        if self.preferences.active_workspace != path_str {
+            self.preferences.active_workspace = path_str.clone();
+        }
+        self.preferences.recent_projects.retain(|p| p != &path_str);
+        self.preferences.recent_projects.insert(0, path_str);
+        self.preferences.recent_projects.truncate(12);
+        if let Err(error) = self.save_desktop_preferences() {
+            log::warn!("failed to save active workspace preference: {error}");
+        }
+    }
+
+    fn add_project_via_picker(&mut self, cx: &mut Context<Self>) {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Add HEX Project")
+            .pick_folder();
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = dialog.await else {
+                return;
+            };
+            let path = folder.path().to_path_buf();
+            let path_str = path.to_string_lossy().to_string();
+            let res = rt
+                .spawn(async move { bridge.project_add(&path_str, None, true).await })
+                .await;
+            this.update(cx, |view, cx| {
+                match res {
+                    Ok(Ok(resp)) => {
+                        view.reset_workspace_sessions(cx);
+                        let active = PathBuf::from(&resp.active_workspace);
+                        if !view.shell.sidebar.projects.iter().any(|p| p.path == resp.project.path)
+                        {
+                            view.shell.sidebar.projects.insert(
+                                0,
+                                SidebarProject {
+                                    id: resp.project.id.clone(),
+                                    name: resp.project.name.clone(),
+                                    path: resp.project.path.clone(),
+                                    stack: resp.project.stack.clone(),
+                                    is_cloud: crate::ui::sidebar::is_cloud_project_location(
+                                        &resp.project.path,
+                                        &resp.project.stack,
+                                    ),
+                                },
+                            );
+                        }
+                        view.apply_active_workspace(active, cx);
+                        view.refresh_projects_and_sessions(cx);
+                        view.request_model_identity(cx);
+                    }
+                    Ok(Err(err)) => {
+                        view.home_connection_error = Some(format!("Could not add project: {err}"));
+                        view.shell
+                            .feed
+                            .add_system_notice(format!("Could not add project: {err}"));
+                    }
+                    Err(err) => {
+                        view.home_connection_error =
+                            Some(format!("Add project task aborted: {err}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn reset_workspace_sessions(&mut self, cx: &mut Context<Self>) {
+        self.begin_session_navigation();
+        self.clear_session_transition(cx);
+        self.sessions.clear();
+        self.shell.active_session_id = None;
+        self.shell.sidebar.session_list.sessions.clear();
+        self.shell.sidebar.session_list.selected_session_id = None;
+        self.shell.feed = MessageFeed::new();
+        self.force_feed_resync();
+        self.reset_editor(cx);
+        self.attachments.clear();
+        self.outgoing_attachments.clear();
+        self.pending_home_prompt = None;
+        self.show_home = true;
+        self.show_teams = false;
+        self.shell.sidebar.team_active = false;
+    }
+
+    fn switch_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {
+        if !self.running_turns.is_empty() {
+            self.shell
+                .feed
+                .add_system_notice("Finish or cancel the running turn before switching projects.");
+            cx.notify();
+            return;
+        }
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move { bridge.project_switch(&path_or_id).await })
+                .await;
+            this.update(cx, |view, cx| {
+                match res {
+                    Ok(Ok(resp)) => {
+                        view.reset_workspace_sessions(cx);
+                        view.apply_active_workspace(PathBuf::from(&resp.active_workspace), cx);
+                        view.refresh_session_list(cx);
+                        view.request_model_identity(cx);
+                    }
+                    Ok(Err(err)) => {
+                        view.home_connection_error =
+                            Some(format!("Could not switch project: {err}"));
+                        view.shell
+                            .feed
+                            .add_system_notice(format!("Could not switch project: {err}"));
+                    }
+                    Err(err) => {
+                        view.home_connection_error =
+                            Some(format!("Switch project task aborted: {err}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move { bridge.project_remove(&path_or_id).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Ok(Ok(resp)) = res {
+                    view.shell.sidebar.projects = resp
+                        .projects
+                        .iter()
+                        .map(|p| SidebarProject {
+                            id: p.id.clone(),
+                            name: p.name.clone(),
+                            path: p.path.clone(),
+                            stack: p.stack.clone(),
+                            is_cloud: crate::ui::sidebar::is_cloud_project_location(
+                                &p.path,
+                                &p.stack,
+                            ),
+                        })
+                        .collect();
+                    view.shell.sidebar.active_project_is_cloud =
+                        view.shell.sidebar.active_project_is_cloud();
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -1189,7 +2057,11 @@ impl ChatView {
                         .created_at
                         .and_then(|seconds| chrono::DateTime::from_timestamp(seconds as i64, 0))
                         .or_else(|| existing.as_ref().and_then(|session| session.created_at));
-                    let updated_at = existing.as_ref().and_then(|session| session.updated_at);
+                    let updated_at = item
+                        .updated_at
+                        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds as i64, 0))
+                        .or_else(|| existing.as_ref().and_then(|session| session.updated_at))
+                        .or(created_at);
                     let title_is_explicit = backend_title.is_some()
                         || existing
                             .as_ref()
@@ -1210,7 +2082,8 @@ impl ChatView {
                         updated_at,
                     )
                     .with_pinned(item.pinned)
-                    .with_model(item.model.clone());
+                    .with_model(item.model.clone())
+                    .with_cwd(item.cwd.clone());
                     session.is_archived = item.archived;
                     session.message_count = item.turns;
                     session.title_is_explicit = title_is_explicit;
@@ -1236,7 +2109,7 @@ impl ChatView {
                 sessions.sort_by(|a, b| {
                     b.is_pinned
                         .cmp(&a.is_pinned)
-                        .then_with(|| b.updated_at.cmp(&a.updated_at))
+                        .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
                         .then_with(|| a.id.cmp(&b.id))
                 });
                 view.shell.sidebar.session_list.sessions = sessions;
@@ -1502,6 +2375,7 @@ impl ChatView {
             self.route_event(event, cx);
         }
         self.sync_transport_state();
+        self.maybe_trigger_startup_connected_popup(cx);
         let after = (
             self.shell.feed.revision(),
             self.shell.composer.is_streaming,
@@ -1518,6 +2392,30 @@ impl ChatView {
     }
 
     fn route_event(&mut self, event: AcpEvent, cx: &mut Context<Self>) {
+        if let AcpEvent::Team(team_event) = &event {
+            self.team_workspace.apply_event(team_event.clone());
+            let selected = self.team_workspace.is_selected_event(team_event);
+            let live_header = self.team_workspace.live_status().is_some();
+            if selected && team_event.kind == "team/runtime_stopped" {
+                self.team_workspace.mark_stopped();
+            } else if selected
+                && (self.show_teams || live_header || team_event.kind == "team/runtime_started")
+                && matches!(
+                    team_event.kind.as_str(),
+                    "team/runtime_started"
+                        | "team/lease_updated"
+                        | "team/turn_committed"
+                        | "team/activity"
+                        | "team/peer_query_answered"
+                        | "team/approval_requested"
+                        | "team/approval_responded"
+                )
+            {
+                self.run_team_action("refresh", cx);
+            }
+            cx.notify();
+            return;
+        }
         // Cloud account lifecycle pushes never belong to a session.
         if let AcpEvent::CloudAccount(cloud_event) = &event {
             let notice = match cloud_event.kind.as_str() {
@@ -1572,6 +2470,13 @@ impl ChatView {
         };
 
         let Some(sid) = session_id else {
+            if let AcpEvent::Connected {
+                server_name,
+                server_version,
+            } = &event
+            {
+                self.server_version = Some(format!("{server_name} {server_version}"));
+            }
             if let AcpEvent::Disconnected { reason } = &event {
                 self.shell.feed.add_system_notice(format!(
                     "Connection to the HEX runtime was lost ({reason}); reconnecting…"
@@ -1703,24 +2608,18 @@ impl ChatView {
                         .as_deref()
                         .and_then(|id| find_assistant_mut(feed, id))
                     {
-                        let disclosure = assistant.reasoning.get_or_insert_with(|| {
-                            ThinkingDisclosure::new("").with_generating(true)
-                        });
-                        disclosure.append_chunk(&text);
+                        assistant.append_thought_chunk(&text);
                         feed.mark_changed();
                     }
                 }
                 AcpEvent::TurnComplete { .. } => {
                     feed.finish_streaming();
-                    if let Some(elapsed) = thought_elapsed {
-                        if let Some(assistant) = turn_assistant
-                            .as_deref()
-                            .and_then(|id| find_assistant_mut(feed, id))
-                        {
-                            if let Some(disclosure) = &mut assistant.reasoning {
-                                disclosure.finish(elapsed);
-                            }
-                        }
+                    if let Some(assistant) = turn_assistant
+                        .as_deref()
+                        .and_then(|id| find_assistant_mut(feed, id))
+                    {
+                        assistant.finish_work(thought_elapsed);
+                        feed.mark_changed();
                     }
                 }
                 AcpEvent::ToolCall {
@@ -1736,7 +2635,7 @@ impl ChatView {
                         .and_then(|id| find_assistant_mut(feed, id))
                     {
                         Some(assistant) => {
-                            assistant.tool_calls.push(card);
+                            assistant.push_tool_call(card);
                             changed = true;
                         }
                         None => feed.add_tool_call(card),
@@ -1795,6 +2694,11 @@ impl ChatView {
     // ------------------------------------------------------------------
 
     fn begin_session_navigation(&mut self) -> u64 {
+        if self.show_teams {
+            self.persist_team_selection();
+        }
+        self.show_teams = false;
+        self.shell.sidebar.team_active = false;
         self.session_load_generation = self.session_load_generation.wrapping_add(1);
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
@@ -1910,6 +2814,8 @@ impl ChatView {
 
     fn force_feed_resync(&mut self) {
         self.feed_synced_count = usize::MAX;
+        self.feed_scrolled_up
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn save_active_session(&mut self) {
@@ -2044,7 +2950,13 @@ impl ChatView {
     }
 
     fn switch_session(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.creating_session || self.shell.active_session_id.as_deref() == Some(id.as_str()) {
+        if self.creating_session {
+            return;
+        }
+        if self.shell.active_session_id.as_deref() == Some(id.as_str()) {
+            if self.show_teams {
+                self.close_teams(cx);
+            }
             return;
         }
         if !self
@@ -2150,13 +3062,13 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Div {
         let reduced = motion::MotionSystem::is_reduced(cx);
-        // Continue list: the five most recent real sessions, with honest
-        // running (live turn) and Review (pending approval) state, synced
-        // by sync_sidebar_live_state each frame.
+        // Continue list: up to 3 most recent real sessions by default (with a
+        // `+ x more` / `Show less` toggle for the rest), synced with running
+        // and Review state by sync_sidebar_live_state each frame.
         let now = chrono::Utc::now();
         let workspace = self.shell.sidebar.workspace_name.clone();
         let pending_sessions = self.shell.sidebar.review_sessions.clone();
-        let rows: Vec<ContinueRow> = {
+        let (rows, total_recent, hidden_recent) = {
             let mut recent: Vec<_> = self
                 .shell
                 .sidebar
@@ -2168,193 +3080,270 @@ impl ChatView {
             recent.sort_by(|a, b| {
                 b.is_pinned
                     .cmp(&a.is_pinned)
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
                     .then_with(|| a.id.cmp(&b.id))
             });
-            recent
+            let total = recent.len();
+            let limit = if self.home_continue_expanded {
+                total
+            } else {
+                home::CONTINUE_DEFAULT_LIMIT
+            };
+            let hidden = total.saturating_sub(limit);
+            let rows: Vec<ContinueRow> = recent
                 .into_iter()
-                .take(5)
+                .take(limit)
                 .map(|s| ContinueRow {
                     id: s.id.clone(),
                     title: s.title.clone(),
                     relative_time: s.compact_relative_time(now),
-                    location_chip: "This Mac",
-                    project: workspace.clone(),
+                    is_cloud: s.is_cloud,
+                    project: s
+                        .project_name()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| workspace.clone()),
                     running: self.running_turns.contains(&s.id),
                     pending_review: pending_sessions.contains(&s.id),
                 })
-                .collect()
+                .collect();
+            (rows, total, hidden)
         };
+        let show_continue_toggle =
+            hidden_recent > 0 || (self.home_continue_expanded && total_recent > home::CONTINUE_DEFAULT_LIMIT);
 
-        // Top bar: h60, padding 0 20px; panel toggle left; right gap 4 =
-        // search, bell (+ pulsing accent dot when needs-you > 0), settings.
-        let sidebar_toggle = div()
-            .id("home_sidebar_toggle")
-            .debug_selector(|| "home_sidebar_toggle".to_string())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_sidebar_and_save(cx);
-            }))
-            .child(mockup_icon_button(
-                theme,
-                "sidebar",
-                home::TOP_BAR_ICON_SIZE,
-                theme.mockup_text_muted,
-                None,
-            ));
-        let search_button = div()
-            .id("home_search_button")
-            .debug_selector(|| "home_search_button".to_string())
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.on_toggle_palette(&shortcuts::ToggleCommandPalette, window, cx);
-            }))
-            .child(mockup_icon_button(
-                theme,
-                "search",
-                home::TOP_BAR_ICON_SIZE,
-                theme.mockup_text_muted,
-                None,
-            ));
-        let bell_button = div()
-            .id("home_bell_button")
-            .debug_selector(|| "home_bell_button".to_string())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_first_pending_approval(cx);
-            }))
-            .child(mockup_icon_button(
-                theme,
-                "bell",
-                home::TOP_BAR_ICON_SIZE,
-                theme.mockup_text_muted,
-                None,
-            ));
-        let settings_button = div()
-            .id("home_settings_button")
-            .debug_selector(|| "home_settings_button".to_string())
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.on_open_settings(&shortcuts::OpenSettings, window, cx);
-            }))
-            .child(mockup_icon_button(
-                theme,
-                "settings",
-                home::TOP_BAR_ICON_SIZE,
-                theme.mockup_text_muted,
-                None,
-            ));
-        let bell_dot = if self.shell.sidebar.pending_approvals > 0 {
-            let dot = div()
-                .absolute()
-                .top(px(6.0))
-                .right(px(7.0))
-                .size(px(home::CONTINUE_DOT_SIZE))
-                .rounded_full()
-                .bg(theme.accent_blue);
-            if motion::MotionSystem::is_reduced(cx) {
-                dot.into_any_element()
+        let dock_style = self.home_dock_style;
+        let home_dock = {
+            let has_proj = self.shell.sidebar.has_active_project;
+            let project_label = if has_proj {
+                self.shell.sidebar.workspace_name.clone()
             } else {
-                dot.with_animation(
-                    "home_bell_pl",
-                    Animation::new(motion::PULSE_PERIOD).repeat(),
-                    |el, phase| {
-                        let elapsed = std::time::Duration::from_secs_f32(
-                            phase * motion::PULSE_PERIOD.as_secs_f32(),
-                        );
-                        el.opacity(motion::pulse_opacity(elapsed))
-                    },
-                )
-                .into_any_element()
-            }
-        } else {
-            div().into_any_element()
-        };
+                "Choose project".to_string()
+            };
+            let raw_branch = self.shell.sidebar.git_branch.trim();
+            let has_branch = has_proj
+                && !raw_branch.is_empty()
+                && raw_branch != "…"
+                && raw_branch != "no git";
+            let branch_label = if !has_proj {
+                "No branch".to_string()
+            } else if raw_branch == "…" {
+                "…".to_string()
+            } else if raw_branch.is_empty() || raw_branch == "no git" {
+                "No git".to_string()
+            } else {
+                raw_branch.to_string()
+            };
 
-        // Provider chip: live transport state from the ACP bridge, not a
-        // mockup prop. Dot color + "HEX · Connected" style label.
-        let provider_status = &self.shell.sidebar.provider_status;
-        let provider_chip = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .mr(px(8.0))
-            .child(
-                div()
-                    .size(px(home::CONTINUE_DOT_SIZE))
-                    .rounded_full()
-                    .bg(provider_status.state.dot_color(theme)),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.mockup_text_muted)
-                    .whitespace_nowrap()
-                    .child(format!(
-                        "{} · {}",
-                        provider_status.provider_name,
-                        provider_status.state.status_label()
-                    )),
-            );
-
-        let top_bar = div()
-            .debug_selector(|| "home_top_bar".to_string())
-            .w_full()
-            .h(px(home::TOP_BAR_HEIGHT))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .pr(px(home::TOP_BAR_PADDING_X))
-            .child(
-                div()
-                    .w(px(
-                        crate::ui::shell::TRAFFIC_LIGHT_GUTTER
-                            + crate::ui::shell::SEGMENT_BUTTON,
-                    ))
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        platform::titlebar_drag_region("home_traffic_gutter")
-                            .w(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER))
-                            .flex_none(),
+            let active_is_cloud = self.shell.sidebar.active_project_is_cloud();
+            let project_button = div()
+                .id("home_project_dock_button")
+                .debug_selector(|| "home_project_dock_button".to_string())
+                .cursor_pointer()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(9.0))
+                .py(px(4.0))
+                .rounded(px(999.0))
+                .hover(|s| s.bg(theme.mockup_hover))
+                .tooltip(text_tooltip("Add or switch HEX project"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.add_project_via_picker(cx);
+                }))
+                .child(
+                    crate::ui::icon_svg(
+                        crate::ui::sidebar::project_icon_name(has_proj && active_is_cloud),
+                        13.5,
                     )
-                    .child(sidebar_toggle),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .min_w_0()
-                    .px(px(home::TOP_BAR_PADDING_X))
-                    .debug_selector(|| "home_top_bar_drag".to_string())
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(MouseButton::Left, platform::on_titlebar_mouse_down)
+                    .text_color(if has_proj {
+                        theme.mockup_text_muted
+                    } else {
+                        theme.accent_blue
+                    }),
+                )
+                .child(
+                    div()
+                        .max_w(px(210.0))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(if has_proj {
+                            theme.mockup_text_muted
+                        } else {
+                            theme.mockup_text
+                        })
+                        .child(project_label),
+                );
+
+            let branch_button = div()
+                .id("home_branch_dock_button")
+                .debug_selector(|| "home_branch_dock_button".to_string())
+                .cursor_pointer()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(9.0))
+                .py(px(4.0))
+                .rounded(px(999.0))
+                .hover(|s| s.bg(theme.mockup_hover))
+                .tooltip(text_tooltip(if has_proj {
+                    "Current git branch (click to refresh)"
+                } else {
+                    "Choose a project to view its branch"
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.shell.sidebar.has_active_project {
+                        this.start_git_branch_lookup(cx);
+                    } else {
+                        this.add_project_via_picker(cx);
+                    }
+                }))
+                .child(crate::ui::icon_svg("git-branch", 13.5).text_color(
+                    if has_branch {
+                        theme.mockup_text_muted
+                    } else {
+                        theme.mockup_text_dim
+                    },
+                ))
+                .child(
+                    div()
+                        .max_w(px(210.0))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(if has_branch {
+                            theme.mockup_text_muted
+                        } else {
+                            theme.mockup_text_dim
+                        })
+                        .child(branch_label),
+                );
+
+            match dock_style {
+                HomeDockStyle::OptionA => div()
+                    .absolute()
+                    .top(relative(1.0))
+                    .left_0()
+                    .right_0()
+                    .mt(px(-14.0))
+                    .px(px(24.0))
                     .child(
                         div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(provider_chip),
+                            .debug_selector(|| "home_context_dock".to_string())
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .pt(px(19.0))
+                            .pb(px(6.0))
+                            .px(px(10.0))
+                            .rounded_b(px(14.0))
+                            .bg(theme.mockup_dock)
+                            .border_1()
+                            .border_t_0()
+                            .border_color(theme.mockup_dock_border)
+                            .child(project_button)
+                            .child(branch_button),
                     ),
-            )
-            .child(
-                div()
+                HomeDockStyle::OptionB => div()
+                    .debug_selector(|| "home_context_dock".to_string())
+                    .mt(px(12.0))
+                    .px(px(5.0))
+                    .py(px(3.0))
+                    .rounded_full()
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_dock_border)
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
-                    .child(search_button)
-                    .child(div().relative().child(bell_button).child(bell_dot))
-                    .child(settings_button),
-            );
+                    .child(project_button)
+                    .child(div().w(px(1.0)).h(px(14.0)).bg(theme.mockup_border_strong))
+                    .child(branch_button),
+            }
+        };
+        let (tucked_dock, floating_dock) = match dock_style {
+            HomeDockStyle::OptionA => (Some(home_dock), None),
+            HomeDockStyle::OptionB => (None, Some(home_dock)),
+        };
 
-        // Center column: scrolls when the window is too short, while keeping
-        // the logo and composer vertically centered whenever they fit.
+        let ab_option = |id: &'static str,
+                         label: &'static str,
+                         target: HomeDockStyle,
+                         active: bool,
+                         cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .text_size(px(11.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .bg(if active {
+                    theme.mockup_seg_active
+                } else {
+                    gpui::rgba(0x00000000)
+                })
+                .text_color(if active {
+                    theme.mockup_text_bright
+                } else {
+                    theme.mockup_text_muted
+                })
+                .hover(|s| s.bg(theme.mockup_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.home_dock_style = target;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let ab_selector = div()
+            .debug_selector(|| "home_dock_ab_selector".to_string())
+            .absolute()
+            .bottom(px(16.0))
+            .right(px(20.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .p(px(3.0))
+            .rounded(px(9.0))
+            .bg(theme.mockup_dock)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .shadow_md()
+            .child(ab_option(
+                "home_dock_style_a",
+                "A · Tucked",
+                HomeDockStyle::OptionA,
+                dock_style == HomeDockStyle::OptionA,
+                cx,
+            ))
+            .child(ab_option(
+                "home_dock_style_b",
+                "B · Floating",
+                HomeDockStyle::OptionB,
+                dock_style == HomeDockStyle::OptionB,
+                cx,
+            ));
+
+        // Top-level titlebar owns the Home top bar and navigation cluster so
+        // `[◫] [←] [→]` stays pinned beside the macOS traffic lights above the
+        // `[Sidebar | Content]` split regardless of sidebar collapse state.
+        //
+        // Equal-flex top and bottom slots anchor the composer text field at the
+        // vertical midpoint of the Home canvas whenever both slots fit half the
+        // viewport height, while expanding cleanly for long Continue lists.
         let center = div()
             .debug_selector(|| "home_center_scroll".to_string())
             .id("home_center_scroll")
@@ -2372,9 +3361,6 @@ impl ChatView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_center()
-                    .pt(px(16.0))
-                    .pb(px(home::CENTER_PADDING_BOTTOM))
                     .child(
                         div()
                             .w(px(
@@ -2383,9 +3369,12 @@ impl ChatView {
                             ))
                             .max_w_full()
                             .min_w_0()
+                            .flex_1()
+                            .pt(px(24.0))
                             .flex()
                             .flex_col()
                             .items_center()
+                            .justify_end()
                             .child(
                                 div()
                                     .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
@@ -2394,72 +3383,119 @@ impl ChatView {
                                     .flex()
                                     .flex_col()
                                     .items_center()
-                                    .child(
-                                        // ASCII logo with rise entrance
-                                        crate::ui::home::render_logo(theme, reduced),
-                                    )
-                                    .child(
-                                        // Pulsating glowing prompt card wrapping the composer
-                                        // body (mode/model pills + attach/send) re-rendered here
-                                        // without the session-only context bar.
-                                        self.render_home_composer(theme, window, cx),
-                                    )
-                                    .when_some(self.home_connection_error.clone(), |c, msg| {
-                                        c.child(
-                                            div()
-                                                .mt(px(12.0))
-                                                .px(px(14.0))
-                                                .py(px(8.0))
-                                                .rounded(px(10.0))
-                                                .bg(theme.mockup_surface)
-                                                .border_1()
-                                                .border_color(theme.mockup_border)
-                                                .text_sm()
-                                                .text_color(theme.mockup_text_dim)
-                                                .child(SharedString::from(msg)),
-                                        )
-                                    }),
+                                    .child(crate::ui::home::render_logo(theme, reduced)),
                             ),
                     )
                     .child(
-                        // Continue list: w600, margin-top 48, `.sl` header padding
-                        // 0 14px 4px 33px.
+                        div()
+                            .debug_selector(|| "home_composer_slot".to_string())
+                            .w(px(
+                                crate::ui::feed::FEED_COLUMN_WIDTH
+                                    + 2.0 * crate::ui::feed::FEED_GUTTER,
+                            ))
+                            .max_w_full()
+                            .min_w_0()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .children(tucked_dock)
+                                    .child(self.render_home_composer(theme, window, cx)),
+                            ),
+                    )
+                    .child(
                         div()
                             .w(px(home::CONTINUE_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
                             .max_w_full()
                             .min_w_0()
+                            .flex_1()
+                            .pb(px(24.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
-                            .px(px(crate::ui::feed::FEED_GUTTER))
-                            .mt(px(home::CONTINUE_MARGIN_TOP))
-                            .when(!rows.is_empty(), |c| {
+                            .items_center()
+                            .justify_start()
+                            .children(floating_dock)
+                            .when_some(self.home_connection_error.clone(), |c, msg| {
                                 c.child(
                                     div()
-                                        .text_size(px(crate::theme::MockupTypeScale::CONTINUE_HEADER_SIZE))
+                                        .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
+                                        .max_w_full()
+                                        .mt(px(if dock_style == HomeDockStyle::OptionA {
+                                            34.0
+                                        } else {
+                                            12.0
+                                        }))
+                                        .px(px(14.0))
+                                        .py(px(8.0))
+                                        .rounded(px(10.0))
+                                        .bg(theme.mockup_surface)
+                                        .border_1()
+                                        .border_color(theme.mockup_border)
+                                        .text_sm()
                                         .text_color(theme.mockup_text_dim)
-                                        .pl(px(home::CONTINUE_HEADER_PAD_LEFT))
-                                        .pr(px(14.0))
-                                        .pb(px(home::CONTINUE_HEADER_PAD_BOTTOM))
-                                        .child("Continue"),
+                                        .child(SharedString::from(msg)),
                                 )
                             })
-                            .children(rows.iter().map(|row| {
-                                let id = row.id.clone();
-                                crate::ui::home::render_continue_row(theme, row, reduced, {
-                                    let this = cx.entity().downgrade();
-                                    move |_, _, cx| {
-                                        let _ = this.update(cx, |view, cx| {
-                                            view.switch_session(id.clone(), cx);
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                            })),
+                            .child(
+                                // Continue list: w600, margin-top 48, `.sl` header padding
+                                // 0 14px 4px 33px.
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .px(px(crate::ui::feed::FEED_GUTTER))
+                                    .mt(px(home::CONTINUE_MARGIN_TOP))
+                                    .when(!rows.is_empty(), |c| {
+                                        c.child(
+                                            div()
+                                                .text_size(px(
+                                                    crate::theme::MockupTypeScale::CONTINUE_HEADER_SIZE,
+                                                ))
+                                                .text_color(theme.mockup_text_dim)
+                                                .pl(px(home::CONTINUE_HEADER_PAD_LEFT))
+                                                .pr(px(14.0))
+                                                .pb(px(home::CONTINUE_HEADER_PAD_BOTTOM))
+                                                .child("Continue"),
+                                        )
+                                    })
+                                    .children(rows.iter().map(|row| {
+                                        let id = row.id.clone();
+                                        crate::ui::home::render_continue_row(theme, row, reduced, {
+                                            let this = cx.entity().downgrade();
+                                            move |_, _, cx| {
+                                                let _ = this.update(cx, |view, cx| {
+                                                    view.switch_session(id.clone(), cx);
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                    }))
+                                    .when(show_continue_toggle, |c| {
+                                        c.child(crate::ui::home::render_continue_toggle(
+                                            theme,
+                                            hidden_recent,
+                                            self.home_continue_expanded,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.home_continue_expanded =
+                                                    !this.home_continue_expanded;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    }),
+                            ),
                     ),
             );
 
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2468,8 +3504,8 @@ impl ChatView {
             .font_family(theme.font_sans()[0].clone())
             .bg(theme.mockup_canvas)
             .overflow_hidden()
-            .child(top_bar)
             .child(center)
+            .child(ab_selector)
     }
 
     /// Home prompt card: the pulsating glow composer with pills and buttons.
@@ -2502,6 +3538,7 @@ impl ChatView {
         self.pending_home_prompt = None;
         self.show_home = true;
         self.home_connection_error = None;
+        self.home_continue_expanded = false;
         if !self.draft_model_manual {
             self.current_model.clear();
             self.current_provider.clear();
@@ -2575,6 +3612,24 @@ impl ChatView {
         self.submit_text(text, cx);
     }
 
+    fn prompt_params(
+        &self,
+        session_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+    ) -> SessionPromptParams {
+        let mut params = if attachments.is_empty() {
+            SessionPromptParams::new_text(session_id, text)
+        } else {
+            SessionPromptParams::new_text_with_attachments(session_id, text, attachments)
+        };
+        params.project_session_id = self
+            .team_workspace
+            .live_status()
+            .map(|status| status.project_session_id.clone());
+        params
+    }
+
     fn submit_text(&mut self, text: String, cx: &mut Context<Self>) {
         if self.active_turn_running() {
             return;
@@ -2629,6 +3684,7 @@ impl ChatView {
             .find(|session| session.id == session_id)
         {
             session.message_count += 1;
+            session.updated_at = Some(chrono::Utc::now());
         }
 
         self.running_turns.insert(session_id.clone());
@@ -2637,18 +3693,10 @@ impl ChatView {
 
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
-        let sid = session_id.clone();
+        let params = self.prompt_params(&session_id, &text, attachments);
         cx.spawn(async move |this, cx| {
             let result = rt
-                .spawn(async move {
-                    if attachments.is_empty() {
-                        bridge.send_prompt(&sid, &text).await
-                    } else {
-                        bridge
-                            .send_prompt_with_attachments(&sid, &text, &attachments)
-                            .await
-                    }
-                })
+                .spawn(async move { bridge.send_prompt_params(params).await })
                 .await;
             this.update(cx, |view, cx| view.finish_turn(&session_id, result, cx))
                 .ok();
@@ -2716,7 +3764,15 @@ impl ChatView {
                 } else if resp.status.eq_ignore_ascii_case("cancelled") {
                     feed.add_system_notice("Turn cancelled.");
                 } else {
-                    feed.add_system_notice(format!("Turn ended with status \"{}\".", resp.status));
+                    let detail = resp.text_content();
+                    if detail.trim().is_empty() {
+                        feed.add_system_notice(format!(
+                            "Turn ended with status \"{}\".",
+                            resp.status
+                        ));
+                    } else {
+                        feed.add_system_notice(detail);
+                    }
                 }
             }
             Ok(Err(err)) => {
@@ -2853,6 +3909,12 @@ impl ChatView {
         self.modal_focus_handle.is_focused(window)
     }
 
+    /// Logical scroll offset of the active message feed list.
+    pub fn feed_scroll_top(&self) -> (usize, Pixels) {
+        let top = self.feed_list.logical_scroll_top();
+        (top.item_ix, top.offset_in_item)
+    }
+
     // ------------------------------------------------------------------
     // Approvals & palette
     // ------------------------------------------------------------------
@@ -2985,6 +4047,7 @@ impl ChatView {
     fn execute_palette_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
         match action {
             PaletteAction::NewChat => self.request_new_chat(cx),
+            PaletteAction::AddProject => self.add_project_via_picker(cx),
             PaletteAction::SelectSession(id) => self.switch_session(id, cx),
             PaletteAction::SwitchModel => self.request_model_picker(cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar_and_save(cx),
@@ -3078,31 +4141,73 @@ impl ChatView {
         cx.notify();
     }
 
-    /// B32: open the picker immediately, then populate it from the live backend catalog.
+    /// B32: open the picker immediately from the cached catalog (instant),
+    /// while refreshing in the background when connected.
     fn request_model_picker(&mut self, cx: &mut Context<Self>) {
-        let search_query = match &self.shell.active_modal {
-            ActiveModal::ModelPicker(picker) => picker.search_query.clone(),
-            _ => String::new(),
+        self.request_model_picker_with_refresh(false, cx);
+    }
+
+    fn request_model_picker_with_refresh(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        let (search_query, effort_menu_target) = match &self.shell.active_modal {
+            ActiveModal::ModelPicker(picker) => (
+                picker.search_query.clone(),
+                picker.effort_menu_target.clone(),
+            ),
+            _ => (String::new(), None),
         };
         let session_id = self.shell.active_session_id.clone();
         let sid = session_id.clone().unwrap_or_else(|| "default".to_string());
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         let request_id = self.model_picker_generation;
-        let mut picker = ModelPickerModal::loading(
-            self.model_id.clone().unwrap_or_default(),
-            self.current_provider.clone(),
-            request_id,
-            session_id.clone(),
-        );
+        let favorites: HashSet<String> =
+            self.preferences.favorite_models.iter().cloned().collect();
+        let selected_model = self.model_id.clone().unwrap_or_default();
+        let selected_provider = self.current_provider.clone();
+
+        let mut picker = if !force_refresh && !self.model_catalog.is_empty() {
+            let mut cached = ModelPickerModal::new(
+                selected_model,
+                selected_provider,
+                self.model_catalog.clone(),
+            )
+            .with_preferences(
+                favorites,
+                self.reasoning_effort.clone(),
+                self.custom_base_url.clone(),
+            );
+            cached.request_id = request_id;
+            cached.session_id = session_id.clone();
+            cached.is_refreshing = self.bridge.is_connected();
+            cached
+        } else {
+            ModelPickerModal::loading(
+                selected_model,
+                selected_provider,
+                request_id,
+                session_id.clone(),
+            )
+            .with_preferences(
+                favorites,
+                self.reasoning_effort.clone(),
+                self.custom_base_url.clone(),
+            )
+        };
         if !search_query.is_empty() {
             picker.set_search(search_query);
         }
+        picker.effort_menu_target = effort_menu_target;
+        let opened_from_cache = picker.is_ready();
         self.shell.show_model_picker(picker);
 
         if !self.bridge.is_connected() {
-            if let Some(picker) = self.model_picker_mut(request_id) {
-                picker
-                    .set_error("Not connected to the HEX runtime — cannot load the model catalog.");
+            if !opened_from_cache {
+                if let Some(picker) = self.model_picker_mut(request_id) {
+                    picker.set_error(
+                        "Not connected to the HEX runtime — cannot load the model catalog.",
+                    );
+                }
+            } else if let Some(picker) = self.model_picker_mut(request_id) {
+                picker.is_refreshing = false;
             }
             cx.notify();
             return;
@@ -3131,6 +4236,7 @@ impl ChatView {
                         let active_provider = catalog.provider.clone();
                         let warning = catalog.error.clone();
                         let preserve_home_draft = session_id.is_none() && view.draft_model_manual;
+                        let catalog_changed = view.model_catalog != entries;
                         if preserve_home_draft {
                             view.model_catalog = entries.clone();
                         } else {
@@ -3155,22 +4261,33 @@ impl ChatView {
                             (selected_model, selected_provider)
                         };
                         if let Some(picker) = view.model_picker_mut(request_id) {
-                            picker.set_catalog(
-                                entries,
-                                selected_model,
-                                selected_provider,
-                                warning,
-                            );
+                            picker.is_refreshing = false;
+                            if !picker.is_ready() || catalog_changed || picker.warning != warning {
+                                picker.set_catalog(
+                                    entries,
+                                    selected_model,
+                                    selected_provider,
+                                    warning,
+                                );
+                            }
                         }
                     }
                     Ok(Err(err)) => {
                         if let Some(picker) = view.model_picker_mut(request_id) {
-                            picker.set_error(format!("Could not load the model catalog: {err}"));
+                            picker.is_refreshing = false;
+                            if !picker.is_ready() {
+                                picker.set_error(format!(
+                                    "Could not load the model catalog: {err}"
+                                ));
+                            }
                         }
                     }
                     Err(err) => {
                         if let Some(picker) = view.model_picker_mut(request_id) {
-                            picker.set_error(format!("Model catalog task aborted: {err}"));
+                            picker.is_refreshing = false;
+                            if !picker.is_ready() {
+                                picker.set_error(format!("Model catalog task aborted: {err}"));
+                            }
                         }
                     }
                 }
@@ -3179,6 +4296,72 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    fn toggle_favorite_model(&mut self, model_id: &str, cx: &mut Context<Self>) {
+        if let Some(pos) = self
+            .preferences
+            .favorite_models
+            .iter()
+            .position(|id| id == model_id)
+        {
+            self.preferences.favorite_models.remove(pos);
+        } else {
+            self.preferences.favorite_models.push(model_id.to_string());
+        }
+        let _ = self.save_desktop_preferences();
+        if let ActiveModal::ModelPicker(picker) = &mut self.shell.active_modal {
+            picker.toggle_favorite(model_id);
+        }
+        cx.notify();
+    }
+
+    fn apply_reasoning_effort_choice(
+        &mut self,
+        model_id: String,
+        provider: String,
+        effort: String,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = match effort.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => "none".to_string(),
+            "ultra" => "max".to_string(),
+            other => other.to_string(),
+        };
+        self.reasoning_effort = normalized.clone();
+        self.shell
+            .composer
+            .model_pill
+            .set_reasoning_effort(normalized.clone());
+
+        let switching_model =
+            model_id != self.current_model || (!provider.is_empty() && provider != self.current_provider);
+        self.shell.dismiss_modal();
+        if switching_model {
+            self.apply_model_choice(model_id, provider, cx);
+        }
+
+        if self.bridge.is_connected() {
+            let bridge = self.bridge.clone();
+            let rt = self.rt.clone();
+            let updates = serde_json::json!({
+                "model": {
+                    "reasoningEffort": normalized
+                }
+            });
+            cx.spawn(async move |this, cx| {
+                let res = rt
+                    .spawn(async move { bridge.set_config(updates, None).await })
+                    .await;
+                if let Ok(Err(err)) = res {
+                    let _ = this.update(cx, |view, cx| {
+                        view.show_toast(format!("Reasoning effort update failed: {err}"), cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     fn model_picker_mut(&mut self, request_id: u64) -> Option<&mut ModelPickerModal> {
@@ -3772,7 +4955,17 @@ impl ChatView {
                 }
                 if matches!(
                     key,
-                    "enter" | "up" | "arrowup" | "down" | "arrowdown" | "home" | "end"
+                    "enter"
+                        | "up"
+                        | "arrowup"
+                        | "down"
+                        | "arrowdown"
+                        | "left"
+                        | "arrowleft"
+                        | "right"
+                        | "arrowright"
+                        | "home"
+                        | "end"
                 ) {
                     cx.notify();
                     true
@@ -3985,6 +5178,10 @@ impl ChatView {
     }
 
     fn on_submit(&mut self, _: &shortcuts::SubmitPrompt, _: &mut Window, cx: &mut Context<Self>) {
+        if self.show_teams {
+            self.run_team_action("start", cx);
+            return;
+        }
         if self.handle_modal_key("enter", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -4033,6 +5230,10 @@ impl ChatView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.show_teams {
+            self.close_teams(cx);
+            return;
+        }
         if self.handle_modal_key("escape", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -4272,6 +5473,20 @@ impl ChatView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.show_teams && !self.shell.active_modal.is_open() {
+            let key = event.keystroke.key.as_str();
+            let text = event.keystroke.key_char.clone();
+            if key == "escape" {
+                self.close_teams(cx);
+            } else if key == "enter" {
+                let action = self.team_workspace.enter_action();
+                self.run_team_command(action, cx);
+            } else if self.team_workspace.handle_key(key, text.as_deref()) {
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if !self.shell.active_modal.is_open() {
             return;
         }
@@ -5141,6 +6356,40 @@ impl ChatView {
         }
     }
 
+    fn toggle_work_group(&mut self, assistant_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(assistant) = find_assistant_mut(&mut self.shell.feed, assistant_id) {
+            assistant.toggle_work_group();
+            motion::RevealMotion::for_identity(
+                cx.entity().entity_id(),
+                "work_reveal",
+                &format!("work_{assistant_id}"),
+            )
+            .set(window, cx, assistant.work_expanded);
+            self.shell.feed.mark_changed();
+            cx.notify();
+        }
+    }
+
+    fn toggle_work_step(
+        &mut self,
+        assistant_id: &str,
+        step_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(assistant) = find_assistant_mut(&mut self.shell.feed, assistant_id) {
+            let expanded = assistant.toggle_work_step(step_index);
+            motion::RevealMotion::for_identity(
+                cx.entity().entity_id(),
+                "work_step_reveal",
+                &format!("{assistant_id}:{step_index}"),
+            )
+            .set(window, cx, expanded);
+            self.shell.feed.mark_changed();
+            cx.notify();
+        }
+    }
+
     /// Expands or collapses the Changes card on an assistant message (P4).
     fn toggle_changes(&mut self, assistant_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(assistant) = find_assistant_mut(&mut self.shell.feed, assistant_id) {
@@ -5173,67 +6422,107 @@ impl ChatView {
     /// Per-assistant handlers for the session feed: Copy, Retry, Changes,
     /// and the reasoning/tool disclosures. Built per render because they
     /// capture message state and the weak entity handle.
-    fn action_bar_handlers(&self, cx: &mut Context<Self>) -> HashMap<String, ActionBarHandlers> {
-        let mut bars: HashMap<String, ActionBarHandlers> = HashMap::new();
-        for item in &self.shell.feed.messages {
-            if let MessageItem::Assistant(view) = item {
-                let weak = cx.entity().downgrade();
-                let weak_retry = weak.clone();
-                let weak_changes = weak.clone();
-                let weak_reasoning = weak.clone();
-                let weak_tool_input = weak.clone();
-                let weak_tool_output = weak;
-                let retry_id = view.id.clone();
-                let changes_id = view.id.clone();
-                let reasoning_id = view.id.clone();
-                let tool_input_id = view.id.clone();
-                let tool_output_id = view.id.clone();
-                let content = view.content.clone();
-                bars.insert(
-                    view.id.clone(),
-                    ActionBarHandlers {
-                        copy: Some(Rc::new(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
-                        })),
-                        copy_payload: Some(Rc::new(move |text: &str, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-                        })),
-                        retry: Some(Rc::new(move |_, _, cx| {
-                            weak_retry
-                                .update(cx, |this, cx| this.regenerate(&retry_id, cx))
-                                .ok();
-                        })),
-                        changes: Some(Rc::new(move |_, window, cx| {
-                            weak_changes
-                                .update(cx, |this, cx| this.toggle_changes(&changes_id, window, cx))
-                                .ok();
-                        })),
-                        reasoning: Some(Rc::new(move |_, window, cx| {
-                            weak_reasoning
-                                .update(cx, |this, cx| {
-                                    this.toggle_reasoning(&reasoning_id, window, cx)
-                                })
-                                .ok();
-                        })),
-                        tool_input: Some(Rc::new(move |call_id, _, window, cx| {
-                            weak_tool_input
-                                .update(cx, |this, cx| {
-                                    this.toggle_tool_input(&tool_input_id, call_id, window, cx)
-                                })
-                                .ok();
-                        })),
-                        tool_output: Some(Rc::new(move |call_id, _, window, cx| {
-                            weak_tool_output
-                                .update(cx, |this, cx| {
-                                    this.toggle_tool_output(&tool_output_id, call_id, window, cx)
-                                })
-                                .ok();
-                        })),
-                    },
-                );
-            }
+    fn show_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast_generation = self.toast_generation.wrapping_add(1);
+        let gen = self.toast_generation;
+        self.toast_message = Some(message.into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.toast_generation == gen {
+                    view.toast_message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn action_bar_handlers_for(weak: WeakEntity<Self>, assistant_id: &str) -> ActionBarHandlers {
+        let weak_copy = weak.clone();
+        let weak_copy_payload = weak.clone();
+        let weak_retry = weak.clone();
+        let weak_changes = weak.clone();
+        let weak_work_group = weak.clone();
+        let weak_work_step = weak.clone();
+        let weak_reasoning = weak.clone();
+        let weak_tool_input = weak.clone();
+        let weak_tool_output = weak;
+        let copy_id = assistant_id.to_string();
+        let retry_id = assistant_id.to_string();
+        let changes_id = assistant_id.to_string();
+        let work_group_id = assistant_id.to_string();
+        let work_step_id = assistant_id.to_string();
+        let reasoning_id = assistant_id.to_string();
+        let tool_input_id = assistant_id.to_string();
+        let tool_output_id = assistant_id.to_string();
+        ActionBarHandlers {
+            copy: Some(Rc::new(move |_, _, cx| {
+                let _ = weak_copy.update(cx, |this, cx| {
+                    if let Some(content) =
+                        this.shell.feed.messages.iter().rev().find_map(|m| match m {
+                            MessageItem::Assistant(a) if a.id == copy_id => Some(a.content.clone()),
+                            _ => None,
+                        })
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(content));
+                        this.show_toast("Copied response to clipboard", cx);
+                    }
+                });
+            })),
+            copy_payload: Some(Rc::new(move |text: &str, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                let _ = weak_copy_payload.update(cx, |this, cx| {
+                    this.show_toast("Copied to clipboard", cx);
+                });
+            })),
+            retry: Some(Rc::new(move |_, _, cx| {
+                weak_retry
+                    .update(cx, |this, cx| this.regenerate(&retry_id, cx))
+                    .ok();
+            })),
+            changes: Some(Rc::new(move |_, window, cx| {
+                weak_changes
+                    .update(cx, |this, cx| this.toggle_changes(&changes_id, window, cx))
+                    .ok();
+            })),
+            work_group: Some(Rc::new(move |_, window, cx| {
+                weak_work_group
+                    .update(cx, |this, cx| this.toggle_work_group(&work_group_id, window, cx))
+                    .ok();
+            })),
+            work_step: Some(Rc::new(move |step_index, _, window, cx| {
+                weak_work_step
+                    .update(cx, |this, cx| {
+                        this.toggle_work_step(&work_step_id, step_index, window, cx)
+                    })
+                    .ok();
+            })),
+            reasoning: Some(Rc::new(move |_, window, cx| {
+                weak_reasoning
+                    .update(cx, |this, cx| {
+                        this.toggle_reasoning(&reasoning_id, window, cx)
+                    })
+                    .ok();
+            })),
+            tool_input: Some(Rc::new(move |call_id, _, window, cx| {
+                weak_tool_input
+                    .update(cx, |this, cx| {
+                        this.toggle_tool_input(&tool_input_id, call_id, window, cx)
+                    })
+                    .ok();
+            })),
+            tool_output: Some(Rc::new(move |call_id, _, window, cx| {
+                weak_tool_output
+                    .update(cx, |this, cx| {
+                        this.toggle_tool_output(&tool_output_id, call_id, window, cx)
+                    })
+                    .ok();
+            })),
         }
-        bars
     }
 
     fn render_composer(
@@ -5394,7 +6683,8 @@ impl ChatView {
                     motion::press_feedback(
                         div()
                             .id("composer_attach")
-                            .debug_selector(|| "composer_attach".into()),
+                            .debug_selector(|| "composer_attach".into())
+                            .tooltip(text_tooltip("Attach files")),
                         attach,
                         cx,
                     ),
@@ -5410,15 +6700,16 @@ impl ChatView {
                     attach_values,
                 )),
             )
+            .child(div().flex_1())
             .child(
                 motion::hover_feedback(
                     motion::press_feedback(
                         div()
                             .id("model_pill_button")
                             .debug_selector(|| "model_pill_button".into())
+                            .tooltip(text_tooltip("Switch model"))
                             .min_w_0()
-                            .max_w(px(320.0))
-                            .flex_1(),
+                            .max_w(px(360.0)),
                         model,
                         cx,
                     ),
@@ -5428,22 +6719,45 @@ impl ChatView {
                     this.request_model_picker(cx);
                 }))
                 .child(
-                    mockup_pill_base(theme)
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(7.0))
                         .min_w_0()
-                        .max_w(px(320.0))
+                        .max_w(px(360.0))
+                        .rounded(px(8.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .text_size(px(13.5))
+                        .line_height(px(18.0))
+                        .text_color(theme.mockup_text)
                         .bg(model_values
-                            .color(theme.mockup_pill.into(), theme.mockup_pill_hover.into()))
+                            .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into()))
+                        .child(render_model_brand_icon(
+                            &self.shell.composer.model_pill.provider_name,
+                            &self.shell.composer.model_pill.model_name,
+                            theme,
+                            14.0,
+                        ))
                         .child(
                             div()
                                 .min_w_0()
-                                .flex_1()
                                 .truncate()
-                                .child(self.shell.composer.model_pill.display_label().to_string()),
+                                .child(self.shell.composer.model_pill.clean_display_label()),
                         )
+                        .when_some(self.shell.composer.model_pill.formatted_effort(), |row, effort| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(effort),
+                            )
+                        })
                         .child(mockup_pill_chevron()),
                 ),
             )
-            .child(div().flex_1())
             .child(
                 motion::hover_feedback(
                     motion::press_feedback(
@@ -5517,17 +6831,36 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        // Structural changes remeasure the list. While a turn streams, only the
-        // active assistant row grows, so keep every other row's measurement.
+        // Structural changes remeasure the list. While a turn appends, streams, or finishes
+        // within the same session, splice only the affected tail range so prior row heights stay cached.
         let item_count = self.shell.feed.len();
         let feed_revision = self.shell.feed.revision();
-        if item_count != self.feed_synced_count {
+        let streaming_row = self.shell.feed.streaming_row_index();
+        let same_session = self.feed_synced_session_id == self.shell.active_session_id;
+        if !same_session {
             self.feed_list.reset(item_count);
+            self.feed_synced_session_id = self.shell.active_session_id.clone();
+            self.feed_synced_count = item_count;
+            self.feed_synced_revision = feed_revision;
+        } else if item_count != self.feed_synced_count {
+            if self.feed_synced_count > 0
+                && item_count > self.feed_synced_count
+                && feed_revision > self.feed_synced_revision
+            {
+                let start = self
+                    .feed_synced_streaming_row
+                    .unwrap_or(self.feed_synced_count)
+                    .min(self.feed_synced_count);
+                self.feed_list
+                    .splice(start..self.feed_synced_count, item_count - start);
+            } else {
+                self.feed_list.reset(item_count);
+            }
             self.feed_synced_count = item_count;
             self.feed_synced_revision = feed_revision;
         } else if feed_revision != self.feed_synced_revision {
-            if self.shell.feed.is_streaming {
-                if let Some(index) = self.shell.feed.streaming_row_index() {
+            if let Some(index) = streaming_row.or(self.feed_synced_streaming_row) {
+                if index < item_count {
                     self.feed_list.splice(index..index + 1, 1);
                 } else {
                     self.feed_list.reset(item_count);
@@ -5537,12 +6870,19 @@ impl ChatView {
             }
             self.feed_synced_revision = feed_revision;
         }
-        let bars = self.action_bar_handlers(cx);
+        self.feed_synced_streaming_row = streaming_row;
+        let view_entity = cx.entity().clone();
+        let weak = view_entity.downgrade();
+        let item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>> =
+            Rc::new(move |ix, cx| view_entity.read(cx).shell.feed.messages.get(ix).cloned());
+        let handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers> =
+            Rc::new(move |id, _| Self::action_bar_handlers_for(weak.clone(), id));
         let motion_owner = cx.entity().entity_id();
-        let feed = self.shell.feed.render_scrolled(
+        let feed = self.shell.feed.render_scrolled_lazy(
             theme,
             &self.feed_list,
-            bars,
+            item_at,
+            handlers_for,
             self.action_token_count(),
             cx,
             motion_owner,
@@ -5594,6 +6934,52 @@ impl ChatView {
                     ),
             );
         }
+        if self
+            .feed_scrolled_up
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && !self.shell.feed.is_empty()
+        {
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .bottom(px(10.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("feed_jump_to_latest")
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded_full()
+                            .bg(theme.mockup_surface)
+                            .border_1()
+                            .border_color(theme.mockup_border_strong)
+                            .shadow_md()
+                            .text_size(px(12.0))
+                            .text_color(theme.mockup_text)
+                            .hover(|s| s.bg(theme.mockup_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let count = this.shell.feed.len();
+                                this.feed_list.scroll_to(gpui::ListOffset {
+                                    item_ix: count,
+                                    offset_in_item: px(0.0),
+                                });
+                                this.feed_scrolled_up
+                                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                                cx.notify();
+                            }))
+                            .child(crate::ui::icon_svg("chevron-down", 12.0).text_color(theme.accent_blue))
+                            .child("Jump to latest"),
+                    ),
+            );
+        }
         let feed = layer;
 
         div()
@@ -5605,9 +6991,7 @@ impl ChatView {
             .flex_col()
             .overflow_hidden()
             .bg(theme.mockup_canvas)
-            // Header h60: non-overlapping control columns that stay clear of
-            // the traffic lights as the sidebar opens and closes.
-            .child(self.render_session_header(theme, window, cx))
+            .children(self.render_team_session_header(theme, cx))
             .children(self.render_update_banner(theme, cx))
             .child(feed)
             .child(
@@ -5620,80 +7004,351 @@ impl ChatView {
             )
     }
 
-    fn render_session_header(
+    fn render_nav_cluster(
         &self,
         theme: &HermesTheme,
-        window: &mut Window,
+        toggle_id: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (sidebar_width_key, _) = self.sidebar_motion_keys(cx);
-        let sidebar_progress = motion::MotionSystem::value(cx, sidebar_width_key).clamp(0.0, 1.0);
-        let sidebar_width = if f32::from(window.viewport_size().width)
-            < crate::ui::sidebar::SIDEBAR_COMPACT_BREAKPOINT
-        {
-            crate::ui::sidebar::SIDEBAR_COMPACT_WIDTH
+        let can_back = self.can_go_back();
+        let can_forward = self.can_go_forward();
+        let sidebar_toggle = div()
+            .id(toggle_id)
+            .debug_selector(move || toggle_id.to_string())
+            .cursor_pointer()
+            .tooltip(text_tooltip("Toggle sidebar (\u{2318}B)"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_sidebar_and_save(cx);
+            }))
+            .child(mockup_icon_button(
+                theme,
+                "sidebar",
+                crate::ui::shell::HEADER_ICON,
+                theme.mockup_text_muted,
+                None,
+            ));
+
+        let mut back_btn = div()
+            .id("nav_back")
+            .debug_selector(|| "nav_back".to_string())
+            .tooltip(text_tooltip("Back"))
+            .child(mockup_icon_button(
+                theme,
+                "arrow-left",
+                crate::ui::shell::HEADER_ICON,
+                if can_back {
+                    theme.mockup_text_muted
+                } else {
+                    theme.mockup_text_dim
+                },
+                None,
+            ));
+        if can_back {
+            back_btn = back_btn
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.navigate_back(cx)));
         } else {
-            SIDEBAR_WIDTH
-        };
+            back_btn = back_btn.opacity(0.4);
+        }
+
+        let mut forward_btn = div()
+            .id("nav_forward")
+            .debug_selector(|| "nav_forward".to_string())
+            .tooltip(text_tooltip("Forward"))
+            .child(mockup_icon_button(
+                theme,
+                "arrow-right",
+                crate::ui::shell::HEADER_ICON,
+                if can_forward {
+                    theme.mockup_text_muted
+                } else {
+                    theme.mockup_text_dim
+                },
+                None,
+            ));
+        if can_forward {
+            forward_btn = forward_btn
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.navigate_forward(cx)));
+        } else {
+            forward_btn = forward_btn.opacity(0.4);
+        }
+
+        div()
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .child(sidebar_toggle)
+            .child(back_btn)
+            .child(forward_btn)
+    }
+
+    fn render_sidebar_titlebar_cap(
+        &self,
+        theme: &HermesTheme,
+        visible_sidebar: f32,
+        sidebar_alpha: f32,
+    ) -> Div {
+        div()
+            .debug_selector(|| "titlebar_sidebar_cap".to_string())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(px(visible_sidebar))
+            .opacity(sidebar_alpha)
+            .bg(theme.mockup_sidebar)
+            .border_r_1()
+            .border_color(theme.mockup_border)
+    }
+
+    fn render_window_titlebar(
+        &self,
+        theme: &HermesTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let sidebar_width = self.effective_sidebar_width(window);
+        let (sidebar_width_key, sidebar_opacity) = self.sidebar_motion_keys(cx);
+        let sidebar_progress = motion::MotionSystem::value(cx, sidebar_width_key).clamp(0.0, 1.0);
+        let sidebar_alpha = motion::MotionSystem::value(cx, sidebar_opacity).clamp(0.0, 1.0);
+        let show_sidebar_cap =
+            !self.shell.sidebar_collapsed || sidebar_progress > 0.0 || sidebar_alpha > 0.0;
         let visible_sidebar = sidebar_width * sidebar_progress;
-        let traffic_gutter = (crate::ui::shell::TRAFFIC_LIGHT_GUTTER - visible_sidebar)
-            .clamp(
-                crate::ui::shell::HEADER_PADDING_X,
-                crate::ui::shell::TRAFFIC_LIGHT_GUTTER,
-            );
+
+        if self.show_home {
+            let search_button = div()
+                .id("home_search_button")
+                .debug_selector(|| "home_search_button".to_string())
+                .tooltip(text_tooltip("Command palette (\u{2318}K)"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_palette(&shortcuts::ToggleCommandPalette, window, cx);
+                }))
+                .child(mockup_icon_button(
+                    theme,
+                    "search",
+                    home::TOP_BAR_ICON_SIZE,
+                    theme.mockup_text_muted,
+                    None,
+                ));
+            let bell_button = div()
+                .id("home_bell_button")
+                .debug_selector(|| "home_bell_button".to_string())
+                .tooltip(text_tooltip("Pending approvals & notifications"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_first_pending_approval(cx);
+                }))
+                .child(mockup_icon_button(
+                    theme,
+                    "bell",
+                    home::TOP_BAR_ICON_SIZE,
+                    theme.mockup_text_muted,
+                    None,
+                ));
+            let settings_button = div()
+                .id("home_settings_button")
+                .debug_selector(|| "home_settings_button".to_string())
+                .tooltip(text_tooltip("Settings (\u{2318},)"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_open_settings(&shortcuts::OpenSettings, window, cx);
+                }))
+                .child(mockup_icon_button(
+                    theme,
+                    "settings",
+                    home::TOP_BAR_ICON_SIZE,
+                    theme.mockup_text_muted,
+                    None,
+                ));
+            let bell_dot = if self.shell.sidebar.pending_approvals > 0 {
+                let dot = div()
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(7.0))
+                    .size(px(home::CONTINUE_DOT_SIZE))
+                    .rounded_full()
+                    .bg(theme.accent_blue);
+                if motion::MotionSystem::is_reduced(cx) {
+                    dot.into_any_element()
+                } else {
+                    dot.with_animation(
+                        "home_bell_pl",
+                        Animation::new(motion::PULSE_PERIOD).repeat(),
+                        |el, phase| {
+                            let elapsed = std::time::Duration::from_secs_f32(
+                                phase * motion::PULSE_PERIOD.as_secs_f32(),
+                            );
+                            el.opacity(motion::pulse_opacity(elapsed))
+                        },
+                    )
+                    .into_any_element()
+                }
+            } else {
+                div().into_any_element()
+            };
+
+            return div()
+                .debug_selector(|| "home_top_bar".to_string())
+                .relative()
+                .w_full()
+                .h(px(home::TOP_BAR_HEIGHT))
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pr(px(home::TOP_BAR_PADDING_X))
+                .when(show_sidebar_cap, |bar| {
+                    bar.child(self.render_sidebar_titlebar_cap(
+                        theme,
+                        visible_sidebar,
+                        sidebar_alpha,
+                    ))
+                })
+                .child(
+                    div()
+                        .h_full()
+                        .flex_none()
+                        .when(show_sidebar_cap && visible_sidebar > 0.0, |left| {
+                            left.min_w(px(visible_sidebar))
+                        })
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(
+                            platform::titlebar_drag_region("home_traffic_gutter")
+                                .w(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER))
+                                .flex_none(),
+                        )
+                        .child(self.render_nav_cluster(theme, "home_sidebar_toggle", cx))
+                        .when(show_sidebar_cap && visible_sidebar > 0.0, |left| {
+                            left.child(
+                                platform::titlebar_drag_region("home_sidebar_cap_drag")
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .min_w_0()
+                        .debug_selector(|| "home_top_bar_drag".to_string())
+                        .window_control_area(WindowControlArea::Drag)
+                        .on_mouse_down(MouseButton::Left, platform::on_titlebar_mouse_down),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(search_button)
+                        .child(div().relative().child(bell_button).child(bell_dot))
+                        .child(settings_button),
+                );
+        }
+
         div()
             .debug_selector(|| "session_header".to_string())
+            .relative()
             .w_full()
             .h(px(crate::ui::shell::HEADER_HEIGHT))
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
+            .when(show_sidebar_cap, |bar| {
+                bar.child(self.render_sidebar_titlebar_cap(theme, visible_sidebar, sidebar_alpha))
+            })
             .child(
-                platform::titlebar_drag_region("header_traffic_gutter")
-                    .w(px(traffic_gutter))
+                div()
+                    .h_full()
+                    .flex_none()
+                    .when(show_sidebar_cap && visible_sidebar > 0.0, |left| {
+                        left.min_w(px(visible_sidebar))
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        platform::titlebar_drag_region("header_traffic_gutter")
+                            .w(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER))
+                            .flex_none(),
+                    )
+                    .child(self.render_nav_cluster(theme, "header_toggle", cx))
+                    .when(show_sidebar_cap && visible_sidebar > 0.0, |left| {
+                        left.child(
+                            platform::titlebar_drag_region("header_sidebar_cap_drag")
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                    }),
+            )
+            .child(
+                platform::titlebar_drag_region("header_left_drag_gutter")
+                    .w(px(12.0))
                     .flex_none(),
             )
             .child(
                 div()
-                    .w(px(crate::ui::shell::SEGMENT_BUTTON))
                     .h_full()
                     .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(
+                    .child({
+                        let label = if self.shell.sidebar.has_active_project {
+                            let branch = &self.shell.sidebar.git_branch;
+                            if !branch.is_empty() && branch != "…" && branch != "no git" {
+                                format!("{} · {}", self.shell.sidebar.workspace_name, branch)
+                            } else {
+                                self.shell.sidebar.workspace_name.clone()
+                            }
+                        } else {
+                            "Add project".to_string()
+                        };
                         div()
-                            .id("header_toggle")
-                            .debug_selector(|| "header_toggle".to_string())
+                            .id("header_project_pill")
                             .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded_full()
+                            .bg(theme.mockup_dock)
+                            .border_1()
+                            .border_color(theme.mockup_dock_border)
+                            .hover(|s| s.bg(theme.mockup_hover))
+                            .tooltip(text_tooltip("Add or switch HEX project"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_sidebar_and_save(cx);
+                                this.add_project_via_picker(cx);
                             }))
-                            .child(mockup_icon_button(
-                                theme,
-                                "hamburger",
-                                crate::ui::shell::HEADER_ICON,
-                                theme.mockup_text_muted,
-                                None,
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(crate::ui::shell::HEADER_VIEW_WIDTH))
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .child(self.render_chat_header_indicator(theme))
-                    .child(
-                        platform::titlebar_drag_region("header_indicator_gutter")
-                            .w(px(crate::ui::shell::HEADER_PADDING_X))
-                            .flex_none(),
-                    ),
+                            .child(
+                                crate::ui::icon_svg(
+                                    crate::ui::sidebar::project_icon_name(
+                                        self.shell.sidebar.has_active_project
+                                            && self.shell.sidebar.active_project_is_cloud(),
+                                    ),
+                                    12.0,
+                                )
+                                .text_color(theme.mockup_text_muted),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(200.0))
+                                    .truncate()
+                                    .font_family(theme.font_mono()[0].clone())
+                                    .text_size(px(11.5))
+                                    .text_color(theme.mockup_text_muted)
+                                    .child(label),
+                            )
+                    }),
             )
             .child(
                 platform::titlebar_drag_region("header_drag_region")
@@ -5717,6 +7372,7 @@ impl ChatView {
                             .debug_selector(|| "header_bell".to_string())
                             .relative()
                             .cursor_pointer()
+                            .tooltip(text_tooltip("Pending approvals & notifications"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.pending_approval_count() > 0 {
                                     this.open_first_pending_approval(cx);
@@ -5757,6 +7413,7 @@ impl ChatView {
                             .id("header_device")
                             .debug_selector(|| "header_device".to_string())
                             .cursor_pointer()
+                            .tooltip(text_tooltip("Cloud account & devices"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_account_modal(cx);
                             }))
@@ -5773,48 +7430,18 @@ impl ChatView {
                             .id("header_more")
                             .debug_selector(|| "header_more".to_string())
                             .cursor_pointer()
+                            .tooltip(text_tooltip("Settings (\u{2318},)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_open_settings(&shortcuts::OpenSettings, window, cx);
                             }))
                             .child(mockup_icon_button(
                                 theme,
-                                "more",
+                                "settings",
                                 crate::ui::shell::HEADER_ICON,
                                 theme.mockup_text_muted,
                                 None,
                             )),
                     ),
-            )
-    }
-
-    /// Static Chat view indicator: bg `#191919`, border `#232323`, radius 12,
-    /// padding 3; active 32×32 icon button with radius 8 and bg `#262626`.
-    /// Files, Browser, and Terminal stay hidden until their panes are functional.
-    fn render_chat_header_indicator(&self, theme: &HermesTheme) -> Div {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .p(px(crate::ui::shell::SEGMENTED_PADDING))
-            .rounded(px(crate::ui::shell::SEGMENTED_RADIUS))
-            .bg(theme.mockup_dock)
-            .border_1()
-            .border_color(theme.mockup_dock_border)
-            .child(
-                div()
-                    .id("segment_chat")
-                    .debug_selector(|| "segment_chat".to_string())
-                    .size(px(crate::ui::shell::SEGMENT_BUTTON))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(crate::ui::shell::SEGMENT_BUTTON_RADIUS))
-                    .text_color(theme.mockup_text_muted)
-                    .bg(theme.mockup_seg_active)
-                    .child(crate::ui::icon_svg(
-                        "chat",
-                        crate::ui::shell::SEGMENT_ICON,
-                    )),
             )
     }
 
@@ -5906,6 +7533,11 @@ impl ChatView {
                 if let Some(error) = &load_error {
                     view.shell.feed.add_system_notice(error.clone());
                 }
+                if let Ok(Ok(cfg)) = &res {
+                    if let Some(model) = &cfg.config.model {
+                        view.apply_runtime_model_settings(model);
+                    }
+                }
                 if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
                     match res {
                         Ok(Ok(cfg)) => modal.apply_view(&cfg),
@@ -5965,8 +7597,35 @@ impl ChatView {
         .detach();
 
         self.refresh_settings_providers(cx);
+        self.request_storage_breakdown(generation, cx);
         self.shell.active_modal = ActiveModal::Settings(modal);
         cx.notify();
+    }
+
+    fn request_storage_breakdown(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt.spawn(async move { bridge.storage_breakdown().await }).await;
+            this.update(cx, |view, cx| {
+                if view.settings_generation != generation {
+                    return;
+                }
+                if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
+                    match res {
+                        Ok(Ok(breakdown)) => modal.set_storage_breakdown(breakdown),
+                        Ok(Err(err)) => modal.fail_maintenance(format!("Storage scan failed: {err}")),
+                        Err(err) => modal.fail_maintenance(format!("Storage scan task aborted: {err}")),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn refresh_settings_providers(&mut self, cx: &mut Context<Self>) {
@@ -6011,6 +7670,18 @@ impl ChatView {
             // Read-only preview: stays inside the settings modal and never
             // mutates config, so the dirty guard below does not apply.
             self.execute_gc_preview(cx);
+            return;
+        }
+        if key == "desktop.action.storageScan" {
+            self.execute_storage_scan(cx);
+            return;
+        }
+        if key == "desktop.action.gcRun" {
+            self.execute_gc_run(cx);
+            return;
+        }
+        if key == "desktop.action.cleanArtifacts" {
+            self.execute_clean_artifacts(cx);
             return;
         }
         if !matches!(
@@ -6400,6 +8071,146 @@ impl ChatView {
         cx.notify();
     }
 
+    fn execute_storage_scan(&mut self, cx: &mut Context<Self>) {
+        let ActiveModal::Settings(modal) = &mut self.shell.active_modal else {
+            return;
+        };
+        let generation = self.settings_generation;
+        modal.busy = true;
+        modal.error = None;
+        modal.status = Some("Scanning .hex/data and workspace build caches…".to_string());
+        self.request_storage_breakdown(generation, cx);
+        cx.notify();
+    }
+
+    fn execute_gc_run(&mut self, cx: &mut Context<Self>) {
+        let (armed, auto_vacuum) = {
+            let ActiveModal::Settings(modal) = &mut self.shell.active_modal else {
+                return;
+            };
+            let armed = modal.gc_confirm_armed;
+            let auto_vac = modal
+                .fields
+                .iter()
+                .find_map(|f| match f {
+                    crate::ui::modals::settings::SettingField::Toggle {
+                        key: "retention.autoVacuum",
+                        value,
+                        ..
+                    } => Some(*value),
+                    _ => None,
+                })
+                .unwrap_or(false);
+            modal.busy = true;
+            modal.error = None;
+            modal.status = Some(if armed {
+                "Running HEX retention cleanup…".to_string()
+            } else {
+                "Previewing reclaimable HEX retention data…".to_string()
+            });
+            (armed, auto_vac)
+        };
+        let generation = self.settings_generation;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    if armed {
+                        bridge.gc_run(auto_vacuum).await
+                    } else {
+                        bridge.gc_preview().await
+                    }
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.settings_generation != generation {
+                    return;
+                }
+                let mut completed = false;
+                if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
+                    match res {
+                        Ok(Ok(report)) => {
+                            if armed {
+                                modal.set_gc_run(report);
+                                completed = true;
+                            } else {
+                                modal.arm_gc_run(report);
+                            }
+                        }
+                        Ok(Err(err)) => modal.fail_maintenance(format!("Retention sweep failed: {err}")),
+                        Err(err) => modal.fail_maintenance(format!("Retention task aborted: {err}")),
+                    }
+                }
+                if completed {
+                    view.request_storage_breakdown(generation, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn execute_clean_artifacts(&mut self, cx: &mut Context<Self>) {
+        let armed = {
+            let ActiveModal::Settings(modal) = &mut self.shell.active_modal else {
+                return;
+            };
+            let armed = modal.clean_confirm_armed;
+            modal.busy = true;
+            modal.error = None;
+            modal.status = Some(if armed {
+                "Removing derived build caches…".to_string()
+            } else {
+                "Verifying build caches (dry-run & git-tracked check)…".to_string()
+            });
+            armed
+        };
+        let generation = self.settings_generation;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let params = hex_protocol::models::CleanArtifactsParams {
+            workspace_root: (!self.workspace.as_os_str().is_empty())
+                .then(|| self.workspace.display().to_string()),
+            targets: Vec::new(),
+            dry_run: !armed,
+            confirm: armed,
+            force: false,
+        };
+        cx.spawn(async move |this, cx| {
+            let res = rt.spawn(async move { bridge.clean_artifacts(params).await }).await;
+            this.update(cx, |view, cx| {
+                if view.settings_generation != generation {
+                    return;
+                }
+                let mut completed = false;
+                if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
+                    match res {
+                        Ok(Ok(report)) => {
+                            if armed {
+                                modal.set_clean_executed(report);
+                                completed = true;
+                            } else {
+                                modal.set_clean_preview(report);
+                            }
+                        }
+                        Ok(Err(err)) => modal.fail_maintenance(format!("Build cache clean failed: {err}")),
+                        Err(err) => modal.fail_maintenance(format!("Build cache clean task aborted: {err}")),
+                    }
+                }
+                if completed {
+                    view.request_storage_breakdown(generation, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// DX3: writes the modal's dirty diff via `config/set`; the fresh view in
     /// the response re-bases the modal, failures keep the operator's edits.
     fn execute_settings_save(&mut self, cx: &mut Context<Self>) {
@@ -6492,6 +8303,9 @@ impl ChatView {
                                 ));
                             }
                             view.clear_modal_history();
+                            if saved.changed.iter().any(|key| key.starts_with("model.")) {
+                                view.refresh_model_config(cx);
+                            }
                             if saved.changed.iter().any(|key| {
                                 matches!(key.as_str(), "model.cloudBaseUrl" | "model.cloudProvider")
                             }) {
@@ -6813,6 +8627,134 @@ impl ChatView {
         }
     }
 
+    fn maybe_trigger_startup_connected_popup(&mut self, cx: &mut Context<Self>) {
+        if self.connection_popup_shown_once
+            || self.shell.sidebar.provider_status.state != ProviderState::Connected
+        {
+            return;
+        }
+        self.connection_popup_shown_once = true;
+        self.connection_popup_generation = self.connection_popup_generation.wrapping_add(1);
+        let generation = self.connection_popup_generation;
+        self.connection_popup_visible = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2400))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.connection_popup_generation == generation {
+                    view.connection_popup_visible = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn connection_popup_keys(&self, cx: &Context<Self>) -> (motion::SpringKey, motion::SpringKey) {
+        let owner = cx.entity().entity_id();
+        (
+            motion::SpringKey::new(owner, "connection_popup_spatial"),
+            motion::SpringKey::new(owner, "connection_popup_opacity"),
+        )
+    }
+
+    fn sync_connection_popup_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (spatial, opacity) = self.connection_popup_keys(cx);
+        if self.connection_popup_visible {
+            if !self.connection_popup_mounted {
+                self.connection_popup_mounted = true;
+                if !motion::MotionSystem::has(&*cx, spatial)
+                    || (motion::MotionSystem::is_settled(&*cx, spatial)
+                        && motion::MotionSystem::is_settled(&*cx, opacity))
+                {
+                    motion::MotionSystem::snap(window, cx, spatial, 0.0, motion::BOUNCY);
+                    motion::MotionSystem::snap(window, cx, opacity, 0.0, motion::BOUNCY);
+                }
+            }
+            motion::MotionSystem::set_target(window, cx, spatial, 1.0, motion::BOUNCY);
+            motion::MotionSystem::set_opacity_target(window, cx, opacity, 1.0, motion::BOUNCY);
+        } else if self.connection_popup_mounted {
+            motion::MotionSystem::set_target(window, cx, spatial, 0.0, motion::SMOOTH);
+            motion::MotionSystem::set_opacity_target(window, cx, opacity, 0.0, motion::SMOOTH);
+            if motion::MotionSystem::is_settled(&*cx, spatial)
+                && motion::MotionSystem::is_settled(&*cx, opacity)
+            {
+                motion::MotionSystem::remove(cx, spatial);
+                motion::MotionSystem::remove(cx, opacity);
+                self.connection_popup_mounted = false;
+            }
+        }
+    }
+
+    fn render_connection_popup(
+        &self,
+        theme: &HermesTheme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.connection_popup_mounted {
+            return None;
+        }
+        let (spatial, opacity) = self.connection_popup_keys(cx);
+        let spatial_progress = motion::MotionSystem::value(cx, spatial);
+        let alpha = motion::MotionSystem::value(cx, opacity).clamp(0.0, 1.0);
+        let top_offset = 8.0 - 24.0 * (1.0 - spatial_progress);
+
+        let sidebar_width = self.effective_sidebar_width(window);
+        let (sidebar_width_key, _) = self.sidebar_motion_keys(cx);
+        let sidebar_progress = motion::MotionSystem::value(cx, sidebar_width_key).clamp(0.0, 1.0);
+        let visible_sidebar = if self.shell.sidebar_collapsed && sidebar_progress <= 0.0 {
+            0.0
+        } else {
+            sidebar_width * sidebar_progress
+        };
+
+        Some(
+            div()
+                .debug_selector(|| "connection_popup_layer".to_string())
+                .absolute()
+                .top(px(top_offset))
+                .left(px(visible_sidebar))
+                .right_0()
+                .flex()
+                .flex_row()
+                .justify_center()
+                .opacity(alpha)
+                .child(
+                    div()
+                        .debug_selector(|| "connection_popup".to_string())
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded_full()
+                        .bg(theme.mockup_surface)
+                        .border_1()
+                        .border_color(theme.mockup_border_strong)
+                        .shadow_md()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .size(px(home::CONTINUE_DOT_SIZE))
+                                .rounded_full()
+                                .bg(theme.sage_fg()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.mockup_text)
+                                .whitespace_nowrap()
+                                .child("Connected"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn update_banner_keys(&self, cx: &Context<Self>) -> (motion::SpringKey, motion::SpringKey) {
         let owner = cx.entity().entity_id();
         (
@@ -6917,6 +8859,38 @@ impl ChatView {
         self.shell.sidebar.set_review_sessions(review);
     }
 
+    fn clamp_sidebar_width(width: f32, viewport_width: f32) -> f32 {
+        let max_for_viewport = crate::ui::sidebar::SIDEBAR_MAX_WIDTH
+            .min((viewport_width - 600.0).max(crate::ui::sidebar::SIDEBAR_MIN_WIDTH));
+        width.clamp(crate::ui::sidebar::SIDEBAR_MIN_WIDTH, max_for_viewport)
+    }
+
+    fn effective_sidebar_width(&self, window: &Window) -> f32 {
+        let viewport_w = f32::from(window.viewport_size().width);
+        if let Some(custom) = self.sidebar_width_override {
+            Self::clamp_sidebar_width(custom, viewport_w)
+        } else if viewport_w < crate::ui::sidebar::SIDEBAR_COMPACT_BREAKPOINT {
+            crate::ui::sidebar::SIDEBAR_COMPACT_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        }
+    }
+
+    fn finish_sidebar_resize(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.sidebar_resize_drag.take().is_none() {
+            return;
+        }
+        let clamped = self
+            .sidebar_width_override
+            .map(|w| Self::clamp_sidebar_width(w, f32::from(window.viewport_size().width)));
+        self.sidebar_width_override = clamped;
+        self.preferences.sidebar_width = clamped.map(|w| w.round() as u32);
+        if let Err(error) = self.save_desktop_preferences() {
+            log::warn!("failed to save resized sidebar width: {error}");
+        }
+        cx.notify();
+    }
+
     fn sidebar_motion_keys(&self, cx: &Context<Self>) -> (motion::SpringKey, motion::SpringKey) {
         let owner = cx.entity().entity_id();
         (
@@ -6940,6 +8914,7 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_nav_history();
         // Phase 3: badge + bell reflect the live approval queue every frame
         // (active modal + queued approval modals).
         {
@@ -6950,6 +8925,7 @@ impl Render for ChatView {
         }
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
+        self.sync_connection_popup_motion(window, cx);
         self.sync_update_banner_motion(window, cx);
         if self.show_home {
             self.pending_session_transition = None;
@@ -6969,6 +8945,8 @@ impl Render for ChatView {
                 weak.update(cx, |this, cx| this.switch_session(id, cx)).ok();
             })
         };
+        let on_teams: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| this.open_teams(cx)));
         let on_search: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_session_search(cx)));
         let on_settings: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
@@ -6980,6 +8958,22 @@ impl Render for ChatView {
                 this.shell.sidebar.projects_collapsed = !this.shell.sidebar.projects_collapsed;
                 cx.notify();
             }));
+        let on_add_project: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| {
+                this.add_project_via_picker(cx);
+            }));
+        let on_select_project: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
+            let weak = cx.entity().downgrade();
+            Rc::new(move |path, _event, _window, cx| {
+                weak.update(cx, |this, cx| this.switch_project(path, cx)).ok();
+            })
+        };
+        let on_remove_project: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
+            let weak = cx.entity().downgrade();
+            Rc::new(move |path, _event, _window, cx| {
+                weak.update(cx, |this, cx| this.remove_project(path, cx)).ok();
+            })
+        };
         let on_session_actions: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
             let weak = cx.entity().downgrade();
             Rc::new(move |id, _event, _window, cx| {
@@ -6991,9 +8985,13 @@ impl Render for ChatView {
             on_new_chat: Some(on_new_chat),
             on_select_session: Some(on_select_session),
             on_needs_you: Some(on_needs_you),
+            on_teams: Some(on_teams),
             on_search: Some(on_search),
             on_settings: Some(on_settings),
             on_toggle_project: Some(on_toggle_project),
+            on_add_project: Some(on_add_project),
+            on_select_project: Some(on_select_project),
+            on_remove_project: Some(on_remove_project),
             on_account: Some(Rc::new(cx.listener(|this, _, _, cx| {
                 this.open_account_modal(cx);
             }))),
@@ -7001,10 +8999,11 @@ impl Render for ChatView {
         };
 
         let mut root = div()
+            .relative()
             .size_full()
             .font_family(theme.font_sans()[0].clone())
             .flex()
-            .flex_row()
+            .flex_col()
             .overflow_hidden()
             .bg(theme.mockup_canvas)
             .key_context("ChatView")
@@ -7022,21 +9021,71 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_select_all))
-            .on_key_down(cx.listener(Self::on_key_down));
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if let Some((start_x, start_width)) = this.sidebar_resize_drag {
+                    let delta = f32::from(event.position.x) - start_x;
+                    let next = Self::clamp_sidebar_width(
+                        start_width + delta,
+                        f32::from(window.viewport_size().width),
+                    );
+                    this.sidebar_width_override = Some(next);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_sidebar_resize(window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_sidebar_resize(window, cx);
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let mut added = 0usize;
+                for path in paths.paths() {
+                    if path.is_file() {
+                        this.stage_attachment(
+                            path.to_string_lossy().to_string(),
+                            window,
+                            cx,
+                        );
+                        added += 1;
+                    }
+                }
+                if added > 0 {
+                    this.show_toast(
+                        format!(
+                            "Attached {added} file{}",
+                            if added == 1 { "" } else { "s" }
+                        ),
+                        cx,
+                    );
+                }
+            }));
 
-        let sidebar_width = if f32::from(window.viewport_size().width)
-            < crate::ui::sidebar::SIDEBAR_COMPACT_BREAKPOINT
-        {
-            crate::ui::sidebar::SIDEBAR_COMPACT_WIDTH
-        } else {
-            SIDEBAR_WIDTH
-        };
+        root = root.child(self.render_window_titlebar(&theme, window, cx));
+
+        let mut workspace_row = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_row()
+            .overflow_hidden();
+
+        let sidebar_width = self.effective_sidebar_width(window);
         let (sidebar_width_key, sidebar_opacity) = self.sidebar_motion_keys(cx);
         let sidebar_progress = motion::MotionSystem::value(cx, sidebar_width_key)
             .clamp(0.0, 1.0);
         let sidebar_alpha = motion::MotionSystem::value(cx, sidebar_opacity).clamp(0.0, 1.0);
+        let visible_sidebar = sidebar_width * sidebar_progress;
         if !self.shell.sidebar_collapsed || sidebar_progress > 0.0 || sidebar_alpha > 0.0 {
-            root = root.child(
+            workspace_row = workspace_row.child(
                 div()
                     .debug_selector(|| "animated_sidebar".to_string())
                     .w(px(sidebar_width * sidebar_progress))
@@ -7068,13 +9117,83 @@ impl Render for ChatView {
         }
         self.last_modal_open = modal_open;
 
-        if self.show_home {
-            root = root.child(self.render_home(&theme, window, cx));
+        if self.show_teams {
+            workspace_row = workspace_row.child(self.render_teams(&theme, cx));
+        } else if self.show_home {
+            workspace_row = workspace_row.child(self.render_home(&theme, window, cx));
         } else {
-            root = root.child(self.render_main_pane(&theme, window, cx));
+            workspace_row = workspace_row.child(self.render_main_pane(&theme, window, cx));
+        }
+        root = root.child(workspace_row);
+        if !self.shell.sidebar_collapsed && sidebar_progress > 0.9 {
+            let dragging = self.sidebar_resize_drag.is_some();
+            let active_divider = theme.mockup_accent_border;
+            root = root.child(
+                div()
+                    .id("sidebar_resize_handle")
+                    .debug_selector(|| "sidebar_resize_handle".to_string())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px((visible_sidebar - 4.0).max(0.0)))
+                    .w(px(8.0))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .flex()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            if event.click_count >= 2 {
+                                this.sidebar_width_override = None;
+                                this.preferences.sidebar_width = None;
+                                let _ = this.save_desktop_preferences();
+                                this.sidebar_resize_drag = None;
+                            } else {
+                                let start_width = this.effective_sidebar_width(window);
+                                this.sidebar_resize_drag =
+                                    Some((f32::from(event.position.x), start_width));
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .when(dragging, |line| line.bg(active_divider))
+                            .hover(move |s| s.bg(active_divider)),
+                    ),
+            );
+        }
+        if let Some(popup) = self.render_connection_popup(&theme, window, cx) {
+            root = root.child(popup);
         }
         if let Some(modal) = self.render_modal_layer(&theme, window, cx) {
             root = root.child(modal);
+        }
+        if let Some(toast) = self.toast_message.clone() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(20.0))
+                    .right(px(20.0))
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(theme.mockup_surface)
+                    .border_1()
+                    .border_color(theme.mockup_border_strong)
+                    .shadow_md()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.mockup_text)
+                    .child(crate::ui::icon_svg("check", 13.0).text_color(theme.sage_fg()))
+                    .child(toast),
+            );
         }
 
         root.into_any_element()
@@ -7082,6 +9201,45 @@ impl Render for ChatView {
 }
 
 impl ChatView {
+    fn render_team_session_header(
+        &self,
+        theme: &HermesTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let weak = cx.entity().downgrade();
+        let on_open: TeamActionHandler = Rc::new(
+            move |action: TeamAction, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak
+                    .update(cx, |this, cx| this.run_team_command(action, cx))
+                    .ok();
+            },
+        );
+        self.team_workspace.render_session_header(theme, on_open)
+    }
+
+    fn render_teams(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let weak = cx.entity().downgrade();
+        let on_action: TeamActionHandler = Rc::new(
+            move |action: TeamAction, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak
+                    .update(cx, |this, cx| this.run_team_command(action, cx))
+                    .ok();
+            },
+        );
+        let weak = cx.entity().downgrade();
+        let on_field: TeamFieldHandler = Rc::new(
+            move |field: SetupField, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak
+                    .update(cx, |this, cx| {
+                        this.team_workspace.focus_field(field);
+                        cx.notify();
+                    })
+                    .ok();
+            },
+        );
+        self.team_workspace.render(theme, on_action, on_field)
+    }
+
     fn modal_spring_keys(
         cx: &Context<Self>,
         instance: u64,
@@ -7236,6 +9394,10 @@ impl ChatView {
                 let session_id = picker.session_id.clone();
                 let view = cx.entity().downgrade();
                 let retry_view = view.clone();
+                let refresh_view = view.clone();
+                let fav_view = view.clone();
+                let effort_menu_view = view.clone();
+                let effort_select_view = view.clone();
                 let retry_session_id = session_id.clone();
                 let on_select: ModelSelectHandler =
                     std::rc::Rc::new(move |model_id, provider, _event, _window, cx| {
@@ -7268,11 +9430,62 @@ impl ChatView {
                             {
                                 return;
                             }
-                            this.request_model_picker(cx);
+                            this.request_model_picker_with_refresh(true, cx);
                         })
                         .ok();
                 });
-                picker.render(theme, motion, on_select, on_retry)
+                let on_refresh: ModelRetryHandler = std::rc::Rc::new(move |_event, _window, cx| {
+                    refresh_view
+                        .update(cx, |this, cx| {
+                            this.request_model_picker_with_refresh(true, cx);
+                        })
+                        .ok();
+                });
+                let on_toggle_favorite =
+                    std::rc::Rc::new(move |model_id: String, _event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        fav_view
+                            .update(cx, |this, cx| {
+                                this.toggle_favorite_model(&model_id, cx);
+                            })
+                            .ok();
+                    });
+                let on_toggle_effort_menu =
+                    std::rc::Rc::new(move |model_id: String, _event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        effort_menu_view
+                            .update(cx, |this, cx| {
+                                if let ActiveModal::ModelPicker(current) = &mut this.shell.active_modal {
+                                    current.toggle_effort_menu(&model_id);
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    });
+                let on_select_effort = std::rc::Rc::new(
+                    move |model_id: String,
+                          provider: String,
+                          effort: String,
+                          _event: &ClickEvent,
+                          _window: &mut Window,
+                          cx: &mut App| {
+                        effort_select_view
+                            .update(cx, |this, cx| {
+                                this.apply_reasoning_effort_choice(model_id, provider, effort, cx);
+                            })
+                            .ok();
+                    },
+                );
+                picker.render_with_actions(
+                    theme,
+                    motion,
+                    ModelPickerActions {
+                        on_select: Some(on_select),
+                        on_retry: Some(on_retry),
+                        on_refresh: Some(on_refresh),
+                        on_toggle_favorite: Some(on_toggle_favorite),
+                        on_toggle_effort_menu: Some(on_toggle_effort_menu),
+                        on_select_effort: Some(on_select_effort),
+                    },
+                )
             }
             ActiveModal::Account(modal) => {
                 let view = cx.entity().downgrade();
@@ -7379,7 +9592,11 @@ impl ChatView {
                     });
                 modal.render(theme, motion, on_action)
             }
-            ActiveModal::About => render_about(theme),
+            ActiveModal::About => {
+                let ws = (!self.workspace.as_os_str().is_empty())
+                    .then(|| self.workspace.to_string_lossy().to_string());
+                render_about_with_context(theme, ws.as_deref(), self.server_version.as_deref())
+            }
             ActiveModal::SessionSearch(_) => unreachable!("handled above"),
         }
     }
@@ -7401,30 +9618,69 @@ impl ChatView {
             return None;
         }
 
+        let (sidebar_width_key, _) = self.sidebar_motion_keys(cx);
+        let sidebar_width = self.effective_sidebar_width(window);
+        let visible_sidebar =
+            sidebar_width * motion::MotionSystem::value(cx, sidebar_width_key).clamp(0.0, 1.0);
+
         let mut stack = div().absolute().inset_0();
         for (instance, active) in modals {
             let content = self.render_modal_content(&active, theme, cx);
             let (card, scrim) = Self::modal_spring_keys(cx, instance);
             let card_progress = motion::MotionSystem::value_or(cx, card, 0.0);
             let scrim_progress = motion::MotionSystem::value_or(cx, scrim, 0.0);
-            stack = stack.child(render_modal_container(
-                content,
-                theme,
-                card_progress,
-                scrim_progress,
-                window.viewport_size().height,
-                instance,
-            ));
+            if matches!(active, ActiveModal::ModelPicker(_)) {
+                let dismiss_view = cx.entity().downgrade();
+                let on_dismiss = std::rc::Rc::new(
+                    move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        dismiss_view
+                            .update(cx, |this, cx| {
+                                if matches!(this.shell.active_modal, ActiveModal::ModelPicker(_)) {
+                                    this.shell.dismiss_modal();
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    },
+                );
+                stack = stack.child(render_popover_container(
+                    content,
+                    theme,
+                    card_progress,
+                    scrim_progress,
+                    window.viewport_size().height,
+                    visible_sidebar,
+                    114.0,
+                    instance,
+                    Some(on_dismiss),
+                ));
+            } else {
+                stack = stack.child(render_modal_container(
+                    content,
+                    theme,
+                    card_progress,
+                    scrim_progress,
+                    window.viewport_size().height,
+                    instance,
+                ));
+            }
         }
         Some(self.modal_overlay(stack, cx))
     }
 
     /// Focus-tracked overlay wrapper shared by every modal surface.
     fn modal_overlay(&mut self, modal: Div, cx: &mut Context<Self>) -> Div {
-        div()
+        let has_active_modal = !matches!(self.shell.active_modal, ActiveModal::None);
+        let mut overlay = div()
             .absolute()
             .inset_0()
-            .key_context("Modal")
+            .key_context("Modal");
+        if has_active_modal {
+            overlay = overlay
+                .occlude()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+        }
+        overlay
             .track_focus(&self.modal_focus_handle)
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
@@ -7954,6 +10210,7 @@ fn late_approval_notice(status: &str, approval_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::reasoning::ThinkingDisclosure;
     use core::prelude::v1::test;
 
     fn modal_test_view<'a>(
@@ -7982,6 +10239,8 @@ mod tests {
             motion: motion::MotionPreference::Reduced,
             theme: crate::theme::ThemePreset::Midnight,
             density: crate::theme::InterfaceDensity::Compact,
+            team_id: "team-alpha".into(),
+            project_session_id: "project-alpha".into(),
             ..DesktopPreferences::default()
         };
         let (view, vc) = cx.add_window_view(|_, cx| {
@@ -7998,8 +10257,124 @@ mod tests {
                 assert!(view.shell.sidebar_collapsed);
                 assert!(view.preferences.sidebar_collapsed);
                 assert_eq!(view.preferences.motion, motion::MotionPreference::Reduced);
+                assert_eq!(view.team_workspace.team_id, "team-alpha");
+                assert_eq!(view.team_workspace.project_session_id, "project-alpha");
                 assert!(view.persist_preferences);
             })
+        });
+    }
+
+    #[gpui::test]
+    fn team_handoff_and_approval_actions_use_runtime_routing(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+            assert!(matches!(
+                view.prepare_team_request(TeamAction::Handoff("device-b".into())),
+                Ok(PreparedTeamRequest::Runtime(TeamAction::Handoff(_)))
+            ));
+            assert!(matches!(
+                view.prepare_team_request(TeamAction::Approve("approval-1".into())),
+                Ok(PreparedTeamRequest::Runtime(TeamAction::Approve(_)))
+            ));
+            assert!(matches!(
+                view.prepare_team_request(TeamAction::Deny("approval-1".into())),
+                Ok(PreparedTeamRequest::Runtime(TeamAction::Deny(_)))
+            ));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn live_team_header_opens_the_teams_workspace(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.show_home = false;
+                view.team_workspace.team_id = "team-alpha".into();
+                view.team_workspace.project_session_id = "project-alpha".into();
+                view.team_workspace.status = Some(hex_protocol::models::TeamRuntimeStatus {
+                    running: true,
+                    team_id: "team-alpha".into(),
+                    project_session_id: "project-alpha".into(),
+                    local_device_id: "device-alpha".into(),
+                    mode: "TEAM_PRIMARY_HOST".into(),
+                    host_epoch: 4,
+                    primary_device_record_id: Some("device-alpha".into()),
+                    committed_turn_seq: 8,
+                    applied_turn_seq: 8,
+                    pending_turns: 0,
+                    peers: vec![],
+                    connecting: vec![],
+                    last_error: None,
+                    activity: None,
+                    local_role: None,
+                    approvals: None,
+                });
+                cx.notify();
+            });
+        });
+        vc.run_until_parked();
+        let bounds = vc
+            .debug_bounds("team_session_header")
+            .expect("live Teams header rendered in the chat pane");
+        vc.simulate_click(bounds.center(), Modifiers::none());
+        vc.run_until_parked();
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                assert!(view.show_teams);
+                assert!(view.shell.sidebar.team_active);
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn prompt_params_bind_only_the_matching_live_team_session(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        let status = hex_protocol::models::TeamRuntimeStatus {
+            running: true,
+            team_id: "team-alpha".into(),
+            project_session_id: "project-alpha".into(),
+            local_device_id: "device-alpha".into(),
+            mode: "TEAM_PRIMARY_HOST".into(),
+            host_epoch: 4,
+            primary_device_record_id: Some("device-alpha".into()),
+            committed_turn_seq: 8,
+            applied_turn_seq: 8,
+            pending_turns: 0,
+            peers: vec![],
+            connecting: vec![],
+            last_error: None,
+            activity: None,
+            local_role: Some("owner".into()),
+            approvals: None,
+        };
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                view.team_workspace.team_id = "team-alpha".into();
+                view.team_workspace.project_session_id = "project-alpha".into();
+                view.team_workspace.status = Some(status.clone());
+
+                let params = view.prompt_params(
+                    "conversation-alpha",
+                    "review this",
+                    vec!["/tmp/context.md".into()],
+                );
+                assert_eq!(params.project_session_id.as_deref(), Some("project-alpha"));
+                assert_eq!(params.attachments, vec!["/tmp/context.md"]);
+
+                view.team_workspace.status.as_mut().unwrap().running = false;
+                let ordinary = view.prompt_params("conversation-alpha", "hello", vec![]);
+                assert!(ordinary.project_session_id.is_none());
+                assert!(ordinary.attachments.is_empty());
+
+                view.team_workspace.status = Some(hex_protocol::models::TeamRuntimeStatus {
+                    team_id: "team-beta".into(),
+                    ..status
+                });
+                let mismatched = view.prompt_params("conversation-alpha", "hello", vec![]);
+                assert!(mismatched.project_session_id.is_none());
+            });
         });
     }
 
@@ -8475,9 +10850,12 @@ mod tests {
             let (reasoning, input, output) = view.update(app, |view, cx| {
                 view.shell.feed.messages.push(MessageItem::Assistant(
                     AssistantMessageView::new("assistant_an3", "Answer")
+                        .with_work_expanded(true)
                         .with_reasoning(ThinkingDisclosure::new("Thinking"))
                         .with_tool_call(
-                            ToolCallCard::new("call_an3", "bash", "{}").with_output("ok"),
+                            ToolCallCard::new("call_an3", "bash", "{}")
+                                .with_details_expanded(true)
+                                .with_output("ok"),
                         ),
                 ));
                 let theme = HermesTheme::get(cx).clone();
@@ -8487,11 +10865,7 @@ mod tests {
                         .render_with_action_bar_motion(&theme, None, None, window, cx, owner);
                 }
                 (
-                    motion::RevealMotion::for_identity(
-                        owner,
-                        "reasoning_reveal",
-                        "reasoning_assistant_an3",
-                    ),
+                    motion::RevealMotion::for_identity(owner, "work_step_reveal", "assistant_an3:0"),
                     motion::RevealMotion::for_identity(owner, "tool_reveal", "call_an3:input"),
                     motion::RevealMotion::for_identity(owner, "tool_reveal", "call_an3:output"),
                 )
@@ -8499,7 +10873,7 @@ mod tests {
             assert_eq!(output.values(app).spatial, 1.0);
 
             view.update(app, |view, cx| {
-                view.toggle_reasoning("assistant_an3", window, cx);
+                view.toggle_work_step("assistant_an3", 0, window, cx);
                 view.toggle_tool_input("assistant_an3", "call_an3", window, cx);
                 view.toggle_tool_output("assistant_an3", "call_an3", window, cx);
             });
@@ -8509,13 +10883,13 @@ mod tests {
             assert!(output.values(app).spatial > 0.0 && output.values(app).spatial < 1.0);
 
             view.update(app, |view, cx| {
-                view.toggle_reasoning("assistant_an3", window, cx);
+                view.toggle_work_step("assistant_an3", 0, window, cx);
                 view.toggle_tool_input("assistant_an3", "call_an3", window, cx);
                 view.toggle_tool_output("assistant_an3", "call_an3", window, cx);
                 assert_eq!(reasoning.values(cx), entering);
                 assert_eq!(input.values(cx).spatial, entering.spatial);
                 assert!(output.values(cx).spatial < 1.0);
-                view.toggle_reasoning("assistant_an3", window, cx);
+                view.toggle_work_step("assistant_an3", 0, window, cx);
                 view.toggle_tool_input("assistant_an3", "call_an3", window, cx);
                 assert_eq!(reasoning.values(cx), entering);
                 assert_eq!(input.values(cx).spatial, entering.spatial);
@@ -8887,6 +11261,115 @@ mod tests {
     }
 
     #[gpui::test]
+    fn startup_connection_popup_bounces_then_exits_and_never_retriggers_on_turns(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, false);
+        let window_id = vc.update(|window, _| window.window_handle().window_id());
+        let (popup_spatial, popup_opacity) = vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                // Initially disconnected: popup must stay hidden.
+                view.maybe_trigger_startup_connected_popup(cx);
+                view.sync_connection_popup_motion(window, cx);
+                assert!(!view.connection_popup_visible);
+                assert!(!view.connection_popup_mounted);
+                assert!(!view.connection_popup_shown_once);
+
+                // First transition to Connected triggers the startup popup even if provider is "custom".
+                view.shell.sidebar.provider_status.provider_name = "custom".to_string();
+                view.shell.sidebar.provider_status.state = ProviderState::Connected;
+                view.maybe_trigger_startup_connected_popup(cx);
+                assert!(view.connection_popup_visible);
+                assert!(view.connection_popup_shown_once);
+
+                view.sync_connection_popup_motion(window, cx);
+                assert!(view.connection_popup_mounted);
+                let (spatial, opacity) = view.connection_popup_keys(cx);
+                assert_eq!(motion::MotionSystem::value(cx, spatial), 0.0);
+                assert_eq!(motion::MotionSystem::value(cx, opacity), 0.0);
+                (spatial, opacity)
+            })
+        });
+
+        let mut popup_peak: f32 = 0.0;
+        vc.update(|_, app| {
+            for _ in 0..600 {
+                app.global_mut::<motion::MotionSystem>()
+                    .tick(window_id, Duration::from_millis(16));
+                popup_peak = popup_peak.max(motion::MotionSystem::value(app, popup_spatial));
+            }
+        });
+        assert!(popup_peak > 1.0 && popup_peak < 1.5);
+
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                // Dismiss and confirm exit animation keeps it mounted until settled.
+                view.connection_popup_visible = false;
+                view.sync_connection_popup_motion(window, cx);
+                assert!(view.connection_popup_mounted);
+
+                // Subsequent turn transitions (Generating -> Connected) must not re-trigger it.
+                view.shell.sidebar.provider_status.state = ProviderState::Generating;
+                view.maybe_trigger_startup_connected_popup(cx);
+                view.shell.sidebar.provider_status.state = ProviderState::Connected;
+                view.maybe_trigger_startup_connected_popup(cx);
+                assert!(!view.connection_popup_visible);
+            });
+            advance_motion(app, window_id, 600);
+            view.update(app, |view, cx| {
+                view.sync_connection_popup_motion(window, cx);
+                assert!(!view.connection_popup_mounted);
+                assert!(!motion::MotionSystem::has(cx, popup_spatial));
+                assert!(!motion::MotionSystem::has(cx, popup_opacity));
+            });
+        });
+        assert!(!vc.read(|app| app
+            .global::<motion::MotionSystem>()
+            .driver_active(window_id)));
+    }
+
+    #[gpui::test]
+    fn startup_connection_popup_reduced_motion_snaps_spatial_and_fades_opacity(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        let window_id = vc.update(|window, _| window.window_handle().window_id());
+        let (popup_spatial, popup_opacity) = vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.shell.sidebar.provider_status.state = ProviderState::Connected;
+                view.maybe_trigger_startup_connected_popup(cx);
+                view.sync_connection_popup_motion(window, cx);
+                let (spatial, opacity) = view.connection_popup_keys(cx);
+                assert_eq!(motion::MotionSystem::value(cx, spatial), 1.0);
+                assert_eq!(motion::MotionSystem::value(cx, opacity), 0.0);
+                (spatial, opacity)
+            })
+        });
+        assert!(vc.read(|app| app
+            .global::<motion::MotionSystem>()
+            .driver_active(window_id)));
+
+        vc.update(|window, app| {
+            advance_motion(app, window_id, 600);
+            assert_eq!(motion::MotionSystem::value(app, popup_opacity), 1.0);
+            view.update(app, |view, cx| {
+                view.connection_popup_visible = false;
+                view.sync_connection_popup_motion(window, cx);
+                assert_eq!(motion::MotionSystem::value(cx, popup_spatial), 0.0);
+                assert!(view.connection_popup_mounted);
+            });
+            advance_motion(app, window_id, 600);
+            view.update(app, |view, cx| {
+                view.sync_connection_popup_motion(window, cx);
+                assert!(!view.connection_popup_mounted);
+            });
+        });
+        assert!(!vc.read(|app| app
+            .global::<motion::MotionSystem>()
+            .driver_active(window_id)));
+    }
+
+    #[gpui::test]
     fn cached_session_switch_preserves_draft_attachments_and_model(cx: &mut TestAppContext) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -9066,5 +11549,32 @@ mod tests {
             MessageItem::Assistant(a) => assert_eq!(a.content, "preview"),
             _ => panic!("expected assistant row"),
         }
+    }
+
+    #[gpui::test]
+    fn cached_catalog_opens_model_picker_immediately(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(init_app);
+        let workspace = std::env::temp_dir();
+        let (view, vc) = cx.add_window_view(|_window, cx| {
+            ChatView::new(AcpBridge::new(), rt.handle().clone(), workspace.clone(), cx)
+        });
+        vc.update(|_, app| {
+            view.update(app, |chat, cx| {
+                chat.model_catalog = vec![ModelEntry::new("gpt-6-luna", "gpt-6-luna", "custom", false)];
+                chat.model_id = Some("gpt-6-luna".into());
+                chat.current_provider = "custom".into();
+                chat.request_model_picker(cx);
+                let ActiveModal::ModelPicker(picker) = &chat.shell.active_modal else {
+                    panic!("expected ready model picker");
+                };
+                assert!(picker.is_ready(), "cached catalog must open ready without loading state");
+                assert_eq!(picker.models.len(), 1);
+            });
+        });
     }
 }

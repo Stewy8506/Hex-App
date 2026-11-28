@@ -33,7 +33,7 @@ impl Default for WindowConfig {
             min_height: px(600.0),
             traffic_light_x: px(14.0),
             traffic_light_y: px(16.0),
-            title: Some("HEX Autonomous AI Workbench".to_string()),
+            title: Some("HEX Desktop".to_string()),
         }
     }
 }
