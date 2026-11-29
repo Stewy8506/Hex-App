@@ -4196,7 +4196,7 @@ mod tests {
             "config": {
                 "model": {
                     "cloudProvider": "gemini",
-                    "cloudModelId": "gemini-2.5-pro",
+                    "cloudModelId": "gemini-3.8-flash",
                     "localModelId": "llama3.2",
                     "reasoningEffort": "low",
                     "profile": "cloud"
