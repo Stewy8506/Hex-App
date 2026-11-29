@@ -134,7 +134,7 @@ fn test_streaming_notifications_into_app_shell() {
     assert!(!shell.feed.is_streaming);
 
     // 4. Verify Assistant message in feed contains complete concatenated prose
-    match &shell.feed.messages[0] {
+    match shell.feed.messages[0].as_ref() {
         hex_desktop::ui::MessageItem::Assistant(view) => {
             assert_eq!(view.content, "The quick brown fox jumps over the lazy dog.");
             assert!(!view.is_streaming);

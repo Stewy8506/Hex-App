@@ -504,21 +504,21 @@ fn pump_until(
 }
 
 fn has_notice(view: &ChatView, needle: &str) -> bool {
-    view.shell.feed.messages.iter().any(|m| match m {
+    view.shell.feed.messages.iter().any(|m| match m.as_ref() {
         MessageItem::SystemNotice(n) => n.contains(needle),
         _ => false,
     })
 }
 
 fn last_assistant(view: &ChatView) -> Option<&hex_desktop::ui::message::AssistantMessageView> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m {
+    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
         MessageItem::Assistant(a) => Some(a),
         _ => None,
     })
 }
 
 fn last_user(view: &ChatView) -> Option<String> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m {
+    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
         MessageItem::User(u) => Some(u.content.clone()),
         _ => None,
     })

@@ -427,14 +427,13 @@ fn find_assistant_row_mut<'a>(
     feed: &'a mut MessageFeed,
     id: &str,
 ) -> Option<(usize, &'a mut AssistantMessageView)> {
-    feed.messages
-        .iter_mut()
-        .enumerate()
-        .rev()
-        .find_map(|(idx, m)| match m {
-            MessageItem::Assistant(a) if a.id == id => Some((idx, a)),
-            _ => None,
-        })
+    let idx = feed.messages.iter().rposition(|m| {
+        matches!(m.as_ref(), MessageItem::Assistant(a) if a.id == id)
+    })?;
+    match feed.get_mut_item(idx) {
+        Some(MessageItem::Assistant(a)) => Some((idx, a)),
+        _ => None,
+    }
 }
 
 fn find_assistant_mut<'a>(
@@ -480,7 +479,7 @@ fn apply_authoritative_final(
         }
         None => {
             feed.add_assistant_message(text.to_string());
-            if let Some(MessageItem::Assistant(a)) = feed.messages.last_mut() {
+            if let Some(MessageItem::Assistant(a)) = feed.last_mut_item() {
                 a.is_streaming = false;
                 a.model_name = model_name.to_string();
             }
@@ -538,7 +537,7 @@ async fn build_restored_feed(
         if !response.is_empty() {
             feed.add_assistant_message(response.clone());
             if let Some(secs) = paged.turn.duration.filter(|d| *d >= 0.0) {
-                if let Some(MessageItem::Assistant(a)) = feed.messages.last_mut() {
+                if let Some(MessageItem::Assistant(a)) = feed.last_mut_item() {
                     a.work_duration_secs = Some(secs);
                 }
             }
@@ -1114,14 +1113,15 @@ impl ChatView {
         }
         cx.set_global(self.configured_extension_theme());
         let update_feed = |feed: &mut MessageFeed| {
-            for item in &mut feed.messages {
-                if let MessageItem::Assistant(assistant) = item {
-                    for card in &mut assistant.tool_calls {
-                        card.presentation = self
-                            .extension_presentation
-                            .card_for_tool(&card.tool_name)
-                            .cloned();
-                    }
+            for index in 0..feed.messages.len() {
+                let Some(MessageItem::Assistant(assistant)) = feed.get_mut_item(index) else {
+                    continue;
+                };
+                for card in &mut assistant.tool_calls {
+                    card.presentation = self
+                        .extension_presentation
+                        .card_for_tool(&card.tool_name)
+                        .cloned();
                 }
             }
             feed.mark_changed();
@@ -3515,7 +3515,7 @@ impl ChatView {
     fn capture_session_transition(&self, visible: bool) -> SessionTransition {
         let has_conversation = self.shell.feed.messages.iter().any(|item| {
             matches!(
-                item,
+                item.as_ref(),
                 MessageItem::User(_) | MessageItem::Assistant(_) | MessageItem::Approval(_)
                     | MessageItem::Clarify(_)
                     | MessageItem::PlanArtifact(_)
@@ -3735,7 +3735,7 @@ impl ChatView {
             .feed
             .messages
             .iter()
-            .find_map(|m| match m {
+            .find_map(|m| match m.as_ref() {
                 MessageItem::User(u) => Some(u.content.clone()),
                 _ => None,
             })
@@ -4611,7 +4611,7 @@ impl ChatView {
             .messages
             .iter()
             .rev()
-            .find_map(|item| match item {
+            .find_map(|item| match item.as_ref() {
                 MessageItem::PlanArtifact(card) if card.plan.path == path => Some(card.clone()),
                 _ => None,
             })
@@ -4942,7 +4942,7 @@ impl ChatView {
         // Drop the placeholder when the turn produced no content at all.
         if let Some(id) = turn_assistant.as_deref() {
             if let Some(pos) = feed.messages.iter().position(|m| {
-                matches!(m, MessageItem::Assistant(a) if a.id == id && a.content.is_empty() && a.tool_calls.is_empty())
+                matches!(m.as_ref(), MessageItem::Assistant(a) if a.id == id && a.content.is_empty() && a.tool_calls.is_empty())
             }) {
                 feed.remove_message_at(pos);
             }
@@ -5029,11 +5029,11 @@ impl ChatView {
         let messages = &self.shell.feed.messages;
         let Some(pos) = messages
             .iter()
-            .position(|m| matches!(m, MessageItem::Assistant(a) if a.id == assistant_id))
+            .position(|m| matches!(m.as_ref(), MessageItem::Assistant(a) if a.id == assistant_id))
         else {
             return;
         };
-        let prompt = messages[..pos].iter().rev().find_map(|m| match m {
+        let prompt = messages[..pos].iter().rev().find_map(|m| match m.as_ref() {
             MessageItem::User(u) => Some(u.content.clone()),
             _ => None,
         });
@@ -5049,7 +5049,7 @@ impl ChatView {
     }
 
     fn last_assistant_content(&self) -> Option<String> {
-        self.shell.feed.messages.iter().rev().find_map(|m| match m {
+        self.shell.feed.iter_items().rev().find_map(|m| match m {
             MessageItem::Assistant(a) if !a.content.is_empty() => Some(a.content.clone()),
             _ => None,
         })
@@ -5243,7 +5243,7 @@ impl ChatView {
             return;
         }
         let mut md = String::from("# HEX session transcript\n\n");
-        for item in &self.shell.feed.messages {
+        for item in self.shell.feed.iter_items() {
             match item {
                 MessageItem::User(card) => {
                     md.push_str("## You\n\n");
@@ -7247,7 +7247,7 @@ impl ChatView {
 
     fn sync_approval_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut current = HashSet::new();
-        for item in &self.shell.feed.messages {
+        for item in self.shell.feed.iter_items() {
             let MessageItem::Approval(card) = item else {
                 continue;
             };
@@ -8186,12 +8186,11 @@ impl ChatView {
         ActionBarHandlers {
             copy: Some(Rc::new(move |_, _, cx| {
                 let _ = weak_copy.update(cx, |this, cx| {
-                    if let Some(content) =
-                        this.shell.feed.messages.iter().rev().find_map(|m| match m {
-                            MessageItem::Assistant(a) if a.id == copy_id => Some(a.content.clone()),
-                            _ => None,
-                        })
-                    {
+                    let content = this.shell.feed.iter_items().rev().find_map(|m| match m {
+                        MessageItem::Assistant(a) if a.id == copy_id => Some(a.content.clone()),
+                        _ => None,
+                    });
+                    if let Some(content) = content {
                         cx.write_to_clipboard(ClipboardItem::new_string(content));
                         this.show_toast("Copied response to clipboard", cx);
                     }
@@ -8823,7 +8822,7 @@ impl ChatView {
         self.feed_synced_streaming_row = streaming_row;
         let view_entity = cx.entity().clone();
         let weak = view_entity.downgrade();
-        let item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>> =
+        let item_at: Rc<dyn Fn(usize, &App) -> Option<Rc<MessageItem>>> =
             Rc::new(move |ix, cx| view_entity.read(cx).shell.feed.messages.get(ix).cloned());
         let handler_weak = weak.clone();
         let plan_weak = weak;
@@ -14544,7 +14543,7 @@ mod tests {
         vc.update(|window, app| {
             let window_id = window.window_handle().window_id();
             let (reasoning, input, output) = view.update(app, |view, cx| {
-                view.shell.feed.messages.push(MessageItem::Assistant(
+                view.shell.feed.messages.push(Rc::new(MessageItem::Assistant(
                     AssistantMessageView::new("assistant_an3", "Answer")
                         .with_work_expanded(true)
                         .with_reasoning(ThinkingDisclosure::new("Thinking"))
@@ -14553,10 +14552,10 @@ mod tests {
                                 .with_details_expanded(true)
                                 .with_output("ok"),
                         ),
-                ));
+                )));
                 let theme = HermesTheme::get(cx).clone();
                 let owner = cx.entity().entity_id();
-                if let MessageItem::Assistant(assistant) = &view.shell.feed.messages[0] {
+                if let MessageItem::Assistant(assistant) = view.shell.feed.messages[0].as_ref() {
                     let _ = assistant
                         .render_with_action_bar_motion(&theme, None, None, window, cx, owner);
                 }
@@ -14778,7 +14777,7 @@ mod tests {
                 );
                 let outgoing = view.outgoing_session_feed.as_ref().expect("outgoing feed");
                 assert!(matches!(
-                    outgoing.messages.first(),
+                    outgoing.messages.first().map(|m| &**m),
                     Some(MessageItem::User(card)) if card.content == "From B"
                 ));
             });
@@ -15375,7 +15374,7 @@ mod tests {
                     "clarify_1"
                 );
                 assert!(view.shell.feed.messages.iter().any(|item| {
-                    matches!(item, MessageItem::PlanArtifact(card) if card.plan.path == ".hex/plans/parser.md")
+                    matches!(item.as_ref(), MessageItem::PlanArtifact(card) if card.plan.path == ".hex/plans/parser.md")
                 }));
                 assert!(!view.pending_planning.contains_key("ses_early"));
             });
@@ -15403,10 +15402,10 @@ mod tests {
                     .feed
                     .messages
                     .iter()
-                    .any(|item| { matches!(item, MessageItem::User(_)) }));
+                    .any(|item| { matches!(item.as_ref(), MessageItem::User(_)) }));
                 assert!(view.shell.feed.messages.iter().any(|item| {
                     matches!(
-                        item,
+                        item.as_ref(),
                         MessageItem::Clarify(card)
                             if matches!(card.outcome, ClarifyOutcome::Closed(_))
                     )
@@ -15442,7 +15441,7 @@ mod tests {
                     .feed
                     .messages
                     .iter()
-                    .filter_map(|item| match item {
+                    .filter_map(|item| match item.as_ref() {
                         MessageItem::Assistant(assistant) => Some(assistant.tool_calls.iter()),
                         _ => None,
                     })
@@ -15509,7 +15508,7 @@ mod tests {
                 view.switch_session("plan_session".to_string(), cx);
                 assert_eq!(view.session_mode, SessionMode::Plan);
                 assert!(!view.shell.feed.messages.iter().any(|item| {
-                    matches!(item, MessageItem::User(_))
+                    matches!(item.as_ref(), MessageItem::User(_))
                 }));
             });
         });
@@ -15654,7 +15653,7 @@ mod tests {
         );
 
         assert_eq!(feed.len(), 1);
-        match &feed.messages[0] {
+        match feed.messages[0].as_ref() {
             MessageItem::Assistant(a) => {
                 assert_eq!(a.content, "The quick brown fox jumps over the lazy dog.");
                 assert!(!a.is_streaming);
@@ -15675,14 +15674,14 @@ mod tests {
         apply_authoritative_final(&mut feed, Some(&current_id), "Full current answer.", "m1");
 
         assert_eq!(feed.len(), 2);
-        match &feed.messages[0] {
+        match feed.messages[0].as_ref() {
             MessageItem::Assistant(a) => {
                 assert_eq!(a.id, older_id);
                 assert_eq!(a.content, "Earlier completed answer.");
             }
             _ => panic!("expected assistant row"),
         }
-        match &feed.messages[1] {
+        match feed.messages[1].as_ref() {
             MessageItem::Assistant(a) => {
                 assert_eq!(a.id, current_id);
                 assert_eq!(a.content, "Full current answer.");
@@ -15700,7 +15699,7 @@ mod tests {
         apply_authoritative_final(&mut feed, Some("missing_id"), "Recovered final.", "m1");
 
         assert_eq!(feed.len(), 2);
-        match &feed.messages[1] {
+        match feed.messages[1].as_ref() {
             MessageItem::Assistant(a) => {
                 assert_eq!(a.content, "Recovered final.");
                 assert!(!a.is_streaming);
@@ -15720,14 +15719,14 @@ mod tests {
         apply_authoritative_final(&mut feed, None, "Final without correlation.", "m1");
 
         assert_eq!(feed.len(), 2);
-        match &feed.messages[0] {
+        match feed.messages[0].as_ref() {
             MessageItem::Assistant(a) => {
                 assert_eq!(a.id, orphan_id);
                 assert_eq!(a.content, "orphan preview");
             }
             _ => panic!("expected assistant row"),
         }
-        match &feed.messages[1] {
+        match feed.messages[1].as_ref() {
             MessageItem::Assistant(a) => {
                 assert_eq!(a.content, "Final without correlation.");
                 assert!(!a.is_streaming);
@@ -15746,7 +15745,7 @@ mod tests {
         apply_authoritative_final(&mut feed, Some(&id), "", "m1");
 
         assert_eq!(feed.len(), 1);
-        match &feed.messages[0] {
+        match feed.messages[0].as_ref() {
             MessageItem::Assistant(a) => assert_eq!(a.content, "preview"),
             _ => panic!("expected assistant row"),
         }
@@ -15843,7 +15842,7 @@ mod tests {
                 msg.reasoning = Some(ThinkingDisclosure::new(
                     vec!["Reasoning detail line"; 20].join("\n"),
                 ));
-                chat.shell.feed.messages.push(MessageItem::Assistant(msg));
+                chat.shell.feed.messages.push(Rc::new(MessageItem::Assistant(msg)));
                 chat.shell.feed.add_user_message("Question 2");
                 chat.shell
                     .feed
@@ -15923,12 +15922,12 @@ mod tests {
                 view.applied_extension_theme =
                     Some(("com.example.demo".into(), "demo".into()));
                 cx.set_global(view.configured_extension_theme());
-                assert!(matches!(&view.shell.feed.messages[0], MessageItem::Assistant(assistant)
+                assert!(matches!(view.shell.feed.messages[0].as_ref(), MessageItem::Assistant(assistant)
                     if assistant.tool_calls[0].presentation.is_some()));
 
                 view.apply_extension_presentation(ExtensionPresentation::default(), cx);
                 assert!(view.applied_extension_theme.is_none());
-                assert!(matches!(&view.shell.feed.messages[0], MessageItem::Assistant(assistant)
+                assert!(matches!(view.shell.feed.messages[0].as_ref(), MessageItem::Assistant(assistant)
                     if assistant.tool_calls[0].presentation.is_none()));
                 assert_eq!(
                     HermesTheme::get(cx).accent_blue,

@@ -199,7 +199,7 @@ impl RightSidebarData {
         let mut seen_sources: HashSet<String> = HashSet::new();
         let mut sources: Vec<RightSourceEntry> = Vec::new();
 
-        for item in &feed.messages {
+        for item in feed.iter_items() {
             match item {
                 MessageItem::User(user) => {
                     for path in &user.attachments {
@@ -1316,7 +1316,7 @@ mod tests {
             "browser-use:browser-use",
             r#"{"action":"navigate","url":"https://example.com"}"#,
         ));
-        feed.messages.push(MessageItem::Assistant(assistant));
+        feed.messages.push(Rc::new(MessageItem::Assistant(assistant)));
 
         let data = RightSidebarData::extract(
             &feed,

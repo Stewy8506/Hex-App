@@ -262,7 +262,9 @@ impl ApprovalCard {
 /// (static shell path).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageFeed {
-    pub messages: Vec<MessageItem>,
+    /// Rows are reference-counted so list adapters and transition snapshots
+    /// share them cheaply instead of deep-cloning content per visible row.
+    pub messages: Vec<Rc<MessageItem>>,
     pub auto_scroll_bottom: bool,
     pub is_streaming: bool,
     /// Transport is dialing a new session; the feed shows a connecting spinner.
@@ -293,9 +295,11 @@ impl MessageFeed {
         }
     }
 
-    pub fn with_messages(messages: Vec<MessageItem>) -> Self {
+    pub fn with_messages(
+        messages: impl IntoIterator<Item = impl Into<Rc<MessageItem>>>,
+    ) -> Self {
         Self {
-            messages,
+            messages: messages.into_iter().map(Into::into).collect(),
             auto_scroll_bottom: true,
             is_streaming: false,
             is_connecting: false,
@@ -320,10 +324,24 @@ impl MessageFeed {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Mutable access to a row; clones it first only when a snapshot (e.g. an
+    /// outgoing session transition) still shares the same item.
+    pub fn get_mut_item(&mut self, index: usize) -> Option<&mut MessageItem> {
+        self.messages.get_mut(index).map(Rc::make_mut)
+    }
+
+    pub fn last_mut_item(&mut self) -> Option<&mut MessageItem> {
+        self.messages.last_mut().map(Rc::make_mut)
+    }
+
+    pub fn iter_items(&self) -> impl DoubleEndedIterator<Item = &MessageItem> {
+        self.messages.iter().map(Rc::as_ref)
+    }
+
     pub fn streaming_row_index(&self) -> Option<usize> {
         self.messages.iter().rposition(|item| {
             matches!(
-                item,
+                item.as_ref(),
                 MessageItem::Assistant(assistant) if assistant.is_streaming
             )
         })
@@ -336,7 +354,7 @@ impl MessageFeed {
     }
 
     /// Removes a row while preserving entrance markers for shifted rows.
-    pub fn remove_message_at(&mut self, index: usize) -> MessageItem {
+    pub fn remove_message_at(&mut self, index: usize) -> Rc<MessageItem> {
         let removed = self.messages.remove(index);
         self.mark_changed();
         let mut shifted = HashSet::with_capacity(self.pending_entrances.len());
@@ -372,7 +390,7 @@ impl MessageFeed {
     pub fn add_user_message(&mut self, content: impl Into<String>) -> String {
         let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
         let card = UserMessageCard::new(id.clone(), content);
-        self.messages.push(MessageItem::User(card));
+        self.messages.push(Rc::new(MessageItem::User(card)));
         self.mark_entrance();
         self.auto_scroll_bottom = true;
         id
@@ -386,7 +404,7 @@ impl MessageFeed {
     ) -> String {
         let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
         let card = UserMessageCard::new(id.clone(), content).with_attachments(attachments);
-        self.messages.push(MessageItem::User(card));
+        self.messages.push(Rc::new(MessageItem::User(card)));
         self.mark_entrance();
         self.auto_scroll_bottom = true;
         id
@@ -395,21 +413,21 @@ impl MessageFeed {
     pub fn add_assistant_message(&mut self, content: impl Into<String>) -> String {
         let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
         let view = AssistantMessageView::new(id.clone(), content);
-        self.messages.push(MessageItem::Assistant(view));
+        self.messages.push(Rc::new(MessageItem::Assistant(view)));
         self.mark_entrance();
         self.auto_scroll_bottom = true;
         id
     }
 
     pub fn add_system_notice(&mut self, notice: impl Into<String>) {
-        self.messages.push(MessageItem::SystemNotice(notice.into()));
+        self.messages.push(Rc::new(MessageItem::SystemNotice(notice.into())));
         self.mark_entrance();
     }
 
     pub fn start_assistant_streaming(&mut self) -> String {
         let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
         let view = AssistantMessageView::new(id.clone(), "").with_streaming(true);
-        self.messages.push(MessageItem::Assistant(view));
+        self.messages.push(Rc::new(MessageItem::Assistant(view)));
         self.mark_entrance();
         self.is_streaming = true;
         self.auto_scroll_bottom = true;
@@ -417,7 +435,7 @@ impl MessageFeed {
     }
 
     pub fn append_streaming_chunk(&mut self, chunk: &str) {
-        if let Some(MessageItem::Assistant(ref mut assistant)) = self.messages.last_mut() {
+        if let Some(MessageItem::Assistant(assistant)) = self.last_mut_item() {
             assistant.content.push_str(chunk);
             self.mark_changed();
             self.auto_scroll_bottom = true;
@@ -425,7 +443,7 @@ impl MessageFeed {
     }
 
     pub fn finish_streaming(&mut self) {
-        if let Some(MessageItem::Assistant(ref mut assistant)) = self.messages.last_mut() {
+        if let Some(MessageItem::Assistant(assistant)) = self.last_mut_item() {
             assistant.finish_work(None);
         }
         self.is_streaming = false;
@@ -433,7 +451,7 @@ impl MessageFeed {
     }
 
     pub fn add_tool_call(&mut self, tool: ToolCallCard) {
-        if let Some(MessageItem::Assistant(ref mut assistant)) = self.messages.last_mut() {
+        if let Some(MessageItem::Assistant(assistant)) = self.last_mut_item() {
             assistant.push_tool_call(tool);
             self.mark_changed();
         } else {
@@ -444,7 +462,7 @@ impl MessageFeed {
             .with_streaming(true)
             .with_tool_call(tool);
             view.work_expanded = true;
-            self.messages.push(MessageItem::Assistant(view));
+            self.messages.push(Rc::new(MessageItem::Assistant(view)));
             self.mark_entrance();
         }
     }
@@ -456,22 +474,28 @@ impl MessageFeed {
         is_error: bool,
         diff: Option<&str>,
     ) {
-        for msg in self.messages.iter_mut().rev() {
-            if let MessageItem::Assistant(ref mut assistant) = msg {
-                for tool in &mut assistant.tool_calls {
-                    if tool.call_id == call_id {
-                        tool.output_text = Some(output.to_string());
-                        tool.status = if is_error {
-                            ToolStatus::Failed
-                        } else {
-                            ToolStatus::Success
-                        };
-                        if let Some(patch) = diff {
-                            tool.diff = Some(crate::ui::diff_view::DiffView::from_patch(patch));
-                        }
-                        self.mark_changed();
-                        return;
+        let target = self.messages.iter().rposition(|msg| {
+            matches!(
+                msg.as_ref(),
+                MessageItem::Assistant(assistant)
+                    if assistant.tool_calls.iter().any(|t| t.call_id == call_id)
+            )
+        });
+        let Some(index) = target else { return };
+        if let Some(MessageItem::Assistant(assistant)) = self.get_mut_item(index) {
+            for tool in &mut assistant.tool_calls {
+                if tool.call_id == call_id {
+                    tool.output_text = Some(output.to_string());
+                    tool.status = if is_error {
+                        ToolStatus::Failed
+                    } else {
+                        ToolStatus::Success
+                    };
+                    if let Some(patch) = diff {
+                        tool.diff = Some(crate::ui::diff_view::DiffView::from_patch(patch));
                     }
+                    self.mark_changed();
+                    return;
                 }
             }
         }
@@ -480,19 +504,19 @@ impl MessageFeed {
     /// Appends an approval card to the feed (approvals surface in the stream
     /// as well as the decision modal).
     pub fn add_approval_card(&mut self, card: ApprovalCard) {
-        self.messages.push(MessageItem::Approval(card));
+        self.messages.push(Rc::new(MessageItem::Approval(card)));
         self.mark_entrance();
         self.auto_scroll_bottom = true;
     }
 
     pub fn add_clarify_card(&mut self, card: ClarifyCard) {
-        self.messages.push(MessageItem::Clarify(card));
+        self.messages.push(Rc::new(MessageItem::Clarify(card)));
         self.mark_entrance();
         self.auto_scroll_bottom = true;
     }
 
     pub fn add_plan_artifact(&mut self, card: PlanArtifactCard) {
-        self.messages.push(MessageItem::PlanArtifact(card));
+        self.messages.push(Rc::new(MessageItem::PlanArtifact(card)));
         self.mark_entrance();
         self.auto_scroll_bottom = true;
     }
@@ -501,12 +525,16 @@ impl MessageFeed {
     /// Returns true when at least one card was updated.
     pub fn update_approval_state(&mut self, approval_id: &str, state: ApprovalCardState) -> bool {
         let mut updated = false;
-        for msg in self.messages.iter_mut() {
-            if let MessageItem::Approval(card) = msg {
-                if card.approval_id == approval_id {
+        for index in 0..self.messages.len() {
+            let matches = matches!(
+                self.messages[index].as_ref(),
+                MessageItem::Approval(card) if card.approval_id == approval_id
+            );
+            if matches {
+                if let Some(MessageItem::Approval(card)) = self.get_mut_item(index) {
                     card.state = state;
-                    updated = true;
                 }
+                updated = true;
             }
         }
         if updated {
@@ -540,7 +568,7 @@ impl MessageFeed {
         plan_handler: Option<PlanActionHandler>,
     ) -> Div {
         let messages = self.messages.clone();
-        let item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>> =
+        let item_at: Rc<dyn Fn(usize, &App) -> Option<Rc<MessageItem>>> =
             Rc::new(move |ix, _| messages.get(ix).cloned());
         let handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers> =
             Rc::new(move |id, _| bars.get(id).cloned().unwrap_or_default());
@@ -563,7 +591,7 @@ impl MessageFeed {
         &mut self,
         theme: &HermesTheme,
         list_state: &ListState,
-        item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>>,
+        item_at: Rc<dyn Fn(usize, &App) -> Option<Rc<MessageItem>>>,
         handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers>,
         token_count: Option<String>,
         cx: &mut App,
@@ -588,7 +616,7 @@ impl MessageFeed {
         &mut self,
         theme: &HermesTheme,
         list_state: &ListState,
-        item_at: Rc<dyn Fn(usize, &App) -> Option<MessageItem>>,
+        item_at: Rc<dyn Fn(usize, &App) -> Option<Rc<MessageItem>>>,
         handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers>,
         token_count: Option<String>,
         cx: &mut App,
@@ -723,7 +751,8 @@ impl MessageFeed {
             let list = list(list_state.clone(), move |ix, window, cx| {
                 let theme = list_theme.clone();
                 let current = item_at(ix, cx);
-                let entrance_id = match &current {
+                let current = current.as_deref();
+                let entrance_id = match current {
                     Some(MessageItem::User(card)) => format!("user_{}", card.id),
                     Some(MessageItem::Assistant(view)) => format!("assistant_{}", view.id),
                     Some(MessageItem::SystemNotice(notice)) => {
@@ -738,7 +767,7 @@ impl MessageFeed {
                     }
                     None => format!("empty_{ix}"),
                 };
-                let item: Div = match &current {
+                let item: Div = match current {
                     Some(MessageItem::User(card)) => card.render(&theme),
                     Some(MessageItem::Assistant(view)) => {
                         let handlers = handlers_for(&view.id, cx);
@@ -909,7 +938,7 @@ impl MessageFeed {
             );
         }
 
-        for item in &self.messages {
+        for item in self.iter_items() {
             match item {
                 MessageItem::User(card) => {
                     feed_container = feed_container.child(card.render(theme));
@@ -1003,7 +1032,7 @@ mod tests {
         feed.finish_streaming();
 
         assert!(!feed.is_streaming);
-        if let MessageItem::Assistant(assistant) = &feed.messages[1] {
+        if let MessageItem::Assistant(assistant) = feed.messages[1].as_ref() {
             assert_eq!(assistant.id, assistant_id);
             assert_eq!(assistant.content, "I am ready to assist you.");
             assert!(!assistant.is_streaming);
@@ -1042,7 +1071,10 @@ mod tests {
 
         assert_eq!(feed.len(), 2);
         assert_eq!(feed.pending_entrances, HashSet::from([0, 1]));
-        assert!(matches!(feed.messages[1], MessageItem::SystemNotice(_)));
+        assert!(matches!(
+            feed.messages[1].as_ref(),
+            MessageItem::SystemNotice(_)
+        ));
     }
 
     #[test]

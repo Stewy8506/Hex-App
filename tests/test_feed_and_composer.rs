@@ -1,6 +1,7 @@
 //! Integration and component tests for Feed, Composer, Token Gauge & Reasoning Fold.
 
 use core::prelude::v1::test;
+use std::rc::Rc;
 use gpui::*;
 use hex_desktop::theme::HermesTheme;
 use hex_desktop::ui::{
@@ -157,7 +158,7 @@ fn test_message_feed_and_tool_cards() {
     assert_eq!(tool_card.duration_ms, Some(210));
     assert!(tool_card.diff.is_some());
 
-    if let MessageItem::Assistant(ref mut asst) = feed.messages[1] {
+    if let MessageItem::Assistant(ref mut asst) = Rc::make_mut(&mut feed.messages[1]) {
         asst.tool_calls.push(tool_card);
         assert_eq!(asst.tool_calls.len(), 1);
         assert_eq!(asst.id, aid);
@@ -165,7 +166,7 @@ fn test_message_feed_and_tool_cards() {
         panic!("Expected assistant message");
     }
 
-    if let MessageItem::User(ref user) = feed.messages[0] {
+    if let MessageItem::User(ref user) = feed.messages[0].as_ref() {
         assert_eq!(user.id, uid);
         assert_eq!(user.content, "Run cargo check on workspace");
     } else {
@@ -248,7 +249,7 @@ fn test_approval_card_lifecycle_in_feed() {
     feed.add_approval_card(ApprovalCard::new("appr_1", "bash", "rm -rf build/", "R4"));
     let last = feed.messages.last().unwrap();
     assert!(
-        matches!(last, MessageItem::Approval(card)
+        matches!(last.as_ref(), MessageItem::Approval(card)
             if card.approval_id == "appr_1"
                 && card.tool_name == "bash"
                 && card.state == ApprovalCardState::Pending),
@@ -257,7 +258,7 @@ fn test_approval_card_lifecycle_in_feed() {
 
     assert!(feed.update_approval_state("appr_1", ApprovalCardState::Approved));
     assert!(
-        matches!(feed.messages.last(), Some(MessageItem::Approval(card))
+        matches!(feed.messages.last().map(|m| m.as_ref()), Some(MessageItem::Approval(card))
             if card.state == ApprovalCardState::Approved)
     );
     assert!(!feed.update_approval_state("appr_missing", ApprovalCardState::Denied));
@@ -273,7 +274,7 @@ fn test_update_tool_result_attaches_diff_view() {
         false,
         Some("--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-old\n+new"),
     );
-    let tool = match feed.messages.last() {
+    let tool = match feed.messages.last().map(|m| m.as_ref()) {
         Some(MessageItem::Assistant(view)) => &view.tool_calls[0],
         other => panic!("expected assistant with tool card, got {other:?}"),
     };
@@ -284,7 +285,7 @@ fn test_update_tool_result_attaches_diff_view() {
     // Error outcome marks failure; a later call without diff leaves the
     // already-attached diff intact.
     feed.update_tool_result("call_1", "failed", true, None);
-    let tool = match feed.messages.last() {
+    let tool = match feed.messages.last().map(|m| m.as_ref()) {
         Some(MessageItem::Assistant(view)) => &view.tool_calls[0],
         other => panic!("expected assistant with tool card, got {other:?}"),
     };
@@ -300,7 +301,7 @@ fn test_user_message_with_attachments_keeps_paths() {
         "review these",
         vec!["C:/repo/src/main.rs".to_string(), "C:/repo/README.md".to_string()],
     );
-    let card = match feed.messages.last() {
+    let card = match feed.messages.last().map(|m| m.as_ref()) {
         Some(MessageItem::User(card)) => card,
         other => panic!("expected user message, got {other:?}"),
     };

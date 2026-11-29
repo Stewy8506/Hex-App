@@ -14,6 +14,7 @@
 // `gpui::test` into scope, which would otherwise re-expand the `#[test]`
 // attribute emitted by the macro and recurse forever.
 use core::prelude::v1::test;
+use std::rc::Rc;
 use gpui::{EntityInputHandler, *};
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, ChatView};
@@ -1188,7 +1189,7 @@ fn focus_state(vc: &mut VisualTestContext, view: &Entity<ChatView>) -> (bool, bo
 }
 
 fn last_notice(view: &ChatView) -> Option<String> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m {
+    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
         MessageItem::SystemNotice(n) => Some(n.clone()),
         _ => None,
     })
@@ -1199,11 +1200,11 @@ fn has_notice(view: &ChatView, prefix: &str) -> bool {
         .feed
         .messages
         .iter()
-        .any(|m| matches!(m, MessageItem::SystemNotice(notice) if notice.starts_with(prefix)))
+        .any(|m| matches!(m.as_ref(), MessageItem::SystemNotice(notice) if notice.starts_with(prefix)))
 }
 
 fn last_assistant(view: &ChatView) -> Option<&hex_desktop::ui::message::AssistantMessageView> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m {
+    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
         MessageItem::Assistant(a) => Some(a),
         _ => None,
     })
@@ -1380,7 +1381,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         assert_eq!(v.shell.active_session_id.as_deref(), Some("ses_test_1"));
         assert_eq!(state.session_counter.load(Ordering::SeqCst), 1);
         assert_eq!(state.prompts.lock().unwrap().len(), 1);
-        assert!(matches!(&v.shell.feed.messages[0], MessageItem::User(u) if u.content == "Hello HEX"));
+        assert!(matches!(v.shell.feed.messages[0].as_ref(), MessageItem::User(u) if u.content == "Hello HEX"));
         let assistant = last_assistant(v).unwrap();
         assert!(!assistant.is_streaming);
         assert_eq!(assistant.model_name, "claude-3-7-sonnet");
@@ -4411,7 +4412,7 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
     vc.update(|_window, app| {
         view.update(app, |view, cx| {
             view.shell.feed.messages.clear();
-            view.shell.feed.messages.push(MessageItem::Assistant(
+            view.shell.feed.messages.push(Rc::new(MessageItem::Assistant(
                 AssistantMessageView::new("msg_disclosures", "Working on it")
                     .with_reasoning(
                         ThinkingDisclosure::new("Inspect the request and choose a tool")
@@ -4427,7 +4428,7 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
                         .with_duration(12),
                     )
                     .with_streaming(true),
-            ));
+            )));
             cx.notify();
         });
     });
@@ -4528,16 +4529,16 @@ async fn test_phase3_markdown_links_payload_copy_and_approval_risk(cx: &mut Test
             view.shell
                 .feed
                 .messages
-                .push(MessageItem::Assistant(assistant));
+                .push(Rc::new(MessageItem::Assistant(assistant)));
             view.shell
                 .feed
                 .messages
-                .push(MessageItem::Approval(ApprovalCard::new(
+                .push(Rc::new(MessageItem::Approval(ApprovalCard::new(
                     "appr_phase3",
                     "run_command",
                     approval_summary,
                     "R4",
-                )));
+                ))));
             cx.notify();
         });
     });
