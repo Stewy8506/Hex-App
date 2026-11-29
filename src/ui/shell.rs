@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(SEGMENT_BUTTON_RADIUS, 8.0);
         assert_eq!(SEGMENT_ICON, 16.0);
         assert_eq!(HEADER_VIEW_WIDTH, 58.0);
-        assert_eq!(HEADER_ACTION_COUNT, 4.0);
+        assert_eq!(HEADER_ACTION_COUNT, 3.0);
         assert_eq!(HEADER_ACTIONS_WIDTH, 116.0);
         // Segmented container #191919 / border #232323; active button #262626.
         assert_eq!(theme.mockup_dock, rgb(0x191919));

@@ -8864,8 +8864,32 @@ impl ChatView {
                 })
                 .ok();
         });
+        let starter_weak = cx.entity().downgrade();
+        let add_proj_weak = starter_weak.clone();
+        self.shell.feed.empty_context = crate::ui::EmptyStateContext {
+            has_project: self.shell.sidebar.has_active_project,
+            project_name: self.shell.sidebar.workspace_name.clone(),
+            git_branch: self.shell.sidebar.git_branch.clone(),
+            diff_stats: self.git_diff_stats,
+        };
+        let empty_actions = crate::ui::EmptyStateActions {
+            on_starter_prompt: Some(Rc::new(move |prompt, _, window, cx| {
+                starter_weak
+                    .update(cx, |this, cx| {
+                        this.set_editor_content(prompt, cx);
+                        this.focus_handle.focus(window);
+                        cx.notify();
+                    })
+                    .ok();
+            })),
+            on_add_project: Some(Rc::new(move |_, _, cx| {
+                add_proj_weak
+                    .update(cx, |this, cx| this.add_project_via_picker(cx))
+                    .ok();
+            })),
+        };
         let motion_owner = cx.entity().entity_id();
-        let feed = self.shell.feed.render_scrolled_lazy(
+        let feed = self.shell.feed.render_scrolled_lazy_with_empty(
             theme,
             &self.feed_list,
             item_at,
@@ -8875,6 +8899,7 @@ impl ChatView {
             motion_owner,
             &self.approval_visuals,
             Some(plan_handler),
+            &empty_actions,
         );
         let incoming_values = self
             .session_incoming_motion

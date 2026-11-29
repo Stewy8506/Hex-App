@@ -552,7 +552,11 @@ mod glow_tests {
         for i in 0..=100 {
             let phase = i as f32 / 100.0;
             let next = (i + 1) as f32 / 100.0;
-            assert!(glow_entrance_opacity(phase) <= glow_entrance_opacity(next));
+            if HALO_STATIC_OPACITY >= GLOW_MIN_ALPHA {
+                assert!(glow_entrance_opacity(phase) <= glow_entrance_opacity(next));
+            } else {
+                assert!(glow_entrance_opacity(phase) >= glow_entrance_opacity(next));
+            }
         }
     }
 

@@ -30,7 +30,8 @@ use crate::ui::payload::{
 };
 use crate::ui::reasoning::{format_reasoning_elapsed, DisclosureClickHandler, ThinkingDisclosure};
 use crate::ui::tool_card::{
-    tool_action_label, tool_timeline_icon, ToolCallCard, ToolFoldClickHandler, ToolStatus,
+    format_duration, tool_action_label, tool_timeline_icon, ToolCallCard, ToolFoldClickHandler,
+    ToolStatus,
 };
 
 /// Handler signature for the interactive message action bar.
@@ -74,8 +75,8 @@ pub const CHANGES_PADDING_X: f32 = 16.0;
 pub const CHANGES_GAP: f32 = 10.0;
 /// Changes-card corner radius (mockup `border-radius:14px`).
 pub const CHANGES_RADIUS: f32 = 14.0;
-/// User bubble corner radius (mockup `border-radius:18px`).
-pub const USER_BUBBLE_RADIUS: f32 = 18.0;
+/// User prompt corner radius. Prompts are compact work notes, not chat bubbles.
+pub const USER_BUBBLE_RADIUS: f32 = 12.0;
 /// User bubble padding (mockup `padding:10px 18px`).
 pub const USER_BUBBLE_PADDING_Y: f32 = 10.0;
 pub const USER_BUBBLE_PADDING_X: f32 = 18.0;
@@ -1182,13 +1183,15 @@ fn file_label_from_tool(tool: &ToolCallCard) -> String {
     tool.tool_name.clone()
 }
 
-/// User message query bubble.
+/// User prompt block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserMessageCard {
     pub id: String,
     pub content: String,
     /// Names of files attached to this prompt (display-only chips).
     pub attachments: Vec<String>,
+    /// Optional formatted timestamp surfaced on hover alongside copy actions.
+    pub timestamp: Option<String>,
 }
 
 impl UserMessageCard {
@@ -1197,6 +1200,7 @@ impl UserMessageCard {
             id: id.into(),
             content: content.into(),
             attachments: Vec::new(),
+            timestamp: None,
         }
     }
 
@@ -1205,20 +1209,71 @@ impl UserMessageCard {
         self
     }
 
-    /// Renders the exact mockup bubble: right-aligned `#1e1e1e` pill, radius
-    /// 18, padding 10px 18px, max-width 440, 15/26 `#e6e6e6` — no border,
-    /// avatar, header, or timestamp. Attached files render as small mono
-    /// chips above the prose (derived — not in the mockup).
+    pub fn with_timestamp(mut self, timestamp: impl Into<String>) -> Self {
+        self.timestamp = Some(timestamp.into());
+        self
+    }
+
+    /// Renders a calm, light prompt block with hover-revealed timestamp & Copy action.
     pub fn render(&self, theme: &HermesTheme) -> Div {
+        self.render_with_copy(theme, None)
+    }
+
+    /// Renders a minimal prompt block distinguishable from assistant prose via
+    /// a quiet `"You"` label and tonal surface, revealing timestamp/Copy on hover.
+    pub fn render_with_copy(&self, theme: &HermesTheme, on_copy: Option<&TextCopyHandler>) -> Div {
+        let group_name = SharedString::from(format!("user_turn_{}", self.id));
+        let mut header = div()
+            .w_full()
+            .pb(px(4.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text_dim)
+                    .child("You"),
+            );
+        let mut hover_meta = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .opacity(0.0)
+            .group_hover(group_name.clone(), |s| s.opacity(1.0));
+        if let Some(ts) = self.timestamp.as_ref().filter(|s| !s.trim().is_empty()) {
+            hover_meta = hover_meta.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(ts.clone()),
+            );
+        }
+        hover_meta = hover_meta.child(copy_button(
+            &format!("user_{}", self.id),
+            &self.content,
+            on_copy,
+            theme,
+        ));
+        header = header.child(hover_meta);
+
         let mut bubble = div()
+            .group(group_name)
             .max_w(px(USER_BUBBLE_MAX_WIDTH))
             .rounded(px(USER_BUBBLE_RADIUS))
-            .bg(theme.mockup_hover)
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
             .px(px(USER_BUBBLE_PADDING_X))
             .py(px(USER_BUBBLE_PADDING_Y))
             .text_size(px(MockupTypeScale::BASE_SIZE))
             .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT))
-            .text_color(theme.mockup_text);
+            .text_color(theme.mockup_text)
+            .child(header);
         if !self.attachments.is_empty() {
             let mut chips = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
             for name in &self.attachments {
@@ -1714,6 +1769,7 @@ impl AssistantMessageView {
             verb,
             cat_icon,
             preview,
+            duration_label,
             step_expanded,
             tool_ref,
             thought_ref,
@@ -1733,6 +1789,7 @@ impl AssistantMessageView {
                     verb,
                     None,
                     preview,
+                    None,
                     disc.is_expanded,
                     None,
                     Some(disc),
@@ -1745,7 +1802,8 @@ impl AssistantMessageView {
                     let running = t.status == ToolStatus::Running;
                     let failed = t.status == ToolStatus::Failed;
                     let verb = tool_action_label(&t.tool_name, running, failed);
-                    let preview: Cow<'_, str> = Cow::Borrowed(t.summary_preview());
+                    let preview: Cow<'_, str> = Cow::Owned(t.compact_result_summary());
+                    let duration = t.duration_ms.map(format_duration);
                     (
                         sel,
                         running,
@@ -1753,6 +1811,7 @@ impl AssistantMessageView {
                         verb,
                         Some(tool_timeline_icon(&t.tool_name)),
                         preview,
+                        duration,
                         t.details_expanded,
                         Some(t),
                         None,
@@ -1765,6 +1824,7 @@ impl AssistantMessageView {
                         "Tool ran".to_string(),
                         Some("settings"),
                         Cow::Borrowed(""),
+                        None,
                         false,
                         None,
                         None,
@@ -1868,6 +1928,18 @@ impl AssistantMessageView {
                     .text_size(px(13.0))
                     .text_color(theme.mockup_text_dim)
                     .child(format!("· {preview}")),
+            );
+        } else {
+            row_line = row_line.child(div().flex_1());
+        }
+        if let Some(dur) = duration_label {
+            row_line = row_line.child(
+                div()
+                    .flex_none()
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
+                    .text_color(theme.mockup_text_dim)
+                    .child(dur),
             );
         }
 
@@ -1980,7 +2052,13 @@ impl AssistantMessageView {
             Some((_, cx, _)) => motion::MotionSystem::is_reduced(cx),
             None => true,
         };
-        let mut card = div().w_full().flex().flex_col().gap(px(FEED_GAP));
+        let turn_group = SharedString::from(format!("assistant_turn_{}", self.id));
+        let mut card = div()
+            .group(turn_group.clone())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(FEED_GAP));
 
         if let Some(timeline) = self.render_work_timeline(
             theme,
@@ -2005,12 +2083,14 @@ impl AssistantMessageView {
         }
 
         if !self.content.trim().is_empty() {
-            card = card.child(render_markdown(
-                &self.content,
-                theme,
-                &self.id,
-                handlers.and_then(|h| h.copy_payload.as_ref()),
-            ));
+            card = card.child(
+                div().w_full().pt(px(2.0)).pb(px(4.0)).child(render_markdown(
+                    &self.content,
+                    theme,
+                    &self.id,
+                    handlers.and_then(|h| h.copy_payload.as_ref()),
+                )),
+            );
         }
 
         // 4. Streaming braille spinner at the tail (mockup `.sp`).
@@ -2018,13 +2098,16 @@ impl AssistantMessageView {
             card = card.child(self.render_streaming_spinner(theme, reduced));
         }
 
-        // 5. Action bar + Changes button (only when not streaming).
+        // 5. Quiet action bar (fades into full contrast on turn hover) + Changes button.
         if !self.is_streaming {
             let bar = match handlers {
                 Some(h) => mockup_action_bar(theme, &self.id, token_count, h),
                 None => self.render_action_bar(theme),
             };
-            card = card.child(bar);
+            card = card.child(
+                bar.opacity(0.45)
+                    .group_hover(turn_group, |s| s.opacity(1.0)),
+            );
             let changes_click = handlers.and_then(|h| h.changes.as_ref());
             let copy_payload = handlers.and_then(|h| h.copy_payload.clone());
             if let Some((window, cx, owner)) = motion.as_mut() {

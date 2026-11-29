@@ -73,6 +73,7 @@ impl ClarificationState {
     pub fn render(&self, theme: &HermesTheme, handlers: &ClarificationHandlers) -> Stateful<Div> {
         let request = &self.request;
         let selector = format!("clarification_{}", motion::slot(&request.clarify_id));
+        let pending_border: Rgba = rgba(0xf59e0b59);
         let mut card = div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -83,22 +84,38 @@ impl ClarificationState {
             .p(px(14.0))
             .rounded(px(14.0))
             .border_1()
-            .border_color(theme.warning_amber())
-            .bg(theme.mockup_surface)
+            .border_color(if self.submitting {
+                theme.mockup_border
+            } else {
+                pending_border
+            })
+            .bg(if self.submitting {
+                theme.mockup_surface
+            } else {
+                theme.mockup_surface_raised
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(7.0))
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.warning_amber())
-                    .child(icon_svg("design", 13.0).text_color(theme.warning_amber()))
-                    .child(if self.submitting {
-                        "Sending clarification..."
+                    .text_color(if self.submitting {
+                        theme.mockup_text_muted
                     } else {
-                        "Clarification needed"
+                        theme.warning_amber()
+                    })
+                    .child(icon_svg("design", 13.0).text_color(if self.submitting {
+                        theme.mockup_text_muted
+                    } else {
+                        theme.warning_amber()
+                    }))
+                    .child(if self.submitting {
+                        "Sending clarification…"
+                    } else {
+                        "Needs your decision"
                     }),
             )
             .child(

@@ -48,6 +48,23 @@ pub fn feed_fade_stops(canvas: Rgba) -> (Hsla, Hsla) {
     (base, base.alpha(0.0))
 }
 
+/// Project context surfaced in an empty conversation feed so starter prompts
+/// and next actions adapt to whether a repository/workspace is active.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmptyStateContext {
+    pub has_project: bool,
+    pub project_name: String,
+    pub git_branch: String,
+    pub diff_stats: Option<(usize, usize)>,
+}
+
+/// Interactive callbacks for contextual empty-state quick-action chips.
+#[derive(Clone, Default)]
+pub struct EmptyStateActions {
+    pub on_starter_prompt: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
+    pub on_add_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+}
+
 /// Items rendered within the conversation feed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MessageItem {
@@ -73,7 +90,7 @@ pub enum ApprovalCardState {
 impl ApprovalCardState {
     pub fn label(&self) -> &'static str {
         match self {
-            ApprovalCardState::Pending => "Needs you",
+            ApprovalCardState::Pending => "Needs your decision",
             ApprovalCardState::Approved => "Approved",
             ApprovalCardState::Denied => "Denied",
         }
@@ -144,13 +161,13 @@ impl ApprovalCard {
         } else {
             div()
                 .relative()
-                .w(px(64.0))
+                .w(px(140.0))
                 .h(px(16.0))
                 .flex_none()
                 .child(
                     div()
                         .absolute()
-                        .left_0()
+                        .right_0()
                         .whitespace_nowrap()
                         .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
                         .text_color(visual.color(theme, progress))
@@ -160,7 +177,7 @@ impl ApprovalCard {
                 .child(
                     div()
                         .absolute()
-                        .left_0()
+                        .right_0()
                         .whitespace_nowrap()
                         .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
                         .text_color(visual.color(theme, progress))
@@ -191,16 +208,31 @@ impl ApprovalCard {
         } else {
             self.risk_level.trim().to_ascii_uppercase()
         };
+        let pending = self.state == ApprovalCardState::Pending;
+        let card_border: Rgba = if pending {
+            rgba(0xf59e0b59)
+        } else {
+            theme.mockup_border
+        };
+        let card_bg = if pending {
+            theme.mockup_surface_raised
+        } else {
+            theme.mockup_surface
+        };
         let risk_selector = format!("approval_risk_{}", self.approval_id);
-        div()
+        let mut card = div()
             .w_full()
             .flex()
             .flex_col()
             .rounded(px(crate::ui::tool_card::TOOL_CARD_RADIUS))
             .border_1()
-            .border_color(theme.mockup_border_strong)
-            .bg(theme.mockup_surface)
-            .overflow_hidden()
+            .border_color(card_border)
+            .bg(card_bg)
+            .overflow_hidden();
+        if pending {
+            card = card.border_l(px(3.0));
+        }
+        card = card
             .child(
                 div()
                     .w_full()
@@ -253,7 +285,8 @@ impl ApprovalCard {
                     .whitespace_normal()
                     .text_color(theme.mockup_text_muted)
                     .child(self.summary.clone()),
-            )
+            );
+        card
     }
 }
 
@@ -272,6 +305,8 @@ pub struct MessageFeed {
     /// Set while the supervised reconnect with backoff is in progress; the
     /// feed shows an inline reconnect notice instead of failing silently.
     pub reconnect_notice: Option<String>,
+    /// Project state surfaced in the empty feed state when no messages exist yet.
+    pub empty_context: EmptyStateContext,
     pending_entrances: HashSet<usize>,
     revision: u64,
 }
@@ -290,6 +325,7 @@ impl MessageFeed {
             is_streaming: false,
             is_connecting: false,
             reconnect_notice: None,
+            empty_context: EmptyStateContext::default(),
             pending_entrances: HashSet::new(),
             revision: 0,
         }
@@ -304,6 +340,7 @@ impl MessageFeed {
             is_streaming: false,
             is_connecting: false,
             reconnect_notice: None,
+            empty_context: EmptyStateContext::default(),
             pending_entrances: HashSet::new(),
             revision: 0,
         }
@@ -577,6 +614,7 @@ impl MessageFeed {
             motion_owner,
             approval_visuals,
             plan_handler,
+            &EmptyStateActions::default(),
         )
     }
 
@@ -604,9 +642,39 @@ impl MessageFeed {
             motion_owner,
             approval_visuals,
             plan_handler,
+            &EmptyStateActions::default(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scrolled_lazy_with_empty(
+        &mut self,
+        theme: &HermesTheme,
+        list_state: &ListState,
+        item_at: Rc<dyn Fn(usize, &App) -> Option<Rc<MessageItem>>>,
+        handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers>,
+        token_count: Option<String>,
+        cx: &mut App,
+        motion_owner: EntityId,
+        approval_visuals: &HashMap<String, ApprovalVisual>,
+        plan_handler: Option<PlanActionHandler>,
+        empty_actions: &EmptyStateActions,
+    ) -> Div {
+        self.render_scrolled_inner(
+            theme,
+            list_state,
+            item_at,
+            handlers_for,
+            token_count,
+            cx,
+            motion_owner,
+            approval_visuals,
+            plan_handler,
+            empty_actions,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn render_scrolled_inner(
         &mut self,
         theme: &HermesTheme,
@@ -618,6 +686,7 @@ impl MessageFeed {
         motion_owner: EntityId,
         approval_visuals: &HashMap<String, ApprovalVisual>,
         plan_handler: Option<PlanActionHandler>,
+        empty_actions: &EmptyStateActions,
     ) -> Div {
         let pending_entrances = std::mem::take(&mut self.pending_entrances);
         let entrance_policy = motion::MotionSystem::policy(cx);
@@ -680,28 +749,11 @@ impl MessageFeed {
             .flex_col();
 
         if self.messages.is_empty() && !self.is_connecting {
-            let empty = div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(MockupTypeScale::BASE_SIZE))
-                        .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.mockup_text_bright)
-                        .child("HEX Autonomous AI Workbench"),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.mockup_text_dim)
-                        .child("Ask a question, run a command, or inspect code diffs."),
-                );
-            column = column.child(empty);
+            column = column.child(render_empty_state(
+                theme,
+                &self.empty_context,
+                empty_actions,
+            ));
         } else if self.is_connecting {
             let spinner_el: AnyElement = if motion::MotionSystem::is_reduced(cx) {
                 div()
@@ -763,7 +815,10 @@ impl MessageFeed {
                     None => format!("empty_{ix}"),
                 };
                 let item: Div = match current {
-                    Some(MessageItem::User(card)) => card.render(&theme),
+                    Some(MessageItem::User(card)) => {
+                        let handlers = handlers_for(&card.id, cx);
+                        card.render_with_copy(&theme, handlers.copy_payload.as_ref())
+                    }
                     Some(MessageItem::Assistant(view)) => {
                         let handlers = handlers_for(&view.id, cx);
                         view.render_with_action_bar_motion(
@@ -908,29 +963,11 @@ impl MessageFeed {
                         ),
                 );
             }
-            return feed_container.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(MockupTypeScale::BASE_SIZE))
-                            .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.mockup_text_bright)
-                            .child("HEX Autonomous AI Workbench"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.mockup_text_dim)
-                            .child("Ask a question, run a command, or inspect code diffs."),
-                    ),
-            );
+            return feed_container.child(render_empty_state(
+                theme,
+                &self.empty_context,
+                &EmptyStateActions::default(),
+            ));
         }
 
         for item in self.iter_items() {
@@ -1002,6 +1039,144 @@ pub fn bottom_fade_overlay(theme: &HermesTheme) -> Div {
             linear_color_stop(transparent, 0.0),
             linear_color_stop(opaque, 1.0),
         ))
+}
+
+/// Resolves project-aware empty-state headline, subtitle, and suggested next actions.
+pub fn empty_state_copy_and_suggestions(
+    ctx: &EmptyStateContext,
+) -> (String, String, Vec<(&'static str, Option<&'static str>)>) {
+    if ctx.has_project {
+        let project = if ctx.project_name.trim().is_empty() {
+            "this project".to_string()
+        } else {
+            ctx.project_name.trim().to_string()
+        };
+        let branch = ctx.git_branch.trim();
+        let has_branch = !branch.is_empty() && branch != "…" && branch != "no git";
+        let subtitle = match (has_branch, ctx.diff_stats) {
+            (true, Some((adds, dels))) if adds + dels > 0 => format!(
+                "On branch {branch} · +{adds} \u{2212}{dels} uncommitted — pick a starting point or ask below."
+            ),
+            (true, _) => format!(
+                "On branch {branch} — ask for a plan, inspect files, or run checks."
+            ),
+            (false, _) => "Ask for a plan, investigate a change, or hand off a concrete task.".to_string(),
+        };
+        let first_action = if ctx.diff_stats.is_some_and(|(a, d)| a + d > 0) {
+            (
+                "Review local changes",
+                Some("Inspect the current uncommitted git diff, highlight risks, and check for missing tests."),
+            )
+        } else {
+            (
+                "Map this codebase",
+                Some("Explore this repository's structure, key modules, and entry points."),
+            )
+        };
+        let suggestions = vec![
+            first_action,
+            (
+                "Draft an implementation plan",
+                Some("Help me design a step-by-step plan before making edits."),
+            ),
+            (
+                "Run checks & summarize",
+                Some("Run the project's test suite or build checks and summarize any failures."),
+            ),
+        ];
+        (format!("Work in {project}"), subtitle, suggestions)
+    } else {
+        (
+            "No project selected".to_string(),
+            "Open a folder to ground commands and edits, or start a standalone conversation.".to_string(),
+            vec![
+                ("Open project folder", None),
+                (
+                    "Draft a plan",
+                    Some("Help me break down a problem into concrete implementation steps."),
+                ),
+                (
+                    "Debug an error",
+                    Some("Help me diagnose an error or stack trace."),
+                ),
+            ],
+        )
+    }
+}
+
+/// Renders the contextual empty feed screen with next-action starter chips.
+pub fn render_empty_state(
+    theme: &HermesTheme,
+    ctx: &EmptyStateContext,
+    actions: &EmptyStateActions,
+) -> Div {
+    let (heading, subtitle, suggestions) = empty_state_copy_and_suggestions(ctx);
+    let mut chips = div()
+        .w_full()
+        .max_w(px(480.0))
+        .pt(px(8.0))
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(8.0));
+    for (idx, (label, prompt)) in suggestions.into_iter().enumerate() {
+        let mut chip = div()
+            .id(("empty_action_chip", idx))
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(10.0))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .text_size(px(12.5))
+            .text_color(theme.mockup_text_muted)
+            .cursor_pointer()
+            .hover(|s| {
+                s.bg(theme.mockup_row_hover)
+                    .border_color(theme.mockup_border_strong)
+                    .text_color(theme.mockup_text)
+            })
+            .child(label);
+        if let Some(prompt_text) = prompt {
+            if let Some(on_prompt) = &actions.on_starter_prompt {
+                let on_prompt = on_prompt.clone();
+                let owned = prompt_text.to_string();
+                chip = chip.on_click(move |event, window, cx| {
+                    on_prompt(owned.clone(), event, window, cx);
+                });
+            }
+        } else if let Some(on_add) = &actions.on_add_project {
+            let on_add = on_add.clone();
+            chip = chip.on_click(move |event, window, cx| on_add(event, window, cx));
+        }
+        chips = chips.child(chip);
+    }
+
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_size(px(19.0))
+                .line_height(px(26.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.mockup_text_bright)
+                .child(heading),
+        )
+        .child(
+            div()
+                .max_w(px(420.0))
+                .text_center()
+                .text_size(px(14.0))
+                .line_height(px(21.0))
+                .text_color(theme.mockup_text_dim)
+                .child(subtitle),
+        )
+        .child(chips)
 }
 
 #[cfg(test)]
@@ -1121,5 +1296,26 @@ mod tests {
         assert_eq!(opaque_rgb.r, transparent_rgb.r);
         assert_eq!(opaque_rgb.g, transparent_rgb.g);
         assert_eq!(opaque_rgb.b, transparent_rgb.b);
+    }
+
+    #[test]
+    fn empty_state_copy_adapts_to_project_and_diff_state() {
+        let no_proj = EmptyStateContext::default();
+        let (h, _, actions) = empty_state_copy_and_suggestions(&no_proj);
+        assert_eq!(h, "No project selected");
+        assert_eq!(actions[0].0, "Open project folder");
+        assert!(actions[0].1.is_none());
+
+        let dirty_proj = EmptyStateContext {
+            has_project: true,
+            project_name: "Hex-App".into(),
+            git_branch: "main".into(),
+            diff_stats: Some((24, 5)),
+        };
+        let (h2, s2, actions2) = empty_state_copy_and_suggestions(&dirty_proj);
+        assert_eq!(h2, "Work in Hex-App");
+        assert!(s2.contains("On branch main"));
+        assert!(s2.contains("+24"));
+        assert_eq!(actions2[0].0, "Review local changes");
     }
 }

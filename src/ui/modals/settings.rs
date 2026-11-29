@@ -5585,7 +5585,7 @@ mod tests {
         assert!(!modal.editing);
         assert_eq!(modal.selected, 1);
         assert_eq!(modal.fields[0].display(), "geminix");
-        assert_eq!(modal.fields[1].display(), "gemini-2.5-pro");
+        assert_eq!(modal.fields[1].display(), "gemini-3.8-flash");
 
         let effort_idx = modal
             .fields
