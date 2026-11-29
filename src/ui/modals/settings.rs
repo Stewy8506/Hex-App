@@ -180,7 +180,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 46] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -333,6 +333,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
     keybind_setting(ShortcutId::NewChat),
     keybind_setting(ShortcutId::SubmitPrompt),
     keybind_setting(ShortcutId::ToggleSidebar),
+    keybind_setting(ShortcutId::ToggleRightSidebar),
     keybind_setting(ShortcutId::OpenSettings),
     keybind_setting(ShortcutId::CloseWindow),
     keybind_setting(ShortcutId::Quit),
@@ -5394,7 +5395,7 @@ mod tests {
         modal.apply_view(&sample_view());
 
         assert_eq!(modal.active_section, SettingsSection::Model);
-        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 31]);
+        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 32]);
         modal.handle_key("down");
         assert_eq!(modal.selected, 1);
 

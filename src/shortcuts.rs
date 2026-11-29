@@ -61,6 +61,8 @@ declare_actions!(
     CycleSessionMode,
     /// Toggle left sidebar collapse (Cmd+B).
     ToggleSidebar,
+    /// Toggle right session-context sidebar collapse (Cmd+Shift+B).
+    ToggleRightSidebar,
     /// Open Settings and configuration dialog (Cmd+,).
     OpenSettings,
     /// Dismiss active modal or cancel active generation (Esc).
@@ -86,6 +88,7 @@ pub enum ShortcutId {
     NewChat,
     SubmitPrompt,
     ToggleSidebar,
+    ToggleRightSidebar,
     OpenSettings,
     CloseWindow,
     Quit,
@@ -93,11 +96,12 @@ pub enum ShortcutId {
 }
 
 impl ShortcutId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::CommandPalette,
         Self::NewChat,
         Self::SubmitPrompt,
         Self::ToggleSidebar,
+        Self::ToggleRightSidebar,
         Self::OpenSettings,
         Self::CloseWindow,
         Self::Quit,
@@ -110,6 +114,7 @@ impl ShortcutId {
             Self::NewChat => "new_chat",
             Self::SubmitPrompt => "submit_prompt",
             Self::ToggleSidebar => "toggle_sidebar",
+            Self::ToggleRightSidebar => "toggle_right_sidebar",
             Self::OpenSettings => "open_settings",
             Self::CloseWindow => "close_window",
             Self::Quit => "quit",
@@ -123,6 +128,7 @@ impl ShortcutId {
             Self::NewChat => "desktop.keybind.new_chat",
             Self::SubmitPrompt => "desktop.keybind.submit_prompt",
             Self::ToggleSidebar => "desktop.keybind.toggle_sidebar",
+            Self::ToggleRightSidebar => "desktop.keybind.toggle_right_sidebar",
             Self::OpenSettings => "desktop.keybind.open_settings",
             Self::CloseWindow => "desktop.keybind.close_window",
             Self::Quit => "desktop.keybind.quit",
@@ -140,6 +146,7 @@ impl ShortcutId {
             Self::NewChat => "New chat",
             Self::SubmitPrompt => "Submit prompt",
             Self::ToggleSidebar => "Toggle sidebar",
+            Self::ToggleRightSidebar => "Toggle right sidebar",
             Self::OpenSettings => "Open settings",
             Self::CloseWindow => "Close window",
             Self::Quit => "Quit HEX",
@@ -153,6 +160,7 @@ impl ShortcutId {
             Self::NewChat => "Start a new chat.",
             Self::SubmitPrompt => "Submit the composer outside the chat editor.",
             Self::ToggleSidebar => "Show or hide the navigation sidebar.",
+            Self::ToggleRightSidebar => "Show or hide the right context sidebar.",
             Self::OpenSettings => "Open desktop and runtime settings.",
             Self::CloseWindow => "Close the current window.",
             Self::Quit => "Quit the application.",
@@ -166,6 +174,7 @@ impl ShortcutId {
             Self::NewChat => "secondary-n",
             Self::SubmitPrompt => "secondary-enter",
             Self::ToggleSidebar => "secondary-b",
+            Self::ToggleRightSidebar => "secondary-shift-b",
             Self::OpenSettings => "secondary-,",
             Self::CloseWindow => "secondary-w",
             Self::Quit => "secondary-q",
@@ -186,6 +195,7 @@ impl ShortcutId {
             Self::NewChat => KeyBinding::new(source, NewChat, None),
             Self::SubmitPrompt => KeyBinding::new(source, SubmitPrompt, None),
             Self::ToggleSidebar => KeyBinding::new(source, ToggleSidebar, None),
+            Self::ToggleRightSidebar => KeyBinding::new(source, ToggleRightSidebar, None),
             Self::OpenSettings => KeyBinding::new(source, OpenSettings, None),
             Self::CloseWindow => KeyBinding::new(source, CloseWindow, None),
             Self::Quit => KeyBinding::new(source, Quit, None),

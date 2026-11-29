@@ -713,6 +713,14 @@ impl AcpBridge {
         client.skills_list(params).await
     }
 
+    pub async fn session_subagents(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<hex_protocol::models::SubagentInfo>, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.session_subagents(session_id).await
+    }
+
     pub async fn extensions_get(
         &self,
         extension_id: &str,

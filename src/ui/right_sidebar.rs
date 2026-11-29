@@ -1,0 +1,1319 @@
+//! Collapsible right session-context sidebar for HEX Desktop.
+//!
+//! Renders up to six live, self-hiding sections in vertical order:
+//! 1. `Environment` (diff `+N / -M`, `Local` vs `Cloud`, git branch; no commit/push)
+//! 2. `Subagents` (hidden unless at least one subagent was sanctioned in chat)
+//! 3. `Skills & Tools` (skills and tools used during the chat)
+//! 4. `Websites` (all websites visited or returned by web tools)
+//! 5. `Artifacts` (created documents: plans and `write_file` outputs)
+//! 6. `Sources` (user-uploaded attachments: images, documents, files)
+//!
+//! Empty sections are never rendered.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+
+use gpui::*;
+use hex_protocol::models::SubagentInfo;
+use serde_json::Value;
+
+use crate::theme::HermesTheme;
+use crate::ui::feed::{MessageFeed, MessageItem};
+use crate::ui::icon_svg;
+use crate::ui::tool_card::{tool_icon, ToolCallCard, ToolStatus};
+
+pub const RIGHT_SIDEBAR_WIDTH: f32 = 264.0;
+pub const RIGHT_SIDEBAR_MIN_WIDTH: f32 = 220.0;
+pub const RIGHT_SIDEBAR_MAX_WIDTH: f32 = 380.0;
+pub const RIGHT_SIDEBAR_FOLD_LIMIT: usize = 5;
+
+const SECTION_PAD_X: f32 = 12.0;
+const SECTION_PAD_Y: f32 = 14.0;
+const ROW_PAD_X: f32 = 8.0;
+const ROW_PAD_Y: f32 = 5.0;
+const ROW_RADIUS: f32 = 8.0;
+const BADGE_SIZE: f32 = 22.0;
+const BADGE_RADIUS: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RightSidebarSection {
+    Subagents,
+    SkillsAndTools,
+    Websites,
+    Artifacts,
+    Sources,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightSubagentStatus {
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightFileKind {
+    Image,
+    Markdown,
+    Document,
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightEnvironmentInfo {
+    pub is_cloud: bool,
+    pub branch: Option<String>,
+    /// `Some((additions, deletions))` when inside a git repo, `None` otherwise.
+    pub diff_stats: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightSubagentEntry {
+    pub id: String,
+    pub role: String,
+    pub goal: String,
+    pub status: RightSubagentStatus,
+    pub elapsed_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightSkillOrToolEntry {
+    pub name: String,
+    pub is_skill: bool,
+    pub icon_name: String,
+    pub count: usize,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightWebsiteEntry {
+    pub url: String,
+    pub display_label: String,
+    pub is_github: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightArtifactEntry {
+    pub title: String,
+    pub path: String,
+    pub kind: RightFileKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightSourceEntry {
+    pub label: String,
+    pub path: String,
+    pub kind: RightFileKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RightSidebarData {
+    pub environment: Option<RightEnvironmentInfo>,
+    pub subagents: Vec<RightSubagentEntry>,
+    pub skills_and_tools: Vec<RightSkillOrToolEntry>,
+    pub websites: Vec<RightWebsiteEntry>,
+    pub artifacts: Vec<RightArtifactEntry>,
+    pub sources: Vec<RightSourceEntry>,
+}
+
+impl RightSidebarData {
+    pub fn is_empty(&self) -> bool {
+        self.environment.is_none()
+            && self.subagents.is_empty()
+            && self.skills_and_tools.is_empty()
+            && self.websites.is_empty()
+            && self.artifacts.is_empty()
+            && self.sources.is_empty()
+    }
+
+    pub fn extract(
+        feed: &MessageFeed,
+        has_environment_context: bool,
+        is_cloud: bool,
+        git_branch: &str,
+        git_diff_stats: Option<(usize, usize)>,
+        acp_subagents: &[SubagentInfo],
+        now_epoch: f64,
+    ) -> Self {
+        let environment = if has_environment_context {
+            let trimmed_branch = git_branch.trim();
+            let branch = if trimmed_branch.is_empty()
+                || trimmed_branch == "…"
+                || trimmed_branch == "no git"
+            {
+                None
+            } else {
+                Some(trimmed_branch.to_string())
+            };
+            Some(RightEnvironmentInfo {
+                is_cloud,
+                branch,
+                diff_stats: git_diff_stats,
+            })
+        } else {
+            None
+        };
+
+        let mut subagent_map: HashMap<String, usize> = HashMap::new();
+        let mut subagents: Vec<RightSubagentEntry> = Vec::new();
+        for sa in acp_subagents {
+            let status = if sa.interrupted {
+                RightSubagentStatus::Interrupted
+            } else if sa.is_running() {
+                RightSubagentStatus::Running
+            } else if sa.result.as_ref().is_some_and(|r| r.error.is_some())
+                || sa.status.eq_ignore_ascii_case("failed")
+                || sa.status.eq_ignore_ascii_case("error")
+            {
+                RightSubagentStatus::Failed
+            } else {
+                RightSubagentStatus::Completed
+            };
+            let elapsed = if sa.started_at > 0.0 {
+                Some(sa.elapsed_seconds(now_epoch))
+            } else {
+                None
+            };
+            subagent_map.insert(sa.subagent_id.clone(), subagents.len());
+            subagents.push(RightSubagentEntry {
+                id: sa.subagent_id.clone(),
+                role: if sa.role.trim().is_empty() {
+                    "general".to_string()
+                } else {
+                    sa.role.clone()
+                },
+                goal: sa.goal.clone(),
+                status,
+                elapsed_seconds: elapsed,
+            });
+        }
+
+        let mut skill_tool_index: HashMap<(bool, String), usize> = HashMap::new();
+        let mut skills_and_tools: Vec<RightSkillOrToolEntry> = Vec::new();
+        let mut seen_urls: HashSet<String> = HashSet::new();
+        let mut websites: Vec<RightWebsiteEntry> = Vec::new();
+        let mut seen_artifacts: HashSet<String> = HashSet::new();
+        let mut artifacts: Vec<RightArtifactEntry> = Vec::new();
+        let mut seen_sources: HashSet<String> = HashSet::new();
+        let mut sources: Vec<RightSourceEntry> = Vec::new();
+
+        for item in &feed.messages {
+            match item {
+                MessageItem::User(user) => {
+                    for path in &user.attachments {
+                        let trimmed = path.trim();
+                        if trimmed.is_empty() || !seen_sources.insert(trimmed.to_string()) {
+                            continue;
+                        }
+                        sources.push(RightSourceEntry {
+                            label: file_basename(trimmed),
+                            path: trimmed.to_string(),
+                            kind: classify_file_kind(trimmed),
+                        });
+                    }
+                }
+                MessageItem::PlanArtifact(card) => {
+                    let key = if card.plan.path.trim().is_empty() {
+                        card.plan.title.clone()
+                    } else {
+                        card.plan.path.clone()
+                    };
+                    if seen_artifacts.insert(key) {
+                        let title = if !card.plan.title.trim().is_empty() {
+                            card.plan.title.clone()
+                        } else {
+                            file_basename(&card.plan.path)
+                        };
+                        artifacts.push(RightArtifactEntry {
+                            title,
+                            path: card.plan.path.clone(),
+                            kind: RightFileKind::Markdown,
+                        });
+                    }
+                }
+                MessageItem::Assistant(assistant) => {
+                    for tc in &assistant.tool_calls {
+                        collect_tool_call_telemetry(
+                            tc,
+                            &mut subagent_map,
+                            &mut subagents,
+                            &mut skill_tool_index,
+                            &mut skills_and_tools,
+                            &mut seen_urls,
+                            &mut websites,
+                            &mut seen_artifacts,
+                            &mut artifacts,
+                        );
+                    }
+                }
+                MessageItem::SystemNotice(_)
+                | MessageItem::Approval(_)
+                | MessageItem::Clarify(_) => {}
+            }
+        }
+
+        Self {
+            environment,
+            subagents,
+            skills_and_tools,
+            websites,
+            artifacts,
+            sources,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_tool_call_telemetry(
+    tc: &ToolCallCard,
+    subagent_map: &mut HashMap<String, usize>,
+    subagents: &mut Vec<RightSubagentEntry>,
+    skill_tool_index: &mut HashMap<(bool, String), usize>,
+    skills_and_tools: &mut Vec<RightSkillOrToolEntry>,
+    seen_urls: &mut HashSet<String>,
+    websites: &mut Vec<RightWebsiteEntry>,
+    seen_artifacts: &mut HashSet<String>,
+    artifacts: &mut Vec<RightArtifactEntry>,
+) {
+    let args = serde_json::from_str::<Value>(&tc.arguments_json).ok();
+    let is_running = matches!(tc.status, ToolStatus::Running);
+
+    // 1. Subagents (immediate feed fallback / enrichment alongside session/subagents)
+    if tc.tool_name == "delegate" {
+        let role = args
+            .as_ref()
+            .and_then(|v| v.get("role"))
+            .and_then(Value::as_str)
+            .unwrap_or("general")
+            .to_string();
+        let goal = args
+            .as_ref()
+            .and_then(|v| v.get("goal"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let parsed_id = tc
+            .output_text
+            .as_deref()
+            .and_then(|out| serde_json::from_str::<Value>(out).ok())
+            .and_then(|v| {
+                v.get("subagent_id")
+                    .or_else(|| v.get("subagentId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| tc.call_id.clone());
+
+        let status = match tc.status {
+            ToolStatus::Running => RightSubagentStatus::Running,
+            ToolStatus::Success => RightSubagentStatus::Completed,
+            ToolStatus::Failed => RightSubagentStatus::Failed,
+        };
+
+        if let Some(&idx) = subagent_map.get(&parsed_id) {
+            if subagents[idx].goal.is_empty() && !goal.is_empty() {
+                subagents[idx].goal = goal;
+            }
+        } else if !subagent_map.contains_key(&tc.call_id) {
+            subagent_map.insert(parsed_id.clone(), subagents.len());
+            subagents.push(RightSubagentEntry {
+                id: parsed_id,
+                role,
+                goal,
+                status,
+                elapsed_seconds: tc.duration_ms.map(|ms| ms / 1000),
+            });
+        }
+    }
+
+    // 2. Skills & Tools
+    if let Some(skill_name) = detect_skill_invocation(&tc.tool_name, args.as_ref()) {
+        record_skill_or_tool(
+            skill_tool_index,
+            skills_and_tools,
+            skill_name,
+            true,
+            "sparkles".to_string(),
+            is_running,
+        );
+    }
+    record_skill_or_tool(
+        skill_tool_index,
+        skills_and_tools,
+        tc.tool_name.clone(),
+        false,
+        tool_icon(&tc.tool_name).to_string(),
+        is_running,
+    );
+
+    // 3. Websites (web_extract, browser, web_search args + output URLs)
+    if let Some(ref val) = args {
+        if matches!(tc.tool_name.as_str(), "web_extract" | "browser" | "web_search")
+            || tc.tool_name.contains("browser")
+            || tc.tool_name.contains("web")
+        {
+            if let Some(url) = val.get("url").and_then(Value::as_str) {
+                push_website(seen_urls, websites, url);
+            }
+        }
+    }
+    if matches!(
+        tc.tool_name.as_str(),
+        "web_search" | "web_extract" | "browser"
+    ) || tc.tool_name.contains("browser")
+    {
+        if let Some(ref out) = tc.output_text {
+            extract_urls_from_text(out, seen_urls, websites);
+        }
+    }
+
+    // 4. Artifacts (documents created via write_file)
+    if matches!(tc.tool_name.as_str(), "write_file" | "write_plan") {
+        if let Some(path) = args
+            .as_ref()
+            .and_then(|v| {
+                v.get("path")
+                    .or_else(|| v.get("file_path"))
+                    .or_else(|| v.get("Path"))
+            })
+            .and_then(Value::as_str)
+        {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() && seen_artifacts.insert(trimmed.to_string()) {
+                artifacts.push(RightArtifactEntry {
+                    title: file_basename(trimmed),
+                    path: trimmed.to_string(),
+                    kind: classify_file_kind(trimmed),
+                });
+            }
+        }
+    }
+}
+
+fn record_skill_or_tool(
+    index: &mut HashMap<(bool, String), usize>,
+    entries: &mut Vec<RightSkillOrToolEntry>,
+    name: String,
+    is_skill: bool,
+    icon_name: String,
+    running: bool,
+) {
+    let key = (is_skill, name.clone());
+    if let Some(&pos) = index.get(&key) {
+        entries[pos].count += 1;
+        if running {
+            entries[pos].running = true;
+        }
+    } else {
+        index.insert(key, entries.len());
+        entries.push(RightSkillOrToolEntry {
+            name,
+            is_skill,
+            icon_name,
+            count: 1,
+            running,
+        });
+    }
+}
+
+fn detect_skill_invocation(tool_name: &str, args: Option<&Value>) -> Option<String> {
+    if let Some(rest) = tool_name.strip_prefix("skill:") {
+        if !rest.is_empty() {
+            return Some(rest.to_string());
+        }
+    }
+    if matches!(tool_name, "use_skill" | "load_skill" | "skill") {
+        if let Some(name) = args.and_then(|v| {
+            v.get("skill")
+                .or_else(|| v.get("name"))
+                .or_else(|| v.get("skill_name"))
+                .and_then(Value::as_str)
+        }) {
+            if !name.trim().is_empty() {
+                return Some(name.trim().to_string());
+            }
+        }
+    }
+    if tool_name == "read_file" {
+        if let Some(path) = args.and_then(|v| {
+            v.get("path")
+                .or_else(|| v.get("file_path"))
+                .or_else(|| v.get("Path"))
+                .and_then(Value::as_str)
+        }) {
+            let normalized = path.replace('\\', "/");
+            if normalized.ends_with("/SKILL.md") || normalized == "SKILL.md" {
+                let p = Path::new(&normalized);
+                if let Some(parent) = p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str())
+                {
+                    if !parent.is_empty() {
+                        return Some(parent.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_urls_from_text(
+    text: &str,
+    seen: &mut HashSet<String>,
+    websites: &mut Vec<RightWebsiteEntry>,
+) {
+    for token in text.split_whitespace() {
+        let mut candidate = token.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';')
+        });
+        if let Some(idx) = candidate.find("http://").or_else(|| candidate.find("https://")) {
+            candidate = &candidate[idx..];
+            if let Some(end) = candidate.find(|c: char| {
+                matches!(c, '"' | '\'' | ')' | ']' | '>' | ',' | ';')
+            }) {
+                candidate = &candidate[..end];
+            }
+            let candidate = candidate.trim_end_matches('.');
+            push_website(seen, websites, candidate);
+        }
+    }
+}
+
+fn push_website(
+    seen: &mut HashSet<String>,
+    websites: &mut Vec<RightWebsiteEntry>,
+    raw_url: &str,
+) {
+    let trimmed = raw_url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return;
+    }
+    let stripped = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    if stripped.is_empty() {
+        return;
+    }
+    let normalized = trimmed.trim_end_matches('/').to_string();
+    if !seen.insert(normalized) {
+        return;
+    }
+    let host = stripped.split('/').next().unwrap_or("");
+    let is_github = host.eq_ignore_ascii_case("github.com")
+        || host.to_ascii_lowercase().ends_with(".github.com");
+    websites.push(RightWebsiteEntry {
+        url: trimmed.to_string(),
+        display_label: stripped.trim_end_matches('/').to_string(),
+        is_github,
+    });
+}
+
+fn file_basename(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+pub fn classify_file_kind(path: &str) -> RightFileKind {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "heic" => RightFileKind::Image,
+        "md" | "mdx" | "markdown" => RightFileKind::Markdown,
+        "txt" | "pdf" | "doc" | "docx" | "csv" | "rtf" => RightFileKind::Document,
+        _ => RightFileKind::Code,
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RightSidebarHandlers {
+    pub on_open_url: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    pub on_open_path: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    pub on_toggle_section: Option<Rc<dyn Fn(RightSidebarSection, &mut Window, &mut App)>>,
+    pub on_select_subagent: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RightSidebarView {
+    pub expanded_sections: HashSet<RightSidebarSection>,
+}
+
+impl RightSidebarView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn toggle_section_expanded(&mut self, section: RightSidebarSection) {
+        if !self.expanded_sections.remove(&section) {
+            self.expanded_sections.insert(section);
+        }
+    }
+
+    pub fn render_with_width(
+        &self,
+        theme: &HermesTheme,
+        data: &RightSidebarData,
+        handlers: &RightSidebarHandlers,
+        width: f32,
+    ) -> Div {
+        let mut root = div()
+            .debug_selector(|| "right_sidebar".to_string())
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col();
+
+        let mut scroll = div()
+            .id("right_sidebar_scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .px(px(SECTION_PAD_X))
+            .py(px(SECTION_PAD_Y))
+            .flex()
+            .flex_col()
+            .gap(px(18.0));
+
+        // 1. Environment (no Commit or push)
+        if let Some(env) = &data.environment {
+            scroll = scroll.child(render_environment_section(theme, env));
+        }
+
+        // 2. Subagents (hidden if empty)
+        if !data.subagents.is_empty() {
+            let expanded = self
+                .expanded_sections
+                .contains(&RightSidebarSection::Subagents);
+            scroll = scroll.child(render_subagents_section(
+                theme,
+                &data.subagents,
+                expanded,
+                handlers,
+            ));
+        }
+
+        // 3. Skills & Tools (hidden if empty)
+        if !data.skills_and_tools.is_empty() {
+            let expanded = self
+                .expanded_sections
+                .contains(&RightSidebarSection::SkillsAndTools);
+            scroll = scroll.child(render_skills_tools_section(
+                theme,
+                &data.skills_and_tools,
+                expanded,
+                handlers,
+            ));
+        }
+
+        // 4. Websites (hidden if empty)
+        if !data.websites.is_empty() {
+            let expanded = self
+                .expanded_sections
+                .contains(&RightSidebarSection::Websites);
+            scroll = scroll.child(render_websites_section(
+                theme,
+                &data.websites,
+                expanded,
+                handlers,
+            ));
+        }
+
+        // 5. Artifacts (created documents; hidden if empty)
+        if !data.artifacts.is_empty() {
+            let expanded = self
+                .expanded_sections
+                .contains(&RightSidebarSection::Artifacts);
+            scroll = scroll.child(render_artifacts_section(
+                theme,
+                &data.artifacts,
+                expanded,
+                handlers,
+            ));
+        }
+
+        // 6. Sources (user uploaded files; hidden if empty)
+        if !data.sources.is_empty() {
+            let expanded = self
+                .expanded_sections
+                .contains(&RightSidebarSection::Sources);
+            scroll = scroll.child(render_sources_section(
+                theme,
+                &data.sources,
+                expanded,
+                handlers,
+            ));
+        }
+
+        root = root.child(scroll);
+        root
+    }
+}
+
+fn section_header(theme: &HermesTheme, title: &str) -> Div {
+    div()
+        .px(px(ROW_PAD_X))
+        .pb(px(4.0))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.mockup_text_muted)
+        .child(SharedString::from(title.to_string()))
+}
+
+fn compact_row(theme: &HermesTheme) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(9.0))
+        .px(px(ROW_PAD_X))
+        .py(px(ROW_PAD_Y))
+        .rounded(px(ROW_RADIUS))
+        .hover(|s| s.bg(theme.mockup_row_hover))
+}
+
+fn icon_badge(theme: &HermesTheme, icon_name: &str, tint: Rgba) -> Div {
+    div()
+        .w(px(BADGE_SIZE))
+        .h(px(BADGE_SIZE))
+        .rounded(px(BADGE_RADIUS))
+        .bg(theme.mockup_chip)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().text_color(tint).child(icon_svg(icon_name, 13.0)))
+}
+
+fn file_kind_badge(theme: &HermesTheme, kind: RightFileKind) -> Div {
+    match kind {
+        RightFileKind::Markdown => div()
+            .w(px(BADGE_SIZE))
+            .h(px(BADGE_SIZE))
+            .rounded(px(BADGE_RADIUS))
+            .bg(rgba(0x2563eb33))
+            .border_1()
+            .border_color(rgba(0x3b82f655))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(9.5))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.accent_blue)
+            .child("M↓"),
+        RightFileKind::Image => icon_badge(theme, "design", theme.accent_blue),
+        RightFileKind::Document | RightFileKind::Code => {
+            icon_badge(theme, "files", theme.mockup_text_muted)
+        }
+    }
+}
+
+fn show_more_row(
+    theme: &HermesTheme,
+    section: RightSidebarSection,
+    total_count: usize,
+    expanded: bool,
+    handlers: &RightSidebarHandlers,
+) -> Option<Stateful<Div>> {
+    if total_count <= RIGHT_SIDEBAR_FOLD_LIMIT {
+        return None;
+    }
+    let remaining = total_count - RIGHT_SIDEBAR_FOLD_LIMIT;
+    let label = if expanded {
+        "Show less".to_string()
+    } else {
+        format!("Show more ({remaining})")
+    };
+    let toggle = handlers.on_toggle_section.clone();
+    Some(
+        div()
+            .id(("right_sidebar_fold", section as usize))
+            .cursor_pointer()
+            .px(px(ROW_PAD_X))
+            .py(px(4.0))
+            .rounded(px(ROW_RADIUS))
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .text_size(px(12.0))
+            .text_color(theme.mockup_text_dim)
+            .on_click(move |_, window, cx| {
+                if let Some(cb) = &toggle {
+                    cb(section, window, cx);
+                }
+            })
+            .child(label),
+    )
+}
+
+fn render_environment_section(theme: &HermesTheme, env: &RightEnvironmentInfo) -> Div {
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_environment".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Environment"));
+
+    if let Some((additions, deletions)) = env.diff_stats {
+        let mut row = compact_row(theme).child(icon_badge(
+            theme,
+            "git-branch",
+            theme.mockup_text_muted,
+        ));
+        if additions == 0 && deletions == 0 {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme.mockup_text)
+                    .child("No changes"),
+            );
+        } else {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(px(12.0))
+                    .child(
+                        div()
+                            .text_color(theme.sage_fg())
+                            .child(format!("+{additions}")),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.rose_fg())
+                            .child(format!("-{deletions}")),
+                    ),
+            );
+        }
+        section = section.child(row);
+    }
+
+    section = section.child(
+        compact_row(theme)
+            .child(icon_badge(
+                theme,
+                if env.is_cloud { "cloud" } else { "device" },
+                theme.mockup_text_muted,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme.mockup_text)
+                    .child(if env.is_cloud { "Cloud" } else { "Local" }),
+            ),
+    );
+
+    if let Some(branch) = &env.branch {
+        section = section.child(
+            compact_row(theme)
+                .child(icon_badge(theme, "git-branch", theme.mockup_text_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text)
+                        .child(branch.clone()),
+                ),
+        );
+    }
+
+    section
+}
+
+fn subagent_orb_color(role: &str) -> Rgba {
+    match role.to_ascii_lowercase().as_str() {
+        "researcher" => rgb(0x60a5fa),
+        "coder" => rgb(0x34d399),
+        "tester" => rgb(0xfbbf24),
+        "reviewer" => rgb(0xa78bfa),
+        "planner" => rgb(0xf472b6),
+        _ => rgb(0x94a3b8),
+    }
+}
+
+fn render_subagents_section(
+    theme: &HermesTheme,
+    entries: &[RightSubagentEntry],
+    expanded: bool,
+    handlers: &RightSidebarHandlers,
+) -> Div {
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_subagents".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Subagents"));
+
+    let visible_count = if expanded {
+        entries.len()
+    } else {
+        entries.len().min(RIGHT_SIDEBAR_FOLD_LIMIT)
+    };
+
+    for (idx, entry) in entries.iter().take(visible_count).enumerate() {
+        let label = if entry.goal.trim().is_empty() {
+            entry.role.clone()
+        } else {
+            format!("{} · {}", entry.role, entry.goal.trim())
+        };
+        let status_badge = match entry.status {
+            RightSubagentStatus::Running => div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.accent_blue)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(theme.accent_blue)),
+            RightSubagentStatus::Completed => div()
+                .w(px(15.0))
+                .h(px(15.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.sage_fg())
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().text_color(theme.sage_fg()).child(icon_svg("check", 9.0))),
+            RightSubagentStatus::Failed | RightSubagentStatus::Interrupted => div()
+                .w(px(15.0))
+                .h(px(15.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.rose_fg())
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().text_color(theme.rose_fg()).child(icon_svg("x", 9.0))),
+        };
+
+        let on_select = handlers.on_select_subagent.clone();
+        let id_owned = entry.id.clone();
+        section = section.child(
+            compact_row(theme)
+                .id(("right_sidebar_subagent", idx))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(cb) = &on_select {
+                        cb(&id_owned, window, cx);
+                    }
+                })
+                .child(
+                    div()
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded_full()
+                        .flex_none()
+                        .bg(subagent_orb_color(&entry.role)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text)
+                        .child(label),
+                )
+                .child(status_badge),
+        );
+    }
+
+    if let Some(fold) = show_more_row(
+        theme,
+        RightSidebarSection::Subagents,
+        entries.len(),
+        expanded,
+        handlers,
+    ) {
+        section = section.child(fold);
+    }
+    section
+}
+
+fn render_skills_tools_section(
+    theme: &HermesTheme,
+    entries: &[RightSkillOrToolEntry],
+    expanded: bool,
+    handlers: &RightSidebarHandlers,
+) -> Div {
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_skills_tools".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Skills & Tools"));
+
+    let visible_count = if expanded {
+        entries.len()
+    } else {
+        entries.len().min(RIGHT_SIDEBAR_FOLD_LIMIT)
+    };
+
+    for entry in entries.iter().take(visible_count) {
+        let tint = if entry.is_skill {
+            theme.accent_blue
+        } else {
+            theme.mockup_text_muted
+        };
+        let mut row = compact_row(theme)
+            .child(icon_badge(theme, &entry.icon_name, tint))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme.mockup_text)
+                    .child(entry.name.clone()),
+            );
+        if entry.running {
+            row = row.child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(theme.accent_blue)
+                    .flex_none(),
+            );
+        } else if entry.count > 1 {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(px(11.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(format!("×{}", entry.count)),
+            );
+        }
+        section = section.child(row);
+    }
+
+    if let Some(fold) = show_more_row(
+        theme,
+        RightSidebarSection::SkillsAndTools,
+        entries.len(),
+        expanded,
+        handlers,
+    ) {
+        section = section.child(fold);
+    }
+    section
+}
+
+fn render_websites_section(
+    theme: &HermesTheme,
+    entries: &[RightWebsiteEntry],
+    expanded: bool,
+    handlers: &RightSidebarHandlers,
+) -> Div {
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_websites".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Websites"));
+
+    let visible_count = if expanded {
+        entries.len()
+    } else {
+        entries.len().min(RIGHT_SIDEBAR_FOLD_LIMIT)
+    };
+
+    for (idx, entry) in entries.iter().take(visible_count).enumerate() {
+        let on_open = handlers.on_open_url.clone();
+        let url_owned = entry.url.clone();
+        let badge = icon_badge(
+            theme,
+            if entry.is_github { "git-branch" } else { "browser" },
+            theme.mockup_text_muted,
+        );
+        section = section.child(
+            compact_row(theme)
+                .id(("right_sidebar_website", idx))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(cb) = &on_open {
+                        cb(&url_owned, window, cx);
+                    }
+                })
+                .child(badge)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text)
+                        .child(entry.display_label.clone()),
+                ),
+        );
+    }
+
+    if let Some(fold) = show_more_row(
+        theme,
+        RightSidebarSection::Websites,
+        entries.len(),
+        expanded,
+        handlers,
+    ) {
+        section = section.child(fold);
+    }
+    section
+}
+
+fn render_artifacts_section(
+    theme: &HermesTheme,
+    entries: &[RightArtifactEntry],
+    expanded: bool,
+    handlers: &RightSidebarHandlers,
+) -> Div {
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_artifacts".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Artifacts"));
+
+    let visible_count = if expanded {
+        entries.len()
+    } else {
+        entries.len().min(RIGHT_SIDEBAR_FOLD_LIMIT)
+    };
+
+    for (idx, entry) in entries.iter().take(visible_count).enumerate() {
+        let on_open = handlers.on_open_path.clone();
+        let path_owned = entry.path.clone();
+        section = section.child(
+            compact_row(theme)
+                .id(("right_sidebar_artifact", idx))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(cb) = &on_open {
+                        cb(&path_owned, window, cx);
+                    }
+                })
+                .child(file_kind_badge(theme, entry.kind))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text)
+                        .child(entry.title.clone()),
+                ),
+        );
+    }
+
+    if let Some(fold) = show_more_row(
+        theme,
+        RightSidebarSection::Artifacts,
+        entries.len(),
+        expanded,
+        handlers,
+    ) {
+        section = section.child(fold);
+    }
+    section
+}
+
+fn render_sources_section(
+    theme: &HermesTheme,
+    entries: &[RightSourceEntry],
+    expanded: bool,
+    handlers: &RightSidebarHandlers,
+) -> Div {
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_sources".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Sources"));
+
+    let visible_count = if expanded {
+        entries.len()
+    } else {
+        entries.len().min(RIGHT_SIDEBAR_FOLD_LIMIT)
+    };
+
+    for (idx, entry) in entries.iter().take(visible_count).enumerate() {
+        let on_open = handlers.on_open_path.clone();
+        let path_owned = entry.path.clone();
+        section = section.child(
+            compact_row(theme)
+                .id(("right_sidebar_source", idx))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(cb) = &on_open {
+                        cb(&path_owned, window, cx);
+                    }
+                })
+                .child(file_kind_badge(theme, entry.kind))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text)
+                        .child(entry.label.clone()),
+                ),
+        );
+    }
+
+    if let Some(fold) = show_more_row(
+        theme,
+        RightSidebarSection::Sources,
+        entries.len(),
+        expanded,
+        handlers,
+    ) {
+        section = section.child(fold);
+    }
+    section
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use crate::ui::message::AssistantMessageView;
+    use crate::ui::planning::PlanArtifactCard;
+    use hex_protocol::models::PlanArtifact;
+
+    #[test]
+    fn empty_feed_without_workspace_hides_all_sections() {
+        let feed = MessageFeed::new();
+        let data = RightSidebarData::extract(&feed, false, false, "no git", None, &[], 0.0);
+        assert!(data.is_empty());
+        assert!(data.environment.is_none());
+        assert!(data.subagents.is_empty());
+        assert!(data.skills_and_tools.is_empty());
+        assert!(data.websites.is_empty());
+        assert!(data.artifacts.is_empty());
+        assert!(data.sources.is_empty());
+    }
+
+    #[test]
+    fn extracts_all_six_sections_and_splits_artifacts_from_sources() {
+        let mut feed = MessageFeed::new();
+        feed.add_user_message_with_attachments(
+            "Check this image and doc",
+            vec![
+                "/tmp/screenshot.png".to_string(),
+                "/tmp/spec.pdf".to_string(),
+            ],
+        );
+
+        feed.add_plan_artifact(PlanArtifactCard::new(PlanArtifact {
+            path: ".hex/plans/sidebar.md".to_string(),
+            title: "SIDEBAR.md".to_string(),
+            markdown: None,
+        }));
+
+        let mut assistant = AssistantMessageView::new("a1", "");
+        assistant.push_tool_call(ToolCallCard::new(
+            "c1",
+            "read_file",
+            r#"{"path":"/skills/design-taste-frontend/SKILL.md"}"#,
+        ));
+        assistant.push_tool_call(
+            ToolCallCard::new("c2", "web_search", r#"{"query":"gpui"}"#).with_output(
+                r#"{"results":[{"url":"https://gpui.rs/docs"}]}"#,
+            ),
+        );
+        assistant.push_tool_call(ToolCallCard::new(
+            "c3",
+            "web_extract",
+            r#"{"url":"https://github.com/zed-industries/zed"}"#,
+        ));
+        assistant.push_tool_call(ToolCallCard::new(
+            "c4",
+            "write_file",
+            r#"{"path":"docs/README.md"}"#,
+        ));
+        assistant.push_tool_call(ToolCallCard::new(
+            "c5",
+            "delegate",
+            r#"{"role":"coder","goal":"Implement right sidebar"}"#,
+        ));
+        feed.messages.push(MessageItem::Assistant(assistant));
+
+        let data = RightSidebarData::extract(
+            &feed,
+            true,
+            false,
+            "main",
+            Some((42, 7)),
+            &[],
+            100.0,
+        );
+
+        let env = data.environment.as_ref().expect("env");
+        assert!(!env.is_cloud);
+        assert_eq!(env.branch.as_deref(), Some("main"));
+        assert_eq!(env.diff_stats, Some((42, 7)));
+
+        assert_eq!(data.subagents.len(), 1);
+        assert_eq!(data.subagents[0].role, "coder");
+
+        assert!(data
+            .skills_and_tools
+            .iter()
+            .any(|e| e.is_skill && e.name == "design-taste-frontend"));
+        assert!(data
+            .skills_and_tools
+            .iter()
+            .any(|e| !e.is_skill && e.name == "web_search"));
+
+        assert_eq!(data.websites.len(), 2);
+        assert_eq!(data.websites[0].display_label, "gpui.rs/docs");
+        assert!(data.websites[1].is_github);
+
+        // Artifacts = created documents (plan + write_file)
+        assert_eq!(data.artifacts.len(), 2);
+        assert_eq!(data.artifacts[0].title, "SIDEBAR.md");
+        assert_eq!(data.artifacts[1].title, "README.md");
+
+        // Sources = user uploaded attachments
+        assert_eq!(data.sources.len(), 2);
+        assert_eq!(data.sources[0].label, "screenshot.png");
+        assert_eq!(data.sources[0].kind, RightFileKind::Image);
+        assert_eq!(data.sources[1].label, "spec.pdf");
+        assert_eq!(data.sources[1].kind, RightFileKind::Document);
+    }
+}

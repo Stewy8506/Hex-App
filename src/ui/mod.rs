@@ -18,6 +18,7 @@ pub mod payload;
 pub mod pill;
 pub mod planning;
 pub mod reasoning;
+pub mod right_sidebar;
 pub mod selectable_text;
 pub mod session_list;
 pub mod shell;
@@ -43,6 +44,10 @@ pub use planning::{
     ClarifyCard, ClarifyOutcome, PlanAction, PlanActionHandler, PlanArtifactCard, PlanningState,
 };
 pub use reasoning::{format_reasoning_elapsed, ThinkingDisclosure};
+pub use right_sidebar::{
+    RightSidebarData, RightSidebarHandlers, RightSidebarSection, RightSidebarView,
+    RIGHT_SIDEBAR_MAX_WIDTH, RIGHT_SIDEBAR_MIN_WIDTH, RIGHT_SIDEBAR_WIDTH,
+};
 pub use selectable_text::{
     copy_image_bytes_to_clipboard, copy_image_file_to_clipboard, SelectableText,
     TextSelectionGlobal,

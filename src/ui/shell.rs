@@ -32,8 +32,8 @@ pub const SEGMENT_BUTTON_RADIUS: f32 = 8.0;
 pub const SEGMENT_ICON: f32 = 16.0;
 /// Header view slot: one active segmented button, container padding, and gutter.
 pub const HEADER_VIEW_WIDTH: f32 = SEGMENT_BUTTON + 2.0 * SEGMENTED_PADDING + HEADER_PADDING_X;
-/// Header actions: notifications, local device, and settings.
-pub const HEADER_ACTION_COUNT: f32 = 3.0;
+/// Header actions: notifications, local device, settings, and right sidebar toggle.
+pub const HEADER_ACTION_COUNT: f32 = 4.0;
 pub const HEADER_ACTIONS_WIDTH: f32 = HEADER_ACTION_COUNT * SEGMENT_BUTTON + HEADER_PADDING_X;
 
 /// Top-level application shell GPUI component.
@@ -47,6 +47,8 @@ pub struct AppShell {
     pub composer: crate::ui::composer::PromptComposer,
     /// Whether the left sidebar is currently collapsed (hidden).
     pub sidebar_collapsed: bool,
+    /// Whether the right session-context sidebar is currently collapsed (hidden).
+    pub right_sidebar_collapsed: bool,
     /// Currently selected session ID, if any.
     pub active_session_id: Option<String>,
     /// Currently displayed modal overlay (`Approval`, `Palette`, `ModelPicker`,
@@ -72,6 +74,7 @@ impl AppShell {
             feed: crate::ui::feed::MessageFeed::new(),
             composer: crate::ui::composer::PromptComposer::new(),
             sidebar_collapsed: false,
+            right_sidebar_collapsed: false,
             active_session_id: None,
             active_modal: ActiveModal::None,
             modal_queue: std::collections::VecDeque::new(),
@@ -89,6 +92,7 @@ impl AppShell {
             feed: crate::ui::feed::MessageFeed::new(),
             composer: crate::ui::composer::PromptComposer::new(),
             sidebar_collapsed: false,
+            right_sidebar_collapsed: false,
             active_session_id: None,
             active_modal: ActiveModal::None,
             modal_queue: std::collections::VecDeque::new(),
@@ -263,6 +267,16 @@ impl AppShell {
         self.sidebar_collapsed = collapsed;
     }
 
+    /// Toggle the collapsed state of the right session-context sidebar.
+    pub fn toggle_right_sidebar(&mut self) {
+        self.right_sidebar_collapsed = !self.right_sidebar_collapsed;
+    }
+
+    /// Explicitly set the collapsed state of the right session-context sidebar.
+    pub fn set_right_sidebar_collapsed(&mut self, collapsed: bool) {
+        self.right_sidebar_collapsed = collapsed;
+    }
+
     /// Select an active session by ID.
     pub fn select_session(&mut self, session_id: impl Into<String>) {
         let id = session_id.into();
@@ -300,8 +314,8 @@ mod tests {
         assert_eq!(SEGMENT_BUTTON_RADIUS, 8.0);
         assert_eq!(SEGMENT_ICON, 16.0);
         assert_eq!(HEADER_VIEW_WIDTH, 58.0);
-        assert_eq!(HEADER_ACTION_COUNT, 3.0);
-        assert_eq!(HEADER_ACTIONS_WIDTH, 116.0);
+        assert_eq!(HEADER_ACTION_COUNT, 4.0);
+        assert_eq!(HEADER_ACTIONS_WIDTH, 148.0);
         // Segmented container #191919 / border #232323; active button #262626.
         assert_eq!(theme.mockup_dock, rgb(0x191919));
         assert_eq!(theme.mockup_dock_border, rgb(0x232323));
@@ -322,6 +336,13 @@ mod tests {
 
         shell.set_sidebar_collapsed(true);
         assert!(shell.sidebar_collapsed);
+
+        // Toggle right sidebar (Cmd+Shift+B)
+        assert!(!shell.right_sidebar_collapsed);
+        shell.toggle_right_sidebar();
+        assert!(shell.right_sidebar_collapsed);
+        shell.set_right_sidebar_collapsed(false);
+        assert!(!shell.right_sidebar_collapsed);
 
         // New chat creation
         let session_id = shell.new_chat("First Exploration");

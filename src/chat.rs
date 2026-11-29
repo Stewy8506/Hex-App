@@ -746,6 +746,23 @@ pub struct ChatView {
     sidebar_width_override: Option<f32>,
     /// Active `(start_mouse_x, start_width)` while dragging the sidebar divider.
     sidebar_resize_drag: Option<(f32, f32)>,
+    /// Right session-context sidebar UI state (section fold toggles).
+    right_sidebar: crate::ui::RightSidebarView,
+    /// Cached data snapshot for the right sidebar.
+    right_sidebar_data: crate::ui::RightSidebarData,
+    /// Cache key `(session_id, feed_revision, is_cloud, branch, diff_stats, subagent_version)`
+    /// to avoid re-scanning the feed every frame.
+    right_sidebar_cache_key: Option<(Option<String>, u64, bool, String, Option<(usize, usize)>, u64)>,
+    /// Optional user-dragged right sidebar width override in logical pixels.
+    right_sidebar_width_override: Option<f32>,
+    /// Active `(start_mouse_x, start_width)` while dragging the right sidebar divider.
+    right_sidebar_resize_drag: Option<(f32, f32)>,
+    /// Uncommitted git diff `(additions, deletions)` for the active workspace, if in a git repo.
+    git_diff_stats: Option<(usize, usize)>,
+    /// Cached structured subagents per session ID from `session/subagents`.
+    session_subagents: HashMap<String, Vec<hex_protocol::models::SubagentInfo>>,
+    /// Monotonic counter bumped when `session_subagents` updates.
+    right_sidebar_subagent_version: u64,
     /// Cached `cloud/auth/status` for the sidebar footer and header device chip.
     cloud_status: Option<CloudAuthStatus>,
     /// Project-scoped Notebooks destination state.
@@ -870,6 +887,7 @@ impl ChatView {
 
         let mut shell = AppShell::new().with_acp_bridge(bridge.clone());
         shell.set_sidebar_collapsed(preferences.sidebar_collapsed);
+        shell.set_right_sidebar_collapsed(preferences.right_sidebar_collapsed);
         shell.sidebar.has_active_project = has_workspace;
         shell.sidebar.active_project_path = has_workspace
             .then(|| workspace.to_string_lossy().to_string());
@@ -894,6 +912,7 @@ impl ChatView {
         team_workspace.project_session_id = preferences.project_session_id.clone();
 
         let initial_sidebar_width = preferences.sidebar_width.map(|w| w as f32);
+        let initial_right_sidebar_width = preferences.right_sidebar_width.map(|w| w as f32);
         let feed_scrolled_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let feed_list = ListState::new(0, ListAlignment::Bottom, px(1000.));
         {
@@ -987,6 +1006,14 @@ impl ChatView {
             home_continue_expanded: false,
             sidebar_width_override: initial_sidebar_width,
             sidebar_resize_drag: None,
+            right_sidebar: crate::ui::RightSidebarView::new(),
+            right_sidebar_data: crate::ui::RightSidebarData::default(),
+            right_sidebar_cache_key: None,
+            right_sidebar_width_override: initial_right_sidebar_width,
+            right_sidebar_resize_drag: None,
+            git_diff_stats: None,
+            session_subagents: HashMap::new(),
+            right_sidebar_subagent_version: 0,
             cloud_status: None,
             show_notebooks: false,
             notebooks_workspace: crate::ui::notebooks::NotebookWorkspace::new(),
@@ -1127,6 +1154,15 @@ impl ChatView {
     fn toggle_sidebar_and_save(&mut self, cx: &mut Context<Self>) {
         self.shell.toggle_sidebar();
         self.preferences.sidebar_collapsed = self.shell.sidebar_collapsed;
+        if let Err(error) = self.save_desktop_preferences() {
+            log::warn!("failed to save desktop preferences: {error}");
+        }
+        cx.notify();
+    }
+
+    fn toggle_right_sidebar_and_save(&mut self, cx: &mut Context<Self>) {
+        self.shell.toggle_right_sidebar();
+        self.preferences.right_sidebar_collapsed = self.shell.right_sidebar_collapsed;
         if let Err(error) = self.save_desktop_preferences() {
             log::warn!("failed to save desktop preferences: {error}");
         }
@@ -1912,30 +1948,60 @@ impl ChatView {
     /// Resolve the git branch on a blocking pool instead of the UI thread (B35).
     fn start_git_branch_lookup(&mut self, cx: &mut Context<Self>) {
         if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+            self.git_diff_stats = None;
             return;
         }
         let rt = self.rt.clone();
         let ws = self.workspace.clone();
         let name = self.shell.sidebar.workspace_name.clone();
         cx.spawn(async move |this, cx| {
-            let branch = rt
+            let (branch, diff_stats) = rt
                 .spawn_blocking(move || {
-                    std::process::Command::new("git")
+                    let branch = std::process::Command::new("git")
                         .args(["rev-parse", "--abbrev-ref", "HEAD"])
                         .current_dir(&ws)
                         .output()
                         .ok()
                         .filter(|o| o.status.success())
                         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                        .unwrap_or_else(|| "no git".to_string())
+                        .unwrap_or_else(|| "no git".to_string());
+                    let diff_stats = if branch != "no git" {
+                        Some(compute_git_diff_stats(&ws))
+                    } else {
+                        None
+                    };
+                    (branch, diff_stats)
                 })
                 .await
-                .unwrap_or_else(|_| "no git".to_string());
+                .unwrap_or_else(|_| ("no git".to_string(), None));
             this.update(cx, |view, cx| {
                 view.shell.sidebar.set_workspace(name, branch);
+                view.git_diff_stats = diff_stats;
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn refresh_session_subagents(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let Some(bridge) = self.shell.acp_bridge.clone() else {
+            return;
+        };
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move { bridge.session_subagents(&session_id).await.map(|v| (session_id, v)) })
+                .await;
+            if let Ok(Ok((sid, subagents))) = res {
+                this.update(cx, |view, cx| {
+                    view.session_subagents.insert(sid, subagents);
+                    view.right_sidebar_subagent_version =
+                        view.right_sidebar_subagent_version.wrapping_add(1);
+                    cx.notify();
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -3152,6 +3218,8 @@ impl ChatView {
                 .or_insert_with(Instant::now);
         }
 
+        let mut refresh_git_after_event = false;
+        let mut refresh_subagents_sid: Option<String> = None;
         {
             let feed: &mut MessageFeed = if is_active {
                 &mut self.shell.feed
@@ -3195,7 +3263,7 @@ impl ChatView {
                         feed.mark_changed();
                     }
                 }
-                AcpEvent::TurnComplete { .. } => {
+                AcpEvent::TurnComplete { session_id } => {
                     feed.finish_streaming();
                     if let Some(assistant) = turn_assistant
                         .as_deref()
@@ -3204,16 +3272,23 @@ impl ChatView {
                         assistant.finish_work(thought_elapsed);
                         feed.mark_changed();
                     }
+                    let sid = session_id.clone();
+                    refresh_git_after_event = true;
+                    refresh_subagents_sid = Some(sid);
                 }
                 AcpEvent::ToolCall {
+                    session_id,
                     call_id,
                     tool_name,
                     arguments_json,
-                    ..
                 } => {
                     if is_planning_tool(&tool_name) {
                         return;
                     }
+                    let is_subagent_tool = matches!(
+                        tool_name.as_str(),
+                        "delegate" | "subagent_status" | "subagent_wait"
+                    );
                     let mut card = ToolCallCard::new(call_id, tool_name, arguments_json);
                     if let Some(presentation) = self
                         .extension_presentation
@@ -3235,6 +3310,9 @@ impl ChatView {
                     if changed {
                         feed.mark_changed();
                     }
+                    if is_subagent_tool {
+                        refresh_subagents_sid = Some(session_id);
+                    }
                 }
                 AcpEvent::ToolResult {
                     call_id,
@@ -3254,6 +3332,13 @@ impl ChatView {
             {
                 assistant.model_name = self.current_model.clone();
             }
+        }
+
+        if refresh_git_after_event {
+            self.start_git_branch_lookup(cx);
+        }
+        if let Some(sid) = refresh_subagents_sid {
+            self.refresh_session_subagents(sid, cx);
         }
 
         self.sync_transport_state();
@@ -6480,6 +6565,15 @@ impl ChatView {
         self.toggle_sidebar_and_save(cx);
     }
 
+    fn on_toggle_right_sidebar(
+        &mut self,
+        _: &shortcuts::ToggleRightSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_right_sidebar_and_save(cx);
+    }
+
     fn on_open_settings(
         &mut self,
         _: &shortcuts::OpenSettings,
@@ -9279,6 +9373,33 @@ impl ChatView {
                                 theme.mockup_text_muted,
                                 None,
                             )),
+                    )
+                    .child(
+                        div()
+                            .id("header_right_sidebar_toggle")
+                            .debug_selector(|| "header_right_sidebar_toggle".to_string())
+                            .cursor_pointer()
+                            .tooltip(text_tooltip(if self.shell.right_sidebar_collapsed {
+                                "Show context sidebar (\u{21e7}\u{2318}B)"
+                            } else {
+                                "Hide context sidebar (\u{21e7}\u{2318}B)"
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_right_sidebar_and_save(cx);
+                            }))
+                            .child(mockup_icon_button(
+                                theme,
+                                "sidebar-right",
+                                crate::ui::shell::HEADER_ICON,
+                                if !self.shell.right_sidebar_collapsed
+                                    && !self.right_sidebar_data.is_empty()
+                                {
+                                    theme.mockup_text
+                                } else {
+                                    theme.mockup_text_muted
+                                },
+                                None,
+                            )),
                     ),
             )
     }
@@ -11859,6 +11980,259 @@ impl ChatView {
             motion::MotionSystem::set_opacity_target(window, cx, opacity, target, motion::SMOOTH);
         }
     }
+
+    fn clamp_right_sidebar_width(width: f32, viewport_width: f32) -> f32 {
+        let max_for_viewport = crate::ui::RIGHT_SIDEBAR_MAX_WIDTH
+            .min((viewport_width - 560.0).max(crate::ui::RIGHT_SIDEBAR_MIN_WIDTH));
+        width.clamp(crate::ui::RIGHT_SIDEBAR_MIN_WIDTH, max_for_viewport)
+    }
+
+    fn effective_right_sidebar_width(&self, window: &Window) -> f32 {
+        let viewport_w = f32::from(window.viewport_size().width);
+        if let Some(custom) = self.right_sidebar_width_override {
+            Self::clamp_right_sidebar_width(custom, viewport_w)
+        } else {
+            crate::ui::RIGHT_SIDEBAR_WIDTH
+        }
+    }
+
+    fn finish_right_sidebar_resize(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.right_sidebar_resize_drag.take().is_none() {
+            return;
+        }
+        let clamped = self
+            .right_sidebar_width_override
+            .map(|w| Self::clamp_right_sidebar_width(w, f32::from(window.viewport_size().width)));
+        self.right_sidebar_width_override = clamped;
+        self.preferences.right_sidebar_width = clamped.map(|w| w.round() as u32);
+        if let Err(error) = self.save_desktop_preferences() {
+            log::warn!("failed to save resized right sidebar width: {error}");
+        }
+        cx.notify();
+    }
+
+    fn right_sidebar_motion_keys(&self, cx: &Context<Self>) -> (motion::SpringKey, motion::SpringKey) {
+        let owner = cx.entity().entity_id();
+        (
+            motion::SpringKey::new(owner, "right_sidebar_width"),
+            motion::SpringKey::new(owner, "right_sidebar_opacity"),
+        )
+    }
+
+    fn sync_right_sidebar_data(&mut self) {
+        let sid = self.shell.active_session_id.clone();
+        let feed_rev = self.shell.feed.revision();
+        let is_cloud = self.shell.sidebar.active_project_is_cloud();
+        let branch = self.shell.sidebar.git_branch.clone();
+        let diff_stats = self.git_diff_stats;
+        let subagent_ver = self.right_sidebar_subagent_version;
+        let key = (
+            sid.clone(),
+            feed_rev,
+            is_cloud,
+            branch.clone(),
+            diff_stats,
+            subagent_ver,
+        );
+        if self.right_sidebar_cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        let acp_subagents = sid
+            .as_deref()
+            .and_then(|id| self.session_subagents.get(id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let has_env = self.shell.sidebar.has_active_project || sid.is_some();
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        self.right_sidebar_data = crate::ui::RightSidebarData::extract(
+            &self.shell.feed,
+            has_env,
+            is_cloud,
+            &branch,
+            diff_stats,
+            acp_subagents,
+            now_epoch,
+        );
+        self.right_sidebar_cache_key = Some(key);
+    }
+
+    fn sync_right_sidebar_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let (width, opacity) = self.right_sidebar_motion_keys(cx);
+        let visible = !self.show_home
+            && !self.show_extensions
+            && !self.show_teams
+            && !self.show_notebooks
+            && !self.shell.right_sidebar_collapsed
+            && !self.right_sidebar_data.is_empty();
+        let target = f32::from(visible);
+        if !motion::MotionSystem::has(&*cx, width) {
+            motion::MotionSystem::snap(window, cx, width, target, motion::SMOOTH);
+            motion::MotionSystem::snap(window, cx, opacity, target, motion::SMOOTH);
+        } else {
+            motion::MotionSystem::set_target(window, cx, width, target, motion::SMOOTH);
+            motion::MotionSystem::set_opacity_target(window, cx, opacity, target, motion::SMOOTH);
+        }
+    }
+
+    fn render_right_sidebar_slot(
+        &self,
+        theme: &HermesTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<Div>, Option<Stateful<Div>>) {
+        let right_sidebar_width = self.effective_right_sidebar_width(window);
+        let (right_width_key, right_opacity_key) = self.right_sidebar_motion_keys(cx);
+        let right_progress = motion::MotionSystem::value(cx, right_width_key).clamp(0.0, 1.0);
+        let right_alpha = motion::MotionSystem::value(cx, right_opacity_key).clamp(0.0, 1.0);
+        let visible_right_sidebar = right_sidebar_width * right_progress;
+        let show_right_rail = !self.show_extensions
+            && !self.show_teams
+            && !self.show_notebooks
+            && !self.show_home
+            && !self.right_sidebar_data.is_empty()
+            && (!self.shell.right_sidebar_collapsed
+                || right_progress > 0.0
+                || right_alpha > 0.0);
+        if !show_right_rail {
+            return (None, None);
+        }
+        let right_handlers = self.right_sidebar_handlers(cx);
+        let rail = div()
+            .debug_selector(|| "animated_right_sidebar".to_string())
+            .w(px(visible_right_sidebar))
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .opacity(right_alpha)
+            .child(self.right_sidebar.render_with_width(
+                theme,
+                &self.right_sidebar_data,
+                &right_handlers,
+                right_sidebar_width,
+            ));
+
+        let handle = if !self.shell.right_sidebar_collapsed && right_progress > 0.9 {
+            let dragging = self.right_sidebar_resize_drag.is_some();
+            let active_divider = theme.mockup_accent_border;
+            Some(
+                div()
+                    .id("right_sidebar_resize_handle")
+                    .debug_selector(|| "right_sidebar_resize_handle".to_string())
+                    .absolute()
+                    .top(px(crate::ui::shell::HEADER_HEIGHT))
+                    .bottom_0()
+                    .right(px((visible_right_sidebar - 4.0).max(0.0)))
+                    .w(px(8.0))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .flex()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            if event.click_count >= 2 {
+                                this.right_sidebar_width_override = None;
+                                this.preferences.right_sidebar_width = None;
+                                let _ = this.save_desktop_preferences();
+                                this.right_sidebar_resize_drag = None;
+                            } else {
+                                let start_width = this.effective_right_sidebar_width(window);
+                                this.right_sidebar_resize_drag =
+                                    Some((f32::from(event.position.x), start_width));
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .when(dragging, |line| line.bg(active_divider))
+                            .hover(move |s| s.bg(active_divider)),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        (Some(rail), handle)
+    }
+
+    fn right_sidebar_handlers(&self, cx: &mut Context<Self>) -> crate::ui::RightSidebarHandlers {
+        let weak = cx.entity().downgrade();
+        let weak_section = weak.clone();
+        let ws = self.workspace.clone();
+        crate::ui::RightSidebarHandlers {
+            on_open_url: Some(Rc::new(|url, _window, cx| {
+                cx.open_url(url);
+            })),
+            on_open_path: Some(Rc::new(move |raw_path, _window, _cx| {
+                let p = std::path::Path::new(raw_path);
+                let resolved = if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    ws.join(p)
+                };
+                if resolved.exists() {
+                    let _ = std::process::Command::new("open").arg(&resolved).spawn();
+                }
+            })),
+            on_toggle_section: Some(Rc::new(move |section, _window, cx| {
+                weak_section
+                    .update(cx, |this, cx| {
+                        this.right_sidebar.toggle_section_expanded(section);
+                        cx.notify();
+                    })
+                    .ok();
+            })),
+            on_select_subagent: Some(Rc::new(move |_id, _window, _cx| {
+                // Reserved for future jump-to-delegate-card action.
+            })),
+        }
+    }
+}
+
+fn parse_git_numstat_totals(stdout: &[u8]) -> (usize, usize) {
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    for line in String::from_utf8_lossy(stdout).lines() {
+        let mut parts = line.split('\t');
+        let Some(add_str) = parts.next() else { continue };
+        let Some(del_str) = parts.next() else { continue };
+        if let Ok(a) = add_str.trim().parse::<usize>() {
+            additions = additions.saturating_add(a);
+        }
+        if let Ok(d) = del_str.trim().parse::<usize>() {
+            deletions = deletions.saturating_add(d);
+        }
+    }
+    (additions, deletions)
+}
+
+fn compute_git_diff_stats(ws: &std::path::Path) -> (usize, usize) {
+    let unstaged = std::process::Command::new("git")
+        .args(["diff", "--numstat"])
+        .current_dir(ws)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_git_numstat_totals(&o.stdout))
+        .unwrap_or((0, 0));
+    let staged = std::process::Command::new("git")
+        .args(["diff", "--cached", "--numstat"])
+        .current_dir(ws)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_git_numstat_totals(&o.stdout))
+        .unwrap_or((0, 0));
+    (
+        unstaged.0.saturating_add(staged.0),
+        unstaged.1.saturating_add(staged.1),
+    )
 }
 
 impl Render for ChatView {
@@ -11874,6 +12248,8 @@ impl Render for ChatView {
         }
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
+        self.sync_right_sidebar_data();
+        self.sync_right_sidebar_motion(window, cx);
         self.sync_connection_popup_motion(window, cx);
         self.sync_update_banner_motion(window, cx);
         self.sync_mode_glow_motion(window, cx);
@@ -11975,6 +12351,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_toggle_palette))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_right_sidebar))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_cancel_or_dismiss))
             .on_action(cx.listener(Self::on_copy))
@@ -11991,12 +12368,21 @@ impl Render for ChatView {
                     );
                     this.sidebar_width_override = Some(next);
                     cx.notify();
+                } else if let Some((start_x, start_width)) = this.right_sidebar_resize_drag {
+                    let delta = start_x - f32::from(event.position.x);
+                    let next = Self::clamp_right_sidebar_width(
+                        start_width + delta,
+                        f32::from(window.viewport_size().width),
+                    );
+                    this.right_sidebar_width_override = Some(next);
+                    cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     this.finish_sidebar_resize(window, cx);
+                    this.finish_right_sidebar_resize(window, cx);
                     this.finish_effort_drag(Some(f32::from(event.position.x)), cx);
                 }),
             )
@@ -12004,6 +12390,7 @@ impl Render for ChatView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.finish_sidebar_resize(window, cx);
+                    this.finish_right_sidebar_resize(window, cx);
                     this.finish_effort_drag(None, cx);
                 }),
             )
@@ -12090,7 +12477,16 @@ impl Render for ChatView {
         } else {
             workspace_row = workspace_row.child(self.render_main_pane(&theme, window, cx));
         }
+
+        let (right_rail, right_resize_handle) = self.render_right_sidebar_slot(&theme, window, cx);
+        if let Some(rail) = right_rail {
+            workspace_row = workspace_row.child(rail);
+        }
+
         root = root.child(workspace_row);
+        if let Some(handle) = right_resize_handle {
+            root = root.child(handle);
+        }
         if !self.shell.sidebar_collapsed && sidebar_progress > 0.9 {
             let dragging = self.sidebar_resize_drag.is_some();
             let active_divider = theme.mockup_accent_border;
