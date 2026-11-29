@@ -38,9 +38,9 @@ Concrete timing constants live in [`docs/motion-architecture.md`](file:///Users/
 
 ## Contrast and typography
 
-The shipped dark palette is designed so that tool status, diffs, and approvals always pair color with an icon and a text label — no state is conveyed by hue alone. Comfortable (1.0×) and Compact (0.82×) density scale spacing without shrinking the type scale.
+The shipped palettes (`Hermes`, `Midnight`, and `Mono`) pair color with icons and text labels — no state is conveyed by hue alone. Interactive states (`hover`, `press`, `focus`, `disabled`, `loading`, `success`, `error`, `selected`) and standardized corner radii (`6px` controls, `10px` rows, `14px` panels, `18px` composer) live in `src/ui/interaction.rs` and `RadiusTokens` (`src/theme.rs`). Focus outlines use each theme's `focus_ring` token.
 
-Typography is driven by `MockupTypeScale`, which uses fixed pixel tokens rather than OS Dynamic Type or Windows text scaling. A formal contrast audit for alternate themes and every hover/focus/disabled combination has not been recorded.
+Comfortable (1.0×) and Compact (0.82×) density scale spacing independently from text size. Interface text scaling (`Standard` 1.0×, `Large` 1.125×, `Extra large` 1.25×) is configurable via **Settings → Appearance → Text size** (`InterfaceTextSize`) and flows through `HermesTheme::font(...)` and `HermesTheme::line_height(...)`. Automated contrast assertions verify text, semantic status colors, focus rings, and button label legibility across **all three themes** in `tests/test_theme_and_window.rs`.
 
 ## Screen readers and platform a11y
 

@@ -75,8 +75,8 @@ pub const CHANGES_PADDING_X: f32 = 16.0;
 pub const CHANGES_GAP: f32 = 10.0;
 /// Changes-card corner radius (mockup `border-radius:14px`).
 pub const CHANGES_RADIUS: f32 = 14.0;
-/// User prompt corner radius. Prompts are compact work notes, not chat bubbles.
-pub const USER_BUBBLE_RADIUS: f32 = 12.0;
+/// User prompt corner radius (standardized 10px compact block/row radius).
+pub const USER_BUBBLE_RADIUS: f32 = crate::theme::RadiusTokens::ROW;
 /// User bubble padding (mockup `padding:10px 18px`).
 pub const USER_BUBBLE_PADDING_Y: f32 = 10.0;
 pub const USER_BUBBLE_PADDING_X: f32 = 18.0;
@@ -98,8 +98,8 @@ fn prose_base(theme: &HermesTheme, level: u8) -> Div {
         _ => MockupTypeScale::BASE_SIZE,
     };
     let mut prose = div()
-        .text_size(px(size))
-        .line_height(px(size * 1.45))
+        .text_size(theme.font(size))
+        .line_height(theme.line_height(size * 1.45))
         .text_color(if level > 0 {
             theme.mockup_text
         } else {
@@ -883,8 +883,8 @@ fn render_markdown_block(
                             div()
                                 .w(px(24.0))
                                 .flex_none()
-                                .text_size(px(MockupTypeScale::BASE_SIZE))
-                                .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT))
+                                .text_size(theme.font(MockupTypeScale::BASE_SIZE))
+                                .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
                                 .text_color(theme.mockup_text_dim)
                                 .child(marker),
                         )
@@ -1270,8 +1270,8 @@ impl UserMessageCard {
             .border_color(theme.mockup_border)
             .px(px(USER_BUBBLE_PADDING_X))
             .py(px(USER_BUBBLE_PADDING_Y))
-            .text_size(px(MockupTypeScale::BASE_SIZE))
-            .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT))
+            .text_size(theme.font(MockupTypeScale::BASE_SIZE))
+            .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
             .text_color(theme.mockup_text)
             .child(header);
         if !self.attachments.is_empty() {

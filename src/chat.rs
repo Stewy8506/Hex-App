@@ -349,9 +349,10 @@ pub fn open_chat_window(
     workspace: PathBuf,
     preferences: DesktopPreferences,
 ) -> anyhow::Result<WindowHandle<ChatView>> {
-    cx.set_global(HermesTheme::configured(
+    cx.set_global(HermesTheme::configured_with_text_scale(
         preferences.theme,
         preferences.density,
+        preferences.text_size,
     ));
     cx.set_global(motion::MotionSystem::with_policy(
         motion::MotionPolicy::new(preferences.motion.is_reduced(motion::reduced_motion())),
@@ -865,6 +866,21 @@ impl ChatView {
         )
     }
 
+    pub fn new_with_preferences_for_test(
+        bridge: AcpBridge,
+        rt: Handle,
+        workspace: PathBuf,
+        preferences: DesktopPreferences,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(bridge, rt, workspace, preferences, false, cx)
+    }
+
+    pub fn set_show_home_for_test(&mut self, show_home: bool, cx: &mut Context<Self>) {
+        self.show_home = show_home;
+        cx.notify();
+    }
+
     fn with_preferences(
         bridge: AcpBridge,
         rt: Handle,
@@ -1101,7 +1117,11 @@ impl ChatView {
                     .iter()
                     .find(|theme| &theme.extension_id == extension_id && &theme.id == theme_id)
             });
-        HermesTheme::configured(self.preferences.theme, self.preferences.density)
+        HermesTheme::configured_with_text_scale(
+            self.preferences.theme,
+            self.preferences.density,
+            self.preferences.text_size,
+        )
             .with_extension_colors(&selected.map(|theme| theme.colors.clone()).unwrap_or_default())
     }
 

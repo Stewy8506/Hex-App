@@ -585,7 +585,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
                     .text_color(text_color)
                     .child(project.name.clone()),
             );
@@ -721,7 +721,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
                     .text_color(theme.mockup_text)
                     .child("Add a project..."),
             );
@@ -789,7 +789,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
                     .text_color(theme.mockup_text)
                     .child(self.workspace_name.clone()),
             )
@@ -873,7 +873,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
                     .when(is_active, |s| s.text_color(theme.mockup_text))
                     .when(!is_active, |s| s.text_color(theme.mockup_session_inactive))
                     .when(session.is_pinned, |s| s.font_weight(FontWeight::MEDIUM))
@@ -964,7 +964,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
                     .text_color(theme.mockup_session_inactive)
                     .child(session.title.clone()),
             )

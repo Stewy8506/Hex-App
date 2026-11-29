@@ -22,13 +22,13 @@ pub const TRAFFIC_LIGHT_GUTTER: f32 = 80.0;
 pub const HEADER_PADDING_X: f32 = 20.0;
 /// Header icon-button SVG size.
 pub const HEADER_ICON: f32 = 16.0;
-/// Segmented control: container radius 12, padding 3, gap 2; buttons 32×32
-/// radius 8 with 16px icons.
-pub const SEGMENTED_RADIUS: f32 = 12.0;
+/// Segmented control: row container radius 10, padding 3, gap 2; buttons 32×32
+/// control radius 6 with 16px icons.
+pub const SEGMENTED_RADIUS: f32 = crate::theme::RadiusTokens::ROW;
 pub const SEGMENTED_PADDING: f32 = 3.0;
 pub const SEGMENTED_GAP: f32 = 2.0;
 pub const SEGMENT_BUTTON: f32 = 32.0;
-pub const SEGMENT_BUTTON_RADIUS: f32 = 8.0;
+pub const SEGMENT_BUTTON_RADIUS: f32 = crate::theme::RadiusTokens::CONTROL;
 pub const SEGMENT_ICON: f32 = 16.0;
 /// Header view slot: one active segmented button, container padding, and gutter.
 pub const HEADER_VIEW_WIDTH: f32 = SEGMENT_BUTTON + 2.0 * SEGMENTED_PADDING + HEADER_PADDING_X;
@@ -308,11 +308,11 @@ mod tests {
         assert_eq!(HEADER_HEIGHT, 44.0);
         assert_eq!(HEADER_PADDING_X, 20.0);
         assert_eq!(HEADER_ICON, 16.0);
-        assert_eq!(SEGMENTED_RADIUS, 12.0);
+        assert_eq!(SEGMENTED_RADIUS, crate::theme::RadiusTokens::ROW);
         assert_eq!(SEGMENTED_PADDING, 3.0);
         assert_eq!(SEGMENTED_GAP, 2.0);
         assert_eq!(SEGMENT_BUTTON, 32.0);
-        assert_eq!(SEGMENT_BUTTON_RADIUS, 8.0);
+        assert_eq!(SEGMENT_BUTTON_RADIUS, crate::theme::RadiusTokens::CONTROL);
         assert_eq!(SEGMENT_ICON, 16.0);
         assert_eq!(HEADER_VIEW_WIDTH, 58.0);
         assert_eq!(HEADER_ACTION_COUNT, 3.0);

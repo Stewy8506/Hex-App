@@ -1161,8 +1161,8 @@ pub fn render_empty_state(
         .gap(px(10.0))
         .child(
             div()
-                .text_size(px(19.0))
-                .line_height(px(26.0))
+                .text_size(theme.font(19.0))
+                .line_height(theme.line_height(26.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.mockup_text_bright)
                 .child(heading),
@@ -1171,8 +1171,8 @@ pub fn render_empty_state(
             div()
                 .max_w(px(420.0))
                 .text_center()
-                .text_size(px(14.0))
-                .line_height(px(21.0))
+                .text_size(theme.font(14.0))
+                .line_height(theme.line_height(21.0))
                 .text_color(theme.mockup_text_dim)
                 .child(subtitle),
         )

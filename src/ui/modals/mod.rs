@@ -97,8 +97,8 @@ impl ActiveModal {
     }
 }
 
-/// Modal card corner radius (derived token language, plan P5: radius 14–24).
-pub const MODAL_CARD_RADIUS: f32 = 16.0;
+/// Modal card corner radius (standardized 14px panel radius).
+pub const MODAL_CARD_RADIUS: f32 = crate::theme::RadiusTokens::PANEL;
 
 /// Width for form modals (account sign-in / device list).
 pub const MODAL_CARD_WIDTH_WIDE: f32 = 440.0;
@@ -379,8 +379,8 @@ mod tests {
 
     #[test]
     fn test_modal_container_tokens() {
-        // Plan P5: modal card radius is derived within the 14–24 band.
-        assert_eq!(MODAL_CARD_RADIUS, 16.0);
+        // Standardized panel radius (14px).
+        assert_eq!(MODAL_CARD_RADIUS, crate::theme::RadiusTokens::PANEL);
         assert!((14.0..=24.0).contains(&MODAL_CARD_RADIUS));
 
         // Scrim: 70% black over the #141414 canvas.

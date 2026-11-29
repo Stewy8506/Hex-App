@@ -578,6 +578,16 @@ fn planning_button(
     theme: &HermesTheme,
 ) -> Stateful<Div> {
     let selector = format!("planning_{}", motion::slot(&id));
+    let state = if enabled {
+        crate::ui::interaction::ControlState::Rest
+    } else {
+        crate::ui::interaction::ControlState::Disabled
+    };
+    let resolved = crate::ui::interaction::resolve_style(
+        theme,
+        crate::ui::interaction::ControlClass::Control,
+        state,
+    );
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
@@ -588,30 +598,30 @@ fn planning_button(
         .min_h(px(30.0))
         .px(px(10.0))
         .py(px(5.0))
-        .rounded(px(7.0))
+        .rounded(px(resolved.radius))
         .border_1()
-        .border_color(if primary {
+        .border_color(if primary && enabled {
             theme.accent_blue()
         } else {
             theme.mockup_border_strong
         })
-        .bg(if primary {
+        .bg(if primary && enabled {
             theme.accent_blue()
         } else {
-            theme.mockup_hover
+            resolved.bg
         })
-        .text_size(px(11.5))
+        .text_size(theme.font(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if primary {
-            rgb(0xffffff)
+        .text_color(if primary && enabled {
+            theme.mockup_body
         } else {
-            theme.mockup_text
+            resolved.fg
         })
         .child(label)
         .when(enabled, |this| {
             this.cursor_pointer().hover(|this| this.opacity(0.86))
         })
-        .when(!enabled, |this| this.opacity(0.42))
+        .when(!enabled, |this| this.opacity(resolved.opacity))
 }
 
 #[cfg(test)]

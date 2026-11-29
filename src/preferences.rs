@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::theme::{InterfaceDensity, ThemePreset};
+use crate::theme::{InterfaceDensity, InterfaceTextSize, ThemePreset};
 use crate::ui::modals::ModelEntry;
 use crate::ui::motion::MotionPreference;
 
@@ -39,6 +39,8 @@ pub struct DesktopPreferences {
     pub theme: ThemePreset,
     /// Selected spacing scale (`comfortable` or `compact`).
     pub density: InterfaceDensity,
+    /// Selected interface text size (`standard`, `large`, or `extra_large`).
+    pub text_size: InterfaceTextSize,
     /// Per-action shortcut overrides keyed by [`crate::shortcuts::ShortcutId::id`];
     /// an empty string explicitly unbinds the action.
     pub keybindings: BTreeMap<String, String>,
@@ -72,6 +74,7 @@ impl Default for DesktopPreferences {
             motion: MotionPreference::default(),
             theme: ThemePreset::default(),
             density: InterfaceDensity::default(),
+            text_size: InterfaceTextSize::default(),
             keybindings: BTreeMap::new(),
             approval_badges: true,
             update_badges: true,

@@ -32,9 +32,9 @@ const SECTION_PAD_X: f32 = 12.0;
 const SECTION_PAD_Y: f32 = 14.0;
 const ROW_PAD_X: f32 = 8.0;
 const ROW_PAD_Y: f32 = 5.0;
-const ROW_RADIUS: f32 = 8.0;
+const ROW_RADIUS: f32 = crate::theme::RadiusTokens::ROW;
 const BADGE_SIZE: f32 = 22.0;
-const BADGE_RADIUS: f32 = 6.0;
+const BADGE_RADIUS: f32 = crate::theme::RadiusTokens::CONTROL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RightSidebarSection {
