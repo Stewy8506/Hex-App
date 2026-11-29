@@ -89,8 +89,9 @@ use crate::ui::pill::{
     mockup_icon_button, mockup_icon_button_motion, mockup_pill_chevron, text_tooltip,
 };
 use crate::ui::planning::{
-    is_planning_tool, render_todo_stack_collapsible, ClarificationHandlers, ClarifyCard,
-    ClarifyOutcome, PlanAction, PlanActionHandler, PlanArtifactCard, PlanningState,
+    default_todos_expanded, is_planning_tool, render_todo_stack_collapsible, todos_all_complete,
+    ClarificationHandlers, ClarifyCard, ClarifyOutcome, PlanAction, PlanActionHandler,
+    PlanArtifactCard, PlanningState,
 };
 use crate::ui::session_list::SessionItem;
 use crate::ui::shell::AppShell;
@@ -123,7 +124,21 @@ fn extension_error(action: &str, error: &AcpError) -> String {
     if error.is_extension_revision_conflict() {
         "The extension catalog changed. Refresh and retry the action.".to_string()
     } else {
-        format!("{action}: {error}")
+        let mut msg = error.to_string();
+        for prefix in [
+            "JSON-RPC error: ",
+            "JSON-RPC error -32000: ",
+            "JSON-RPC error -32602: ",
+        ] {
+            while let Some(rest) = msg.strip_prefix(prefix) {
+                msg = rest.to_string();
+            }
+        }
+        if msg.is_empty() {
+            format!("{action} failed.")
+        } else {
+            msg
+        }
     }
 }
 
@@ -634,6 +649,7 @@ enum NavTarget {
     Session(String),
     Notebooks,
     Teams,
+    Extensions,
 }
 
 /// The interactive desktop root: sidebar + feed + composer wired to ACP.
@@ -702,6 +718,8 @@ pub struct ChatView {
     glow_mode_from: SessionMode,
     glow_mode_to: SessionMode,
     glow_from_color: Option<Hsla>,
+    mode_text_from: SessionMode,
+    mode_text_to: SessionMode,
     planning: PlanningState,
     todos_expanded: bool,
     pending_planning: HashMap<String, DeferredPlanning>,
@@ -736,6 +754,9 @@ pub struct ChatView {
     /// Live Teams destination and its session-scoped runtime state.
     show_teams: bool,
     team_workspace: TeamWorkspace,
+    /// Full-page Extensions destination below Teams in the sidebar.
+    show_extensions: bool,
+    extensions_page: ExtensionsModal,
     /// Latest verified update plan from `cloud/update/check` (signed in only).
     cloud_update: Option<CloudUpdatePlan>,
     /// Current or exiting banner content kept mounted until its springs settle.
@@ -943,6 +964,8 @@ impl ChatView {
             glow_mode_from: SessionMode::Agent,
             glow_mode_to: SessionMode::Agent,
             glow_from_color: None,
+            mode_text_from: SessionMode::Agent,
+            mode_text_to: SessionMode::Agent,
             planning: PlanningState::default(),
             todos_expanded: true,
             pending_planning: HashMap::new(),
@@ -967,6 +990,8 @@ impl ChatView {
             notebook_cell_cancel: None,
             show_teams: false,
             team_workspace,
+            show_extensions: false,
+            extensions_page: ExtensionsModal::new(),
             cloud_update: None,
             update_banner_visual: None,
             feed_list,
@@ -1401,6 +1426,10 @@ impl ChatView {
         if self.show_notebooks {
             self.close_notebooks(cx);
         }
+        if self.show_extensions {
+            self.show_extensions = false;
+            self.shell.sidebar.extensions_active = false;
+        }
         self.show_teams = true;
         self.show_home = false;
         self.shell.sidebar.team_active = true;
@@ -1417,8 +1446,61 @@ impl ChatView {
         cx.notify();
     }
 
-    fn current_nav_target(&self) -> NavTarget {
+    pub fn open_extensions(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.shell.active_modal, ActiveModal::Approval(_)) {
+            self.open_extensions_modal(cx);
+            return;
+        }
+        if self.show_notebooks {
+            self.persist_active_notebook();
+            self.show_notebooks = false;
+            self.shell.sidebar.notebooks_active = false;
+        }
         if self.show_teams {
+            self.persist_team_selection();
+            self.show_teams = false;
+            self.shell.sidebar.team_active = false;
+        }
+        self.shell.dismiss_modal();
+        self.clear_modal_history();
+        self.show_home = false;
+        self.show_extensions = true;
+        self.shell.sidebar.extensions_active = true;
+        self.extensions_generation = self.extensions_generation.wrapping_add(1);
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        if !self.bridge.is_connected() {
+            self.extensions_page
+                .set_error("Runtime offline — connect HEX to manage extensions.");
+        } else {
+            self.extensions_page.clear_feedback();
+            self.refresh_extensions(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_extensions(&mut self, cx: &mut Context<Self>) {
+        self.extensions_generation = self.extensions_generation.wrapping_add(1);
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        self.show_extensions = false;
+        self.shell.sidebar.extensions_active = false;
+        self.show_home = self.shell.active_session_id.is_none();
+        cx.notify();
+    }
+
+    #[doc(hidden)]
+    pub fn show_extensions_for_test(&self) -> bool {
+        self.show_extensions
+    }
+
+    #[doc(hidden)]
+    pub fn extensions_marketplace_len_for_test(&self) -> usize {
+        self.extensions_page.marketplace.len()
+    }
+
+    fn current_nav_target(&self) -> NavTarget {
+        if self.show_extensions {
+            NavTarget::Extensions
+        } else if self.show_teams {
             NavTarget::Teams
         } else if self.show_notebooks {
             NavTarget::Notebooks
@@ -1470,6 +1552,8 @@ impl ChatView {
                 self.shell.sidebar.team_active = false;
                 self.show_notebooks = false;
                 self.shell.sidebar.notebooks_active = false;
+                self.show_extensions = false;
+                self.shell.sidebar.extensions_active = false;
                 self.request_new_chat(cx);
                 self.navigating_history = false;
             }
@@ -1481,11 +1565,17 @@ impl ChatView {
                 self.open_teams(cx);
                 self.navigating_history = false;
             }
+            NavTarget::Extensions => {
+                self.open_extensions(cx);
+                self.navigating_history = false;
+            }
             NavTarget::Session(id) => {
                 self.show_teams = false;
                 self.shell.sidebar.team_active = false;
                 self.show_notebooks = false;
                 self.shell.sidebar.notebooks_active = false;
+                self.show_extensions = false;
+                self.shell.sidebar.extensions_active = false;
                 self.switch_session(id, cx);
                 if matches!(self.current_nav_target(), NavTarget::Session(_))
                     && self.nav_history.get(self.nav_index) == Some(&self.current_nav_target())
@@ -2283,6 +2373,7 @@ impl ChatView {
         self.sessions.clear();
         self.pending_planning.clear();
         self.planning = PlanningState::default();
+        self.todos_expanded = true;
         self.session_mode = SessionMode::Agent;
         self.shell.active_session_id = None;
         self.shell.sidebar.session_list.sessions.clear();
@@ -2298,6 +2389,8 @@ impl ChatView {
         self.shell.sidebar.notebooks_active = false;
         self.show_teams = false;
         self.shell.sidebar.team_active = false;
+        self.show_extensions = false;
+        self.shell.sidebar.extensions_active = false;
     }
 
     fn switch_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {
@@ -3156,7 +3249,13 @@ impl ChatView {
 
     fn apply_todo_snapshot(&mut self, session_id: &str, todos: Vec<TodoItem>) {
         if self.shell.active_session_id.as_deref() == Some(session_id) {
+            let was_empty = self.planning.todos.is_empty();
+            let was_complete = todos_all_complete(&self.planning.todos);
+            let now_complete = todos_all_complete(&todos);
             self.planning.todos = todos;
+            if was_empty || was_complete != now_complete {
+                self.todos_expanded = !now_complete;
+            }
         } else if let Some(state) = self.sessions.get_mut(session_id) {
             state.planning.todos = todos;
         } else {
@@ -3302,6 +3401,8 @@ impl ChatView {
         self.shell.sidebar.team_active = false;
         self.show_notebooks = false;
         self.shell.sidebar.notebooks_active = false;
+        self.show_extensions = false;
+        self.shell.sidebar.extensions_active = false;
         self.session_load_generation = self.session_load_generation.wrapping_add(1);
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
@@ -3447,6 +3548,7 @@ impl ChatView {
     fn adopt_planning_updates(&mut self, session_id: &str) {
         let deferred = self.pending_planning.remove(session_id).unwrap_or_default();
         self.planning = deferred.state;
+        self.todos_expanded = default_todos_expanded(&self.planning.todos);
         for plan in deferred.plans {
             self.shell
                 .feed
@@ -3586,6 +3688,9 @@ impl ChatView {
             if self.show_notebooks {
                 self.close_notebooks(cx);
             }
+            if self.show_extensions {
+                self.close_extensions(cx);
+            }
             return;
         }
         if !self
@@ -3625,6 +3730,7 @@ impl ChatView {
             self.current_provider = current_provider;
             self.session_mode = mode;
             self.planning = planning;
+            self.todos_expanded = default_todos_expanded(&self.planning.todos);
             self.update_model_identity(
                 self.current_model.clone(),
                 self.current_provider.clone(),
@@ -4078,6 +4184,7 @@ impl ChatView {
         self.show_home = true;
         self.session_mode = SessionMode::Agent;
         self.planning = PlanningState::default();
+        self.todos_expanded = true;
         self.home_connection_error = None;
         self.home_continue_expanded = false;
         if !self.draft_model_manual {
@@ -4986,7 +5093,7 @@ impl ChatView {
                 cx.notify();
             }
             PaletteAction::OpenSettings => self.open_settings_modal(cx),
-            PaletteAction::OpenExtensions => self.open_extensions_modal(cx),
+            PaletteAction::OpenExtensions => self.open_extensions(cx),
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
             PaletteAction::ExportTranscript => self.export_transcript(cx),
             PaletteAction::Custom(label) => {
@@ -6297,6 +6404,14 @@ impl ChatView {
             self.handle_notebook_enter(cx);
             return;
         }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            if let Some(interaction) = self.extensions_page.handle_key("enter") {
+                self.execute_extension_interaction(interaction, cx);
+            } else {
+                cx.notify();
+            }
+            return;
+        }
         if self.handle_modal_key("enter", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -6313,6 +6428,7 @@ impl ChatView {
             || self.shell.active_modal.is_open()
             || self.show_teams
             || self.show_notebooks
+            || self.show_extensions
         {
             return;
         }
@@ -6369,6 +6485,14 @@ impl ChatView {
             self.handle_notebook_escape(cx);
             return;
         }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            match self.extensions_page.handle_key("escape") {
+                Some(ExtensionsInteraction::Close) => self.close_extensions(cx),
+                Some(interaction) => self.execute_extension_interaction(interaction, cx),
+                None => cx.notify(),
+            }
+            return;
+        }
         if self.handle_modal_key("escape", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -6400,6 +6524,14 @@ impl ChatView {
             }
             return;
         }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            if let Some(selected) = self.extensions_page.selected_text() {
+                if !selected.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                }
+            }
+            return;
+        }
         if self.focus_handle.is_focused(window) && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -6418,6 +6550,16 @@ impl ChatView {
             if !cut.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(cut));
                 cx.notify();
+            }
+            return;
+        }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            if let Some(selected) = self.extensions_page.selected_text() {
+                if !selected.is_empty() && self.extensions_page.accepts_text_edit() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                    self.extensions_page.backspace();
+                    cx.notify();
+                }
             }
             return;
         }
@@ -6440,6 +6582,15 @@ impl ChatView {
             }
             return;
         }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            if self.extensions_page.accepts_text_edit() {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.extensions_page.push_char(&text);
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.replace_text_in_range(None, &text, window, cx);
         }
@@ -6451,6 +6602,11 @@ impl ChatView {
         }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             self.notebooks_workspace.select_all_text();
+            cx.notify();
+            return;
+        }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            self.extensions_page.select_all_text();
             cx.notify();
             return;
         }
@@ -6752,6 +6908,80 @@ impl ChatView {
                 cx.notify();
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            let keystroke = &event.keystroke;
+            if keystroke.modifiers.platform || keystroke.modifiers.control {
+                return;
+            }
+            let raw_key = if keystroke.key == "tab" && keystroke.modifiers.shift {
+                "shift-tab"
+            } else if matches!(keystroke.key.as_str(), "home" | "end") && keystroke.modifiers.shift
+            {
+                if keystroke.key == "home" {
+                    "shift-home"
+                } else {
+                    "shift-end"
+                }
+            } else if keystroke.modifiers.shift
+                && matches!(
+                    keystroke.key.as_str(),
+                    "left" | "arrowleft" | "right" | "arrowright"
+                )
+            {
+                match keystroke.key.as_str() {
+                    "left" => "shift-left",
+                    "arrowleft" => "shift-arrowleft",
+                    "right" => "shift-right",
+                    _ => "shift-arrowright",
+                }
+            } else {
+                keystroke.key.as_str()
+            };
+            let selecting = raw_key.starts_with("shift-");
+            let plain_key = raw_key.trim_start_matches("shift-");
+            if self.extensions_page.accepts_text_edit() {
+                let handled = match plain_key {
+                    "backspace" => {
+                        self.extensions_page.backspace();
+                        true
+                    }
+                    "delete" => {
+                        self.extensions_page.delete();
+                        true
+                    }
+                    "left" | "arrowleft" => {
+                        self.extensions_page.move_cursor(-1, selecting);
+                        true
+                    }
+                    "right" | "arrowright" => {
+                        self.extensions_page.move_cursor(1, selecting);
+                        true
+                    }
+                    "home" | "end" => {
+                        self.extensions_page
+                            .move_cursor_to_edge(plain_key == "end", selecting);
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if let Some(interaction) = self.extensions_page.handle_key(raw_key) {
+                match interaction {
+                    ExtensionsInteraction::Close => self.close_extensions(cx),
+                    other => self.execute_extension_interaction(other, cx),
+                }
+                cx.stop_propagation();
+                return;
+            }
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         if !self.shell.active_modal.is_open() {
@@ -8092,12 +8322,13 @@ impl ChatView {
                         .rounded(px(8.0))
                         .px(px(8.0))
                         .py(px(5.0))
+                        .overflow_hidden()
                         .bg(mode_values
                             .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into()))
                         .text_size(px(12.5))
                         .line_height(px(17.0))
                         .text_color(theme.mockup_text)
-                        .child(mode.label()),
+                        .child(self.render_mode_label(theme, cx)),
                 ),
             )
             .child(div().flex_1())
@@ -9065,6 +9296,30 @@ impl ChatView {
         cx.notify();
     }
 
+    fn has_extensions_surface(&self) -> bool {
+        self.show_extensions || matches!(self.shell.active_modal, ActiveModal::Extensions(_))
+    }
+
+    fn active_extensions(&self) -> Option<&ExtensionsModal> {
+        if let ActiveModal::Extensions(modal) = &self.shell.active_modal {
+            Some(modal)
+        } else if self.show_extensions {
+            Some(&self.extensions_page)
+        } else {
+            None
+        }
+    }
+
+    fn active_extensions_mut(&mut self) -> Option<&mut ExtensionsModal> {
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            Some(modal)
+        } else if self.show_extensions {
+            Some(&mut self.extensions_page)
+        } else {
+            None
+        }
+    }
+
     fn open_extensions_modal(&mut self, cx: &mut Context<Self>) {
         if matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
             self.extensions_generation = self.extensions_generation.wrapping_add(1);
@@ -9099,11 +9354,10 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let selected_id = match &self.shell.active_modal {
-            ActiveModal::Extensions(modal) => modal.selected_id.clone(),
-            _ => None,
-        };
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        let selected_id = self
+            .active_extensions()
+            .and_then(|modal| modal.selected_id.clone());
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
         }
         let bridge = self.bridge.clone();
@@ -9115,19 +9369,23 @@ impl ChatView {
                     return;
                 }
                 let mut refresh_detail = false;
+                let mut trigger_discover = false;
                 match result {
                     Ok(Ok(response)) => {
                         let presentation = response.presentation.clone();
-                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                        let count = response.extensions.len();
+                        view.shell.sidebar.extensions_count = count;
+                        if let Some(modal) = view.active_extensions_mut() {
                             refresh_detail = selected_id.as_ref().is_some_and(|id| {
                                 response.extensions.iter().any(|extension| &extension.id == id)
                             });
                             modal.apply_list(response);
+                            trigger_discover = !modal.discovery_loaded;
                         }
                         view.apply_extension_presentation(presentation, cx);
                     }
                     Ok(Err(error)) => {
-                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                        if let Some(modal) = view.active_extensions_mut() {
                             modal.set_error(format!(
                                 "Could not load extensions: {}",
                                 extension_error("load extensions", &error)
@@ -9135,7 +9393,7 @@ impl ChatView {
                         }
                     }
                     Err(error) => {
-                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                        if let Some(modal) = view.active_extensions_mut() {
                             modal.set_error(format!(
                                 "Extension inventory task aborted: {error}"
                             ));
@@ -9144,6 +9402,8 @@ impl ChatView {
                 }
                 if refresh_detail {
                     view.request_extension_detail(selected_id.expect("selected id"), cx);
+                } else if trigger_discover && view.show_extensions && view.bridge.is_connected() {
+                    view.search_extensions(false, cx);
                 }
                 cx.notify();
             })
@@ -9153,13 +9413,13 @@ impl ChatView {
     }
 
     fn request_extension_detail(&mut self, extension_id: String, cx: &mut Context<Self>) {
-        if !self.bridge.is_connected() || !matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
+        if !self.bridge.is_connected() || !self.has_extensions_surface() {
             return;
         }
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.set_detail_loading(extension_id.clone());
         }
         let bridge = self.bridge.clone();
@@ -9173,7 +9433,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 if modal.selected_id.as_deref() != Some(extension_id.as_str()) {
@@ -9181,7 +9441,10 @@ impl ChatView {
                 }
                 match result {
                     Ok(Ok(response)) => modal.apply_detail(response),
-                    Ok(Err(error)) => modal.set_error(format!("Could not load extension details: {}", extension_error("load details", &error))),
+                    Ok(Err(error)) => modal.set_error(format!(
+                        "Could not load extension details: {}",
+                        extension_error("load details", &error)
+                    )),
                     Err(error) => modal.set_error(format!("Extension detail task aborted: {error}")),
                 }
                 cx.notify();
@@ -9196,7 +9459,7 @@ impl ChatView {
         interaction: ExtensionsInteraction,
         cx: &mut Context<Self>,
     ) {
-        if matches!(&self.shell.active_modal, ActiveModal::Extensions(modal) if modal.busy)
+        if self.active_extensions().is_some_and(|modal| modal.busy)
             && !matches!(interaction, ExtensionsInteraction::Close)
         {
             cx.notify();
@@ -9208,10 +9471,10 @@ impl ChatView {
                 | ExtensionsInteraction::CancelCredential
                 | ExtensionsInteraction::Close
         );
-        let Some(action) = (match &mut self.shell.active_modal {
-            ActiveModal::Extensions(modal) => modal.handle_interaction(interaction),
-            _ => None,
-        }) else {
+        let Some(action) = self
+            .active_extensions_mut()
+            .and_then(|modal| modal.handle_interaction(interaction))
+        else {
             if clears_credential_history {
                 self.clear_modal_history();
             }
@@ -9222,16 +9485,20 @@ impl ChatView {
             ExtensionsInteraction::Close => {
                 self.extensions_generation = self.extensions_generation.wrapping_add(1);
                 self.extensions_request = self.extensions_request.wrapping_add(1);
-                self.shell.dismiss_modal();
-                self.clear_modal_history();
-                if self.bridge.is_connected() {
-                    self.refresh_extensions(cx);
+                if matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
+                    self.shell.dismiss_modal();
+                    self.clear_modal_history();
+                    if self.bridge.is_connected() {
+                        self.refresh_extensions(cx);
+                    } else {
+                        cx.notify();
+                    }
                 } else {
-                    cx.notify();
+                    self.close_extensions(cx);
                 }
             }
             ExtensionsInteraction::Refresh => {
-                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                if let Some(modal) = self.active_extensions_mut() {
                     modal.clear_feedback();
                 }
                 self.refresh_extensions(cx);
@@ -9277,13 +9544,13 @@ impl ChatView {
                 cx.notify();
             }
             ExtensionsInteraction::Select(extension_id) => {
-                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                if let Some(modal) = self.active_extensions_mut() {
                     modal.clear_feedback();
                 }
                 self.request_extension_detail(extension_id, cx);
             }
             ExtensionsInteraction::Back => {
-                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                if let Some(modal) = self.active_extensions_mut() {
                     modal.detail = None;
                     modal.selected_id = None;
                     modal.confirm_uninstall = None;
@@ -9300,7 +9567,7 @@ impl ChatView {
                 self.set_extension_enabled(extension_id, true, true, cx)
             }
             ExtensionsInteraction::RequestUninstall(extension_id) => {
-                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                if let Some(modal) = self.active_extensions_mut() {
                     modal.confirm_uninstall = Some(extension_id);
                     modal.clear_feedback();
                 }
@@ -9315,6 +9582,7 @@ impl ChatView {
             ExtensionsInteraction::SetTab(_)
             | ExtensionsInteraction::SetCategory(_)
             | ExtensionsInteraction::FocusSearch
+            | ExtensionsInteraction::ClearSearch
             | ExtensionsInteraction::CancelUninstall => unreachable!("local extension interaction"),
             ExtensionsInteraction::BeginCredential { .. } | ExtensionsInteraction::CancelCredential => {}
             ExtensionsInteraction::SubmitCredential => unreachable!("credential submission must produce a save"),
@@ -9330,17 +9598,19 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let (query, cursor) = match &mut self.shell.active_modal {
-            ActiveModal::Extensions(modal) => {
+        let Some((query, cursor)) = (match self.active_extensions_mut() {
+            Some(modal) => {
                 if modal.query.chars().count() > 200 {
                     modal.set_error("Search is too long.");
                     return;
                 }
                 modal.busy = true;
                 modal.clear_feedback();
-                (modal.query.clone(), append.then(|| modal.next_cursor.clone()).flatten())
+                Some((modal.query.clone(), append.then(|| modal.next_cursor.clone()).flatten()))
             }
-            _ => return,
+            None => None,
+        }) else {
+            return;
         };
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
@@ -9355,12 +9625,15 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
                     Ok(Ok(response)) => modal.apply_search(response, append),
-                    Ok(Err(error)) => modal.set_error(format!("Marketplace search failed: {}", extension_error("search", &error))),
+                    Ok(Err(error)) => modal.set_error(format!(
+                        "Marketplace search failed: {}",
+                        extension_error("search", &error)
+                    )),
                     Err(error) => modal.set_error(format!("Marketplace search task aborted: {error}")),
                 }
                 cx.notify();
@@ -9376,8 +9649,8 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let (source, revision) = match &mut self.shell.active_modal {
-            ActiveModal::Extensions(modal) => {
+        let Some((source, revision)) = (match self.active_extensions_mut() {
+            Some(modal) => {
                 let Some(entry) = modal.marketplace.iter().find(|entry| entry.id == extension_id).cloned() else {
                     modal.set_error("The marketplace entry changed. Search again.");
                     return;
@@ -9388,9 +9661,11 @@ impl ChatView {
                 }
                 modal.busy = true;
                 modal.clear_feedback();
-                (entry.source, modal.revision.clone())
+                Some((entry.source, modal.revision.clone()))
             }
-            _ => return,
+            None => None,
+        }) else {
+            return;
         };
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
@@ -9406,7 +9681,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
@@ -9431,7 +9706,7 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
             modal.clear_feedback();
         }
@@ -9443,7 +9718,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
@@ -9464,11 +9739,10 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let revision = match &self.shell.active_modal {
-            ActiveModal::Extensions(modal) => modal.revision.clone(),
-            _ => return,
+        let Some(revision) = self.active_extensions().map(|modal| modal.revision.clone()) else {
+            return;
         };
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
             modal.clear_feedback();
         }
@@ -9483,7 +9757,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
@@ -9508,11 +9782,10 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let revision = match &self.shell.active_modal {
-            ActiveModal::Extensions(modal) => modal.revision.clone(),
-            _ => return,
+        let Some(revision) = self.active_extensions().map(|modal| modal.revision.clone()) else {
+            return;
         };
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
             modal.clear_feedback();
         }
@@ -9526,7 +9799,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
@@ -9554,9 +9827,7 @@ impl ChatView {
             let path = folder.path().to_string_lossy().to_string();
             let _ = cx.update(|cx| {
                 let _ = this.update(cx, |view, cx| {
-                    if view.extensions_generation == generation
-                        && matches!(view.shell.active_modal, ActiveModal::Extensions(_))
-                    {
+                    if view.extensions_generation == generation && view.has_extensions_surface() {
                         view.install_extension(path, cx);
                     }
                 });
@@ -9573,11 +9844,10 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let revision = match &self.shell.active_modal {
-            ActiveModal::Extensions(modal) => modal.revision.clone(),
-            _ => return,
+        let Some(revision) = self.active_extensions().map(|modal| modal.revision.clone()) else {
+            return;
         };
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
             modal.set_status("Validating and installing the local extension…");
         }
@@ -9595,7 +9865,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
@@ -9628,11 +9898,10 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let revision = match &self.shell.active_modal {
-            ActiveModal::Extensions(modal) => modal.revision.clone(),
-            _ => return,
+        let Some(revision) = self.active_extensions().map(|modal| modal.revision.clone()) else {
+            return;
         };
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
             modal.clear_feedback();
         }
@@ -9650,7 +9919,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
@@ -9676,11 +9945,10 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        let revision = match &self.shell.active_modal {
-            ActiveModal::Extensions(modal) => modal.revision.clone(),
-            _ => return,
+        let Some(revision) = self.active_extensions().map(|modal| modal.revision.clone()) else {
+            return;
         };
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
             modal.clear_feedback();
         }
@@ -9695,7 +9963,7 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
@@ -9743,13 +10011,13 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
                     Ok(Ok(_)) => {
                         view.request_extension_detail(extension_id, cx);
-                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                        if let Some(modal) = view.active_extensions_mut() {
                             modal.set_status("Credential saved to the OS keychain.");
                         }
                     }
@@ -9776,7 +10044,7 @@ impl ChatView {
         let generation = self.extensions_generation;
         self.extensions_request = self.extensions_request.wrapping_add(1);
         let request = self.extensions_request;
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.busy = true;
             modal.clear_feedback();
         }
@@ -9792,13 +10060,13 @@ impl ChatView {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
                 }
-                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                let Some(modal) = view.active_extensions_mut() else {
                     return;
                 };
                 match result {
                     Ok(Ok(_)) => {
                         view.request_extension_detail(extension_id, cx);
-                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                        if let Some(modal) = view.active_extensions_mut() {
                             modal.set_status("Credential deleted from the OS keychain.");
                         }
                     }
@@ -9813,7 +10081,7 @@ impl ChatView {
     }
 
     fn set_extensions_error(&mut self, message: impl Into<String>) {
-        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+        if let Some(modal) = self.active_extensions_mut() {
             modal.set_error(message);
         }
     }
@@ -10034,7 +10302,7 @@ impl ChatView {
             "desktop.action.models" => self.request_model_picker(cx),
             "desktop.action.sessions" => self.open_session_search(cx),
             "desktop.action.cloud" => self.open_account_modal(cx),
-            "desktop.action.extensions" => self.open_extensions_modal(cx),
+            "desktop.action.extensions" => self.open_extensions(cx),
             _ => unreachable!("validated settings action"),
         }
     }
@@ -11108,6 +11376,158 @@ impl ChatView {
         motion::lerp_hsla(from, target, t).into()
     }
 
+    fn mode_text_key(&self, cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity().entity_id(), "composer_mode_text")
+    }
+
+    fn sync_mode_text_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.mode_text_key(cx);
+        let preset = motion::SNAPPY.with_duration(0.26);
+        if self.session_mode != self.mode_text_to {
+            self.mode_text_from = self.mode_text_to;
+            self.mode_text_to = self.session_mode;
+            motion::MotionSystem::snap(window, cx, key, 0.0, preset);
+            motion::MotionSystem::set_opacity_target(window, cx, key, 1.0, preset);
+        } else if motion::MotionSystem::has(&*cx, key) && motion::MotionSystem::is_settled(&*cx, key)
+        {
+            motion::MotionSystem::remove(cx, key);
+            self.mode_text_from = self.mode_text_to;
+        }
+    }
+
+    fn mode_text_transition(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(SessionMode, SessionMode, f32, bool)> {
+        let key = self.mode_text_key(cx);
+        if !motion::MotionSystem::has(&*cx, key) {
+            return None;
+        }
+        let t = motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0);
+        if t >= 1.0 || self.mode_text_from == self.mode_text_to {
+            return None;
+        }
+        Some((
+            self.mode_text_from,
+            self.mode_text_to,
+            t,
+            motion::MotionSystem::is_reduced(cx),
+        ))
+    }
+
+    fn render_blurred_swipe_text(
+        container: Div,
+        label: &'static str,
+        dx: f32,
+        alpha: f32,
+        blur: f32,
+        color: Rgba,
+    ) -> Div {
+        let mut out = container;
+        if blur > 0.02 {
+            let outer = 4.0 * blur;
+            let inner = 1.8 * blur;
+            let taps = [
+                (dx - outer, alpha * 0.14 * blur),
+                (dx - inner, alpha * 0.24 * blur),
+                (dx + inner, alpha * 0.24 * blur),
+                (dx + outer, alpha * 0.14 * blur),
+            ];
+            for (offset, tap_alpha) in taps {
+                if tap_alpha > 0.005 {
+                    out = out.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(offset))
+                            .whitespace_nowrap()
+                            .opacity(tap_alpha.clamp(0.0, 1.0))
+                            .text_color(color)
+                            .child(label),
+                    );
+                }
+            }
+        }
+        let core_alpha = if blur > 0.02 {
+            alpha * (1.0 - 0.30 * blur)
+        } else {
+            alpha
+        };
+        out.child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(dx))
+                .whitespace_nowrap()
+                .opacity(core_alpha.clamp(0.0, 1.0))
+                .text_color(color)
+                .child(label),
+        )
+    }
+
+    fn mode_swipe_metrics(t: f32, reduced: bool) -> (f32, f32, f32, f32, f32) {
+        const MODE_SWIPE_DISTANCE: f32 = 14.0;
+        let t = t.clamp(0.0, 1.0);
+        let blur = if reduced {
+            0.0
+        } else {
+            (std::f32::consts::PI * t).sin().max(0.0)
+        };
+        let out_dx = if reduced {
+            0.0
+        } else {
+            -MODE_SWIPE_DISTANCE * t
+        };
+        let in_dx = if reduced {
+            0.0
+        } else {
+            MODE_SWIPE_DISTANCE * (1.0 - t)
+        };
+        let out_alpha = (1.0 - t).powf(1.35).clamp(0.0, 1.0);
+        let in_alpha = t.powf(0.85).clamp(0.0, 1.0);
+        (out_dx, in_dx, blur, out_alpha, in_alpha)
+    }
+
+    fn render_mode_label(&self, theme: &HermesTheme, cx: &Context<Self>) -> Div {
+        let Some((from_mode, to_mode, t, reduced)) = self.mode_text_transition(cx) else {
+            return div().whitespace_nowrap().child(self.session_mode.label());
+        };
+        let (out_dx, in_dx, blur, out_alpha, in_alpha) = Self::mode_swipe_metrics(t, reduced);
+
+        let mut layer_host = div()
+            .relative()
+            .flex()
+            .items_center()
+            .debug_selector(|| "composer_mode_transition".into())
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .opacity(0.0)
+                    .child(to_mode.label()),
+            );
+        if out_alpha > 0.005 {
+            layer_host = Self::render_blurred_swipe_text(
+                layer_host,
+                from_mode.label(),
+                out_dx,
+                out_alpha,
+                blur,
+                theme.mockup_text,
+            );
+        }
+        if in_alpha > 0.005 {
+            layer_host = Self::render_blurred_swipe_text(
+                layer_host,
+                to_mode.label(),
+                in_dx,
+                in_alpha,
+                blur,
+                theme.mockup_text,
+            );
+        }
+        layer_host
+    }
+
     fn connection_popup_keys(&self, cx: &Context<Self>) -> (motion::SpringKey, motion::SpringKey) {
         let owner = cx.entity().entity_id();
         (
@@ -11384,6 +11804,7 @@ impl Render for ChatView {
         self.sync_connection_popup_motion(window, cx);
         self.sync_update_banner_motion(window, cx);
         self.sync_mode_glow_motion(window, cx);
+        self.sync_mode_text_motion(window, cx);
         self.sync_todo_stack_motion(window, cx);
         self.sync_feed_scroll_motion(cx);
         if self.show_home {
@@ -11408,6 +11829,8 @@ impl Render for ChatView {
             Rc::new(cx.listener(|this, _, _, cx| this.open_notebooks(cx)));
         let on_teams: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_teams(cx)));
+        let on_extensions: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| this.open_extensions(cx)));
         let on_search: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_session_search(cx)));
         let on_settings: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
@@ -11448,6 +11871,7 @@ impl Render for ChatView {
             on_needs_you: Some(on_needs_you),
             on_notebooks: Some(on_notebooks),
             on_teams: Some(on_teams),
+            on_extensions: Some(on_extensions),
             on_search: Some(on_search),
             on_settings: Some(on_settings),
             on_toggle_project: Some(on_toggle_project),
@@ -11582,7 +12006,9 @@ impl Render for ChatView {
         }
         self.last_modal_open = modal_open;
 
-        if self.show_teams {
+        if self.show_extensions {
+            workspace_row = workspace_row.child(self.render_extensions(&theme, window, cx));
+        } else if self.show_teams {
             workspace_row = workspace_row.child(self.render_teams(&theme, cx));
         } else if self.show_notebooks {
             workspace_row = workspace_row.child(self.render_notebooks(&theme, window, cx));
@@ -11705,6 +12131,24 @@ impl ChatView {
             },
         );
         self.team_workspace.render(theme, on_action, on_field)
+    }
+
+    fn render_extensions(&self, theme: &HermesTheme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let viewport_width = f32::from(window.viewport_size().width)
+            - if self.shell.sidebar_collapsed {
+                0.0
+            } else {
+                self.effective_sidebar_width(window)
+            };
+        let weak = cx.entity().downgrade();
+        let on_action: ExtensionsHandler = Rc::new(
+            move |action: ExtensionsInteraction, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| this.execute_extension_interaction(action, cx))
+                    .ok();
+            },
+        );
+        self.extensions_page
+            .render_workspace(theme, viewport_width.max(480.0), on_action)
     }
 
     fn modal_spring_keys(
@@ -12405,6 +12849,13 @@ impl EntityInputHandler for ChatView {
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             if !new_text.is_empty() {
                 self.notebooks_workspace.insert_text(new_text);
+                cx.notify();
+            }
+            return;
+        }
+        if self.show_extensions && !self.shell.active_modal.is_open() {
+            if self.extensions_page.accepts_text_edit() {
+                self.extensions_page.push_char(new_text);
                 cx.notify();
             }
             return;
@@ -14244,6 +14695,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mode_text_blur_sideswipe_animates_across_mode_cycles(cx: &mut TestAppContext) {
+        let (view, mut vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                assert!(view.mode_text_transition(cx).is_none());
+            });
+        });
+        assert!(vc.debug_bounds("composer_mode_transition").is_none());
+
+        // Cycling Agent -> Code triggers the blur sideswipe transition.
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.focus_handle.focus(window);
+                view.on_cycle_session_mode(&CycleSessionMode, window, cx);
+                assert_eq!(view.session_mode, SessionMode::Code);
+                view.sync_mode_text_motion(window, cx);
+                let transition = view.mode_text_transition(cx).expect("transition started");
+                assert_eq!(transition.0, SessionMode::Agent);
+                assert_eq!(transition.1, SessionMode::Code);
+                assert_eq!(transition.2, 0.0);
+                assert!(!transition.3);
+            });
+        });
+
+        advance_visual_motion(&mut vc, &view, 4);
+        assert!(vc.debug_bounds("composer_mode_transition").is_some());
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                let (_, _, t, reduced) = view.mode_text_transition(cx).expect("mid-swipe transition");
+                assert!(t > 0.0 && t < 1.0);
+                let (out_dx, in_dx, blur, out_alpha, in_alpha) =
+                    ChatView::mode_swipe_metrics(t, reduced);
+                assert!(out_dx < 0.0 && in_dx > 0.0);
+                assert!(blur > 0.1);
+                assert!(out_alpha > 0.0 && in_alpha > 0.0);
+            });
+        });
+
+        // Once settled, the spring clears and returns to the static label path.
+        advance_visual_motion(&mut vc, &view, 60);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.sync_mode_text_motion(window, cx);
+                assert!(view.mode_text_transition(cx).is_none());
+                assert!(!motion::MotionSystem::has(cx, view.mode_text_key(cx)));
+            });
+        });
+
+        // Cycling Agent -> Code under reduced motion zeroes swipe/blur while still crossfading.
+        let (reduced_view, reduced_vc) = modal_test_view(cx, true);
+        let reduced_win = reduced_vc.update(|window, _| window.window_handle().window_id());
+        reduced_vc.update(|window, app| {
+            reduced_view.update(app, |view, cx| {
+                view.on_cycle_session_mode(&CycleSessionMode, window, cx);
+                assert_eq!(view.session_mode, SessionMode::Code);
+                view.sync_mode_text_motion(window, cx);
+                let (from, to, t, reduced) =
+                    view.mode_text_transition(cx).expect("reduced crossfade");
+                assert_eq!(from, SessionMode::Agent);
+                assert_eq!(to, SessionMode::Code);
+                assert_eq!(t, 0.0);
+                assert!(reduced);
+                let (out_dx, in_dx, blur, out_alpha, in_alpha) =
+                    ChatView::mode_swipe_metrics(0.5, reduced);
+                assert_eq!(out_dx, 0.0);
+                assert_eq!(in_dx, 0.0);
+                assert_eq!(blur, 0.0);
+                assert!(out_alpha > 0.0 && in_alpha > 0.0);
+            });
+            advance_motion(app, reduced_win, 60);
+            reduced_view.update(app, |view, cx| {
+                view.sync_mode_text_motion(window, cx);
+                assert!(view.mode_text_transition(cx).is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
     fn prompt_params_carry_the_live_session_mode(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, false);
         vc.update(|_, app| {
@@ -15162,6 +15691,94 @@ mod tests {
             let values = reveal.values(app);
             assert_eq!(values.spatial, 0.0);
             assert!(!values.is_visible());
+        });
+    }
+
+    #[gpui::test]
+    fn todo_stack_defaults_collapsed_when_all_tasks_complete(cx: &mut TestAppContext) {
+        let (view, mut vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |chat, cx| {
+                chat.show_home = false;
+                chat.shell.active_session_id = Some("ses_done".to_string());
+                chat.apply_todo_snapshot(
+                    "ses_done",
+                    vec![
+                        TodoItem {
+                            id: "t1".to_string(),
+                            content: "Inspect workspace".to_string(),
+                            status: hex_protocol::models::TodoStatus::Completed,
+                            parent: None,
+                            updated_at: None,
+                        },
+                        TodoItem {
+                            id: "t2".to_string(),
+                            content: "Write plan".to_string(),
+                            status: hex_protocol::models::TodoStatus::InProgress,
+                            parent: None,
+                            updated_at: None,
+                        },
+                    ],
+                );
+                assert!(chat.todos_expanded);
+
+                chat.apply_todo_snapshot(
+                    "ses_done",
+                    vec![
+                        TodoItem {
+                            id: "t1".to_string(),
+                            content: "Inspect workspace".to_string(),
+                            status: hex_protocol::models::TodoStatus::Completed,
+                            parent: None,
+                            updated_at: None,
+                        },
+                        TodoItem {
+                            id: "t2".to_string(),
+                            content: "Write plan".to_string(),
+                            status: hex_protocol::models::TodoStatus::Completed,
+                            parent: None,
+                            updated_at: None,
+                        },
+                    ],
+                );
+                assert!(!chat.todos_expanded);
+                cx.notify();
+            });
+        });
+        advance_visual_motion(&mut vc, &view, 60);
+        assert!(vc.debug_bounds("todo_stack_header").is_some());
+        assert!(vc.debug_bounds("todo_stack_rows").is_none());
+
+        // Clicking header expands completed tasks; duplicate complete updates keep user's choice.
+        let header = vc.debug_bounds("todo_stack_header").unwrap().center();
+        vc.simulate_click(header, Modifiers::none());
+        vc.run_until_parked();
+        advance_visual_motion(&mut vc, &view, 60);
+        assert!(vc.debug_bounds("todo_stack_rows").is_some());
+
+        vc.update(|_, app| {
+            view.update(app, |chat, _| {
+                chat.apply_todo_snapshot(
+                    "ses_done",
+                    vec![
+                        TodoItem {
+                            id: "t1".to_string(),
+                            content: "Inspect workspace".to_string(),
+                            status: hex_protocol::models::TodoStatus::Completed,
+                            parent: None,
+                            updated_at: None,
+                        },
+                        TodoItem {
+                            id: "t2".to_string(),
+                            content: "Write plan".to_string(),
+                            status: hex_protocol::models::TodoStatus::Completed,
+                            parent: None,
+                            updated_at: None,
+                        },
+                    ],
+                );
+                assert!(chat.todos_expanded);
+            });
         });
     }
 

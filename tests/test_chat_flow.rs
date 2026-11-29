@@ -420,6 +420,57 @@ async fn handle_request(
             )
             .await;
         }
+        "extensions/list" => {
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "extensions": [],
+                        "revision": "sha256:mock-ext",
+                        "presentation": { "themes": [], "structuredCards": [] }
+                    }
+                }),
+            )
+            .await;
+        }
+        "extensions/search" => {
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "entries": [
+                            {
+                                "id": "io.example.weather",
+                                "name": "Weather Connector",
+                                "description": "Fetch live forecasts over remote MCP.",
+                                "version": "1.2.0",
+                                "author": "io.example",
+                                "homepage": "https://example.com",
+                                "category": "Connectors",
+                                "permissions": ["mcp:http"],
+                                "source": {
+                                    "kind": "mcp-registry",
+                                    "registryUrl": "https://registry.modelcontextprotocol.io",
+                                    "serverName": "io.example/weather",
+                                    "version": "1.2.0"
+                                },
+                                "installable": true,
+                                "unavailableReason": "",
+                                "updatedAt": "2026-11-29T00:00:00Z"
+                            }
+                        ],
+                        "nextCursor": null,
+                        "sources": [],
+                        "revision": "sha256:mock-ext"
+                    }
+                }),
+            )
+            .await;
+        }
         "tools/list" => {
             state.tool_requests.fetch_add(1, Ordering::SeqCst);
             let tools = state.tools.lock().unwrap().clone();
@@ -3985,7 +4036,6 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         "dock_Automations",
         "feature_Team",
         "feature_Design",
-        "feature_Extensions",
         "feature_Automations",
         "header_team",
         "segment_files",
@@ -5129,4 +5179,53 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
     assert_eq!(snap(vc, &view, |v| v.notebook_notes_len_for_test()), 1);
     assert!(!proj_a.path().join(".hex").exists());
     assert!(!proj_b.path().join(".hex").exists());
+}
+
+#[gpui::test]
+async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.start_backend(cx);
+        });
+    });
+    pump_until(vc, &view, "backend connected", |_| {
+        state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+    finish_motion(vc, &view);
+
+    // 1. Extensions row renders below Notebooks and Teams in the sidebar.
+    let nb_btn = vc.debug_bounds("feature_notebooks").expect("Notebooks row");
+    let teams_btn = vc.debug_bounds("feature_teams").expect("Teams row");
+    let ext_btn = vc
+        .debug_bounds("feature_extensions")
+        .expect("Extensions row rendered");
+    assert!(nb_btn.bottom() <= teams_btn.top() + px(0.5));
+    assert!(
+        teams_btn.bottom() <= ext_btn.top() + px(0.5),
+        "Extensions ({ext_btn:?}) must sit below Teams ({teams_btn:?})"
+    );
+
+    // 2. Clicking Extensions opens the full-page workspace and auto-fetches Discover results.
+    click_debug_element(vc, "feature_extensions");
+    pump_until(vc, &view, "extensions marketplace loaded", |v| {
+        v.show_extensions_for_test() && v.extensions_marketplace_len_for_test() == 1
+    });
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| v.shell.sidebar.extensions_active));
+    assert!(vc.debug_bounds("extensions_search").is_some());
+
+    // 3. Switching to Discover shows fetched marketplace cards cleanly.
+    click_debug_element(vc, "extensions_tab_Discover");
+    finish_motion(vc, &view);
+    assert!(vc
+        .debug_bounds("marketplace_card_io_example_weather")
+        .is_some());
+
+    // 4. Header back navigation returns cleanly from Extensions page.
+    click_debug_element(vc, "nav_back");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| !v.show_extensions_for_test()));
+    assert!(snap(vc, &view, |v| !v.shell.sidebar.extensions_active));
 }

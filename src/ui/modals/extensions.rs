@@ -12,10 +12,11 @@ use zeroize::Zeroizing;
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::text_input::{
-    backspace, delete, insert_text, move_horizontal, move_to, move_to_edge, select_all,
-    selected_range, selected_text, text_field,
+    backspace, delete, input_content, insert_text, move_horizontal, move_to, move_to_edge,
+    select_all, selected_range, selected_text, text_field,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
+use crate::ui::payload::ScrollablePayload;
 
 pub const EXTENSIONS_CARD_WIDTH: f32 = 1120.0;
 
@@ -65,6 +66,7 @@ pub enum ExtensionsInteraction {
     SetTab(ExtensionsTab),
     SetCategory(String),
     FocusSearch,
+    ClearSearch,
     Enable(String),
     Disable(String),
     ApproveAndEnable(String),
@@ -655,6 +657,18 @@ impl ExtensionsModal {
                 self.searching = true;
                 None
             }
+            ExtensionsInteraction::ClearSearch => {
+                self.query.clear();
+                self.cursor = 0;
+                self.anchor = 0;
+                self.selected = 0;
+                self.searching = true;
+                if self.active_tab == ExtensionsTab::Discover {
+                    Some(ExtensionsInteraction::Search)
+                } else {
+                    None
+                }
+            }
             ExtensionsInteraction::CancelUninstall => {
                 self.confirm_uninstall = None;
                 None
@@ -743,7 +757,11 @@ impl ExtensionsModal {
         if self.searching {
             return if key == "enter" {
                 self.searching = false;
-                None
+                if self.active_tab == ExtensionsTab::Discover {
+                    Some(ExtensionsInteraction::Search)
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -812,37 +830,82 @@ impl ExtensionsModal {
         viewport_width: f32,
         on_action: ExtensionsHandler,
     ) -> Div {
-        let columns = if viewport_width < 700.0 {
+        div()
+            .w(px(EXTENSIONS_CARD_WIDTH))
+            .max_w_full()
+            .h(px(740.0))
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .bg(theme.mockup_surface)
+            .text_color(theme.mockup_text)
+            .child(self.render_layout(theme, Some(motion), viewport_width, on_action, true))
+    }
+
+    /// Renders Extensions as a full main-pane workspace page (reached from the sidebar).
+    pub fn render_workspace(
+        &self,
+        theme: &HermesTheme,
+        viewport_width: f32,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        div()
+            .w_full()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(theme.mockup_canvas)
+            .text_color(theme.mockup_text)
+            .child(self.render_layout(theme, None, viewport_width, on_action, false))
+    }
+
+    fn render_layout(
+        &self,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        viewport_width: f32,
+        on_action: ExtensionsHandler,
+        show_close: bool,
+    ) -> Div {
+        let columns = if viewport_width < 720.0 {
             1
-        } else if viewport_width < 960.0 {
+        } else if viewport_width < 1040.0 {
             2
         } else {
             3
         };
         let mut root = div()
-            .w(px(EXTENSIONS_CARD_WIDTH))
-            .max_w_full()
-            .bg(theme.mockup_surface)
-            .text_color(theme.mockup_text)
-            .child(self.render_header(theme, motion, on_action.clone()))
-            .child(self.render_hero(theme, motion, on_action.clone()));
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.render_header(theme, motion, on_action.clone(), show_close));
 
         if self.detail.is_some() || self.detail_loading {
-            root = root.child(self.render_detail(theme, motion, on_action));
+            root = root.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .scroll_y("extensions_body_scroll")
+                    .child(self.render_detail(theme, motion, on_action)),
+            );
         } else {
             root = root
                 .child(self.render_tabs(theme, motion, on_action.clone()))
                 .child(self.render_toolbar(theme, motion, on_action.clone()));
-            if self.active_tab != ExtensionsTab::Discover {
-                root = root.child(self.render_categories(theme, motion, on_action.clone()));
-            }
+            let mut body = div().flex_1().min_h_0().scroll_y("extensions_body_scroll");
             if self.active_tab == ExtensionsTab::Discover {
-                root = root
+                body = body
                     .child(self.render_update_inventory(theme, motion, on_action.clone()))
                     .child(self.render_marketplace(theme, motion, columns, on_action));
             } else {
-                root = root.child(self.render_grid(theme, motion, columns, on_action.clone()));
+                body = body
+                    .child(self.render_categories(theme, motion, on_action.clone()))
+                    .child(self.render_grid(theme, motion, columns, on_action));
             }
+            root = root.child(body);
         }
         root.child(self.render_feedback(theme))
     }
@@ -850,16 +913,18 @@ impl ExtensionsModal {
     fn render_header(
         &self,
         theme: &HermesTheme,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
+        show_close: bool,
     ) -> Div {
         div()
-            .h(px(58.0))
-            .px(px(26.0))
+            .px(px(28.0))
+            .py(px(16.0))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
+            .gap(px(16.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .child(
@@ -867,13 +932,29 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(extension_mark(theme, 26.0))
+                    .gap(px(12.0))
+                    .min_w_0()
+                    .child(extension_mark(theme, 32.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("HEX Extensions"),
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.mockup_text_bright)
+                                    .child("Extensions"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.mockup_text_muted)
+                                    .truncate()
+                                    .child("Skills, MCP connectors, and extensions"),
+                            ),
                     ),
             )
             .child(
@@ -882,6 +963,16 @@ impl ExtensionsModal {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
+                    .flex_none()
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Add local folder",
+                        "extensions_add",
+                        !self.busy,
+                        ExtensionsInteraction::AddLocal,
+                        on_action.clone(),
+                    ))
                     .child(icon_button(
                         theme,
                         motion,
@@ -891,53 +982,24 @@ impl ExtensionsModal {
                         ExtensionsInteraction::Refresh,
                         on_action.clone(),
                     ))
-                    .child(icon_button(
-                        theme,
-                        motion,
-                        "x",
-                        "extensions_close",
-                        true,
-                        ExtensionsInteraction::Close,
-                        on_action,
-                    )),
-            )
-    }
-
-    fn render_hero(
-        &self,
-        theme: &HermesTheme,
-        motion: ModalMotion<'_>,
-        on_action: ExtensionsHandler,
-    ) -> Div {
-        div()
-            .px(px(30.0))
-            .pt(px(30.0))
-            .pb(px(24.0))
-            .bg(rgba(0x8fbf9307))
-            .border_b_1()
-            .border_color(theme.mockup_border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(24.0))
-            .child(
-                div().flex().flex_col().gap(px(9.0)).min_w_0()
-                    .child(div().text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme.sage_fg()).child("DISCOVERY"))
-                    .child(div().text_size(px(29.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme.mockup_text_bright).child("Extend your HEX workspace"))
-                    .child(div().text_size(px(13.0)).text_color(theme.mockup_text_muted).child("Skills, MCP connectors, and workflows — installed locally and approved by you.")),
-            )
-            .child(
-                div().flex().flex_row().items_center().gap(px(16.0)).flex_none()
-                    .child(hero_art(theme))
-                    .child(primary_button(theme, motion, "Add Extension", "extensions_add", !self.busy, ExtensionsInteraction::AddLocal, on_action)),
+                    .when(show_close, |row| {
+                        row.child(icon_button(
+                            theme,
+                            motion,
+                            "x",
+                            "extensions_close",
+                            true,
+                            ExtensionsInteraction::Close,
+                            on_action,
+                        ))
+                    }),
             )
     }
 
     fn render_tabs(
         &self,
         theme: &HermesTheme,
-        _motion: ModalMotion<'_>,
+        _motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         let counts = [
@@ -953,12 +1015,12 @@ impl ExtensionsModal {
             self.marketplace.len(),
         ];
         div()
-            .px(px(30.0))
-            .h(px(54.0))
+            .px(px(28.0))
+            .h(px(46.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(26.0))
+            .gap(px(22.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .children(
@@ -967,15 +1029,17 @@ impl ExtensionsModal {
                     .enumerate()
                     .map(|(index, tab)| {
                         let active = self.active_tab == tab;
+                        let tab_id = format!("extensions_tab_{tab:?}");
                         div()
-                            .id(SharedString::from(format!("extensions_tab_{tab:?}")))
+                            .id(SharedString::from(tab_id.clone()))
+                            .debug_selector(move || tab_id)
                             .h_full()
                             .flex()
                             .items_center()
                             .gap(px(7.0))
                             .border_b_2()
                             .border_color(if active {
-                                theme.sage_fg()
+                                theme.accent_blue()
                             } else {
                                 rgba(0x00000000)
                             })
@@ -993,7 +1057,7 @@ impl ExtensionsModal {
                             })
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(12.5))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -1005,9 +1069,10 @@ impl ExtensionsModal {
                                 div()
                                     .px(px(6.0))
                                     .py(px(1.0))
-                                    .rounded(px(8.0))
+                                    .rounded(px(6.0))
                                     .bg(theme.mockup_chip)
                                     .text_size(px(10.5))
+                                    .text_color(theme.mockup_text_muted)
                                     .child(counts[index].to_string()),
                             )
                     }),
@@ -1024,36 +1089,44 @@ impl ExtensionsModal {
     fn render_toolbar(
         &self,
         theme: &HermesTheme,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         let (value, cursor, anchor) = self.text_selection_for_search();
+        let placeholder = if self.active_tab == ExtensionsTab::Discover {
+            "Search MCP registry & configured sources…"
+        } else {
+            "Filter installed extensions…"
+        };
         div()
-            .px(px(30.0))
-            .pt(px(22.0))
+            .px(px(28.0))
+            .pt(px(16.0))
+            .pb(px(10.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .id("extensions_search")
                     .debug_selector(|| "extensions_search".to_string())
                     .flex_1()
-                    .h(px(38.0))
+                    .min_w_0()
+                    .h(px(36.0))
                     .px(px(12.0))
                     .rounded(px(8.0))
-                    .bg(theme.mockup_body)
+                    .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(if self.searching {
-                        theme.mockup_accent_border
+                        theme.accent_blue()
                     } else {
                         theme.mockup_border
                     })
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(9.0))
+                    .gap(px(8.0))
+                    .text_size(px(12.5))
                     .cursor_text()
                     .on_click({
                         let on_action = on_action.clone();
@@ -1062,27 +1135,39 @@ impl ExtensionsModal {
                         }
                     })
                     .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
-                    .child(
-                        text_field(
-                            "Search extensions",
-                            &value,
-                            cursor,
-                            anchor,
-                            "Search names, descriptions, authors…",
-                            false,
-                            self.searching,
-                            false,
-                            theme,
-                            None,
+                    .child(input_content(
+                        &value,
+                        cursor,
+                        anchor,
+                        placeholder,
+                        false,
+                        self.searching,
+                        theme,
+                    ))
+                    .when(!value.is_empty(), |bar| {
+                        bar.child(
+                            div()
+                                .id("extensions_search_clear")
+                                .size(px(20.0))
+                                .rounded(px(5.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.mockup_hover))
+                                .on_click({
+                                    let on_action = on_action.clone();
+                                    move |event, window, cx| {
+                                        cx.stop_propagation();
+                                        on_action(ExtensionsInteraction::ClearSearch, event, window, cx);
+                                    }
+                                })
+                                .child(icon_svg("x", 11.0).text_color(theme.mockup_text_dim)),
                         )
-                        .flex_1(),
-                    ),
+                    }),
             )
-            .child(if self.active_tab == ExtensionsTab::Discover {
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.0))
+            .when(self.active_tab == ExtensionsTab::Discover, |toolbar| {
+                toolbar
                     .child(secondary_button(
                         theme,
                         motion,
@@ -1104,14 +1189,15 @@ impl ExtensionsModal {
                     .child(primary_button(
                         theme,
                         motion,
-                        "Search",
+                        if self.busy { "Searching…" } else { "Search" },
                         "extensions_marketplace_search",
                         !self.busy,
                         ExtensionsInteraction::Search,
-                        on_action,
+                        on_action.clone(),
                     ))
-            } else {
-                div().child(primary_button(
+            })
+            .when(self.active_tab != ExtensionsTab::Discover, |toolbar| {
+                toolbar.child(secondary_button(
                     theme,
                     motion,
                     "Add Extension",
@@ -1134,7 +1220,7 @@ impl ExtensionsModal {
     fn render_categories(
         &self,
         theme: &HermesTheme,
-        _motion: ModalMotion<'_>,
+        _motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         let categories = [
@@ -1152,12 +1238,12 @@ impl ExtensionsModal {
             "Security & Testing",
         ];
         div()
-            .px(px(30.0))
-            .pt(px(14.0))
-            .pb(px(8.0))
+            .px(px(28.0))
+            .pt(px(6.0))
+            .pb(px(12.0))
             .flex()
             .flex_wrap()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .children(categories.into_iter().map(|category| {
                 let active = self.category == category;
                 div()
@@ -1205,19 +1291,19 @@ impl ExtensionsModal {
     fn render_update_inventory(
         &self,
         theme: &HermesTheme,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         if self.updates.is_empty() {
-            return div().px(px(30.0)).pt(px(14.0)).child(
+            return div().px(px(28.0)).pb(px(10.0)).child(
                 div().text_size(px(11.5)).text_color(theme.mockup_text_dim).child(
-                    "Official MCP Registry and configured Git sources · Remote installs stay disabled until approved",
+                    "Official MCP Registry & configured Git sources · Remote installs require explicit approval",
                 ),
             );
         }
         div()
-            .px(px(30.0))
-            .pt(px(14.0))
+            .px(px(28.0))
+            .pb(px(12.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -1257,32 +1343,34 @@ impl ExtensionsModal {
     fn render_marketplace(
         &self,
         theme: &HermesTheme,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         columns: usize,
         on_action: ExtensionsHandler,
     ) -> Div {
         let entries = self.filtered_marketplace();
         if entries.is_empty() {
             return div()
-                .px(px(30.0))
-                .py(px(44.0))
+                .px(px(28.0))
+                .py(px(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(12.0))
                 .child(extension_mark(theme, 42.0))
-                .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(if self.discovery_loaded {
-                    "No marketplace extensions found"
+                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(if self.busy {
+                    "Fetching marketplace extensions…"
+                } else if self.discovery_loaded {
+                    "No matching extensions found"
                 } else {
                     "Discover extensions"
                 }))
                 .child(div().text_size(px(12.5)).text_color(theme.mockup_text_muted).child(
-                    "Search the Official MCP Registry and configured Git sources. Package-only entries are shown but cannot execute here.",
+                    "Search the Official MCP Registry and configured Git sources.",
                 ))
                 .child(primary_button(
                     theme,
                     motion,
-                    "Search marketplace",
+                    if self.busy { "Searching…" } else { "Load marketplace" },
                     "extensions_empty_search",
                     !self.busy,
                     ExtensionsInteraction::Search,
@@ -1290,13 +1378,13 @@ impl ExtensionsModal {
                 ));
         }
         let mut grid = div()
-            .px(px(30.0))
+            .px(px(28.0))
             .pb(px(28.0))
             .flex()
             .flex_col()
             .gap(px(12.0));
         for row in entries.chunks(columns) {
-            let mut cards = div().flex().flex_row().gap(px(12.0)).items_start();
+            let mut cards = div().flex().flex_row().gap(px(12.0));
             for entry in row {
                 let highlighted = entries
                     .get(self.selected)
@@ -1315,10 +1403,10 @@ impl ExtensionsModal {
             grid = grid.child(cards);
         }
         if self.next_cursor.is_some() {
-            grid = grid.child(div().flex().justify_center().child(secondary_button(
+            grid = grid.child(div().pt(px(6.0)).flex().justify_center().child(secondary_button(
                 theme,
                 motion,
-                "Load more",
+                if self.busy { "Loading…" } else { "Load more" },
                 "extensions_load_more",
                 !self.busy,
                 ExtensionsInteraction::LoadMore,
@@ -1333,23 +1421,31 @@ impl ExtensionsModal {
         entry: &MarketplaceEntry,
         highlighted: bool,
         theme: &HermesTheme,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Stateful<Div> {
+        let installed = self
+            .extensions
+            .iter()
+            .any(|extension| extension.id == entry.id);
+        let source_label = match entry.source.kind.as_str() {
+            "mcp-registry" => "MCP Registry",
+            "git" => "Git",
+            other => other,
+        };
+        let card_id = format!("marketplace_card_{}", safe_id(&entry.id));
         div()
-            .id(SharedString::from(format!(
-                "marketplace_card_{}",
-                safe_id(&entry.id)
-            )))
+            .id(SharedString::from(card_id.clone()))
+            .debug_selector(move || card_id)
             .flex_1()
             .min_w_0()
-            .min_h(px(166.0))
+            .min_h(px(164.0))
             .p(px(16.0))
             .rounded(px(12.0))
             .bg(if highlighted {
                 theme.mockup_hover
             } else {
-                theme.mockup_body
+                theme.mockup_surface
             })
             .border_1()
             .border_color(if highlighted {
@@ -1366,7 +1462,7 @@ impl ExtensionsModal {
                     .flex_row()
                     .items_center()
                     .gap(px(11.0))
-                    .child(extension_mark(theme, 36.0))
+                    .child(marketplace_avatar(theme, entry))
                     .child(
                         div()
                             .flex_1()
@@ -1378,6 +1474,7 @@ impl ExtensionsModal {
                                 div()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.mockup_text_bright)
                                     .truncate()
                                     .child(entry.name.clone()),
                             )
@@ -1394,7 +1491,7 @@ impl ExtensionsModal {
                                             &entry.author
                                         },
                                         entry.version,
-                                        entry.source.kind
+                                        source_label
                                     )),
                             ),
                     ),
@@ -1402,81 +1499,134 @@ impl ExtensionsModal {
             .child(
                 div()
                     .text_size(px(11.5))
+                    .line_height(px(16.5))
                     .text_color(theme.mockup_text_muted)
                     .line_clamp(3)
                     .child(entry.description.clone()),
             )
-            .child(div().flex().flex_row().flex_wrap().gap(px(5.0)).children(
-                entry.permissions.iter().take(3).map(|permission| {
-                    div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(5.0))
-                        .bg(theme.mockup_chip)
-                        .text_size(px(9.5))
-                        .text_color(theme.mockup_text_dim)
-                        .child(permission.clone())
-                }),
-            ))
-            .child(div().flex_1())
             .when_some(entry.unavailable_reason.clone(), |view, reason| {
                 view.child(
                     div()
                         .text_size(px(10.5))
                         .text_color(theme.warning_amber())
+                        .truncate()
                         .child(reason),
                 )
             })
-            .child(if entry.installable {
-                primary_button(
-                    theme,
-                    motion,
-                    "Install",
-                    "extensions_marketplace_install",
-                    !self.busy
-                        && !self
-                            .extensions
-                            .iter()
-                            .any(|extension| extension.id == entry.id),
-                    ExtensionsInteraction::InstallMarketplace(entry.id.clone()),
-                    on_action,
-                )
-            } else {
-                secondary_button(
-                    theme,
-                    motion,
-                    "Unavailable",
-                    "extensions_marketplace_unavailable",
-                    false,
-                    ExtensionsInteraction::Search,
-                    on_action,
-                )
-            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(5.0))
+                            .children(entry.permissions.iter().take(2).map(|permission| {
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.mockup_chip)
+                                    .text_size(px(9.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(permission.clone())
+                            })),
+                    )
+                    .child(if installed {
+                        secondary_button(
+                            theme,
+                            motion,
+                            "Installed",
+                            "extensions_marketplace_installed",
+                            false,
+                            ExtensionsInteraction::Search,
+                            on_action,
+                        )
+                    } else if entry.installable {
+                        primary_button(
+                            theme,
+                            motion,
+                            "Install",
+                            "extensions_marketplace_install",
+                            !self.busy,
+                            ExtensionsInteraction::InstallMarketplace(entry.id.clone()),
+                            on_action,
+                        )
+                    } else {
+                        secondary_button(
+                            theme,
+                            motion,
+                            "Unavailable",
+                            "extensions_marketplace_unavailable",
+                            false,
+                            ExtensionsInteraction::Search,
+                            on_action,
+                        )
+                    }),
+            )
     }
 
     fn render_grid(
         &self,
         theme: &HermesTheme,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         columns: usize,
         on_action: ExtensionsHandler,
     ) -> Div {
         let extensions = self.filtered_extensions();
         if extensions.is_empty() {
+            let discover_count = self.marketplace.len();
+            let discover_label: &'static str = if discover_count > 0 {
+                "Browse Marketplace"
+            } else {
+                "Discover Extensions"
+            };
             return div()
-                .px(px(30.0))
+                .px(px(28.0))
                 .py(px(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(12.0))
                 .child(extension_mark(theme, 42.0))
-                .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("No extensions found"))
-                .child(div().text_size(px(12.5)).text_color(theme.mockup_text_muted).child("Install a local extension bundle or adjust your search and category filters."))
-                .child(primary_button(theme, motion, "Add Extension", "extensions_empty_add", !self.busy, ExtensionsInteraction::AddLocal, on_action));
+                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("No installed extensions"))
+                .child(div().text_size(px(12.5)).text_color(theme.mockup_text_muted).child("Browse the Discover tab for MCP connectors or add a local extension folder."))
+                .child(
+                    div()
+                        .pt(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(primary_button(
+                            theme,
+                            motion,
+                            discover_label,
+                            "extensions_empty_discover",
+                            !self.busy,
+                            ExtensionsInteraction::SetTab(ExtensionsTab::Discover),
+                            on_action.clone(),
+                        ))
+                        .child(secondary_button(
+                            theme,
+                            motion,
+                            "Add local folder",
+                            "extensions_empty_add",
+                            !self.busy,
+                            ExtensionsInteraction::AddLocal,
+                            on_action,
+                        )),
+                );
         }
         let mut grid = div()
-            .px(px(30.0))
+            .px(px(28.0))
             .pb(px(28.0))
             .flex()
             .flex_col()
@@ -1670,7 +1820,7 @@ impl ExtensionsModal {
     fn render_detail(
         &self,
         theme: &HermesTheme,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         if self.detail_loading {
@@ -1692,12 +1842,43 @@ impl ExtensionsModal {
         };
         let summary = &detail.summary;
         let id = summary.id.clone();
+        let primary_action = if summary.enabled {
+            secondary_button(
+                theme,
+                motion,
+                "Disable",
+                "extensions_disable",
+                !self.busy,
+                ExtensionsInteraction::Disable(id.clone()),
+                on_action.clone(),
+            )
+        } else if summary.status == "candidate" {
+            primary_button(
+                theme,
+                motion,
+                "Approve & Enable",
+                "extensions_approve",
+                !self.busy,
+                ExtensionsInteraction::ApproveAndEnable(id.clone()),
+                on_action.clone(),
+            )
+        } else {
+            primary_button(
+                theme,
+                motion,
+                "Enable",
+                "extensions_enable",
+                !self.busy,
+                ExtensionsInteraction::Enable(id.clone()),
+                on_action.clone(),
+            )
+        };
         let mut content = div()
-            .px(px(30.0))
-            .py(px(24.0))
+            .px(px(28.0))
+            .py(px(22.0))
             .flex()
             .flex_col()
-            .gap(px(20.0))
+            .gap(px(18.0))
             .child(
                 div()
                     .flex()
@@ -1720,7 +1901,7 @@ impl ExtensionsModal {
                                     .gap(px(9.0))
                                     .child(
                                         div()
-                                            .text_size(px(21.0))
+                                            .text_size(px(20.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.mockup_text_bright)
                                             .child(summary.name.clone()),
@@ -1754,74 +1935,96 @@ impl ExtensionsModal {
                         on_action.clone(),
                     )),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(primary_action)
+                    .when(
+                        self.confirm_uninstall.as_deref() != Some(summary.id.as_str()),
+                        |row| {
+                            row.child(danger_button(
+                                theme,
+                                motion,
+                                "Uninstall",
+                                "extensions_uninstall",
+                                !self.busy,
+                                ExtensionsInteraction::RequestUninstall(id.clone()),
+                                on_action.clone(),
+                            ))
+                        },
+                    ),
+            );
+
+        if self.confirm_uninstall.as_deref() == Some(summary.id.as_str()) {
+            content = content.child(
+                div()
+                    .p(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(theme.rose_bg)
+                    .border_1()
+                    .border_color(theme.rose_fg)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Uninstall this extension?"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.mockup_text_muted)
+                            .child(
+                                "Its MCP servers stop, skills are disabled, files are quarantined, and keychain credentials are deleted.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .child(danger_button(
+                                theme,
+                                motion,
+                                "Confirm Uninstall",
+                                "extensions_uninstall_confirm",
+                                !self.busy,
+                                ExtensionsInteraction::ConfirmUninstall(id),
+                                on_action.clone(),
+                            ))
+                            .child(secondary_button(
+                                theme,
+                                motion,
+                                "Cancel",
+                                "extensions_uninstall_cancel",
+                                true,
+                                ExtensionsInteraction::CancelUninstall,
+                                on_action.clone(),
+                            )),
+                    ),
+            );
+        }
+
+        content
             .child(info_section(
                 theme,
                 "Permissions",
                 detail.summary.permissions.to_vec(),
             ))
             .child(self.render_inventory(theme, detail, motion, on_action.clone()))
-            .child(self.render_themes(theme, detail, motion, on_action.clone()));
-
-        if summary.enabled {
-            content = content.child(secondary_button(
-                theme,
-                motion,
-                "Disable",
-                "extensions_disable",
-                !self.busy,
-                ExtensionsInteraction::Disable(id.clone()),
-                on_action.clone(),
-            ));
-        } else if summary.status == "candidate" {
-            content = content.child(primary_button(
-                theme,
-                motion,
-                "Approve & Enable",
-                "extensions_approve",
-                !self.busy,
-                ExtensionsInteraction::ApproveAndEnable(id.clone()),
-                on_action.clone(),
-            ));
-        } else {
-            content = content.child(primary_button(
-                theme,
-                motion,
-                "Enable",
-                "extensions_enable",
-                !self.busy,
-                ExtensionsInteraction::Enable(id.clone()),
-                on_action.clone(),
-            ));
-        }
-
-        if self.confirm_uninstall.as_deref() == Some(summary.id.as_str()) {
-            content = content.child(
-                div().p(px(14.0)).rounded(px(10.0)).bg(theme.rose_bg).border_1().border_color(theme.rose_fg).flex().flex_col().gap(px(10.0))
-                    .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child("Uninstall this extension?"))
-                    .child(div().text_size(px(11.5)).text_color(theme.mockup_text_muted).child("Its MCP servers stop, skills are disabled, files are quarantined, and keychain credentials are deleted."))
-                    .child(div().flex().flex_row().gap(px(8.0))
-                        .child(danger_button(theme, motion, "Confirm Uninstall", "extensions_uninstall_confirm", !self.busy, ExtensionsInteraction::ConfirmUninstall(id.clone()), on_action.clone()))
-                        .child(secondary_button(theme, motion, "Cancel", "extensions_uninstall_cancel", true, ExtensionsInteraction::CancelUninstall, on_action.clone()))),
-            );
-        } else {
-            content = content.child(danger_button(
-                theme,
-                motion,
-                "Uninstall",
-                "extensions_uninstall",
-                !self.busy,
-                ExtensionsInteraction::RequestUninstall(id),
-                on_action.clone(),
-            ));
-        }
-        content
+            .child(self.render_themes(theme, detail, motion, on_action))
     }
 
     fn render_themes(
         &self,
         theme: &HermesTheme,
         detail: &ExtensionDetail,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         let mut section = div()
@@ -1932,7 +2135,7 @@ impl ExtensionsModal {
         &self,
         theme: &HermesTheme,
         detail: &ExtensionDetail,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         div()
@@ -1986,7 +2189,7 @@ impl ExtensionsModal {
         &self,
         theme: &HermesTheme,
         detail: &ExtensionDetail,
-        motion: ModalMotion<'_>,
+        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
         let mut section = div().flex().flex_col().gap(px(9.0))
@@ -2145,12 +2348,17 @@ impl ExtensionsModal {
     }
 
     fn render_feedback(&self, theme: &HermesTheme) -> Div {
+        if self.error.is_none() && self.status.is_none() {
+            return div();
+        }
         div()
-            .px(px(30.0))
-            .pb(px(20.0))
+            .px(px(28.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(theme.mockup_border)
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(px(4.0))
             .when_some(self.error.clone(), |view, error| {
                 view.child(
                     div()
@@ -2163,7 +2371,7 @@ impl ExtensionsModal {
                 view.child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(theme.sage_fg())
+                        .text_color(theme.accent_blue())
                         .child(status),
                 )
             })
@@ -2192,59 +2400,16 @@ fn extension_mark(theme: &HermesTheme, size: f32) -> Div {
     div()
         .size(px(size))
         .rounded(px(size * 0.28))
-        .bg(rgba(0x8fbf9318))
+        .bg(theme.mockup_accent_chip_bg)
         .border_1()
-        .border_color(rgba(0x8fbf9340))
+        .border_color(theme.mockup_accent_border)
         .flex()
         .items_center()
         .justify_center()
-        .child(icon_svg("plus", size * 0.52).text_color(theme.sage_fg()))
+        .child(icon_svg("extensions", size * 0.52).text_color(theme.accent_blue()))
 }
 
-fn hero_art(theme: &HermesTheme) -> Div {
-    div()
-        .size(px(64.0))
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .absolute()
-                .size(px(54.0))
-                .rounded(px(18.0))
-                .bg(rgba(0x8fbf9310))
-                .border_1()
-                .border_color(rgba(0x8fbf9326)),
-        )
-        .child(extension_mark(theme, 34.0))
-        .child(
-            div()
-                .absolute()
-                .right(px(2.0))
-                .top(px(4.0))
-                .size(px(15.0))
-                .rounded(px(5.0))
-                .bg(theme.mockup_accent_chip_bg)
-                .border_1()
-                .border_color(theme.mockup_accent_border)
-                .child(icon_svg("plus", 9.0).text_color(theme.accent_blue())),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(1.0))
-                .bottom(px(5.0))
-                .size(px(13.0))
-                .rounded(px(4.0))
-                .bg(theme.mockup_chip)
-                .border_1()
-                .border_color(theme.mockup_border_strong)
-                .child(icon_svg("check", 8.0).text_color(theme.sage_fg())),
-        )
-}
-
-fn extension_avatar(theme: &HermesTheme, extension: &ExtensionSummary) -> Div {
+fn initials_avatar(theme: &HermesTheme, id: &str, name: &str, fallback: &str) -> Div {
     let colors = [
         rgb(0x7aa7ff),
         rgb(0x8fbf93),
@@ -2252,20 +2417,20 @@ fn extension_avatar(theme: &HermesTheme, extension: &ExtensionSummary) -> Div {
         rgb(0xe0a76d),
         rgb(0x6fc7c9),
     ];
-    let hash = extension.id.bytes().fold(0usize, |acc, byte| {
+    let hash = id.bytes().fold(0usize, |acc, byte| {
         acc.wrapping_mul(31).wrapping_add(byte as usize)
     });
-    let initials: String = extension
-        .name
-        .split_whitespace()
+    let initials: String = name
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, '-' | '_' | '/' | '.' | ':'))
+        .filter(|part| !part.is_empty())
         .take(2)
         .filter_map(|word| word.chars().next())
         .flat_map(char::to_uppercase)
         .collect();
     div()
-        .size(px(44.0))
+        .size(px(40.0))
         .flex_none()
-        .rounded(px(11.0))
+        .rounded(px(10.0))
         .bg(rgba(0xffffff08))
         .border_1()
         .border_color(theme.mockup_border_strong)
@@ -2273,13 +2438,21 @@ fn extension_avatar(theme: &HermesTheme, extension: &ExtensionSummary) -> Div {
         .items_center()
         .justify_center()
         .text_color(colors[hash % colors.len()])
-        .text_size(px(15.0))
+        .text_size(px(14.0))
         .font_weight(FontWeight::SEMIBOLD)
         .child(if initials.is_empty() {
-            "EX".to_string()
+            fallback.to_string()
         } else {
             initials
         })
+}
+
+fn extension_avatar(theme: &HermesTheme, extension: &ExtensionSummary) -> Div {
+    initials_avatar(theme, &extension.id, &extension.name, "EX")
+}
+
+fn marketplace_avatar(theme: &HermesTheme, entry: &MarketplaceEntry) -> Div {
+    initials_avatar(theme, &entry.id, &entry.name, "MC")
 }
 
 fn status_chip(theme: &HermesTheme, status: &str) -> Div {
@@ -2333,9 +2506,17 @@ fn info_section(theme: &HermesTheme, title: &str, items: Vec<String>) -> Div {
         }))
 }
 
+fn with_button_feedback(button: Stateful<Div>, name: &'static str, motion: Option<ModalMotion<'_>>) -> Stateful<Div> {
+    if let Some(motion) = motion {
+        modal_press(button, name, motion)
+    } else {
+        button
+    }
+}
+
 fn icon_button(
     theme: &HermesTheme,
-    motion: ModalMotion<'_>,
+    motion: Option<ModalMotion<'_>>,
     icon: &'static str,
     name: &'static str,
     enabled: bool,
@@ -2354,16 +2535,17 @@ fn icon_button(
         .justify_center()
         .when(enabled, |view| {
             view.cursor_pointer()
+                .hover(|style| style.bg(theme.mockup_pill_hover))
                 .on_click(move |event, window, cx| on_action(action.clone(), event, window, cx))
         })
         .when(!enabled, |view| view.opacity(0.45))
         .child(icon_svg(icon, 14.0).text_color(theme.mockup_text_muted));
-    modal_press(button, name, motion)
+    with_button_feedback(button, name, motion)
 }
 
 fn primary_button(
     theme: &HermesTheme,
-    motion: ModalMotion<'_>,
+    motion: Option<ModalMotion<'_>>,
     label: &'static str,
     name: &'static str,
     enabled: bool,
@@ -2373,28 +2555,29 @@ fn primary_button(
     let button = div()
         .id(SharedString::from(name))
         .debug_selector(|| name.to_string())
-        .h(px(36.0))
+        .h(px(34.0))
         .px(px(14.0))
         .rounded(px(8.0))
-        .bg(theme.sage_fg())
+        .bg(theme.accent_blue())
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0x102014))
+        .text_color(rgb(0x0a101d))
         .when(enabled, |view| {
             view.cursor_pointer()
+                .hover(|style| style.opacity(0.90))
                 .on_click(move |event, window, cx| on_action(action.clone(), event, window, cx))
         })
         .when(!enabled, |view| view.opacity(0.45))
         .child(label);
-    modal_press(button, name, motion)
+    with_button_feedback(button, name, motion)
 }
 
 fn secondary_button(
     theme: &HermesTheme,
-    motion: ModalMotion<'_>,
+    motion: Option<ModalMotion<'_>>,
     label: &'static str,
     name: &'static str,
     enabled: bool,
@@ -2403,6 +2586,7 @@ fn secondary_button(
 ) -> Stateful<Div> {
     let button = div()
         .id(SharedString::from(name))
+        .debug_selector(|| name.to_string())
         .h(px(34.0))
         .px(px(12.0))
         .rounded(px(8.0))
@@ -2416,16 +2600,17 @@ fn secondary_button(
         .text_color(theme.mockup_text)
         .when(enabled, |view| {
             view.cursor_pointer()
+                .hover(|style| style.bg(theme.mockup_pill_hover))
                 .on_click(move |event, window, cx| on_action(action.clone(), event, window, cx))
         })
         .when(!enabled, |view| view.opacity(0.45))
         .child(label);
-    modal_press(button, name, motion)
+    with_button_feedback(button, name, motion)
 }
 
 fn danger_button(
     theme: &HermesTheme,
-    motion: ModalMotion<'_>,
+    motion: Option<ModalMotion<'_>>,
     label: &'static str,
     name: &'static str,
     enabled: bool,
@@ -2434,6 +2619,7 @@ fn danger_button(
 ) -> Stateful<Div> {
     let button = div()
         .id(SharedString::from(name))
+        .debug_selector(|| name.to_string())
         .h(px(34.0))
         .px(px(12.0))
         .rounded(px(8.0))
@@ -2447,11 +2633,12 @@ fn danger_button(
         .text_color(theme.rose_fg)
         .when(enabled, |view| {
             view.cursor_pointer()
+                .hover(|style| style.opacity(0.90))
                 .on_click(move |event, window, cx| on_action(action.clone(), event, window, cx))
         })
         .when(!enabled, |view| view.opacity(0.45))
         .child(label);
-    modal_press(button, name, motion)
+    with_button_feedback(button, name, motion)
 }
 
 #[cfg(test)]

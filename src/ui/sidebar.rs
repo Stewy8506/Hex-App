@@ -226,6 +226,8 @@ pub struct SidebarHandlers {
     pub on_notebooks: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Open the live multi-device Teams workspace.
     pub on_teams: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Open the Extensions workspace (below Teams).
+    pub on_extensions: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_search: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_settings: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_toggle_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -276,6 +278,10 @@ pub struct SidebarView {
     pub notebooks_count: usize,
     /// Whether the live Teams workspace is the active destination.
     pub team_active: bool,
+    /// Whether the Extensions workspace is the active destination.
+    pub extensions_active: bool,
+    /// Number of installed extensions.
+    pub extensions_count: usize,
 }
 
 impl Default for SidebarView {
@@ -305,6 +311,8 @@ impl SidebarView {
             notebooks_active: false,
             notebooks_count: 0,
             team_active: false,
+            extensions_active: false,
+            extensions_count: 0,
         }
     }
 
@@ -331,6 +339,8 @@ impl SidebarView {
             notebooks_active: false,
             notebooks_count: 0,
             team_active: false,
+            extensions_active: false,
+            extensions_count: 0,
         }
     }
 
@@ -920,6 +930,31 @@ impl SidebarView {
                 row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
             });
 
+        let extensions = self
+            .feature_row(
+                theme,
+                "extensions",
+                "Extensions",
+                "extensions",
+                handlers.on_extensions.clone(),
+            )
+            .when(self.extensions_count > 0, |c| {
+                c.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                        .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
+                        .rounded(px(6.0))
+                        .px_2()
+                        .text_color(theme.mockup_text_muted)
+                        .bg(theme.mockup_chip)
+                        .child(self.extensions_count.to_string()),
+                )
+            })
+            .when(self.extensions_active, |row| {
+                row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
+            });
+
         div()
             .w_full()
             .flex()
@@ -946,6 +981,7 @@ impl SidebarView {
                     row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
                 }),
             )
+            .child(extensions)
     }
 
     /// One standard feature `.row`: icon 16 `#9a9a9a` · label 14.5 `#cfcfcf`

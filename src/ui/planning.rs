@@ -389,8 +389,19 @@ impl PlanAction {
     }
 }
 
+pub fn todos_all_complete(todos: &[TodoItem]) -> bool {
+    !todos.is_empty()
+        && todos
+            .iter()
+            .all(|todo| matches!(todo.status, TodoStatus::Completed | TodoStatus::Cancelled))
+}
+
+pub fn default_todos_expanded(todos: &[TodoItem]) -> bool {
+    !todos_all_complete(todos)
+}
+
 pub fn render_todo_stack(todos: &[TodoItem], theme: &HermesTheme) -> Option<Div> {
-    render_todo_stack_collapsible(todos, true, theme, None, None)
+    render_todo_stack_collapsible(todos, default_todos_expanded(todos), theme, None, None)
 }
 
 pub fn render_todo_stack_collapsible(
@@ -442,20 +453,14 @@ pub fn render_todo_stack_collapsible(
                 .text_color(theme.mockup_text_muted)
                 .child(format!("Tasks  {completed}/{} complete", todos.len())),
         )
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(if in_progress > 0 {
-                    theme.warning_amber()
-                } else {
-                    theme.mockup_text_dim
-                })
-                .child(if in_progress > 0 {
-                    format!("{in_progress} active")
-                } else {
-                    "Live checklist".to_string()
-                }),
-        );
+        .when(in_progress > 0, |row| {
+            row.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.warning_amber())
+                    .child(format!("{in_progress} active")),
+            )
+        });
     let header: AnyElement = match on_toggle {
         Some(handler) => header
             .id("todo_stack_header")
@@ -491,7 +496,7 @@ pub fn render_todo_stack_collapsible(
             let (marker, color) = match todo.status {
                 TodoStatus::Pending => ("[ ]", theme.mockup_text_dim),
                 TodoStatus::InProgress => ("[~]", theme.warning_amber()),
-                TodoStatus::Completed => ("[x]", theme.sage_fg()),
+                TodoStatus::Completed => ("[x]", theme.accent_blue()),
                 TodoStatus::Cancelled => ("[-]", theme.mockup_text_dim),
             };
             let id = format!("todo_{}", motion::slot(&todo.id));
@@ -647,6 +652,27 @@ mod tests {
         ];
         assert!(render_todo_stack(&todos, &HermesTheme::default()).is_some());
         assert!(render_todo_stack(&[], &HermesTheme::default()).is_none());
+        assert!(!todos_all_complete(&todos));
+        assert!(default_todos_expanded(&todos));
+
+        let completed_todos = vec![
+            TodoItem {
+                id: "1".to_string(),
+                content: "Inspect".to_string(),
+                status: TodoStatus::Completed,
+                parent: None,
+                updated_at: None,
+            },
+            TodoItem {
+                id: "2".to_string(),
+                content: "Plan".to_string(),
+                status: TodoStatus::Completed,
+                parent: None,
+                updated_at: None,
+            },
+        ];
+        assert!(todos_all_complete(&completed_todos));
+        assert!(!default_todos_expanded(&completed_todos));
     }
 
     #[test]
