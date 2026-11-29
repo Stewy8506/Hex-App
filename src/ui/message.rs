@@ -75,8 +75,8 @@ pub const CHANGES_PADDING_X: f32 = 16.0;
 pub const CHANGES_GAP: f32 = 10.0;
 /// Changes-card corner radius (mockup `border-radius:14px`).
 pub const CHANGES_RADIUS: f32 = 14.0;
-/// User prompt corner radius (standardized 10px compact block/row radius).
-pub const USER_BUBBLE_RADIUS: f32 = crate::theme::RadiusTokens::ROW;
+/// User bubble corner radius (mockup `border-radius:18px`, matching composer pill).
+pub const USER_BUBBLE_RADIUS: f32 = crate::theme::RadiusTokens::COMPOSER;
 /// User bubble padding (mockup `padding:10px 18px`).
 pub const USER_BUBBLE_PADDING_Y: f32 = 10.0;
 pub const USER_BUBBLE_PADDING_X: f32 = 18.0;
@@ -1214,66 +1214,26 @@ impl UserMessageCard {
         self
     }
 
-    /// Renders a calm, light prompt block with hover-revealed timestamp & Copy action.
+    /// Renders the exact mockup bubble: right-aligned `#1e1e1e` pill, radius
+    /// 18, padding 10px 18px, max-width 440, 15/26 `#e6e6e6` — no border,
+    /// avatar, header, or timestamp.
     pub fn render(&self, theme: &HermesTheme) -> Div {
         self.render_with_copy(theme, None)
     }
 
-    /// Renders a minimal prompt block distinguishable from assistant prose via
-    /// a quiet `"You"` label and tonal surface, revealing timestamp/Copy on hover.
+    /// Renders the classic borderless `#1e1e1e` rounded-18 user pill, optionally
+    /// revealing a subtle copy icon on the left when hovered.
     pub fn render_with_copy(&self, theme: &HermesTheme, on_copy: Option<&TextCopyHandler>) -> Div {
         let group_name = SharedString::from(format!("user_turn_{}", self.id));
-        let mut header = div()
-            .w_full()
-            .pb(px(4.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.mockup_text_dim)
-                    .child("You"),
-            );
-        let mut hover_meta = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .opacity(0.0)
-            .group_hover(group_name.clone(), |s| s.opacity(1.0));
-        if let Some(ts) = self.timestamp.as_ref().filter(|s| !s.trim().is_empty()) {
-            hover_meta = hover_meta.child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.mockup_text_dim)
-                    .child(ts.clone()),
-            );
-        }
-        hover_meta = hover_meta.child(copy_button(
-            &format!("user_{}", self.id),
-            &self.content,
-            on_copy,
-            theme,
-        ));
-        header = header.child(hover_meta);
-
         let mut bubble = div()
-            .group(group_name)
             .max_w(px(USER_BUBBLE_MAX_WIDTH))
             .rounded(px(USER_BUBBLE_RADIUS))
-            .bg(theme.mockup_surface)
-            .border_1()
-            .border_color(theme.mockup_border)
+            .bg(theme.mockup_hover)
             .px(px(USER_BUBBLE_PADDING_X))
             .py(px(USER_BUBBLE_PADDING_Y))
             .text_size(theme.font(MockupTypeScale::BASE_SIZE))
             .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
-            .text_color(theme.mockup_text)
-            .child(header);
+            .text_color(theme.mockup_text);
         if !self.attachments.is_empty() {
             let mut chips = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
             for name in &self.attachments {
@@ -1297,7 +1257,30 @@ impl UserMessageCard {
             None,
             rgba(0x7aa7ff40).into(),
         ));
-        div().w_full().flex().flex_row().justify_end().child(bubble)
+
+        let mut row = div()
+            .group(group_name.clone())
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(8.0));
+        if on_copy.is_some() {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .opacity(0.0)
+                    .group_hover(group_name, |s| s.opacity(1.0))
+                    .child(copy_button(
+                        &format!("user_{}", self.id),
+                        &self.content,
+                        on_copy,
+                        theme,
+                    )),
+            );
+        }
+        row.child(bubble)
     }
 }
 
