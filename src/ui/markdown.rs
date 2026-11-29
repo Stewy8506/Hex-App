@@ -410,7 +410,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                 flush_plain();
                 if image {
                     tokens.extend(parse_inline_styled(label, bold, italic));
-                } else if safe_link_url(&url).is_some() {
+                } else if safe_link_url(&url).is_some() || safe_citation_url(&url).is_some() {
                     let mut linked = parse_inline_styled(label, bold, italic);
                     for token in &mut linked {
                         token.link = Some(url.clone());
@@ -649,6 +649,16 @@ pub fn safe_link_url(url: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// Validates internal notebook citation links (`hex-cite://<number>`).
+pub fn safe_citation_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let digits = trimmed.strip_prefix("hex-cite://")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +712,13 @@ mod tests {
             safe_link_url("https://example.com/docs"),
             Some("https://example.com/docs".into())
         );
+        assert_eq!(safe_link_url("hex-cite://1"), None);
+        assert_eq!(safe_citation_url("hex-cite://1"), Some("hex-cite://1".into()));
+        assert_eq!(safe_citation_url("hex-cite://abc"), None);
+        let cited = parse_inline("Claim [[1]](hex-cite://1)");
+        assert!(cited
+            .iter()
+            .any(|token| token.link.as_deref() == Some("hex-cite://1")));
     }
 
     #[test]

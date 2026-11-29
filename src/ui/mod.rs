@@ -13,6 +13,7 @@ pub mod message;
 pub mod modals;
 pub mod model_pill;
 pub mod motion;
+pub mod notebooks;
 pub mod payload;
 pub mod pill;
 pub mod planning;

@@ -44,6 +44,7 @@ impl PaletteCategory {
 pub enum PaletteAction {
     NewChat,
     AddProject,
+    OpenNotebooks,
     ClearHistory,
     ExportTranscript,
     SwitchModel,
@@ -219,6 +220,10 @@ impl CommandPaletteModal {
         );
 
         // Navigation
+        items.push(
+            PaletteItem::new("nav_notebooks", "Open Notebooks", PaletteCategory::Navigation, "notebooks", PaletteAction::OpenNotebooks)
+                .with_subtitle("Open source-grounded Notebooks & Studio for this project"),
+        );
         items.push(
             PaletteItem::new("nav_settings", "Open Settings", PaletteCategory::Navigation, "settings", PaletteAction::OpenSettings)
                 .with_subtitle("Configure model providers, API keys, and gateways")

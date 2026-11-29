@@ -222,6 +222,8 @@ pub struct SidebarHandlers {
     pub on_new_chat: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_select_session: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     pub on_needs_you: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Open the project-scoped Notebooks workspace.
+    pub on_notebooks: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Open the live multi-device Teams workspace.
     pub on_teams: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_search: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -268,6 +270,10 @@ pub struct SidebarView {
     pub account_label: String,
     /// Account footer secondary line (cloud/local connection state).
     pub account_sub: String,
+    /// Whether the project-scoped Notebooks workspace is the active destination.
+    pub notebooks_active: bool,
+    /// Number of notebooks saved for the active workspace.
+    pub notebooks_count: usize,
     /// Whether the live Teams workspace is the active destination.
     pub team_active: bool,
 }
@@ -296,6 +302,8 @@ impl SidebarView {
             projects_collapsed: false,
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
+            notebooks_active: false,
+            notebooks_count: 0,
             team_active: false,
         }
     }
@@ -320,6 +328,8 @@ impl SidebarView {
             projects_collapsed: false,
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
+            notebooks_active: false,
+            notebooks_count: 0,
             team_active: false,
         }
     }
@@ -885,6 +895,31 @@ impl SidebarView {
                 )
             });
 
+        let notebooks = self
+            .feature_row(
+                theme,
+                "notebooks",
+                "Notebooks",
+                "notebooks",
+                handlers.on_notebooks.clone(),
+            )
+            .when(self.notebooks_count > 0, |c| {
+                c.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                        .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
+                        .rounded(px(6.0))
+                        .px_2()
+                        .text_color(theme.mockup_text_muted)
+                        .bg(theme.mockup_chip)
+                        .child(self.notebooks_count.to_string()),
+                )
+            })
+            .when(self.notebooks_active, |row| {
+                row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
+            });
+
         div()
             .w_full()
             .flex()
@@ -898,14 +933,19 @@ impl SidebarView {
             .border_t_1()
             .border_color(theme.mockup_border)
             .child(needs_you)
-            .child(self.feature_row(
-                theme,
-                "teams",
-                "Teams",
-                "team",
-                handlers.on_teams.clone(),
-            ).when(self.team_active, |row| row.bg(theme.mockup_seg_active)
-                .text_color(theme.mockup_text)))
+            .child(notebooks)
+            .child(
+                self.feature_row(
+                    theme,
+                    "teams",
+                    "Teams",
+                    "team",
+                    handlers.on_teams.clone(),
+                )
+                .when(self.team_active, |row| {
+                    row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
+                }),
+            )
     }
 
     /// One standard feature `.row`: icon 16 `#9a9a9a` · label 14.5 `#cfcfcf`
@@ -918,8 +958,10 @@ impl SidebarView {
         icon: &str,
         on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     ) -> Stateful<Div> {
+        let debug_id = format!("feature_{}", id);
         let mut row = Self::mockup_row(theme)
-            .id(SharedString::from(format!("feature_{}", id)))
+            .id(SharedString::from(debug_id.clone()))
+            .debug_selector(move || debug_id)
             .cursor_pointer()
             .child(Self::tinted_icon(icon, FEATURE_ICON, theme.mockup_text_muted))
             .child(
@@ -1340,5 +1382,16 @@ mod tests {
         let mut sidebar = SidebarView::new();
         sidebar.active_project_path = Some("cloud://org/repo".into());
         assert!(sidebar.active_project_is_cloud());
+    }
+
+    #[test]
+    fn test_sidebar_notebooks_state_defaults() {
+        let mut sidebar = SidebarView::new();
+        assert!(!sidebar.notebooks_active);
+        assert_eq!(sidebar.notebooks_count, 0);
+        sidebar.notebooks_active = true;
+        sidebar.notebooks_count = 3;
+        assert!(sidebar.notebooks_active);
+        assert_eq!(sidebar.notebooks_count, 3);
     }
 }

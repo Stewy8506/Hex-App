@@ -1188,6 +1188,11 @@ fn click_debug_element(vc: &mut VisualTestContext, selector: &'static str) {
     vc.run_until_parked();
 }
 
+fn click_dynamic_debug_element(vc: &mut VisualTestContext, selector: String) {
+    let leaked: &'static str = Box::leak(selector.into_boxed_str());
+    click_debug_element(vc, leaked);
+}
+
 fn finish_motion(vc: &mut VisualTestContext, view: &Entity<ChatView>) {
     vc.run_until_parked();
     vc.update(|window, app| {
@@ -3979,7 +3984,6 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         "dock_Extensions",
         "dock_Automations",
         "feature_Team",
-        "feature_Notebooks",
         "feature_Design",
         "feature_Extensions",
         "feature_Automations",
@@ -4936,4 +4940,164 @@ async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut
     assert!(branch.left() > project.right());
     assert_px_close(project.center().y, branch.center().y);
     assert!(vc.debug_bounds("home_dock_ab_selector").is_none());
+}
+
+#[gpui::test]
+async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
+    cx: &mut TestAppContext,
+) {
+    let (_rt, view, vc) = launch_connected_chat(cx);
+    let tmp = tempfile::TempDir::new().unwrap();
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.shell.sidebar.has_active_project = true;
+            view.set_workspace_for_test(tmp.path().to_path_buf(), cx);
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+
+    // 1. Notebooks row renders strictly above Teams in the sidebar.
+    let nb_btn = vc.debug_bounds("feature_notebooks").expect("Notebooks row rendered");
+    let teams_btn = vc.debug_bounds("feature_teams").expect("Teams row rendered");
+    assert!(
+        nb_btn.bottom() <= teams_btn.top() + px(0.5),
+        "Notebooks ({nb_btn:?}) must sit above Teams ({teams_btn:?})"
+    );
+
+    // 2. Clicking Notebooks opens the 3-pane workspace on wide viewports.
+    click_debug_element(vc, "feature_notebooks");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| v.shell.sidebar.notebooks_active));
+    let sources_b = vc.debug_bounds("nb_sources_pane").expect("Sources pane rendered");
+    let chat_b = vc.debug_bounds("nb_chat_pane").expect("Chat pane rendered");
+    let studio_b = vc.debug_bounds("nb_studio_pane").expect("Studio pane rendered");
+    assert!(sources_b.right() <= chat_b.left() + px(0.5));
+    assert!(chat_b.right() <= studio_b.left() + px(0.5));
+
+    // 3. Compact width switches cleanly to tabbed Sources | Chat | Studio layout.
+    vc.simulate_resize(size(px(900.0), px(600.0)));
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("nb_tab_sources").is_some());
+    assert!(vc.debug_bounds("nb_tab_chat").is_some());
+    assert!(vc.debug_bounds("nb_tab_studio").is_some());
+    click_debug_element(vc, "nb_tab_studio");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("nb_studio_pane").is_some());
+
+    // 4. Header back navigation returns to Home cleanly.
+    click_debug_element(vc, "nav_back");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| !v.shell.sidebar.notebooks_active));
+}
+
+#[gpui::test]
+async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
+    cx: &mut TestAppContext,
+) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    let tmp = tempfile::TempDir::new().unwrap();
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.start_backend(cx);
+            view.shell.sidebar.has_active_project = true;
+            view.set_workspace_for_test(tmp.path().to_path_buf(), cx);
+            view.open_notebooks(cx);
+        });
+    });
+    pump_until(vc, &view, "backend connected", |_| {
+        state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+    finish_motion(vc, &view);
+
+    // 1. Add a pasted text source via Notebook UI and verify source appears.
+    click_debug_element(vc, "nb_add_paste");
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            use hex_desktop::ui::notebooks::NotebookFocusField;
+            view.focus_notebook_field_for_test(NotebookFocusField::PasteTitle, "Token Spec");
+            view.focus_notebook_field_for_test(
+                NotebookFocusField::PasteBody,
+                "Hex Notebooks caches grounded passages locally under .hex/notebooks/.",
+            );
+            cx.notify();
+        });
+    });
+    click_debug_element(vc, "nb_submit_paste");
+    finish_motion(vc, &view);
+    assert_eq!(
+        snap(vc, &view, |v| v.notebook_sources_len_for_test()),
+        1
+    );
+
+    // 2. Ask a grounded question -> creates hidden Notebook ACP session, sends Plan prompt with [1] context.
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            use hex_desktop::ui::notebooks::NotebookFocusField;
+            view.focus_notebook_field_for_test(
+                NotebookFocusField::ChatInput,
+                "Where does Hex Notebooks store data?",
+            );
+            cx.notify();
+        });
+    });
+    click_debug_element(vc, "nb_chat_send_btn");
+    pump_until(vc, &view, "notebook grounded prompt completion", |v| {
+        v.notebook_turns_len_for_test() == 2 && !v.notebook_is_generating_for_test()
+    });
+
+    let prompts = state.prompt_requests.lock().unwrap().clone();
+    assert!(!prompts.is_empty());
+    let last_prompt = prompts.last().unwrap();
+    assert!(last_prompt["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Token Spec"));
+
+    // Regular session list remains unpolluted after session/list refresh.
+    assert!(snap(vc, &view, |v| v
+        .shell
+        .sidebar
+        .session_list
+        .sessions
+        .iter()
+        .all(|s| Some(s.id.as_str()) != v.notebook_acp_session_id_for_test())));
+
+    // 3. Clicking citation chip opens Source Inspector & Save to Note adds a Studio note.
+    let turn_id = snap(vc, &view, |v| v.last_notebook_turn_id_for_test().unwrap());
+    click_dynamic_debug_element(vc, format!("nb_cite_{turn_id}_1"));
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("nb_source_inspector").is_some());
+
+    click_dynamic_debug_element(vc, format!("nb_save_note_{turn_id}"));
+    finish_motion(vc, &view);
+    assert_eq!(snap(vc, &view, |v| v.notebook_notes_len_for_test()), 1);
+
+    // 4. Add & run a Shell cell, then save its output as a new Source.
+    click_debug_element(vc, "nb_add_sh_cell");
+    finish_motion(vc, &view);
+    let cell_id = snap(vc, &view, |v| v.last_notebook_cell_id_for_test().unwrap());
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            use hex_desktop::ui::notebooks::NotebookFocusField;
+            view.focus_notebook_field_for_test(
+                NotebookFocusField::CellCode(cell_id.clone()),
+                "echo nb-shell-verified",
+            );
+            cx.notify();
+        });
+    });
+    click_dynamic_debug_element(vc, format!("nb_cell_run_{cell_id}"));
+    pump_until(vc, &view, "shell cell completion", |v| {
+        v.notebook_cell_stdout_for_test(&cell_id)
+            .is_some_and(|s| s.contains("nb-shell-verified"))
+    });
+    click_dynamic_debug_element(vc, format!("nb_cell_savesrc_{cell_id}"));
+    finish_motion(vc, &view);
+    assert_eq!(
+        snap(vc, &view, |v| v.notebook_sources_len_for_test()),
+        2
+    );
 }

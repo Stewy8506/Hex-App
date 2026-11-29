@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 use crate::ui::home;
 use crate::ui::home::ContinueRow;
 
+#[path = "notebook_controller.rs"]
+mod notebook_controller;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use tokio::runtime::{Handle, Runtime};
@@ -619,6 +622,7 @@ enum SettingsToolsResult {
 enum NavTarget {
     Home,
     Session(String),
+    Notebooks,
     Teams,
 }
 
@@ -711,6 +715,10 @@ pub struct ChatView {
     sidebar_resize_drag: Option<(f32, f32)>,
     /// Cached `cloud/auth/status` for the sidebar footer and header device chip.
     cloud_status: Option<CloudAuthStatus>,
+    /// Project-scoped Notebooks destination state.
+    show_notebooks: bool,
+    notebooks_workspace: crate::ui::notebooks::NotebookWorkspace,
+    notebook_cell_cancel: Option<tokio::sync::watch::Sender<bool>>,
     /// Live Teams destination and its session-scoped runtime state.
     show_teams: bool,
     team_workspace: TeamWorkspace,
@@ -936,6 +944,9 @@ impl ChatView {
             sidebar_width_override: initial_sidebar_width,
             sidebar_resize_drag: None,
             cloud_status: None,
+            show_notebooks: false,
+            notebooks_workspace: crate::ui::notebooks::NotebookWorkspace::new(),
+            notebook_cell_cancel: None,
             show_teams: false,
             team_workspace,
             cloud_update: None,
@@ -972,6 +983,7 @@ impl ChatView {
         };
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
+        view.reload_notebooks_for_workspace(cx);
         view.refresh_cloud_status(cx);
         view.maybe_trigger_startup_connected_popup(cx);
         cx.set_global(KeybindCaptureTarget(Some(cx.entity().downgrade())));
@@ -1319,6 +1331,9 @@ impl ChatView {
     }
 
     pub fn open_teams(&mut self, cx: &mut Context<Self>) {
+        if self.show_notebooks {
+            self.close_notebooks(cx);
+        }
         self.show_teams = true;
         self.show_home = false;
         self.shell.sidebar.team_active = true;
@@ -1338,6 +1353,8 @@ impl ChatView {
     fn current_nav_target(&self) -> NavTarget {
         if self.show_teams {
             NavTarget::Teams
+        } else if self.show_notebooks {
+            NavTarget::Notebooks
         } else if self.show_home {
             NavTarget::Home
         } else if let Some(sid) = &self.shell.active_session_id {
@@ -1384,7 +1401,13 @@ impl ChatView {
             NavTarget::Home => {
                 self.show_teams = false;
                 self.shell.sidebar.team_active = false;
+                self.show_notebooks = false;
+                self.shell.sidebar.notebooks_active = false;
                 self.request_new_chat(cx);
+                self.navigating_history = false;
+            }
+            NavTarget::Notebooks => {
+                self.open_notebooks(cx);
                 self.navigating_history = false;
             }
             NavTarget::Teams => {
@@ -1394,6 +1417,8 @@ impl ChatView {
             NavTarget::Session(id) => {
                 self.show_teams = false;
                 self.shell.sidebar.team_active = false;
+                self.show_notebooks = false;
+                self.shell.sidebar.notebooks_active = false;
                 self.switch_session(id, cx);
                 if matches!(self.current_nav_target(), NavTarget::Session(_))
                     && self.nav_history.get(self.nav_index) == Some(&self.current_nav_target())
@@ -2067,6 +2092,7 @@ impl ChatView {
                         view.shell.sidebar.has_active_project = false;
                         view.shell.sidebar.active_project_path = None;
                         view.shell.sidebar.set_workspace("No project", "");
+                        view.reload_notebooks_for_workspace(cx);
                         cx.notify();
                         return;
                     }
@@ -2110,6 +2136,7 @@ impl ChatView {
         self.shell.sidebar.active_project_is_cloud = is_cloud;
         self.shell.sidebar.set_workspace(name, "…");
         self.start_git_branch_lookup(cx);
+        self.reload_notebooks_for_workspace(cx);
 
         if self.preferences.active_workspace != path_str {
             self.preferences.active_workspace = path_str.clone();
@@ -2197,6 +2224,8 @@ impl ChatView {
         self.outgoing_attachments.clear();
         self.pending_home_prompt = None;
         self.show_home = true;
+        self.show_notebooks = false;
+        self.shell.sidebar.notebooks_active = false;
         self.show_teams = false;
         self.shell.sidebar.team_active = false;
     }
@@ -2305,6 +2334,9 @@ impl ChatView {
                 let mut listed_ids = HashSet::new();
                 let mut sessions = Vec::new();
                 for item in items {
+                    if view.notebooks_workspace.owns_acp_session(&item.session_id) {
+                        continue;
+                    }
                     let backend_title = item
                         .title
                         .as_deref()
@@ -2737,6 +2769,9 @@ impl ChatView {
             ..
         } = &event
         {
+            if self.notebooks_workspace.owns_acp_session(session_id) {
+                return;
+            }
             if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
                 let limit = context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT as u64);
                 self.shell
@@ -2846,12 +2881,18 @@ impl ChatView {
         }
 
         if let AcpEvent::ModeChanged { session_id, mode } = &event {
+            if self.notebooks_workspace.owns_acp_session(session_id) {
+                return;
+            }
             self.apply_session_mode(session_id, *mode);
             self.sync_transport_state();
             return;
         }
 
         if let AcpEvent::SessionTitleUpdated { session_id, title } = &event {
+            if self.notebooks_workspace.owns_acp_session(session_id) {
+                return;
+            }
             let trimmed = title.trim();
             if !trimmed.is_empty() && !self.explicitly_renamed_sessions.contains(session_id) {
                 self.llm_titled_sessions.insert(session_id.clone());
@@ -2898,6 +2939,12 @@ impl ChatView {
                 return;
             }
             _ => {}
+        }
+
+        if self.notebooks_workspace.owns_acp_session(&sid)
+            && self.handle_notebook_acp_event(event.clone(), cx)
+        {
+            return;
         }
 
         let is_active = self.shell.active_session_id.as_deref() == Some(sid.as_str());
@@ -3161,8 +3208,13 @@ impl ChatView {
         if self.show_teams {
             self.persist_team_selection();
         }
+        if self.show_notebooks {
+            self.persist_active_notebook();
+        }
         self.show_teams = false;
         self.shell.sidebar.team_active = false;
+        self.show_notebooks = false;
+        self.shell.sidebar.notebooks_active = false;
         self.session_load_generation = self.session_load_generation.wrapping_add(1);
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
@@ -3443,6 +3495,9 @@ impl ChatView {
         if self.shell.active_session_id.as_deref() == Some(id.as_str()) {
             if self.show_teams {
                 self.close_teams(cx);
+            }
+            if self.show_notebooks {
+                self.close_notebooks(cx);
             }
             return;
         }
@@ -3850,7 +3905,7 @@ impl ChatView {
                                     .flex_col()
                                     .gap(px(2.0))
                                     .px(px(crate::ui::feed::FEED_GUTTER))
-                                    .mt(px(home::CONTINUE_MARGIN_TOP))
+                                    .mt(px(home::CONTINUE_MARGIN_TOP + 32.0))
                                     .when(!rows.is_empty(), |c| {
                                         c.child(
                                             div()
@@ -4834,6 +4889,7 @@ impl ChatView {
         match action {
             PaletteAction::NewChat => self.request_new_chat(cx),
             PaletteAction::AddProject => self.add_project_via_picker(cx),
+            PaletteAction::OpenNotebooks => self.open_notebooks(cx),
             PaletteAction::SelectSession(id) => self.switch_session(id, cx),
             PaletteAction::SwitchModel => self.request_model_picker(cx),
             PaletteAction::SwitchMode(mode) => self.set_session_mode(mode, cx),
@@ -6100,6 +6156,10 @@ impl ChatView {
             self.run_team_action("start", cx);
             return;
         }
+        if self.show_notebooks && !self.shell.active_modal.is_open() {
+            self.handle_notebook_enter(cx);
+            return;
+        }
         if self.handle_modal_key("enter", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -6112,7 +6172,11 @@ impl ChatView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_turn_running() || self.shell.active_modal.is_open() || self.show_teams {
+        if self.active_turn_running()
+            || self.shell.active_modal.is_open()
+            || self.show_teams
+            || self.show_notebooks
+        {
             return;
         }
         self.set_session_mode(self.session_mode.next(), cx);
@@ -6164,6 +6228,10 @@ impl ChatView {
             self.close_teams(cx);
             return;
         }
+        if self.show_notebooks && !self.shell.active_modal.is_open() {
+            self.handle_notebook_escape(cx);
+            return;
+        }
         if self.handle_modal_key("escape", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -6188,6 +6256,13 @@ impl ChatView {
         if self.handle_modal_key("cmd-c", cx) {
             return;
         }
+        if self.show_notebooks && !self.shell.active_modal.is_open() {
+            let selected = self.notebooks_workspace.selected_text();
+            if !selected.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
+            return;
+        }
         if self.focus_handle.is_focused(window) && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -6199,6 +6274,14 @@ impl ChatView {
 
     fn on_cut(&mut self, _: &shortcuts::Cut, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("cmd-x", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.show_notebooks {
+            let cut = self.notebooks_workspace.cut_selected_text();
+            if !cut.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(cut));
+                cx.notify();
+            }
             return;
         }
         if !self.selected_range.is_empty() {
@@ -6213,6 +6296,13 @@ impl ChatView {
         if self.handle_modal_key("cmd-v", cx) {
             return;
         }
+        if self.show_notebooks && !self.shell.active_modal.is_open() {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.notebooks_workspace.insert_text(&text);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.replace_text_in_range(None, &text, window, cx);
         }
@@ -6220,6 +6310,11 @@ impl ChatView {
 
     fn on_select_all(&mut self, _: &shortcuts::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("cmd-a", cx) {
+            return;
+        }
+        if self.show_notebooks && !self.shell.active_modal.is_open() {
+            self.notebooks_workspace.select_all_text();
+            cx.notify();
             return;
         }
         self.move_to(0, cx);
@@ -6235,11 +6330,23 @@ impl ChatView {
         if self.handle_modal_key("shift-enter", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.show_notebooks {
+            if self.notebooks_workspace.is_multiline_focus() {
+                self.notebooks_workspace.insert_text("\n");
+                cx.notify();
+            }
+            return;
+        }
         self.replace_text_in_range(None, "\n", window, cx);
     }
 
     fn on_backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("backspace", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.show_notebooks {
+            self.notebooks_workspace.backspace();
+            cx.notify();
             return;
         }
         if self.selected_range.is_empty() {
@@ -6252,6 +6359,11 @@ impl ChatView {
         if self.handle_modal_key("delete", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.show_notebooks {
+            self.notebooks_workspace.delete();
+            cx.notify();
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.next_boundary(self.cursor_offset()), cx);
         }
@@ -6260,6 +6372,11 @@ impl ChatView {
 
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("left", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.show_notebooks {
+            self.notebooks_workspace.move_cursor(-1, false);
+            cx.notify();
             return;
         }
         if self.selected_range.is_empty() {
@@ -6273,6 +6390,11 @@ impl ChatView {
         if self.handle_modal_key("right", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.show_notebooks {
+            self.notebooks_workspace.move_cursor(1, false);
+            cx.notify();
+            return;
+        }
         if self.selected_range.is_empty() {
             self.move_to(self.next_boundary(self.selected_range.end), cx);
         } else {
@@ -6284,11 +6406,21 @@ impl ChatView {
         if self.handle_modal_key("shift-left", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.show_notebooks {
+            self.notebooks_workspace.move_cursor(-1, true);
+            cx.notify();
+            return;
+        }
         self.select_to(self.previous_boundary(self.cursor_offset()), cx);
     }
 
     fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("shift-right", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.show_notebooks {
+            self.notebooks_workspace.move_cursor(1, true);
+            cx.notify();
             return;
         }
         self.select_to(self.next_boundary(self.cursor_offset()), cx);
@@ -6298,12 +6430,22 @@ impl ChatView {
         if self.handle_modal_key("home", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.show_notebooks {
+            self.notebooks_workspace.move_cursor_edge(false, false);
+            cx.notify();
+            return;
+        }
         let (line, _) = self.line_col(self.cursor_offset());
         self.move_to(self.line_starts()[line], cx);
     }
 
     fn on_end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("end", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.show_notebooks {
+            self.notebooks_workspace.move_cursor_edge(true, false);
+            cx.notify();
             return;
         }
         let (line, _) = self.line_col(self.cursor_offset());
@@ -6452,6 +6594,27 @@ impl ChatView {
                 cx.notify();
             }
             cx.stop_propagation();
+            return;
+        }
+        if self.show_notebooks && !self.shell.active_modal.is_open() {
+            let key = event.keystroke.key.as_str();
+            let shift = event.keystroke.modifiers.shift;
+            if key == "escape" {
+                self.handle_notebook_escape(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !event.keystroke.modifiers.platform
+                && !event.keystroke.modifiers.control
+                && self.notebooks_workspace.handle_key(
+                    key,
+                    event.keystroke.key_char.as_deref(),
+                    shift,
+                )
+            {
+                cx.notify();
+                cx.stop_propagation();
+            }
             return;
         }
         if !self.shell.active_modal.is_open() {
@@ -10335,6 +10498,8 @@ impl Render for ChatView {
                 weak.update(cx, |this, cx| this.switch_session(id, cx)).ok();
             })
         };
+        let on_notebooks: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| this.open_notebooks(cx)));
         let on_teams: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_teams(cx)));
         let on_search: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
@@ -10375,6 +10540,7 @@ impl Render for ChatView {
             on_new_chat: Some(on_new_chat),
             on_select_session: Some(on_select_session),
             on_needs_you: Some(on_needs_you),
+            on_notebooks: Some(on_notebooks),
             on_teams: Some(on_teams),
             on_search: Some(on_search),
             on_settings: Some(on_settings),
@@ -10512,6 +10678,8 @@ impl Render for ChatView {
 
         if self.show_teams {
             workspace_row = workspace_row.child(self.render_teams(&theme, cx));
+        } else if self.show_notebooks {
+            workspace_row = workspace_row.child(self.render_notebooks(&theme, window, cx));
         } else if self.show_home {
             workspace_row = workspace_row.child(self.render_home(&theme, window, cx));
         } else {
@@ -11302,6 +11470,13 @@ impl EntityInputHandler for ChatView {
             self.modal_marked_range = None;
             self.modal_ime_snapshot = None;
             cx.notify();
+            return;
+        }
+        if self.show_notebooks && !self.shell.active_modal.is_open() {
+            if !new_text.is_empty() {
+                self.notebooks_workspace.insert_text(new_text);
+                cx.notify();
+            }
             return;
         }
         let range = range_utf16

@@ -36,6 +36,8 @@ use crate::ui::tool_card::{
 pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// Handler signature for clicking an individual timeline row inside an assistant message.
 pub type WorkStepClickHandler = Rc<dyn Fn(usize, &ClickEvent, &mut Window, &mut App)>;
+/// Optional handler invoked when a Markdown link (e.g. `hex-cite://n`) is clicked.
+pub type LinkClickHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// Per-assistant action handlers wired by `ChatView`. A `None` field renders
 /// the corresponding button without a click action (legacy static path).
@@ -447,6 +449,7 @@ fn render_inline_tokens_styled(
     id_prefix: &str,
     default_bold: bool,
     default_color: Rgba,
+    on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let has_links = tokens.iter().any(|t| t.link.is_some());
     if !has_links {
@@ -480,17 +483,37 @@ fn render_inline_tokens_styled(
             for token in &line_tokens {
                 if let Some(url) = &token.link {
                     let selector = format!("markdown_link_{id_prefix}_{token_index}");
-                    let url = url.clone();
+                    let url_owned = url.clone();
+                    let is_citation = url_owned.starts_with("hex-cite://");
                     let mut link = style_inline_node(token, theme, default_bold, default_color)
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(move || selector)
                         .text_color(theme.accent_blue())
-                        .underline()
-                        .cursor_pointer()
-                        .hover(|this| this.text_color(theme.mockup_text))
-                        .child(token.text.clone());
-                    link.interactivity()
-                        .on_click(move |_, _, cx| cx.open_url(&url));
+                        .cursor_pointer();
+                    if is_citation {
+                        link = link
+                            .px(px(5.0))
+                            .mx(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(theme.mockup_accent_chip_bg)
+                            .text_size(px(MockupTypeScale::CHIP_SIZE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .hover(|this| this.bg(theme.mockup_hover).text_color(theme.mockup_text_bright))
+                            .child(token.text.clone());
+                    } else {
+                        link = link
+                            .underline()
+                            .hover(|this| this.text_color(theme.mockup_text))
+                            .child(token.text.clone());
+                    }
+                    let link_handler = on_link.cloned();
+                    link.interactivity().on_click(move |_, window, cx| {
+                        if let Some(handler) = &link_handler {
+                            handler(&url_owned, window, cx);
+                        } else if !url_owned.starts_with("hex-cite://") {
+                            cx.open_url(&url_owned);
+                        }
+                    });
                     row = row.child(link);
                 } else if token.code {
                     let selector = format!("markdown_code_{id_prefix}_{token_index}");
@@ -527,6 +550,7 @@ fn render_inline_markdown_styled(
     id_prefix: &str,
     default_bold: bool,
     default_color: Rgba,
+    on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let tokens = cached_inline_tokens(raw);
     let has_links = tokens.iter().any(|t| t.link.is_some());
@@ -540,11 +564,30 @@ fn render_inline_markdown_styled(
             .min_w_0()
             .child(StyledText::new(full_text).with_runs(runs));
     }
-    render_inline_tokens_styled(&tokens, theme, id_prefix, default_bold, default_color)
+    render_inline_tokens_styled(
+        &tokens,
+        theme,
+        id_prefix,
+        default_bold,
+        default_color,
+        on_link,
+    )
 }
 
-fn render_inline_markdown(raw: &str, theme: &HermesTheme, id_prefix: &str) -> Div {
-    render_inline_markdown_styled(raw, theme, id_prefix, false, theme.mockup_text_base)
+fn render_inline_markdown(
+    raw: &str,
+    theme: &HermesTheme,
+    id_prefix: &str,
+    on_link: Option<&LinkClickHandler>,
+) -> Div {
+    render_inline_markdown_styled(
+        raw,
+        theme,
+        id_prefix,
+        false,
+        theme.mockup_text_base,
+        on_link,
+    )
 }
 
 fn render_markdown_table(
@@ -552,6 +595,7 @@ fn render_markdown_table(
     rows: &[Vec<String>],
     theme: &HermesTheme,
     id_prefix: &str,
+    on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let columns = headers
         .len()
@@ -616,6 +660,7 @@ fn render_markdown_table(
                     &format!("{id_prefix}_header_{index}"),
                     true,
                     theme.mockup_text,
+                    on_link,
                 )),
             index,
             wide_horizontal,
@@ -650,6 +695,7 @@ fn render_markdown_table(
                         &format!("{id_prefix}_row_{row_index}_{column}"),
                         false,
                         theme.mockup_text_base,
+                        on_link,
                     )),
                 column,
                 wide_horizontal,
@@ -685,10 +731,11 @@ fn render_markdown_block(
     theme: &HermesTheme,
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
+    on_link: Option<&LinkClickHandler>,
 ) -> Div {
     match block {
         MarkdownBlock::Paragraph(text) => {
-            prose_style(theme, 0).child(render_inline_markdown(text, theme, id_prefix))
+            prose_style(theme, 0).child(render_inline_markdown(text, theme, id_prefix, on_link))
         }
         MarkdownBlock::Heading { level, text } => {
             let level = (*level).min(4);
@@ -702,6 +749,7 @@ fn render_markdown_block(
                 } else {
                     theme.mockup_text_base
                 },
+                on_link,
             ))
         }
         MarkdownBlock::List { items } => {
@@ -742,6 +790,7 @@ fn render_markdown_block(
                                     &item.text,
                                     theme,
                                     &format!("{id_prefix}_{index}"),
+                                    on_link,
                                 )),
                         ),
                 );
@@ -763,12 +812,13 @@ fn render_markdown_block(
                 theme,
                 &format!("{id_prefix}_quote"),
                 on_copy,
+                on_link,
             )),
         MarkdownBlock::Code { language, code } => {
             render_code_block(code, language, &format!("code_{id_prefix}"), theme, on_copy)
         }
         MarkdownBlock::Table { headers, rows } => {
-            render_markdown_table(headers, rows, theme, id_prefix)
+            render_markdown_table(headers, rows, theme, id_prefix, on_link)
         }
         MarkdownBlock::Rule => div()
             .w_full()
@@ -783,6 +833,7 @@ fn render_markdown_blocks(
     theme: &HermesTheme,
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
+    on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let mut container = div().w_full().min_w_0().flex().flex_col().gap_3();
     for (index, block) in blocks.iter().enumerate() {
@@ -791,6 +842,7 @@ fn render_markdown_blocks(
             theme,
             &format!("{id_prefix}_{index}"),
             on_copy,
+            on_link,
         ));
     }
     container
@@ -803,7 +855,19 @@ pub fn render_markdown(
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(&blocks, theme, id_prefix, on_copy)
+    render_markdown_blocks(&blocks, theme, id_prefix, on_copy, None)
+}
+
+/// Render Markdown with an explicit link/citation click callback (e.g. `hex-cite://n`).
+pub fn render_markdown_with_links(
+    content: &str,
+    theme: &HermesTheme,
+    id_prefix: &str,
+    on_copy: Option<&TextCopyHandler>,
+    on_link: Option<&LinkClickHandler>,
+) -> Div {
+    let blocks = cached_markdown_blocks(content);
+    render_markdown_blocks(&blocks, theme, id_prefix, on_copy, on_link)
 }
 
 fn render_code_block(

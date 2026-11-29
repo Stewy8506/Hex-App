@@ -781,6 +781,20 @@ impl AcpBridge {
         }
     }
 
+    /// Invoke a runtime gateway tool (`tools/call`).
+    pub async fn tools_call(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<hex_protocol::models::ToolCallResponse, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.tools_call(name, arguments).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
     /// Read the live tool registry and effective approval policy.
     pub async fn tools_policy_get(
         &self,
