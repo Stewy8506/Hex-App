@@ -1,5 +1,8 @@
 //! Native extension discovery and lifecycle manager.
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use hex_protocol::models::{
@@ -26,23 +29,16 @@ pub enum ExtensionsTab {
     Extensions,
     Skills,
     Connectors,
-    Discover,
 }
 
 impl ExtensionsTab {
-    pub const ALL: [Self; 4] = [
-        Self::Extensions,
-        Self::Skills,
-        Self::Connectors,
-        Self::Discover,
-    ];
+    pub const ALL: [Self; 3] = [Self::Extensions, Self::Skills, Self::Connectors];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Extensions => "Extensions",
             Self::Skills => "Skills",
             Self::Connectors => "Connectors",
-            Self::Discover => "Discover",
         }
     }
 }
@@ -62,8 +58,11 @@ pub enum ExtensionsInteraction {
     ApplyTheme { extension_id: String, theme_id: String },
     ResetTheme,
     Select(String),
+    SelectMarketplace(String),
     Back,
     SetTab(ExtensionsTab),
+    ToggleInstalled,
+    ToggleSection(String),
     SetCategory(String),
     FocusSearch,
     ClearSearch,
@@ -134,6 +133,9 @@ pub struct ExtensionsModal {
     pub next_cursor: Option<String>,
     pub updates: Vec<ExtensionUpdateItem>,
     pub discovery_loaded: bool,
+    pub show_installed: bool,
+    pub expanded_sections: BTreeSet<String>,
+    pub selected_marketplace_id: Option<String>,
     pub runtime_skills: Vec<SkillListEntry>,
     pub runtime_tools: Vec<ToolDefinition>,
     credential_draft: Option<CredentialDraft>,
@@ -145,7 +147,7 @@ impl Default for ExtensionsModal {
             extensions: Vec::new(),
             revision: String::new(),
             active_tab: ExtensionsTab::Extensions,
-            category: "All".to_string(),
+            category: "New & noteworthy".to_string(),
             query: String::new(),
             cursor: 0,
             anchor: 0,
@@ -162,6 +164,9 @@ impl Default for ExtensionsModal {
             next_cursor: None,
             updates: Vec::new(),
             discovery_loaded: false,
+            show_installed: false,
+            expanded_sections: BTreeSet::new(),
+            selected_marketplace_id: None,
             runtime_skills: Vec::new(),
             runtime_tools: Vec::new(),
             credential_draft: None,
@@ -191,6 +196,9 @@ impl PartialEq for ExtensionsModal {
             && self.next_cursor == other.next_cursor
             && self.updates == other.updates
             && self.discovery_loaded == other.discovery_loaded
+            && self.show_installed == other.show_installed
+            && self.expanded_sections == other.expanded_sections
+            && self.selected_marketplace_id == other.selected_marketplace_id
             && self.runtime_skills == other.runtime_skills
             && self.runtime_tools == other.runtime_tools
             && self.credential_draft.as_ref().map(|draft| {
@@ -364,13 +372,16 @@ impl ExtensionsModal {
     }
 
     fn visible_count(&self) -> usize {
+        if self.show_installed {
+            return self.filtered_extensions().len();
+        }
         match self.active_tab {
-            ExtensionsTab::Discover => self.filtered_marketplace().len(),
+            ExtensionsTab::Extensions => self.filtered_marketplace().len(),
             ExtensionsTab::Skills if !self.runtime_skills.is_empty() => self.filtered_skills().len(),
             ExtensionsTab::Connectors => {
-                self.filtered_extensions().len() + self.filtered_tools().len()
+                self.filtered_marketplace().len() + self.filtered_tools().len()
             }
-            ExtensionsTab::Extensions | ExtensionsTab::Skills => self.filtered_extensions().len(),
+            ExtensionsTab::Skills => self.filtered_extensions().len(),
         }
     }
 
@@ -595,7 +606,6 @@ impl ExtensionsModal {
                 ExtensionsTab::Extensions => true,
                 ExtensionsTab::Skills => extension.skill_count > 0,
                 ExtensionsTab::Connectors => extension.server_count > 0,
-                ExtensionsTab::Discover => false,
             })
             .filter(|extension| {
                 query.is_empty()
@@ -620,20 +630,23 @@ impl ExtensionsModal {
 
     fn category_matches(&self, extension: &ExtensionSummary) -> bool {
         match self.category.as_str() {
-            "All" => true,
-            "New & noteworthy" => true,
-            "Featured" => extension.category.eq_ignore_ascii_case("featured"),
-            "Work Suite" => extension.category.eq_ignore_ascii_case("work suite"),
-            "Tools & Automation" => extension
-                .category
-                .eq_ignore_ascii_case("tools & automation"),
-            "Visual Design" => extension.category.eq_ignore_ascii_case("visual design"),
-            "Security & Testing" => extension
-                .category
-                .eq_ignore_ascii_case("security & testing"),
-            "Database & Analytics" => extension
-                .category
-                .eq_ignore_ascii_case("database & analytics"),
+            "All" | "New & noteworthy" | "Featured" => true,
+            "Database & Analytics" | "Databases" => {
+                let c = extension.category.to_ascii_lowercase();
+                c == "database & analytics" || c == "databases"
+            }
+            "Security & Testing" | "Testing" => {
+                let c = extension.category.to_ascii_lowercase();
+                c == "security & testing" || c == "testing"
+            }
+            "Work Suite" | "Tools & Automation" => {
+                let c = extension.category.to_ascii_lowercase();
+                c == "work suite" || c == "tools & automation"
+            }
+            "Visual Design" | "Design" => {
+                let c = extension.category.to_ascii_lowercase();
+                c == "visual design" || c == "design"
+            }
             other => extension.category.eq_ignore_ascii_case(other),
         }
     }
@@ -700,16 +713,42 @@ impl ExtensionsModal {
             }
             ExtensionsInteraction::SetTab(tab) => {
                 self.active_tab = tab;
+                self.show_installed = false;
                 self.detail = None;
                 self.selected_id = None;
+                self.selected_marketplace_id = None;
                 self.selected = 0;
                 self.searching = false;
                 self.credential_draft = None;
-                if tab == ExtensionsTab::Discover && !self.discovery_loaded {
+                if matches!(tab, ExtensionsTab::Extensions | ExtensionsTab::Connectors)
+                    && !self.discovery_loaded
+                {
                     self.busy = true;
                     self.clear_feedback();
                     return Some(ExtensionsInteraction::Search);
                 }
+                None
+            }
+            ExtensionsInteraction::ToggleInstalled => {
+                self.show_installed = !self.show_installed;
+                self.detail = None;
+                self.selected_id = None;
+                self.selected_marketplace_id = None;
+                self.selected = 0;
+                self.clear_feedback();
+                None
+            }
+            ExtensionsInteraction::ToggleSection(section) => {
+                if !self.expanded_sections.remove(&section) {
+                    self.expanded_sections.insert(section);
+                }
+                None
+            }
+            ExtensionsInteraction::SelectMarketplace(id) => {
+                self.selected_marketplace_id = Some(id);
+                self.detail = None;
+                self.selected_id = None;
+                self.clear_feedback();
                 None
             }
             ExtensionsInteraction::SetCategory(category) => {
@@ -727,7 +766,12 @@ impl ExtensionsModal {
                 self.anchor = 0;
                 self.selected = 0;
                 self.searching = true;
-                if self.active_tab == ExtensionsTab::Discover {
+                if !self.show_installed
+                    && matches!(
+                        self.active_tab,
+                        ExtensionsTab::Extensions | ExtensionsTab::Connectors
+                    )
+                {
                     Some(ExtensionsInteraction::Search)
                 } else {
                     None
@@ -797,11 +841,16 @@ impl ExtensionsModal {
             } else if self.detail.is_some() {
                 self.detail = None;
                 self.selected_id = None;
+            } else if self.selected_marketplace_id.is_some() {
+                self.selected_marketplace_id = None;
             } else if self.searching {
                 self.searching = false;
                 self.query.clear();
                 self.cursor = 0;
                 self.anchor = 0;
+                self.selected = 0;
+            } else if self.show_installed {
+                self.show_installed = false;
                 self.selected = 0;
             } else {
                 return Some(ExtensionsInteraction::Close);
@@ -821,7 +870,12 @@ impl ExtensionsModal {
         if self.searching {
             return if key == "enter" {
                 self.searching = false;
-                if self.active_tab == ExtensionsTab::Discover {
+                if !self.show_installed
+                    && matches!(
+                        self.active_tab,
+                        ExtensionsTab::Extensions | ExtensionsTab::Connectors
+                    )
+                {
                     Some(ExtensionsInteraction::Search)
                 } else {
                     None
@@ -862,13 +916,25 @@ impl ExtensionsModal {
                 self.move_selection(1);
                 None
             }
-            "left" | "arrowleft" | "right" | "arrowright" if self.detail.is_some() => {
+            "left" | "arrowleft" | "right" | "arrowright"
+                if self.detail.is_some() || self.selected_marketplace_id.is_some() =>
+            {
                 self.detail = None;
                 self.selected_id = None;
+                self.selected_marketplace_id = None;
                 None
             }
             "enter" => {
-                if self.active_tab == ExtensionsTab::Discover {
+                if self.show_installed {
+                    let extension = self
+                        .filtered_extensions()
+                        .get(self.selected)
+                        .map(|item| item.id.clone())?;
+                    Some(ExtensionsInteraction::Select(extension))
+                } else if matches!(
+                    self.active_tab,
+                    ExtensionsTab::Extensions | ExtensionsTab::Connectors
+                ) {
                     let entries = self.filtered_marketplace();
                     let entry = entries.get(self.selected)?;
                     if !entry.installable {
@@ -941,7 +1007,7 @@ impl ExtensionsModal {
         on_action: ExtensionsHandler,
         show_close: bool,
     ) -> Div {
-        let columns = if viewport_width < 720.0 {
+        let columns = if viewport_width < 680.0 {
             1
         } else if viewport_width < 1040.0 {
             2
@@ -950,42 +1016,79 @@ impl ExtensionsModal {
         };
         let mut root = div()
             .w_full()
+            .min_w_0()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.render_header(theme, motion, on_action.clone(), show_close));
+            .overflow_hidden()
+            .child(self.render_top_bar(theme, motion, on_action.clone(), show_close));
 
         if self.detail.is_some() || self.detail_loading {
             root = root.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
                     .scroll_y("extensions_body_scroll")
                     .child(self.render_detail(theme, motion, on_action)),
             );
+        } else if let Some(marketplace_id) = &self.selected_marketplace_id {
+            root = root.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h_0()
+                    .scroll_y("extensions_body_scroll")
+                    .child(self.render_marketplace_detail(
+                        marketplace_id,
+                        theme,
+                        motion,
+                        on_action,
+                    )),
+            );
         } else {
-            root = root
-                .child(self.render_tabs(theme, motion, on_action.clone()))
-                .child(self.render_toolbar(theme, motion, on_action.clone()));
-            let mut body = div().flex_1().min_h_0().scroll_y("extensions_body_scroll");
-            match self.active_tab {
-                ExtensionsTab::Discover => {
-                    body = body
-                        .child(self.render_update_inventory(theme, motion, on_action.clone()))
-                        .child(self.render_marketplace(theme, motion, columns, on_action));
-                }
-                ExtensionsTab::Skills if !self.runtime_skills.is_empty() => {
-                    body = body.child(self.render_skills_grid(theme, motion, columns, on_action));
-                }
-                ExtensionsTab::Connectors => {
-                    body =
-                        body.child(self.render_connectors_view(theme, motion, columns, on_action));
-                }
-                ExtensionsTab::Extensions | ExtensionsTab::Skills => {
-                    body = body
-                        .child(self.render_categories(theme, motion, on_action.clone()))
-                        .child(self.render_grid(theme, motion, columns, on_action));
+            let mut body = div()
+                .w_full()
+                .min_w_0()
+                .flex_1()
+                .min_h_0()
+                .scroll_y("extensions_body_scroll");
+            if self.show_installed {
+                body = body
+                    .child(self.render_update_inventory(theme, motion, on_action.clone()))
+                    .child(self.render_installed_view(theme, motion, columns, on_action));
+            } else {
+                match self.active_tab {
+                    ExtensionsTab::Extensions => {
+                        body = body
+                            .child(self.render_hero(theme, viewport_width))
+                            .child(self.render_categories(theme, motion, on_action.clone()))
+                            .child(self.render_marketplace_sections(
+                                theme,
+                                motion,
+                                columns,
+                                on_action,
+                            ));
+                    }
+                    ExtensionsTab::Skills => {
+                        body = body.child(self.render_skills_grid(
+                            theme,
+                            motion,
+                            columns,
+                            on_action,
+                        ));
+                    }
+                    ExtensionsTab::Connectors => {
+                        body = body.child(self.render_connectors_view(
+                            theme,
+                            motion,
+                            columns,
+                            on_action,
+                        ));
+                    }
                 }
             }
             root = root.child(body);
@@ -993,21 +1096,29 @@ impl ExtensionsModal {
         root.child(self.render_feedback(theme))
     }
 
-    fn render_header(
+    fn render_top_bar(
         &self,
         theme: &HermesTheme,
         motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
         show_close: bool,
     ) -> Div {
+        let (value, cursor, anchor) = self.text_selection_for_search();
+        let placeholder = match (self.show_installed, self.active_tab) {
+            (true, _) => "Filter installed extensions…",
+            (false, ExtensionsTab::Skills) => "Search skills…",
+            (false, ExtensionsTab::Connectors) => "Search connectors & tools…",
+            (false, ExtensionsTab::Extensions) => "Search names, descriptions",
+        };
         div()
+            .w_full()
+            .min_w_0()
+            .h(px(52.0))
             .px(px(28.0))
-            .py(px(16.0))
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .gap(px(16.0))
+            .gap(px(14.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .child(
@@ -1015,47 +1126,62 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(12.0))
-                    .min_w_0()
-                    .child(extension_mark(theme, 32.0))
-                    .child(
+                    .gap(px(20.0))
+                    .h_full()
+                    .flex_none()
+                    .children(ExtensionsTab::ALL.into_iter().map(|tab| {
+                        let active = !self.show_installed && self.active_tab == tab;
+                        let tab_id = format!("extensions_tab_{tab:?}");
                         div()
+                            .id(SharedString::from(tab_id.clone()))
+                            .debug_selector(move || tab_id)
+                            .h_full()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .min_w_0()
+                            .items_center()
+                            .border_b_2()
+                            .border_color(if active {
+                                theme.accent_blue()
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .text_color(if active {
+                                theme.mockup_text_bright
+                            } else {
+                                theme.mockup_text_dim
+                            })
+                            .hover(|style| style.text_color(theme.mockup_text_bright))
+                            .cursor_pointer()
+                            .on_click({
+                                let on_action = on_action.clone();
+                                move |event, window, cx| {
+                                    on_action(
+                                        ExtensionsInteraction::SetTab(tab),
+                                        event,
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            })
                             .child(
                                 div()
-                                    .text_size(px(16.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.mockup_text_bright)
-                                    .child("Extensions"),
+                                    .text_size(px(13.0))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .child(tab.label()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(theme.mockup_text_muted)
-                                    .truncate()
-                                    .child("Skills, MCP connectors, and extensions"),
-                            ),
-                    ),
+                    })),
             )
+            .child(div().flex_1().min_w(px(8.0)))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .flex_none()
-                    .child(secondary_button(
-                        theme,
-                        motion,
-                        "Add local folder",
-                        "extensions_add",
-                        !self.busy,
-                        ExtensionsInteraction::AddLocal,
-                        on_action.clone(),
-                    ))
+                    .min_w_0()
                     .child(icon_button(
                         theme,
                         motion,
@@ -1063,6 +1189,144 @@ impl ExtensionsModal {
                         "extensions_refresh",
                         !self.busy,
                         ExtensionsInteraction::Refresh,
+                        on_action.clone(),
+                    ))
+                    .child(
+                        div()
+                            .id("extensions_search")
+                            .debug_selector(|| "extensions_search".to_string())
+                            .w(px(220.0))
+                            .min_w(px(120.0))
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(theme.mockup_surface)
+                            .border_1()
+                            .border_color(if self.searching {
+                                theme.accent_blue()
+                            } else {
+                                theme.mockup_border
+                            })
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(7.0))
+                            .text_size(px(12.0))
+                            .cursor_text()
+                            .on_click({
+                                let on_action = on_action.clone();
+                                move |event, window, cx| {
+                                    on_action(
+                                        ExtensionsInteraction::FocusSearch,
+                                        event,
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            })
+                            .child(icon_svg("search", 13.0).text_color(theme.mockup_text_dim))
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(input_content(
+                                    &value,
+                                    cursor,
+                                    anchor,
+                                    placeholder,
+                                    false,
+                                    self.searching,
+                                    theme,
+                                )),
+                            )
+                            .when(!value.is_empty(), |bar| {
+                                bar.child(
+                                    div()
+                                        .id("extensions_search_clear")
+                                        .size(px(18.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(theme.mockup_hover))
+                                        .on_click({
+                                            let on_action = on_action.clone();
+                                            move |event, window, cx| {
+                                                cx.stop_propagation();
+                                                on_action(
+                                                    ExtensionsInteraction::ClearSearch,
+                                                    event,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        })
+                                        .child(
+                                            icon_svg("x", 10.0)
+                                                .text_color(theme.mockup_text_dim),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("extensions_installed_toggle")
+                            .debug_selector(|| "extensions_installed_toggle".to_string())
+                            .h(px(32.0))
+                            .px(px(11.0))
+                            .rounded(px(8.0))
+                            .bg(if self.show_installed {
+                                theme.mockup_seg_active
+                            } else {
+                                theme.mockup_chip
+                            })
+                            .border_1()
+                            .border_color(if self.show_installed {
+                                theme.accent_blue()
+                            } else {
+                                theme.mockup_border
+                            })
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.mockup_pill_hover))
+                            .on_click({
+                                let on_action = on_action.clone();
+                                move |event, window, cx| {
+                                    on_action(
+                                        ExtensionsInteraction::ToggleInstalled,
+                                        event,
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if self.show_installed {
+                                        theme.mockup_text_bright
+                                    } else {
+                                        theme.mockup_text
+                                    })
+                                    .child("Installed"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(self.extensions.len().to_string()),
+                            ),
+                    )
+                    .child(primary_button(
+                        theme,
+                        motion,
+                        "Add extension",
+                        "extensions_add",
+                        !self.busy,
+                        ExtensionsInteraction::AddLocal,
                         on_action.clone(),
                     ))
                     .when(show_close, |row| {
@@ -1079,226 +1343,89 @@ impl ExtensionsModal {
             )
     }
 
-    fn render_tabs(
-        &self,
-        theme: &HermesTheme,
-        _motion: Option<ModalMotion<'_>>,
-        on_action: ExtensionsHandler,
-    ) -> Div {
-        let skills_count = if self.runtime_skills.is_empty() {
-            self.extensions
-                .iter()
-                .filter(|item| item.skill_count > 0)
-                .count()
-        } else {
-            self.runtime_skills.len()
-        };
-        let connectors_count = self
-            .extensions
-            .iter()
-            .filter(|item| item.server_count > 0)
-            .count()
-            + self.runtime_tools.len();
-        let counts = [
-            self.extensions.len(),
-            skills_count,
-            connectors_count,
-            self.marketplace.len(),
-        ];
-        div()
+    fn render_hero(&self, theme: &HermesTheme, viewport_width: f32) -> Stateful<Div> {
+        let mut hero = div()
+            .id("extensions_hero")
+            .debug_selector(|| "extensions_hero".to_string())
+            .w_full()
+            .min_w_0()
             .px(px(28.0))
-            .h(px(46.0))
+            .pt(px(22.0))
+            .pb(px(14.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(22.0))
-            .border_b_1()
-            .border_color(theme.mockup_border)
-            .children(
-                ExtensionsTab::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, tab)| {
-                        let active = self.active_tab == tab;
-                        let tab_id = format!("extensions_tab_{tab:?}");
-                        div()
-                            .id(SharedString::from(tab_id.clone()))
-                            .debug_selector(move || tab_id)
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .border_b_2()
-                            .border_color(if active {
-                                theme.accent_blue()
-                            } else {
-                                rgba(0x00000000)
-                            })
-                            .text_color(if active {
-                                theme.mockup_text_bright
-                            } else {
-                                theme.mockup_text_dim
-                            })
-                            .cursor_pointer()
-                            .on_click({
-                                let on_action = on_action.clone();
-                                move |event, window, cx| {
-                                    on_action(ExtensionsInteraction::SetTab(tab), event, window, cx)
-                                }
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .child(tab.label()),
-                            )
-                            .child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme.mockup_chip)
-                                    .text_size(px(10.5))
-                                    .text_color(theme.mockup_text_muted)
-                                    .child(counts[index].to_string()),
-                            )
-                    }),
-            )
-            .child(div().flex_1())
+            .justify_between()
+            .gap(px(20.0))
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(theme.mockup_text_dim)
-                    .child(format!("{} installed", self.extensions.len())),
-            )
-    }
-
-    fn render_toolbar(
-        &self,
-        theme: &HermesTheme,
-        motion: Option<ModalMotion<'_>>,
-        on_action: ExtensionsHandler,
-    ) -> Div {
-        let (value, cursor, anchor) = self.text_selection_for_search();
-        let placeholder = match self.active_tab {
-            ExtensionsTab::Discover => "Search MCP registry & configured sources…",
-            ExtensionsTab::Skills => "Filter built-in & extension skills…",
-            ExtensionsTab::Connectors => "Filter MCP servers & built-in tools…",
-            ExtensionsTab::Extensions => "Filter installed extensions…",
-        };
-        div()
-            .px(px(28.0))
-            .pt(px(16.0))
-            .pb(px(10.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .id("extensions_search")
-                    .debug_selector(|| "extensions_search".to_string())
                     .flex_1()
                     .min_w_0()
-                    .h(px(36.0))
-                    .px(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(theme.mockup_surface)
-                    .border_1()
-                    .border_color(if self.searching {
-                        theme.accent_blue()
-                    } else {
-                        theme.mockup_border
-                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(9.0))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.mockup_text_bright)
+                                    .child("Discover"),
+                            )
+                            .child(render_logo_badge(
+                                theme,
+                                None,
+                                Some("hex"),
+                                "hex",
+                                "Hex",
+                                22.0,
+                                false,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.accent_blue())
+                                    .child("Hex Extensions"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(17.5))
+                            .line_height(px(23.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child("Extensions, skills and connectors\nfor every agent"),
+                    ),
+            );
+        if viewport_width >= 780.0 {
+            hero = hero.child(
+                div()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .text_size(px(12.5))
-                    .cursor_text()
-                    .on_click({
-                        let on_action = on_action.clone();
-                        move |event, window, cx| {
-                            on_action(ExtensionsInteraction::FocusSearch, event, window, cx)
-                        }
-                    })
-                    .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
-                    .child(input_content(
-                        &value,
-                        cursor,
-                        anchor,
-                        placeholder,
-                        false,
-                        self.searching,
-                        theme,
-                    ))
-                    .when(!value.is_empty(), |bar| {
-                        bar.child(
-                            div()
-                                .id("extensions_search_clear")
-                                .size(px(20.0))
-                                .rounded(px(5.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|style| style.bg(theme.mockup_hover))
-                                .on_click({
-                                    let on_action = on_action.clone();
-                                    move |event, window, cx| {
-                                        cx.stop_propagation();
-                                        on_action(ExtensionsInteraction::ClearSearch, event, window, cx);
-                                    }
-                                })
-                                .child(icon_svg("x", 11.0).text_color(theme.mockup_text_dim)),
-                        )
-                    }),
-            )
-            .when(self.active_tab == ExtensionsTab::Discover, |toolbar| {
-                toolbar
-                    .child(secondary_button(
-                        theme,
-                        motion,
-                        "Check updates",
-                        "extensions_check_updates",
-                        !self.busy,
-                        ExtensionsInteraction::CheckUpdates,
-                        on_action.clone(),
-                    ))
-                    .child(secondary_button(
-                        theme,
-                        motion,
-                        "Lock project",
-                        "extensions_lock_project",
-                        !self.busy,
-                        ExtensionsInteraction::LockProject,
-                        on_action.clone(),
-                    ))
-                    .child(primary_button(
-                        theme,
-                        motion,
-                        if self.busy { "Searching…" } else { "Search" },
-                        "extensions_marketplace_search",
-                        !self.busy,
-                        ExtensionsInteraction::Search,
-                        on_action.clone(),
-                    ))
-            })
-            .when(self.active_tab != ExtensionsTab::Discover, |toolbar| {
-                toolbar.child(secondary_button(
-                    theme,
-                    motion,
-                    "Add Extension",
-                    "extensions_toolbar_add",
-                    !self.busy,
-                    ExtensionsInteraction::AddLocal,
-                    on_action,
-                ))
-            })
+                    .gap(px(10.0))
+                    .pr(px(8.0))
+                    .child(floating_hero_tile(theme, "hex", 38.0, 0.0, 0.95))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(floating_hero_tile(theme, "github", 32.0, -4.0, 0.85))
+                            .child(floating_hero_tile(theme, "postgres", 30.0, 3.0, 0.78)),
+                    )
+                    .child(floating_hero_tile(theme, "figma", 34.0, 4.0, 0.85)),
+            );
+        }
+        hero
     }
 
     fn text_selection_for_search(&self) -> (String, usize, usize) {
@@ -1316,44 +1443,45 @@ impl ExtensionsModal {
         on_action: ExtensionsHandler,
     ) -> Div {
         let categories = [
-            "All",
             "New & noteworthy",
             "Featured",
-            "IM",
-            "Work Suite",
-            "Productivity",
-            "Coding",
-            "Visual Design",
-            "Content Creation",
+            "Version control",
+            "Databases",
+            "Testing",
+            "Deploy",
+            "Docs",
+            "Messaging",
+            "Design",
             "Tools & Automation",
-            "Database & Analytics",
-            "Security & Testing",
         ];
         div()
+            .w_full()
+            .min_w_0()
             .px(px(28.0))
-            .pt(px(6.0))
-            .pb(px(12.0))
+            .pt(px(4.0))
+            .pb(px(16.0))
             .flex()
             .flex_wrap()
-            .gap(px(6.0))
+            .gap(px(7.0))
             .children(categories.into_iter().map(|category| {
                 let active = self.category == category;
                 div()
                     .id(SharedString::from(format!(
                         "extensions_category_{}",
-                        category.replace(' ', "_")
+                        safe_id(category)
                     )))
+                    .debug_selector(move || format!("extensions_category_{}", safe_id(category)))
                     .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(7.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
                     .bg(if active {
                         theme.mockup_seg_active
                     } else {
-                        theme.mockup_chip
+                        theme.mockup_surface
                     })
                     .border_1()
                     .border_color(if active {
-                        theme.mockup_accent_border
+                        theme.mockup_border_strong
                     } else {
                         theme.mockup_border
                     })
@@ -1362,7 +1490,13 @@ impl ExtensionsModal {
                     } else {
                         theme.mockup_text_muted
                     })
-                    .text_size(px(11.5))
+                    .hover(|style| style.bg(theme.mockup_hover).text_color(theme.mockup_text_bright))
+                    .text_size(px(12.0))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .cursor_pointer()
                     .on_click({
                         let on_action = on_action.clone();
@@ -1377,7 +1511,6 @@ impl ExtensionsModal {
                     })
                     .child(category)
             }))
-            .child(div().flex_1())
     }
 
     fn render_update_inventory(
@@ -1387,11 +1520,7 @@ impl ExtensionsModal {
         on_action: ExtensionsHandler,
     ) -> Div {
         if self.updates.is_empty() {
-            return div().px(px(28.0)).pb(px(10.0)).child(
-                div().text_size(px(11.5)).text_color(theme.mockup_text_dim).child(
-                    "Official MCP Registry & configured Git sources · Remote installs require explicit approval",
-                ),
-            );
+            return div();
         }
         div()
             .px(px(28.0))
@@ -1432,7 +1561,7 @@ impl ExtensionsModal {
             }))
     }
 
-    fn render_marketplace(
+    fn render_marketplace_sections(
         &self,
         theme: &HermesTheme,
         motion: Option<ModalMotion<'_>>,
@@ -1442,23 +1571,41 @@ impl ExtensionsModal {
         let entries = self.filtered_marketplace();
         if entries.is_empty() {
             return div()
+                .w_full()
+                .min_w_0()
                 .px(px(28.0))
-                .py(px(56.0))
+                .py(px(48.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(12.0))
-                .child(extension_mark(theme, 42.0))
-                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(if self.busy {
-                    "Fetching marketplace extensions…"
-                } else if self.discovery_loaded {
-                    "No matching extensions found"
-                } else {
-                    "Discover extensions"
-                }))
-                .child(div().text_size(px(12.5)).text_color(theme.mockup_text_muted).child(
-                    "Search the Official MCP Registry and configured Git sources.",
+                .child(render_logo_badge(
+                    theme,
+                    None,
+                    Some("hex"),
+                    "hex",
+                    "Hex",
+                    40.0,
+                    false,
                 ))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if self.busy {
+                            "Fetching marketplace extensions…"
+                        } else if self.discovery_loaded {
+                            "No matching extensions found"
+                        } else {
+                            "Discover Hex Extensions"
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text_muted)
+                        .child("Explore curated extensions, MCP connectors, and Git sources."),
+                )
                 .child(primary_button(
                     theme,
                     motion,
@@ -1469,110 +1616,510 @@ impl ExtensionsModal {
                     on_action,
                 ));
         }
-        let mut grid = div()
+
+        let mut container = div()
+            .w_full()
+            .min_w_0()
             .px(px(28.0))
             .pb(px(28.0))
             .flex()
             .flex_col()
-            .gap(px(12.0));
-        for row in entries.chunks(columns) {
-            let mut cards = div().flex().flex_row().gap(px(12.0));
-            for entry in row {
-                let highlighted = entries
-                    .get(self.selected)
-                    .is_some_and(|current| current.id == entry.id);
-                cards = cards.child(self.render_marketplace_card(
-                    entry,
-                    highlighted,
+            .gap(px(22.0));
+
+        let query_active = !self.query.trim().is_empty();
+        if query_active {
+            container = container.child(self.render_marketplace_section(
+                "Search results",
+                &entries,
+                true,
+                columns,
+                theme,
+                on_action.clone(),
+            ));
+        } else if self.category == "New & noteworthy" {
+            let mut new_items: Vec<&MarketplaceEntry> = entries
+                .iter()
+                .copied()
+                .filter(|entry| {
+                    entry.section.as_deref() == Some("New & noteworthy")
+                        || (!entry.featured && entry.section.is_none())
+                })
+                .collect();
+            if new_items.is_empty() {
+                new_items = entries.iter().copied().take(6).collect();
+            }
+            if !new_items.is_empty() {
+                container = container.child(self.render_marketplace_section(
+                    "New & noteworthy",
+                    &new_items,
+                    false,
+                    columns,
+                    theme,
+                    on_action.clone(),
+                ));
+            }
+            let featured: Vec<&MarketplaceEntry> = entries
+                .iter()
+                .copied()
+                .filter(|entry| entry.featured || entry.section.as_deref() == Some("Featured"))
+                .collect();
+            if !featured.is_empty() {
+                container = container.child(self.render_marketplace_section(
+                    "Featured",
+                    &featured,
+                    false,
+                    columns,
+                    theme,
+                    on_action.clone(),
+                ));
+            }
+            for section_name in [
+                "Version control",
+                "Databases",
+                "Testing",
+                "Deploy",
+                "Docs",
+                "Messaging",
+                "Design",
+                "Tools & Automation",
+            ] {
+                let matching: Vec<&MarketplaceEntry> = entries
+                    .iter()
+                    .copied()
+                    .filter(|entry| entry.category.eq_ignore_ascii_case(section_name))
+                    .collect();
+                if !matching.is_empty() {
+                    container = container.child(self.render_marketplace_section(
+                        section_name,
+                        &matching,
+                        false,
+                        columns,
+                        theme,
+                        on_action.clone(),
+                    ));
+                }
+            }
+        } else if self.category == "Featured" {
+            let featured: Vec<&MarketplaceEntry> = entries
+                .iter()
+                .copied()
+                .filter(|entry| entry.featured || entry.verified)
+                .collect();
+            let list = if featured.is_empty() { entries } else { featured };
+            container = container.child(self.render_marketplace_section(
+                "Featured",
+                &list,
+                true,
+                columns,
+                theme,
+                on_action.clone(),
+            ));
+        } else {
+            let filtered: Vec<&MarketplaceEntry> = entries
+                .iter()
+                .copied()
+                .filter(|entry| entry.category.eq_ignore_ascii_case(&self.category))
+                .collect();
+            container = container.child(self.render_marketplace_section(
+                &self.category,
+                &filtered,
+                true,
+                columns,
+                theme,
+                on_action.clone(),
+            ));
+        }
+
+        if self.next_cursor.is_some() {
+            container = container.child(div().pt(px(4.0)).flex().justify_center().child(
+                secondary_button(
                     theme,
                     motion,
+                    if self.busy { "Loading…" } else { "Load more" },
+                    "extensions_load_more",
+                    !self.busy,
+                    ExtensionsInteraction::LoadMore,
+                    on_action,
+                ),
+            ));
+        }
+        container
+    }
+
+    fn render_marketplace_section(
+        &self,
+        title: &str,
+        entries: &[&MarketplaceEntry],
+        always_expanded: bool,
+        columns: usize,
+        theme: &HermesTheme,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let expanded = always_expanded || self.expanded_sections.contains(title);
+        let limit = if expanded { entries.len() } else { 6.min(entries.len()) };
+        let visible = &entries[..limit];
+        let hidden = &entries[limit..];
+
+        let mut section = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.mockup_text_bright)
+                    .child(title.to_string()),
+            );
+
+        for row in visible.chunks(columns) {
+            let mut row_div = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .gap(px(14.0))
+                .items_center();
+            for entry in row {
+                row_div = row_div.child(self.render_marketplace_tile(
+                    entry,
+                    theme,
                     on_action.clone(),
                 ));
             }
             for _ in row.len()..columns {
-                cards = cards.child(div().flex_1());
+                row_div = row_div.child(div().flex_1().min_w_0());
             }
-            grid = grid.child(cards);
+            section = section.child(row_div);
         }
-        if self.next_cursor.is_some() {
-            grid = grid.child(div().pt(px(6.0)).flex().justify_center().child(secondary_button(
-                theme,
-                motion,
-                if self.busy { "Loading…" } else { "Load more" },
-                "extensions_load_more",
-                !self.busy,
-                ExtensionsInteraction::LoadMore,
-                on_action,
-            )));
+
+        if !always_expanded && entries.len() > 6 {
+            let section_key = title.to_string();
+            let toggle_id = format!("extensions_view_more_{}", safe_id(title));
+            let mut footer = div()
+                .id(SharedString::from(toggle_id.clone()))
+                .debug_selector(move || toggle_id)
+                .pt(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .on_click({
+                    let on_action = on_action.clone();
+                    move |event, window, cx| {
+                        on_action(
+                            ExtensionsInteraction::ToggleSection(section_key.clone()),
+                            event,
+                            window,
+                            cx,
+                        )
+                    }
+                });
+            if !expanded {
+                footer = footer.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(3.0))
+                        .children(hidden.iter().take(3).map(|entry| {
+                            render_logo_badge(
+                                theme,
+                                entry.icon_path.as_deref(),
+                                entry.icon_slug.as_deref(),
+                                &entry.id,
+                                &entry.category,
+                                16.0,
+                                false,
+                            )
+                        })),
+                );
+            }
+            footer = footer.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.mockup_text_muted)
+                    .hover(|style| style.text_color(theme.mockup_text_bright))
+                    .child(if expanded { "View less" } else { "View more" })
+                    .child(
+                        icon_svg(
+                            if expanded { "chevron-up" } else { "chevron-down" },
+                            12.0,
+                        )
+                        .text_color(theme.mockup_text_dim),
+                    ),
+            );
+            section = section.child(footer);
         }
-        grid
+        section
     }
 
-    fn render_marketplace_card(
+    fn render_marketplace_tile(
         &self,
         entry: &MarketplaceEntry,
-        highlighted: bool,
         theme: &HermesTheme,
-        motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Stateful<Div> {
         let installed = self
             .extensions
             .iter()
             .any(|extension| extension.id == entry.id);
-        let source_label = match entry.source.kind.as_str() {
-            "mcp-registry" => "MCP Registry",
-            "git" => "Git",
-            other => other,
-        };
-        let card_id = format!("marketplace_card_{}", safe_id(&entry.id));
+        let select_id = entry.id.clone();
+        let install_id = entry.id.clone();
+        let tile_id = format!("marketplace_card_{}", safe_id(&entry.id));
+
         div()
-            .id(SharedString::from(card_id.clone()))
-            .debug_selector(move || card_id)
+            .id(SharedString::from(tile_id.clone()))
+            .debug_selector(move || tile_id)
             .flex_1()
             .min_w_0()
-            .min_h(px(164.0))
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(if highlighted {
-                theme.mockup_hover
-            } else {
-                theme.mockup_surface
-            })
-            .border_1()
-            .border_color(if highlighted {
-                theme.mockup_accent_border
-            } else {
-                theme.mockup_border
-            })
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .hover(|style| style.bg(theme.mockup_row_hover))
             .flex()
-            .flex_col()
-            .gap(px(10.0))
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .cursor_pointer()
+            .on_click({
+                let on_action = on_action.clone();
+                move |event, window, cx| {
+                    if installed {
+                        on_action(
+                            ExtensionsInteraction::Select(select_id.clone()),
+                            event,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        on_action(
+                            ExtensionsInteraction::SelectMarketplace(select_id.clone()),
+                            event,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            })
+            .child(render_logo_badge(
+                theme,
+                entry.icon_path.as_deref(),
+                entry.icon_slug.as_deref(),
+                &entry.id,
+                &entry.category,
+                40.0,
+                true,
+            ))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(11.0))
-                    .child(marketplace_avatar(theme, entry))
+                    .flex_col()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .truncate()
                                     .child(entry.name.clone()),
                             )
+                            .when(entry.verified, |row| row.child(verified_seal(theme))),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(theme.mockup_text_muted)
+                            .line_clamp(1)
+                            .child(entry.description.clone()),
+                    ),
+            )
+            .child(if installed {
+                div()
+                    .id(SharedString::from(format!(
+                        "marketplace_installed_{}",
+                        safe_id(&entry.id)
+                    )))
+                    .size(px(28.0))
+                    .flex_none()
+                    .rounded(px(7.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_svg("check", 14.0).text_color(theme.accent_blue()))
+            } else if entry.installable {
+                div()
+                    .id(SharedString::from(format!(
+                        "marketplace_install_{}",
+                        safe_id(&entry.id)
+                    )))
+                    .size(px(28.0))
+                    .flex_none()
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!self.busy, |btn| {
+                        btn.cursor_pointer()
+                            .hover(|style| {
+                                style
+                                    .bg(theme.mockup_pill_hover)
+                                    .border_color(theme.accent_blue())
+                            })
+                            .on_click({
+                                let on_action = on_action.clone();
+                                move |event, window, cx| {
+                                    cx.stop_propagation();
+                                    on_action(
+                                        ExtensionsInteraction::InstallMarketplace(
+                                            install_id.clone(),
+                                        ),
+                                        event,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })
+                    })
+                    .when(self.busy, |btn| btn.opacity(0.45))
+                    .child(icon_svg("plus", 13.0).text_color(theme.mockup_text_muted))
+            } else {
+                div()
+                    .id(SharedString::from(format!(
+                        "marketplace_unavailable_{}",
+                        safe_id(&entry.id)
+                    )))
+                    .size(px(28.0))
+                    .flex_none()
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .opacity(0.35)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_svg("plus", 13.0).text_color(theme.mockup_text_dim))
+            })
+    }
+
+    fn render_marketplace_detail(
+        &self,
+        marketplace_id: &str,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let Some(entry) = self
+            .marketplace
+            .iter()
+            .find(|item| item.id == marketplace_id)
+        else {
+            return div()
+                .px(px(28.0))
+                .py(px(40.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child("Marketplace entry is no longer loaded.")
+                .child(secondary_button(
+                    theme,
+                    motion,
+                    "Back",
+                    "extensions_marketplace_back",
+                    true,
+                    ExtensionsInteraction::Back,
+                    on_action,
+                ));
+        };
+        let installed = self
+            .extensions
+            .iter()
+            .any(|extension| extension.id == entry.id);
+        let source_label = match entry.source.kind.as_str() {
+            "mcp-registry" => "Official MCP Registry",
+            "git" => "Git Extension Source",
+            other => other,
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .px(px(28.0))
+            .py(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Back",
+                        "extensions_marketplace_back",
+                        true,
+                        ExtensionsInteraction::Back,
+                        on_action.clone(),
+                    ))
+                    .child(render_logo_badge(
+                        theme,
+                        entry.icon_path.as_deref(),
+                        entry.icon_slug.as_deref(),
+                        &entry.id,
+                        &entry.category,
+                        42.0,
+                        true,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.mockup_text_bright)
+                                            .truncate()
+                                            .child(entry.name.clone()),
+                                    )
+                                    .when(entry.verified, |row| row.child(verified_seal(theme))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
                                     .text_color(theme.mockup_text_dim)
                                     .truncate()
                                     .child(format!(
@@ -1586,67 +2133,23 @@ impl ExtensionsModal {
                                         source_label
                                     )),
                             ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(px(16.5))
-                    .text_color(theme.mockup_text_muted)
-                    .line_clamp(3)
-                    .child(entry.description.clone()),
-            )
-            .when_some(entry.unavailable_reason.clone(), |view, reason| {
-                view.child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(theme.warning_amber())
-                        .truncate()
-                        .child(reason),
-                )
-            })
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(5.0))
-                            .children(entry.permissions.iter().take(2).map(|permission| {
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(5.0))
-                                    .bg(theme.mockup_chip)
-                                    .text_size(px(9.5))
-                                    .text_color(theme.mockup_text_dim)
-                                    .child(permission.clone())
-                            })),
                     )
                     .child(if installed {
                         secondary_button(
                             theme,
                             motion,
-                            "Installed",
-                            "extensions_marketplace_installed",
-                            false,
-                            ExtensionsInteraction::Search,
+                            "Manage",
+                            "extensions_marketplace_manage",
+                            true,
+                            ExtensionsInteraction::Select(entry.id.clone()),
                             on_action,
                         )
                     } else if entry.installable {
                         primary_button(
                             theme,
                             motion,
-                            "Install",
-                            "extensions_marketplace_install",
+                            if self.busy { "Installing…" } else { "Install" },
+                            "extensions_marketplace_detail_install",
                             !self.busy,
                             ExtensionsInteraction::InstallMarketplace(entry.id.clone()),
                             on_action,
@@ -1658,11 +2161,137 @@ impl ExtensionsModal {
                             "Unavailable",
                             "extensions_marketplace_unavailable",
                             false,
-                            ExtensionsInteraction::Search,
+                            ExtensionsInteraction::Back,
                             on_action,
                         )
                     }),
             )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .line_height(px(19.0))
+                    .text_color(theme.mockup_text)
+                    .child(entry.description.clone()),
+            )
+            .when_some(entry.unavailable_reason.clone(), |view, reason| {
+                view.child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(theme.mockup_surface)
+                        .border_1()
+                        .border_color(theme.mockup_border)
+                        .text_size(px(12.0))
+                        .text_color(theme.warning_amber())
+                        .child(reason),
+                )
+            })
+            .child(info_section(
+                theme,
+                "Metadata & Permissions",
+                vec![
+                    format!("ID: {}", entry.id),
+                    format!("Category: {}", entry.category),
+                    format!(
+                        "Permissions: {}",
+                        if entry.permissions.is_empty() {
+                            "None".to_string()
+                        } else {
+                            entry.permissions.join(", ")
+                        }
+                    ),
+                    format!(
+                        "Homepage: {}",
+                        if entry.homepage.is_empty() {
+                            "Not provided"
+                        } else {
+                            &entry.homepage
+                        }
+                    ),
+                ],
+            ))
+    }
+
+    fn render_installed_view(
+        &self,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        columns: usize,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let header = div()
+            .w_full()
+            .min_w_0()
+            .px(px(28.0))
+            .pt(px(20.0))
+            .pb(px(12.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .flex_wrap()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.mockup_text_bright)
+                            .child(format!("Installed Extensions ({})", self.extensions.len())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child("Local and remote extensions stay disabled until approved."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Check updates",
+                        "extensions_check_updates",
+                        !self.busy,
+                        ExtensionsInteraction::CheckUpdates,
+                        on_action.clone(),
+                    ))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Lock project",
+                        "extensions_lock_project",
+                        !self.busy,
+                        ExtensionsInteraction::LockProject,
+                        on_action.clone(),
+                    ))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Back to Discover",
+                        "extensions_installed_back",
+                        true,
+                        ExtensionsInteraction::ToggleInstalled,
+                        on_action.clone(),
+                    )),
+            );
+
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(self.render_grid(theme, motion, columns, on_action))
     }
 
     fn render_grid(
@@ -1674,22 +2303,36 @@ impl ExtensionsModal {
     ) -> Div {
         let extensions = self.filtered_extensions();
         if extensions.is_empty() {
-            let discover_count = self.marketplace.len();
-            let discover_label: &'static str = if discover_count > 0 {
-                "Browse Marketplace"
-            } else {
-                "Discover Extensions"
-            };
             return div()
+                .w_full()
+                .min_w_0()
                 .px(px(28.0))
                 .py(px(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(12.0))
-                .child(extension_mark(theme, 42.0))
-                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("No installed extensions"))
-                .child(div().text_size(px(12.5)).text_color(theme.mockup_text_muted).child("Browse the Discover tab for MCP connectors or add a local extension folder."))
+                .child(render_logo_badge(
+                    theme,
+                    None,
+                    Some("hex"),
+                    "hex",
+                    "Hex",
+                    42.0,
+                    false,
+                ))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("No installed extensions"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text_muted)
+                        .child("Explore Extensions & Connectors in Discover or add a local folder."),
+                )
                 .child(
                     div()
                         .pt(px(4.0))
@@ -1700,10 +2343,10 @@ impl ExtensionsModal {
                         .child(primary_button(
                             theme,
                             motion,
-                            discover_label,
+                            "Browse Extensions",
                             "extensions_empty_discover",
                             !self.busy,
-                            ExtensionsInteraction::SetTab(ExtensionsTab::Discover),
+                            ExtensionsInteraction::SetTab(ExtensionsTab::Extensions),
                             on_action.clone(),
                         ))
                         .child(secondary_button(
@@ -1718,13 +2361,21 @@ impl ExtensionsModal {
                 );
         }
         let mut grid = div()
+            .w_full()
+            .min_w_0()
             .px(px(28.0))
             .pb(px(28.0))
             .flex()
             .flex_col()
             .gap(px(12.0));
         for row in extensions.chunks(columns) {
-            let mut cards = div().flex().flex_row().gap(px(12.0)).items_start();
+            let mut cards = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .items_start();
             for extension in row {
                 let selected = extensions
                     .get(self.selected)
@@ -1738,7 +2389,7 @@ impl ExtensionsModal {
                 ));
             }
             for _ in row.len()..columns {
-                cards = cards.child(div().flex_1());
+                cards = cards.child(div().flex_1().min_w_0());
             }
             grid = grid.child(cards);
         }
@@ -1753,24 +2404,25 @@ impl ExtensionsModal {
         on_action: ExtensionsHandler,
     ) -> Div {
         let skills = self.filtered_skills();
-        let builtin_count = self
-            .runtime_skills
-            .iter()
-            .filter(|skill| skill.extension_id.is_none())
-            .count();
-        let extension_skill_count = self.runtime_skills.len().saturating_sub(builtin_count);
-        let subtitle = format!(
-            "{builtin_count} built-in · {extension_skill_count} from extensions · Loaded into Hex Harness"
-        );
         if skills.is_empty() {
             return div()
+                .w_full()
+                .min_w_0()
                 .px(px(28.0))
                 .py(px(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(12.0))
-                .child(extension_mark(theme, 42.0))
+                .child(render_logo_badge(
+                    theme,
+                    None,
+                    Some("skill"),
+                    "skill",
+                    "skill",
+                    42.0,
+                    false,
+                ))
                 .child(
                     div()
                         .text_size(px(15.0))
@@ -1795,34 +2447,56 @@ impl ExtensionsModal {
                     ))
                 });
         }
+        let builtin_count = self
+            .runtime_skills
+            .iter()
+            .filter(|skill| skill.extension_id.is_none())
+            .count();
+        let extension_skill_count = self.runtime_skills.len().saturating_sub(builtin_count);
         let mut grid = div()
+            .w_full()
+            .min_w_0()
             .px(px(28.0))
+            .pt(px(20.0))
             .pb(px(28.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
             .child(
                 div()
-                    .pb(px(2.0))
-                    .text_size(px(11.5))
-                    .text_color(theme.mockup_text_dim)
-                    .child(subtitle),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.mockup_text_bright)
+                            .child("Skills"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.mockup_text_dim)
+                            .child(format!(
+                                "{builtin_count} built-in · {extension_skill_count} from extensions"
+                            )),
+                    ),
             );
         for row in skills.chunks(columns) {
-            let mut cards = div().flex().flex_row().gap(px(12.0)).items_start();
+            let mut cards = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .gap(px(14.0))
+                .items_center();
             for skill in row {
-                let highlighted = skills
-                    .get(self.selected)
-                    .is_some_and(|current| current.id == skill.id);
-                cards = cards.child(self.render_skill_card(
-                    skill,
-                    highlighted,
-                    theme,
-                    on_action.clone(),
-                ));
+                cards = cards.child(self.render_skill_card(skill, false, theme, on_action.clone()));
             }
             for _ in row.len()..columns {
-                cards = cards.child(div().flex_1());
+                cards = cards.child(div().flex_1().min_w_0());
             }
             grid = grid.child(cards);
         }
@@ -1832,16 +2506,22 @@ impl ExtensionsModal {
     fn render_skill_card(
         &self,
         skill: &SkillListEntry,
-        highlighted: bool,
+        _highlighted: bool,
         theme: &HermesTheme,
         on_action: ExtensionsHandler,
     ) -> Stateful<Div> {
         let is_builtin = skill.extension_id.is_none();
-        let subtitle = if let Some(extension_id) = &skill.extension_id {
-            format!("Extension · {extension_id}")
-        } else {
-            "Built-in · Hex Harness".to_string()
-        };
+        let slug = skill
+            .icon_slug
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                infer_logo_slug(
+                    &skill.id,
+                    &skill.name,
+                    skill.category.as_deref().unwrap_or("skill"),
+                )
+            });
         let mut card = div()
             .id(SharedString::from(format!(
                 "runtime_skill_card_{}",
@@ -1850,23 +2530,13 @@ impl ExtensionsModal {
             .debug_selector(|| format!("runtime_skill_card_{}", safe_id(&skill.id)))
             .flex_1()
             .min_w_0()
-            .min_h(px(142.0))
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(if highlighted {
-                theme.mockup_hover
-            } else {
-                theme.mockup_body
-            })
-            .border_1()
-            .border_color(if highlighted {
-                theme.mockup_accent_border
-            } else {
-                theme.mockup_border
-            })
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .hover(|style| style.bg(theme.mockup_row_hover))
             .flex()
-            .flex_col()
-            .gap(px(10.0));
+            .flex_row()
+            .items_center()
+            .gap(px(12.0));
         if let Some(extension_id) = skill.extension_id.clone() {
             card = card.cursor_pointer().on_click(move |event, window, cx| {
                 on_action(
@@ -1877,63 +2547,71 @@ impl ExtensionsModal {
                 )
             });
         }
-        card.child(
+        card.child(render_logo_badge(
+            theme,
+            None,
+            Some(slug),
+            &skill.id,
+            skill.category.as_deref().unwrap_or("skill"),
+            40.0,
+            true,
+        ))
+        .child(
             div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(11.0))
-                .child(initials_avatar(theme, &skill.id, &skill.name, "SK"))
+                .flex_col()
+                .gap(px(2.0))
                 .child(
                     div()
-                        .flex_1()
+                        .w_full()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(px(3.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.mockup_text_bright)
                                 .truncate()
                                 .child(skill.name.clone()),
                         )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(theme.mockup_text_dim)
-                                .truncate()
-                                .child(subtitle),
-                        ),
+                        .when(is_builtin || skill.verified, |row| {
+                            row.child(verified_seal(theme))
+                        }),
                 )
-                .child(origin_chip(
-                    theme,
-                    if is_builtin { "Built-in" } else { "Extension" },
-                    is_builtin,
-                )),
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(11.5))
+                        .line_height(px(16.0))
+                        .text_color(theme.mockup_text_muted)
+                        .line_clamp(1)
+                        .child(if skill.description.trim().is_empty() {
+                            "Preinstalled Hex Harness workflow skill.".to_string()
+                        } else {
+                            skill.description.clone()
+                        }),
+                ),
         )
         .child(
             div()
-                .text_size(px(11.5))
-                .line_height(px(16.5))
-                .text_color(theme.mockup_text_muted)
-                .line_clamp(3)
-                .child(if skill.description.trim().is_empty() {
-                    "Preinstalled Hex Harness workflow skill.".to_string()
-                } else {
-                    skill.description.clone()
-                }),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
+                .size(px(28.0))
+                .flex_none()
+                .rounded(px(7.0))
                 .flex()
-                .flex_row()
                 .items_center()
-                .gap(px(6.0))
-                .child(status_chip(theme, &skill.status))
-                .child(meta_chip(theme, &skill.risk_class)),
+                .justify_center()
+                .child(icon_svg("check", 14.0).text_color(if is_builtin {
+                    theme.accent_blue()
+                } else {
+                    theme.sage_fg()
+                })),
         )
     }
 
@@ -1944,23 +2622,28 @@ impl ExtensionsModal {
         columns: usize,
         on_action: ExtensionsHandler,
     ) -> Div {
+        let market_connectors = self.filtered_marketplace();
         let extensions = self.filtered_extensions();
         let tools = self.filtered_tools();
-        if extensions.is_empty() && tools.is_empty() {
-            let discover_count = self.marketplace.len();
-            let discover_label: &'static str = if discover_count > 0 {
-                "Browse Marketplace"
-            } else {
-                "Discover Extensions"
-            };
+        if market_connectors.is_empty() && extensions.is_empty() && tools.is_empty() {
             return div()
+                .w_full()
+                .min_w_0()
                 .px(px(28.0))
                 .py(px(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(12.0))
-                .child(extension_mark(theme, 42.0))
+                .child(render_logo_badge(
+                    theme,
+                    None,
+                    Some("mcp"),
+                    "mcp",
+                    "mcp",
+                    42.0,
+                    false,
+                ))
                 .child(
                     div()
                         .text_size(px(15.0))
@@ -1976,37 +2659,48 @@ impl ExtensionsModal {
                 .child(primary_button(
                     theme,
                     motion,
-                    discover_label,
+                    "Browse Extensions",
                     "extensions_connectors_discover",
                     !self.busy,
-                    ExtensionsInteraction::SetTab(ExtensionsTab::Discover),
+                    ExtensionsInteraction::SetTab(ExtensionsTab::Extensions),
                     on_action,
                 ));
         }
 
-        let mut container = div().pb(px(24.0)).flex().flex_col().gap(px(16.0));
-        if !extensions.is_empty() {
-            container = container
-                .child(
-                    div()
-                        .px(px(28.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.mockup_text_dim)
-                        .child(format!("Installed MCP Extensions ({})", extensions.len())),
-                )
-                .child(self.render_grid(theme, motion, columns, on_action));
+        let mut container = div()
+            .w_full()
+            .min_w_0()
+            .pt(px(20.0))
+            .pb(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(22.0));
+
+        if !market_connectors.is_empty() {
+            container = container.child(
+                div().w_full().min_w_0().px(px(28.0)).child(
+                    self.render_marketplace_section(
+                        "MCP Connectors",
+                        &market_connectors,
+                        false,
+                        columns,
+                        theme,
+                        on_action.clone(),
+                    ),
+                ),
+            );
         }
 
         if !tools.is_empty() {
             let mcp_count = tools.iter().filter(|tool| is_mcp_tool(&tool.name)).count();
             let builtin_count = tools.len().saturating_sub(mcp_count);
             let mut grid = div()
+                .w_full()
+                .min_w_0()
                 .px(px(28.0))
-                .pb(px(12.0))
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(px(10.0))
                 .child(
                     div()
                         .flex()
@@ -2015,40 +2709,61 @@ impl ExtensionsModal {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text_bright)
+                                .child("Live Harness Tools"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
                                 .text_color(theme.mockup_text_dim)
-                                .child(format!(
-                                    "Live Harness Tools ({builtin_count} built-in · {mcp_count} MCP)"
-                                )),
+                                .child(format!("{builtin_count} built-in · {mcp_count} MCP")),
                         ),
                 );
-            let extension_offset = extensions.len();
-            let mut index = 0usize;
             for row in tools.chunks(columns) {
-                let mut cards = div().flex().flex_row().gap(px(12.0)).items_start();
+                let mut cards = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .gap(px(14.0))
+                    .items_center();
                 for tool in row {
-                    let highlighted = self.selected == extension_offset + index;
-                    cards = cards.child(self.render_tool_card(tool, highlighted, theme));
-                    index += 1;
+                    cards = cards.child(self.render_tool_card(tool, false, theme));
                 }
                 for _ in row.len()..columns {
-                    cards = cards.child(div().flex_1());
+                    cards = cards.child(div().flex_1().min_w_0());
                 }
                 grid = grid.child(cards);
             }
             container = container.child(grid);
         }
+
+        if !extensions.is_empty() {
+            container = container
+                .child(
+                    div()
+                        .px(px(28.0))
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.mockup_text_bright)
+                        .child(format!("Installed MCP Extensions ({})", extensions.len())),
+                )
+                .child(self.render_grid(theme, motion, columns, on_action));
+        }
+
         container
     }
 
     fn render_tool_card(
         &self,
         tool: &ToolDefinition,
-        highlighted: bool,
+        _highlighted: bool,
         theme: &HermesTheme,
     ) -> Stateful<Div> {
         let is_mcp = is_mcp_tool(&tool.name);
+        let slug = infer_logo_slug(&tool.name, &tool.name, &tool.description);
         div()
             .id(SharedString::from(format!(
                 "runtime_tool_card_{}",
@@ -2057,86 +2772,72 @@ impl ExtensionsModal {
             .debug_selector(|| format!("runtime_tool_card_{}", safe_id(&tool.name)))
             .flex_1()
             .min_w_0()
-            .min_h(px(132.0))
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(if highlighted {
-                theme.mockup_hover
-            } else {
-                theme.mockup_body
-            })
-            .border_1()
-            .border_color(if highlighted {
-                theme.mockup_accent_border
-            } else {
-                theme.mockup_border
-            })
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .hover(|style| style.bg(theme.mockup_row_hover))
             .flex()
-            .flex_col()
-            .gap(px(10.0))
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .child(render_logo_badge(
+                theme,
+                None,
+                Some(slug),
+                &tool.name,
+                if is_mcp { "mcp" } else { "terminal" },
+                40.0,
+                true,
+            ))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(11.0))
-                    .child(initials_avatar(theme, &tool.name, &tool.name, "TL"))
+                    .flex_col()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .truncate()
                                     .child(tool.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.mockup_text_dim)
-                                    .truncate()
-                                    .child(if is_mcp {
-                                        "MCP Connector Tool"
-                                    } else {
-                                        "Built-in Harness Tool"
-                                    }),
-                            ),
+                            .when(!is_mcp, |row| row.child(verified_seal(theme))),
                     )
-                    .child(origin_chip(
-                        theme,
-                        if is_mcp { "MCP" } else { "Built-in" },
-                        !is_mcp,
-                    )),
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(theme.mockup_text_muted)
+                            .line_clamp(1)
+                            .child(if tool.description.trim().is_empty() {
+                                "Registered Harness runtime tool.".to_string()
+                            } else {
+                                tool.description.clone()
+                            }),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .line_height(px(16.5))
-                    .text_color(theme.mockup_text_muted)
-                    .line_clamp(3)
-                    .child(if tool.description.trim().is_empty() {
-                        "Registered Harness runtime tool.".to_string()
-                    } else {
-                        tool.description.clone()
-                    }),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
+                    .size(px(28.0))
+                    .flex_none()
+                    .rounded(px(7.0))
                     .flex()
-                    .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(status_chip(theme, "active"))
-                    .when_some(tool.risk_class.clone(), |view, risk| {
-                        view.child(meta_chip(theme, &risk))
-                    }),
+                    .justify_center()
+                    .child(icon_svg("check", 14.0).text_color(theme.accent_blue())),
             )
     }
 
@@ -2883,104 +3584,229 @@ fn safe_id(value: &str) -> String {
         .collect()
 }
 
-fn extension_mark(theme: &HermesTheme, size: f32) -> Div {
-    div()
-        .size(px(size))
-        .rounded(px(size * 0.28))
-        .bg(theme.mockup_accent_chip_bg)
-        .border_1()
-        .border_color(theme.mockup_accent_border)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon_svg("extensions", size * 0.52).text_color(theme.accent_blue()))
+fn infer_logo_slug(id: &str, name: &str, category: &str) -> &'static str {
+    let text = format!("{id} {name} {category}").to_ascii_lowercase();
+    if text.contains("github") {
+        "github"
+    } else if text.contains("gitlab") {
+        "gitlab"
+    } else if text.contains("linear") {
+        "linear"
+    } else if text.contains("jira") || text.contains("atlassian") {
+        "jira"
+    } else if text.contains("slack") {
+        "slack"
+    } else if text.contains("discord") {
+        "discord"
+    } else if text.contains("telegram") {
+        "telegram"
+    } else if text.contains("notion") {
+        "notion"
+    } else if text.contains("figma") {
+        "figma"
+    } else if text.contains("blender") {
+        "blender"
+    } else if text.contains("postgres") {
+        "postgres"
+    } else if text.contains("sqlite") {
+        "sqlite"
+    } else if text.contains("redis") {
+        "redis"
+    } else if text.contains("supabase") {
+        "supabase"
+    } else if text.contains("playwright") {
+        "playwright"
+    } else if text.contains("sentry") {
+        "sentry"
+    } else if text.contains("docker") {
+        "docker"
+    } else if text.contains("kubernetes") || text.contains("k8s") {
+        "kubernetes"
+    } else if text.contains("cloudflare") {
+        "cloudflare"
+    } else if text.contains("vercel") {
+        "vercel"
+    } else if text.contains("aws") {
+        "aws"
+    } else if text.contains("stripe") {
+        "stripe"
+    } else if text.contains("context7") {
+        "context7"
+    } else if text.contains("huggingface") {
+        "huggingface"
+    } else if text.contains("bash") || text.contains("shell") || text.contains("terminal") {
+        "terminal"
+    } else if text.contains("browser") || text.contains("web") || text.contains("fetch") {
+        "browser"
+    } else if text.contains("filesystem") || text.contains("file-system") {
+        "filesystem"
+    } else if text.contains("memory") || text.contains("knowledge-graph") {
+        "memory"
+    } else if text.contains("file") || text.contains("glob") || text.contains("grep") || text.contains("read") || text.contains("write") {
+        "files"
+    } else if text.contains("test") || text.contains("debug") || text.contains("tdd") {
+        "testing"
+    } else if text.contains("design") || text.contains("ui") || text.contains("frontend") {
+        "design"
+    } else if text.contains("database") || text.contains("sql") || text.contains("data") {
+        "database"
+    } else if text.contains("doc") || text.contains("note") || text.contains("research") {
+        "docs"
+    } else if text.contains("messag") || text.contains("email") || text.contains("chat") {
+        "messaging"
+    } else if text.contains("apple") || text.contains("mac") || text.contains("swift") {
+        "apple"
+    } else if text.contains("media") || text.contains("creative") || text.contains("video") {
+        "media"
+    } else if text.contains("security") || text.contains("audit") {
+        "security"
+    } else if text.contains("mcp") {
+        "mcp"
+    } else if text.contains("hex") {
+        "hex"
+    } else {
+        "skill"
+    }
 }
 
-fn initials_avatar(theme: &HermesTheme, id: &str, name: &str, fallback: &str) -> Div {
-    let colors = [
-        rgb(0x7aa7ff),
-        rgb(0x8fbf93),
-        rgb(0xc49af0),
-        rgb(0xe0a76d),
-        rgb(0x6fc7c9),
-    ];
-    let hash = id.bytes().fold(0usize, |acc, byte| {
-        acc.wrapping_mul(31).wrapping_add(byte as usize)
-    });
-    let initials: String = name
-        .split(|ch: char| ch.is_whitespace() || matches!(ch, '-' | '_' | '/' | '.' | ':'))
-        .filter(|part| !part.is_empty())
-        .take(2)
-        .filter_map(|word| word.chars().next())
-        .flat_map(char::to_uppercase)
-        .collect();
-    div()
-        .size(px(40.0))
+fn fallback_icon_for_slug(slug: &str) -> &'static str {
+    match slug {
+        "github" | "gitlab" => "git-branch",
+        "terminal" => "terminal",
+        "browser" | "playwright" => "browser",
+        "files" => "files",
+        "design" | "figma" | "blender" => "design",
+        "messaging" | "slack" | "discord" | "telegram" => "chat",
+        "docs" | "notion" | "context7" => "notebooks",
+        "testing" | "sentry" | "security" => "bolt",
+        _ => "extensions",
+    }
+}
+
+fn render_logo_badge(
+    theme: &HermesTheme,
+    icon_path: Option<&str>,
+    icon_slug: Option<&str>,
+    id: &str,
+    category: &str,
+    size: f32,
+    framed: bool,
+) -> Div {
+    let slug = icon_slug
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| infer_logo_slug(id, id, category));
+    let fallback_icon = fallback_icon_for_slug(slug);
+    let accent = theme.accent_blue();
+    let asset_path = format!("extension-logos/{slug}.svg");
+    let valid_local_path = icon_path
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && std::path::Path::new(p).is_file());
+    let source: ImageSource = match valid_local_path {
+        Some(path) => ImageSource::from(PathBuf::from(path)),
+        None => ImageSource::from(asset_path),
+    };
+    let img_size = if framed && valid_local_path.is_none() {
+        (size * 0.58).round()
+    } else {
+        size
+    };
+    let image = img(source)
+        .size(px(img_size))
+        .rounded(px(if framed && valid_local_path.is_none() {
+            4.0
+        } else {
+            (size * 0.24).max(3.0)
+        }))
+        .object_fit(ObjectFit::Contain)
+        .with_fallback(move || {
+            div()
+                .size(px(size))
+                .rounded(px((size * 0.24).max(3.0)))
+                .bg(rgba(0x7aa7ff14))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon_svg(fallback_icon, size * 0.54).text_color(accent))
+                .into_any_element()
+        });
+
+    let mut box_div = div()
+        .size(px(size))
         .flex_none()
-        .rounded(px(10.0))
-        .bg(rgba(0xffffff08))
-        .border_1()
-        .border_color(theme.mockup_border_strong)
+        .rounded(px((size * 0.24).max(3.0)))
+        .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()
-        .text_color(colors[hash % colors.len()])
-        .text_size(px(14.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(if initials.is_empty() {
-            fallback.to_string()
-        } else {
-            initials
-        })
+        .child(image);
+    if framed {
+        box_div = box_div
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border);
+    }
+    box_div
+}
+
+fn floating_hero_tile(
+    theme: &HermesTheme,
+    slug: &str,
+    size: f32,
+    _angle_deg: f32,
+    opacity: f32,
+) -> Div {
+    div()
+        .size(px(size))
+        .rounded(px(10.0))
+        .bg(theme.mockup_surface)
+        .border_1()
+        .border_color(theme.mockup_border_strong)
+        .opacity(opacity)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(render_logo_badge(
+            theme,
+            None,
+            Some(slug),
+            slug,
+            slug,
+            size - 8.0,
+            false,
+        ))
+}
+
+fn verified_seal(theme: &HermesTheme) -> Div {
+    div()
+        .size(px(14.0))
+        .flex_none()
+        .rounded(px(7.0))
+        .bg(rgba(0x7aa7ff26))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon_svg("check", 9.0).text_color(theme.accent_blue()))
 }
 
 fn extension_avatar(theme: &HermesTheme, extension: &ExtensionSummary) -> Div {
-    initials_avatar(theme, &extension.id, &extension.name, "EX")
-}
-
-fn marketplace_avatar(theme: &HermesTheme, entry: &MarketplaceEntry) -> Div {
-    initials_avatar(theme, &entry.id, &entry.name, "MC")
+    let slug = extension
+        .icon_slug
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| infer_logo_slug(&extension.id, &extension.name, &extension.category));
+    render_logo_badge(
+        theme,
+        extension.icon_path.as_deref(),
+        Some(slug),
+        &extension.id,
+        &extension.category,
+        40.0,
+        true,
+    )
 }
 
 fn is_mcp_tool(name: &str) -> bool {
     name.starts_with("mcp_") || name.contains("__") || name.contains(':')
-}
-
-fn origin_chip(theme: &HermesTheme, label: &str, builtin: bool) -> Div {
-    div()
-        .px(px(7.0))
-        .py(px(3.0))
-        .rounded(px(6.0))
-        .bg(if builtin {
-            rgba(0x6e9eff18)
-        } else {
-            rgba(0xffffff08)
-        })
-        .border_1()
-        .border_color(if builtin {
-            theme.mockup_accent_border
-        } else {
-            theme.mockup_border
-        })
-        .text_size(px(9.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if builtin {
-            theme.accent_blue()
-        } else {
-            theme.mockup_text_muted
-        })
-        .child(label.to_string())
-}
-
-fn meta_chip(theme: &HermesTheme, label: &str) -> Div {
-    div()
-        .px(px(6.0))
-        .py(px(3.0))
-        .rounded(px(6.0))
-        .bg(theme.mockup_chip)
-        .text_size(px(9.5))
-        .text_color(theme.mockup_text_dim)
-        .child(label.to_string())
 }
 
 fn status_chip(theme: &HermesTheme, status: &str) -> Div {
@@ -3195,6 +4021,10 @@ mod tests {
             secret_count: 1,
             installed_at: "2026-11-29T00:00:00Z".to_string(),
             updated_at: "2026-11-29T00:00:00Z".to_string(),
+            icon_url: None,
+            icon_path: None,
+            icon_slug: None,
+            verified: false,
         }
     }
 
@@ -3208,9 +4038,9 @@ mod tests {
         modal.query = "writing".to_string();
         assert_eq!(modal.filtered_extensions().len(), 1);
         modal.query.clear();
-        modal.category = "Database & Analytics".to_string();
+        modal.category = "Databases".to_string();
         assert_eq!(modal.filtered_extensions()[0].id, "com.test.mcp");
-        modal.category = "All".to_string();
+        modal.category = "New & noteworthy".to_string();
         modal.active_tab = ExtensionsTab::Connectors;
         assert_eq!(modal.filtered_extensions().len(), 2);
     }
@@ -3223,7 +4053,7 @@ mod tests {
             version: "1.2.3".to_string(),
             author: "Example".to_string(),
             homepage: String::new(),
-            category: "Developer Tools".to_string(),
+            category: "Tools & Automation".to_string(),
             permissions: vec!["mcp:http".to_string()],
             source: hex_protocol::models::ExtensionSource {
                 kind: "mcp-registry".to_string(),
@@ -3236,14 +4066,21 @@ mod tests {
             unavailable_reason: (!installable)
                 .then(|| "Package execution is not enabled.".to_string()),
             updated_at: None,
+            icon_url: None,
+            icon_path: None,
+            icon_slug: None,
+            verified: true,
+            featured: true,
+            section: Some("Featured".to_string()),
         }
     }
 
     #[test]
     fn discover_loads_once_deduplicates_and_never_enables_on_install() {
         let mut modal = ExtensionsModal::new();
+        assert!(!modal.show_installed);
         let action =
-            modal.handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::Discover));
+            modal.handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::Extensions));
         assert!(matches!(action, Some(ExtensionsInteraction::Search)));
         assert!(modal.busy);
         let response = ExtensionSearchResponse {
@@ -3300,6 +4137,8 @@ mod tests {
         ));
         let mut modal = ExtensionsModal::new();
         modal.extensions = vec![candidate];
+        modal.handle_interaction(ExtensionsInteraction::ToggleInstalled);
+        assert!(modal.show_installed);
         assert!(matches!(
             modal.handle_key("enter"),
             Some(ExtensionsInteraction::Select(id)) if id == "com.test"
@@ -3320,6 +4159,9 @@ mod tests {
                 risk_class: "R1".to_string(),
                 bundle_sha256: None,
                 extension_id: Some("com.example.ext".to_string()),
+                category: Some("Extensions".to_string()),
+                icon_slug: None,
+                verified: false,
             },
             SkillListEntry {
                 id: "builtin:systematic-debugging".to_string(),
@@ -3329,6 +4171,9 @@ mod tests {
                 risk_class: "R0".to_string(),
                 bundle_sha256: None,
                 extension_id: None,
+                category: Some("Engineering".to_string()),
+                icon_slug: Some("testing".to_string()),
+                verified: true,
             },
         ]);
         modal.apply_tools(vec![
@@ -3365,5 +4210,22 @@ mod tests {
         assert_eq!(tools[0].name, "bash");
         assert!(!is_mcp_tool(&tools[0].name));
         assert!(is_mcp_tool("mcp_github__list_issues"));
+    }
+
+    #[test]
+    fn logo_slug_inference_and_section_toggles_work() {
+        assert_eq!(infer_logo_slug("io.github.github", "GitHub", "Version control"), "github");
+        assert_eq!(infer_logo_slug("org.postgres", "Postgres", "Databases"), "postgres");
+        assert_eq!(infer_logo_slug("unknown.id", "Custom Helper", "Other"), "skill");
+
+        let mut modal = ExtensionsModal::new();
+        modal.handle_interaction(ExtensionsInteraction::ToggleSection("Featured".to_string()));
+        assert!(modal.expanded_sections.contains("Featured"));
+        modal.handle_interaction(ExtensionsInteraction::ToggleSection("Featured".to_string()));
+        assert!(!modal.expanded_sections.contains("Featured"));
+        modal.handle_interaction(ExtensionsInteraction::SelectMarketplace("io.example.weather".to_string()));
+        assert_eq!(modal.selected_marketplace_id.as_deref(), Some("io.example.weather"));
+        modal.handle_key("escape");
+        assert_eq!(modal.selected_marketplace_id, None);
     }
 }

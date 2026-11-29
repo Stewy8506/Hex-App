@@ -5230,7 +5230,7 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
         "Extensions ({ext_btn:?}) must sit below Teams ({teams_btn:?})"
     );
 
-    // 2. Clicking Extensions opens the full-page workspace and auto-fetches skills, tools & marketplace.
+    // 2. Clicking Extensions opens the marketplace-first workspace and auto-fetches entries.
     *state.tools.lock().unwrap() = vec![json!({
         "name": "bash",
         "description": "Execute shell commands in the workspace.",
@@ -5244,6 +5244,11 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| v.shell.sidebar.extensions_active));
     assert!(vc.debug_bounds("extensions_search").is_some());
+    assert!(vc.debug_bounds("extensions_hero").is_some());
+    let market_card = vc
+        .debug_bounds("marketplace_card_io_example_weather")
+        .expect("marketplace tile rendered immediately");
+    assert!(market_card.right() <= px(1440.0));
 
     // 3. Skills tab shows preinstalled built-in skills; Connectors shows live built-in tools.
     click_debug_element(vc, "extensions_tab_Skills");
@@ -5256,12 +5261,14 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("runtime_tool_card_bash").is_some());
 
-    // 4. Switching to Discover shows fetched marketplace cards cleanly.
-    click_debug_element(vc, "extensions_tab_Discover");
+    // 4. Installed toggle shows installed view second, and returns cleanly.
+    click_debug_element(vc, "extensions_installed_toggle");
     finish_motion(vc, &view);
-    assert!(vc
-        .debug_bounds("marketplace_card_io_example_weather")
-        .is_some());
+    assert!(vc.debug_bounds("extensions_installed_back").is_some());
+
+    click_debug_element(vc, "extensions_installed_back");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("extensions_hero").is_some());
 
     // 5. Header back navigation returns cleanly from Extensions page.
     click_debug_element(vc, "nav_back");

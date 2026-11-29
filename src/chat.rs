@@ -9575,6 +9575,7 @@ impl ChatView {
                 if let Some(modal) = self.active_extensions_mut() {
                     modal.detail = None;
                     modal.selected_id = None;
+                    modal.selected_marketplace_id = None;
                     modal.confirm_uninstall = None;
                     modal.clear_feedback();
                 }
@@ -9602,6 +9603,9 @@ impl ChatView {
                 self.delete_extension_credential(extension_id, key, cx)
             }
             ExtensionsInteraction::SetTab(_)
+            | ExtensionsInteraction::ToggleInstalled
+            | ExtensionsInteraction::ToggleSection(_)
+            | ExtensionsInteraction::SelectMarketplace(_)
             | ExtensionsInteraction::SetCategory(_)
             | ExtensionsInteraction::FocusSearch
             | ExtensionsInteraction::ClearSearch
@@ -13460,6 +13464,10 @@ mod tests {
             secret_count: 0,
             installed_at: "2026-11-29T00:00:00Z".to_string(),
             updated_at: "2026-11-29T00:00:00Z".to_string(),
+            icon_url: None,
+            icon_path: None,
+            icon_slug: None,
+            verified: false,
         }
     }
 
@@ -15517,7 +15525,8 @@ mod tests {
         });
         vc.run_until_parked();
         assert!(vc.debug_bounds("extensions_search").is_some());
-        assert!(vc.debug_bounds("extensions_toolbar_add").is_some());
+        assert!(vc.debug_bounds("extensions_add").is_some());
+        assert!(vc.debug_bounds("extensions_installed_toggle").is_some());
 
         vc.simulate_keystrokes("/");
         vc.simulate_input("database");
@@ -15558,6 +15567,7 @@ mod tests {
                     revision: "sha256:extensions-review".to_string(),
                     presentation: Default::default(),
                 });
+                modal.show_installed = true;
                 assert!(view.handle_modal_key("enter", cx));
                 assert!(view.shell.active_modal.same_instance(&ActiveModal::Extensions(
                     ExtensionsModal::new(),
