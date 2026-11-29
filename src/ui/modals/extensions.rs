@@ -4,7 +4,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use hex_protocol::models::{
     ExtensionDetail, ExtensionDetailResponse, ExtensionSearchResponse, ExtensionSummary,
-    ExtensionUpdateItem, ExtensionsListResponse, MarketplaceEntry,
+    ExtensionUpdateItem, ExtensionsListResponse, MarketplaceEntry, SkillListEntry, ToolDefinition,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -134,6 +134,8 @@ pub struct ExtensionsModal {
     pub next_cursor: Option<String>,
     pub updates: Vec<ExtensionUpdateItem>,
     pub discovery_loaded: bool,
+    pub runtime_skills: Vec<SkillListEntry>,
+    pub runtime_tools: Vec<ToolDefinition>,
     credential_draft: Option<CredentialDraft>,
 }
 
@@ -160,6 +162,8 @@ impl Default for ExtensionsModal {
             next_cursor: None,
             updates: Vec::new(),
             discovery_loaded: false,
+            runtime_skills: Vec::new(),
+            runtime_tools: Vec::new(),
             credential_draft: None,
         }
     }
@@ -187,6 +191,8 @@ impl PartialEq for ExtensionsModal {
             && self.next_cursor == other.next_cursor
             && self.updates == other.updates
             && self.discovery_loaded == other.discovery_loaded
+            && self.runtime_skills == other.runtime_skills
+            && self.runtime_tools == other.runtime_tools
             && self.credential_draft.as_ref().map(|draft| {
                 (
                     &draft.extension_id,
@@ -302,11 +308,69 @@ impl ExtensionsModal {
             .collect()
     }
 
+    pub fn apply_skills(&mut self, skills: Vec<SkillListEntry>) {
+        self.runtime_skills = skills;
+        self.clamp_selection();
+    }
+
+    pub fn apply_tools(&mut self, tools: Vec<ToolDefinition>) {
+        self.runtime_tools = tools;
+        self.clamp_selection();
+    }
+
+    pub fn filtered_skills(&self) -> Vec<&SkillListEntry> {
+        let query = self.query.trim().to_ascii_lowercase();
+        let mut skills: Vec<&SkillListEntry> = self
+            .runtime_skills
+            .iter()
+            .filter(|skill| {
+                query.is_empty()
+                    || skill.name.to_ascii_lowercase().contains(&query)
+                    || skill.description.to_ascii_lowercase().contains(&query)
+                    || skill.id.to_ascii_lowercase().contains(&query)
+                    || skill
+                        .extension_id
+                        .as_ref()
+                        .is_some_and(|id| id.to_ascii_lowercase().contains(&query))
+            })
+            .collect();
+        skills.sort_by(|left, right| {
+            let left_builtin = left.extension_id.is_none();
+            let right_builtin = right.extension_id.is_none();
+            right_builtin
+                .cmp(&left_builtin)
+                .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
+        });
+        skills
+    }
+
+    pub fn filtered_tools(&self) -> Vec<&ToolDefinition> {
+        let query = self.query.trim().to_ascii_lowercase();
+        let mut tools: Vec<&ToolDefinition> = self
+            .runtime_tools
+            .iter()
+            .filter(|tool| {
+                query.is_empty()
+                    || tool.name.to_ascii_lowercase().contains(&query)
+                    || tool.description.to_ascii_lowercase().contains(&query)
+            })
+            .collect();
+        tools.sort_by(|left, right| {
+            left.name
+                .to_ascii_lowercase()
+                .cmp(&right.name.to_ascii_lowercase())
+        });
+        tools
+    }
+
     fn visible_count(&self) -> usize {
-        if self.active_tab == ExtensionsTab::Discover {
-            self.filtered_marketplace().len()
-        } else {
-            self.filtered_extensions().len()
+        match self.active_tab {
+            ExtensionsTab::Discover => self.filtered_marketplace().len(),
+            ExtensionsTab::Skills if !self.runtime_skills.is_empty() => self.filtered_skills().len(),
+            ExtensionsTab::Connectors => {
+                self.filtered_extensions().len() + self.filtered_tools().len()
+            }
+            ExtensionsTab::Extensions | ExtensionsTab::Skills => self.filtered_extensions().len(),
         }
     }
 
@@ -811,6 +875,15 @@ impl ExtensionsModal {
                         return None;
                     }
                     Some(ExtensionsInteraction::InstallMarketplace(entry.id.clone()))
+                } else if self.active_tab == ExtensionsTab::Skills
+                    && !self.runtime_skills.is_empty()
+                {
+                    let skills = self.filtered_skills();
+                    let skill = skills.get(self.selected)?;
+                    skill
+                        .extension_id
+                        .clone()
+                        .map(ExtensionsInteraction::Select)
                 } else {
                     let extension = self
                         .filtered_extensions()
@@ -896,14 +969,24 @@ impl ExtensionsModal {
                 .child(self.render_tabs(theme, motion, on_action.clone()))
                 .child(self.render_toolbar(theme, motion, on_action.clone()));
             let mut body = div().flex_1().min_h_0().scroll_y("extensions_body_scroll");
-            if self.active_tab == ExtensionsTab::Discover {
-                body = body
-                    .child(self.render_update_inventory(theme, motion, on_action.clone()))
-                    .child(self.render_marketplace(theme, motion, columns, on_action));
-            } else {
-                body = body
-                    .child(self.render_categories(theme, motion, on_action.clone()))
-                    .child(self.render_grid(theme, motion, columns, on_action));
+            match self.active_tab {
+                ExtensionsTab::Discover => {
+                    body = body
+                        .child(self.render_update_inventory(theme, motion, on_action.clone()))
+                        .child(self.render_marketplace(theme, motion, columns, on_action));
+                }
+                ExtensionsTab::Skills if !self.runtime_skills.is_empty() => {
+                    body = body.child(self.render_skills_grid(theme, motion, columns, on_action));
+                }
+                ExtensionsTab::Connectors => {
+                    body =
+                        body.child(self.render_connectors_view(theme, motion, columns, on_action));
+                }
+                ExtensionsTab::Extensions | ExtensionsTab::Skills => {
+                    body = body
+                        .child(self.render_categories(theme, motion, on_action.clone()))
+                        .child(self.render_grid(theme, motion, columns, on_action));
+                }
             }
             root = root.child(body);
         }
@@ -1002,16 +1085,24 @@ impl ExtensionsModal {
         _motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
-        let counts = [
-            self.extensions.len(),
+        let skills_count = if self.runtime_skills.is_empty() {
             self.extensions
                 .iter()
                 .filter(|item| item.skill_count > 0)
-                .count(),
-            self.extensions
-                .iter()
-                .filter(|item| item.server_count > 0)
-                .count(),
+                .count()
+        } else {
+            self.runtime_skills.len()
+        };
+        let connectors_count = self
+            .extensions
+            .iter()
+            .filter(|item| item.server_count > 0)
+            .count()
+            + self.runtime_tools.len();
+        let counts = [
+            self.extensions.len(),
+            skills_count,
+            connectors_count,
             self.marketplace.len(),
         ];
         div()
@@ -1093,10 +1184,11 @@ impl ExtensionsModal {
         on_action: ExtensionsHandler,
     ) -> Div {
         let (value, cursor, anchor) = self.text_selection_for_search();
-        let placeholder = if self.active_tab == ExtensionsTab::Discover {
-            "Search MCP registry & configured sources…"
-        } else {
-            "Filter installed extensions…"
+        let placeholder = match self.active_tab {
+            ExtensionsTab::Discover => "Search MCP registry & configured sources…",
+            ExtensionsTab::Skills => "Filter built-in & extension skills…",
+            ExtensionsTab::Connectors => "Filter MCP servers & built-in tools…",
+            ExtensionsTab::Extensions => "Filter installed extensions…",
         };
         div()
             .px(px(28.0))
@@ -1651,6 +1743,401 @@ impl ExtensionsModal {
             grid = grid.child(cards);
         }
         grid
+    }
+
+    fn render_skills_grid(
+        &self,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        columns: usize,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let skills = self.filtered_skills();
+        let builtin_count = self
+            .runtime_skills
+            .iter()
+            .filter(|skill| skill.extension_id.is_none())
+            .count();
+        let extension_skill_count = self.runtime_skills.len().saturating_sub(builtin_count);
+        let subtitle = format!(
+            "{builtin_count} built-in · {extension_skill_count} from extensions · Loaded into Hex Harness"
+        );
+        if skills.is_empty() {
+            return div()
+                .px(px(28.0))
+                .py(px(56.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.0))
+                .child(extension_mark(theme, 42.0))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("No matching skills"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text_muted)
+                        .child("Clear the filter to see all built-in and extension skills."),
+                )
+                .when(!self.query.is_empty(), |view| {
+                    view.child(secondary_button(
+                        theme,
+                        motion,
+                        "Clear search",
+                        "extensions_skills_clear_search",
+                        true,
+                        ExtensionsInteraction::ClearSearch,
+                        on_action,
+                    ))
+                });
+        }
+        let mut grid = div()
+            .px(px(28.0))
+            .pb(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .pb(px(2.0))
+                    .text_size(px(11.5))
+                    .text_color(theme.mockup_text_dim)
+                    .child(subtitle),
+            );
+        for row in skills.chunks(columns) {
+            let mut cards = div().flex().flex_row().gap(px(12.0)).items_start();
+            for skill in row {
+                let highlighted = skills
+                    .get(self.selected)
+                    .is_some_and(|current| current.id == skill.id);
+                cards = cards.child(self.render_skill_card(
+                    skill,
+                    highlighted,
+                    theme,
+                    on_action.clone(),
+                ));
+            }
+            for _ in row.len()..columns {
+                cards = cards.child(div().flex_1());
+            }
+            grid = grid.child(cards);
+        }
+        grid
+    }
+
+    fn render_skill_card(
+        &self,
+        skill: &SkillListEntry,
+        highlighted: bool,
+        theme: &HermesTheme,
+        on_action: ExtensionsHandler,
+    ) -> Stateful<Div> {
+        let is_builtin = skill.extension_id.is_none();
+        let subtitle = if let Some(extension_id) = &skill.extension_id {
+            format!("Extension · {extension_id}")
+        } else {
+            "Built-in · Hex Harness".to_string()
+        };
+        let mut card = div()
+            .id(SharedString::from(format!(
+                "runtime_skill_card_{}",
+                safe_id(&skill.id)
+            )))
+            .debug_selector(|| format!("runtime_skill_card_{}", safe_id(&skill.id)))
+            .flex_1()
+            .min_w_0()
+            .min_h(px(142.0))
+            .p(px(16.0))
+            .rounded(px(12.0))
+            .bg(if highlighted {
+                theme.mockup_hover
+            } else {
+                theme.mockup_body
+            })
+            .border_1()
+            .border_color(if highlighted {
+                theme.mockup_accent_border
+            } else {
+                theme.mockup_border
+            })
+            .flex()
+            .flex_col()
+            .gap(px(10.0));
+        if let Some(extension_id) = skill.extension_id.clone() {
+            card = card.cursor_pointer().on_click(move |event, window, cx| {
+                on_action(
+                    ExtensionsInteraction::Select(extension_id.clone()),
+                    event,
+                    window,
+                    cx,
+                )
+            });
+        }
+        card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(11.0))
+                .child(initials_avatar(theme, &skill.id, &skill.name, "SK"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text_bright)
+                                .truncate()
+                                .child(skill.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme.mockup_text_dim)
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                )
+                .child(origin_chip(
+                    theme,
+                    if is_builtin { "Built-in" } else { "Extension" },
+                    is_builtin,
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .line_height(px(16.5))
+                .text_color(theme.mockup_text_muted)
+                .line_clamp(3)
+                .child(if skill.description.trim().is_empty() {
+                    "Preinstalled Hex Harness workflow skill.".to_string()
+                } else {
+                    skill.description.clone()
+                }),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(status_chip(theme, &skill.status))
+                .child(meta_chip(theme, &skill.risk_class)),
+        )
+    }
+
+    fn render_connectors_view(
+        &self,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        columns: usize,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let extensions = self.filtered_extensions();
+        let tools = self.filtered_tools();
+        if extensions.is_empty() && tools.is_empty() {
+            let discover_count = self.marketplace.len();
+            let discover_label: &'static str = if discover_count > 0 {
+                "Browse Marketplace"
+            } else {
+                "Discover Extensions"
+            };
+            return div()
+                .px(px(28.0))
+                .py(px(56.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.0))
+                .child(extension_mark(theme, 42.0))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("No connectors or tools available"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text_muted)
+                        .child("Connect to a runtime or browse Discover for MCP connectors."),
+                )
+                .child(primary_button(
+                    theme,
+                    motion,
+                    discover_label,
+                    "extensions_connectors_discover",
+                    !self.busy,
+                    ExtensionsInteraction::SetTab(ExtensionsTab::Discover),
+                    on_action,
+                ));
+        }
+
+        let mut container = div().pb(px(24.0)).flex().flex_col().gap(px(16.0));
+        if !extensions.is_empty() {
+            container = container
+                .child(
+                    div()
+                        .px(px(28.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.mockup_text_dim)
+                        .child(format!("Installed MCP Extensions ({})", extensions.len())),
+                )
+                .child(self.render_grid(theme, motion, columns, on_action));
+        }
+
+        if !tools.is_empty() {
+            let mcp_count = tools.iter().filter(|tool| is_mcp_tool(&tool.name)).count();
+            let builtin_count = tools.len().saturating_sub(mcp_count);
+            let mut grid = div()
+                .px(px(28.0))
+                .pb(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text_dim)
+                                .child(format!(
+                                    "Live Harness Tools ({builtin_count} built-in · {mcp_count} MCP)"
+                                )),
+                        ),
+                );
+            let extension_offset = extensions.len();
+            let mut index = 0usize;
+            for row in tools.chunks(columns) {
+                let mut cards = div().flex().flex_row().gap(px(12.0)).items_start();
+                for tool in row {
+                    let highlighted = self.selected == extension_offset + index;
+                    cards = cards.child(self.render_tool_card(tool, highlighted, theme));
+                    index += 1;
+                }
+                for _ in row.len()..columns {
+                    cards = cards.child(div().flex_1());
+                }
+                grid = grid.child(cards);
+            }
+            container = container.child(grid);
+        }
+        container
+    }
+
+    fn render_tool_card(
+        &self,
+        tool: &ToolDefinition,
+        highlighted: bool,
+        theme: &HermesTheme,
+    ) -> Stateful<Div> {
+        let is_mcp = is_mcp_tool(&tool.name);
+        div()
+            .id(SharedString::from(format!(
+                "runtime_tool_card_{}",
+                safe_id(&tool.name)
+            )))
+            .debug_selector(|| format!("runtime_tool_card_{}", safe_id(&tool.name)))
+            .flex_1()
+            .min_w_0()
+            .min_h(px(132.0))
+            .p(px(16.0))
+            .rounded(px(12.0))
+            .bg(if highlighted {
+                theme.mockup_hover
+            } else {
+                theme.mockup_body
+            })
+            .border_1()
+            .border_color(if highlighted {
+                theme.mockup_accent_border
+            } else {
+                theme.mockup_border
+            })
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(11.0))
+                    .child(initials_avatar(theme, &tool.name, &tool.name, "TL"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.mockup_text_bright)
+                                    .truncate()
+                                    .child(tool.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .truncate()
+                                    .child(if is_mcp {
+                                        "MCP Connector Tool"
+                                    } else {
+                                        "Built-in Harness Tool"
+                                    }),
+                            ),
+                    )
+                    .child(origin_chip(
+                        theme,
+                        if is_mcp { "MCP" } else { "Built-in" },
+                        !is_mcp,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(16.5))
+                    .text_color(theme.mockup_text_muted)
+                    .line_clamp(3)
+                    .child(if tool.description.trim().is_empty() {
+                        "Registered Harness runtime tool.".to_string()
+                    } else {
+                        tool.description.clone()
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(status_chip(theme, "active"))
+                    .when_some(tool.risk_class.clone(), |view, risk| {
+                        view.child(meta_chip(theme, &risk))
+                    }),
+            )
     }
 
     fn render_card(
@@ -2455,6 +2942,47 @@ fn marketplace_avatar(theme: &HermesTheme, entry: &MarketplaceEntry) -> Div {
     initials_avatar(theme, &entry.id, &entry.name, "MC")
 }
 
+fn is_mcp_tool(name: &str) -> bool {
+    name.starts_with("mcp_") || name.contains("__") || name.contains(':')
+}
+
+fn origin_chip(theme: &HermesTheme, label: &str, builtin: bool) -> Div {
+    div()
+        .px(px(7.0))
+        .py(px(3.0))
+        .rounded(px(6.0))
+        .bg(if builtin {
+            rgba(0x6e9eff18)
+        } else {
+            rgba(0xffffff08)
+        })
+        .border_1()
+        .border_color(if builtin {
+            theme.mockup_accent_border
+        } else {
+            theme.mockup_border
+        })
+        .text_size(px(9.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if builtin {
+            theme.accent_blue()
+        } else {
+            theme.mockup_text_muted
+        })
+        .child(label.to_string())
+}
+
+fn meta_chip(theme: &HermesTheme, label: &str) -> Div {
+    div()
+        .px(px(6.0))
+        .py(px(3.0))
+        .rounded(px(6.0))
+        .bg(theme.mockup_chip)
+        .text_size(px(9.5))
+        .text_color(theme.mockup_text_dim)
+        .child(label.to_string())
+}
+
 fn status_chip(theme: &HermesTheme, status: &str) -> Div {
     let (label, color) = match status {
         "active" => ("Active", theme.sage_fg()),
@@ -2778,5 +3306,64 @@ mod tests {
         ));
         assert!(!modal.extensions[0].enabled);
         assert_eq!(modal.extensions[0].status, "candidate");
+    }
+
+    #[test]
+    fn filters_runtime_skills_and_tools_with_builtin_priority() {
+        let mut modal = ExtensionsModal::new();
+        modal.apply_skills(vec![
+            SkillListEntry {
+                id: "ext:custom-skill".to_string(),
+                name: "a-extension-skill".to_string(),
+                description: "From custom extension".to_string(),
+                status: "active".to_string(),
+                risk_class: "R1".to_string(),
+                bundle_sha256: None,
+                extension_id: Some("com.example.ext".to_string()),
+            },
+            SkillListEntry {
+                id: "builtin:systematic-debugging".to_string(),
+                name: "systematic-debugging".to_string(),
+                description: "Built-in debugging skill".to_string(),
+                status: "active".to_string(),
+                risk_class: "R0".to_string(),
+                bundle_sha256: None,
+                extension_id: None,
+            },
+        ]);
+        modal.apply_tools(vec![
+            ToolDefinition {
+                name: "bash".to_string(),
+                description: "Run shell commands".to_string(),
+                parameters: serde_json::json!({}),
+                risk_class: Some("R2".to_string()),
+            },
+            ToolDefinition {
+                name: "mcp_github__list_issues".to_string(),
+                description: "List GitHub issues".to_string(),
+                parameters: serde_json::json!({}),
+                risk_class: Some("R1".to_string()),
+            },
+        ]);
+
+        modal.active_tab = ExtensionsTab::Skills;
+        assert_eq!(modal.visible_count(), 2);
+        let skills = modal.filtered_skills();
+        assert_eq!(skills[0].id, "builtin:systematic-debugging");
+        assert!(modal.handle_key("enter").is_none());
+        modal.selected = 1;
+        assert!(matches!(
+            modal.handle_key("enter"),
+            Some(ExtensionsInteraction::Select(id)) if id == "com.example.ext"
+        ));
+
+        modal.active_tab = ExtensionsTab::Connectors;
+        assert_eq!(modal.visible_count(), 2);
+        modal.query = "bash".to_string();
+        let tools = modal.filtered_tools();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "bash");
+        assert!(!is_mcp_tool(&tools[0].name));
+        assert!(is_mcp_tool("mcp_github__list_issues"));
     }
 }

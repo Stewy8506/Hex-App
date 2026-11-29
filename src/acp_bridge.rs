@@ -705,6 +705,14 @@ impl AcpBridge {
         client.extensions_list().await
     }
 
+    pub async fn skills_list(
+        &self,
+        params: hex_protocol::models::SkillsListParams,
+    ) -> Result<hex_protocol::models::SkillsListResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.skills_list(params).await
+    }
+
     pub async fn extensions_get(
         &self,
         extension_id: &str,

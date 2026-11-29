@@ -435,6 +435,29 @@ async fn handle_request(
             )
             .await;
         }
+        "skills/list" => {
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "skills": [
+                            {
+                                "id": "builtin:systematic-debugging",
+                                "name": "systematic-debugging",
+                                "description": "Root-cause debugging workflow.",
+                                "status": "active",
+                                "riskClass": "R0",
+                                "extensionId": null
+                            }
+                        ],
+                        "revision": "sha256:mock-skills"
+                    }
+                }),
+            )
+            .await;
+        }
         "extensions/search" => {
             send_line(
                 &writer,
@@ -5207,7 +5230,13 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
         "Extensions ({ext_btn:?}) must sit below Teams ({teams_btn:?})"
     );
 
-    // 2. Clicking Extensions opens the full-page workspace and auto-fetches Discover results.
+    // 2. Clicking Extensions opens the full-page workspace and auto-fetches skills, tools & marketplace.
+    *state.tools.lock().unwrap() = vec![json!({
+        "name": "bash",
+        "description": "Execute shell commands in the workspace.",
+        "parameters": {"type": "object"},
+        "riskClass": "R2"
+    })];
     click_debug_element(vc, "feature_extensions");
     pump_until(vc, &view, "extensions marketplace loaded", |v| {
         v.show_extensions_for_test() && v.extensions_marketplace_len_for_test() == 1
@@ -5216,14 +5245,25 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     assert!(snap(vc, &view, |v| v.shell.sidebar.extensions_active));
     assert!(vc.debug_bounds("extensions_search").is_some());
 
-    // 3. Switching to Discover shows fetched marketplace cards cleanly.
+    // 3. Skills tab shows preinstalled built-in skills; Connectors shows live built-in tools.
+    click_debug_element(vc, "extensions_tab_Skills");
+    finish_motion(vc, &view);
+    assert!(vc
+        .debug_bounds("runtime_skill_card_builtin_systematic_debugging")
+        .is_some());
+
+    click_debug_element(vc, "extensions_tab_Connectors");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("runtime_tool_card_bash").is_some());
+
+    // 4. Switching to Discover shows fetched marketplace cards cleanly.
     click_debug_element(vc, "extensions_tab_Discover");
     finish_motion(vc, &view);
     assert!(vc
         .debug_bounds("marketplace_card_io_example_weather")
         .is_some());
 
-    // 4. Header back navigation returns cleanly from Extensions page.
+    // 5. Header back navigation returns cleanly from Extensions page.
     click_debug_element(vc, "nav_back");
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| !v.show_extensions_for_test()));

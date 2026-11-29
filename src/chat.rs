@@ -9363,7 +9363,15 @@ impl ChatView {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let result = rt.spawn(async move { bridge.extensions_list().await }).await;
+            let result = rt
+                .spawn(async move {
+                    let ext_fut = bridge.extensions_list();
+                    let skills_fut =
+                        bridge.skills_list(hex_protocol::models::SkillsListParams::default());
+                    let tools_fut = bridge.tools_list();
+                    tokio::join!(ext_fut, skills_fut, tools_fut)
+                })
+                .await;
             this.update(cx, |view, cx| {
                 if view.extensions_generation != generation || view.extensions_request != request {
                     return;
@@ -9371,25 +9379,39 @@ impl ChatView {
                 let mut refresh_detail = false;
                 let mut trigger_discover = false;
                 match result {
-                    Ok(Ok(response)) => {
-                        let presentation = response.presentation.clone();
-                        let count = response.extensions.len();
-                        view.shell.sidebar.extensions_count = count;
-                        if let Some(modal) = view.active_extensions_mut() {
-                            refresh_detail = selected_id.as_ref().is_some_and(|id| {
-                                response.extensions.iter().any(|extension| &extension.id == id)
-                            });
-                            modal.apply_list(response);
-                            trigger_discover = !modal.discovery_loaded;
+                    Ok((ext_res, skills_res, tools_res)) => {
+                        match ext_res {
+                            Ok(response) => {
+                                let presentation = response.presentation.clone();
+                                let count = response.extensions.len();
+                                view.shell.sidebar.extensions_count = count;
+                                if let Some(modal) = view.active_extensions_mut() {
+                                    refresh_detail = selected_id.as_ref().is_some_and(|id| {
+                                        response.extensions.iter().any(|extension| &extension.id == id)
+                                    });
+                                    modal.apply_list(response);
+                                    trigger_discover = !modal.discovery_loaded;
+                                }
+                                view.apply_extension_presentation(presentation, cx);
+                            }
+                            Err(error) => {
+                                if let Some(modal) = view.active_extensions_mut() {
+                                    modal.set_error(format!(
+                                        "Could not load extensions: {}",
+                                        extension_error("load extensions", &error)
+                                    ));
+                                }
+                            }
                         }
-                        view.apply_extension_presentation(presentation, cx);
-                    }
-                    Ok(Err(error)) => {
-                        if let Some(modal) = view.active_extensions_mut() {
-                            modal.set_error(format!(
-                                "Could not load extensions: {}",
-                                extension_error("load extensions", &error)
-                            ));
+                        if let Ok(skills_resp) = skills_res {
+                            if let Some(modal) = view.active_extensions_mut() {
+                                modal.apply_skills(skills_resp.skills);
+                            }
+                        }
+                        if let Ok(tools) = tools_res {
+                            if let Some(modal) = view.active_extensions_mut() {
+                                modal.apply_tools(tools);
+                            }
                         }
                     }
                     Err(error) => {
