@@ -3703,7 +3703,7 @@ fn render_logo_badge(
         .filter(|p| !p.is_empty() && std::path::Path::new(p).is_file());
     let source: ImageSource = match valid_local_path {
         Some(path) => ImageSource::from(PathBuf::from(path)),
-        None => ImageSource::from(asset_path),
+        None => ImageSource::from(asset_path.clone()),
     };
     let img_size = if framed && valid_local_path.is_none() {
         (size * 0.58).round()
@@ -3730,6 +3730,12 @@ fn render_logo_badge(
                 .into_any_element()
         });
 
+    let copy_path: PathBuf = match valid_local_path {
+        Some(path) => PathBuf::from(path),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join(&asset_path),
+    };
     let mut box_div = div()
         .size(px(size))
         .flex_none()
@@ -3738,6 +3744,9 @@ fn render_logo_badge(
         .flex()
         .items_center()
         .justify_center()
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            crate::ui::copy_image_file_to_clipboard(&copy_path, cx);
+        })
         .child(image);
     if framed {
         box_div = box_div

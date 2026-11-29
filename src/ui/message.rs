@@ -460,7 +460,12 @@ fn render_inline_tokens_styled(
         return div()
             .w_full()
             .min_w_0()
-            .child(StyledText::new(full_text).with_runs(runs));
+            .child(crate::ui::SelectableText::new(
+                format!("sel_inline_{id_prefix}"),
+                full_text,
+                Some(runs),
+                rgba(0x7aa7ff40).into(),
+            ));
     }
 
     // Interactive and code-bearing paragraphs use wrapping, non-shrinking inline
@@ -562,7 +567,12 @@ fn render_inline_markdown_styled(
         return div()
             .w_full()
             .min_w_0()
-            .child(StyledText::new(full_text).with_runs(runs));
+            .child(crate::ui::SelectableText::new(
+                format!("sel_inline_{id_prefix}"),
+                full_text,
+                Some(runs),
+                rgba(0x7aa7ff40).into(),
+            ));
     }
     render_inline_tokens_styled(
         &tokens,
@@ -925,7 +935,12 @@ fn render_code_block(
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
                 .text_color(theme.mockup_text_base)
                 .whitespace_nowrap()
-                .child(preview),
+                .child(crate::ui::SelectableText::new(
+                    format!("sel_code_{id}"),
+                    preview,
+                    None,
+                    rgba(0x7aa7ff40).into(),
+                )),
         );
     if truncated {
         block = block.child(preview_notice(theme));
@@ -1125,7 +1140,12 @@ impl UserMessageCard {
             }
             bubble = bubble.child(chips);
         }
-        bubble = bubble.child(self.content.clone());
+        bubble = bubble.child(crate::ui::SelectableText::new(
+            format!("sel_user_{}", self.id),
+            self.content.clone(),
+            None,
+            rgba(0x7aa7ff40).into(),
+        ));
         div().w_full().flex().flex_row().justify_end().child(bubble)
     }
 }

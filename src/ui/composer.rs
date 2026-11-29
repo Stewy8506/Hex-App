@@ -19,6 +19,10 @@ use crate::ui::token_gauge::TokenGaugeWidget;
 /// One-shot glow entrance duration in milliseconds.
 pub const GLOW_ENTRANCE_DURATION_MS: u64 = 600;
 
+/// One-shot reactive bloom duration in milliseconds (triggered on focus,
+/// mode switch, or prompt send; rests calmly at `HALO_STATIC_OPACITY`).
+pub const GLOW_BLOOM_DURATION_MS: u64 = 900;
+
 /// Minimum glow alpha (exhale) from the mockup's breathe keyframes.
 pub const GLOW_MIN_ALPHA: f32 = 0.32;
 
@@ -44,9 +48,8 @@ pub const GLOW_START_ALPHA: f32 = 0.6;
 /// `.08` dip is approximated away — GPUI gradients have exactly two stops).
 pub const GLOW_END_ALPHA: f32 = 0.4;
 
-/// Static halo opacity used under reduced motion (mockup pre-animation
-/// `opacity:.5`).
-pub const HALO_STATIC_OPACITY: f32 = 0.5;
+/// Static halo opacity at rest (calmer than the original 0.50 resting value).
+pub const HALO_STATIC_OPACITY: f32 = 0.42;
 
 /// Composer card corner radius (mockup `border-radius:24px`).
 pub const CARD_RADIUS: f32 = 24.0;
@@ -170,6 +173,18 @@ pub fn glow_entrance_opacity(phase: f32) -> f32 {
     GLOW_MIN_ALPHA + (HALO_STATIC_OPACITY - GLOW_MIN_ALPHA) * phase.clamp(0.0, 1.0)
 }
 
+/// Smooth 1-shot bloom envelope `0.0 -> 1.0 -> 0.0` over `[0.0, 1.0]`:
+/// quick smooth rise in the first 28%, then a calm settle back to rest.
+pub fn glow_bloom_envelope(phase: f32) -> f32 {
+    let p = phase.clamp(0.0, 1.0);
+    let smooth = |u: f32| u * u * (3.0 - 2.0 * u);
+    if p < 0.28 {
+        smooth(p / 0.28)
+    } else {
+        1.0 - smooth((p - 0.28) / 0.72)
+    }
+}
+
 /// The two gradient stops backing [`glow_halo_gradient`], exposed for tests
 /// (GPUI `Background` fields are crate-private).
 pub fn glow_gradient_stops(accent: Rgba) -> (Hsla, Hsla) {
@@ -208,6 +223,26 @@ pub fn glow_shadow_stack(accent: Rgba) -> Vec<BoxShadow> {
     ]
 }
 
+/// Shadow stack modulated by a reactive bloom `envelope ∈ [0.0, 1.0]`.
+pub fn glow_shadow_stack_bloom(accent: Rgba, envelope: f32) -> Vec<BoxShadow> {
+    let b = envelope.clamp(0.0, 1.0);
+    let blur = HALO_BLUR + 6.0 * b;
+    vec![
+        BoxShadow {
+            color: rgba_to_hsla(accent, 0.45 + 0.16 * b),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(blur),
+            spread_radius: px(0.0),
+        },
+        BoxShadow {
+            color: rgba_to_hsla(accent, 0.18 + 0.10 * b),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(blur),
+            spread_radius: px(6.0 + 3.5 * b),
+        },
+    ]
+}
+
 /// Painted geometry of one glow card, recorded for the one-card smoke tests.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlowCardPaint {
@@ -233,6 +268,16 @@ pub fn glow_card(inner: Div, theme: &HermesTheme, reduced: bool) -> Div {
 }
 
 pub fn glow_card_with_accent(inner: Div, theme: &HermesTheme, reduced: bool, accent: Rgba) -> Div {
+    glow_card_with_bloom(inner, theme, reduced, accent, 0)
+}
+
+pub fn glow_card_with_bloom(
+    inner: Div,
+    theme: &HermesTheme,
+    reduced: bool,
+    accent: Rgba,
+    bloom_generation: u64,
+) -> Div {
     let border_color = Rgba {
         a: theme.mockup_accent_border.a,
         ..accent
@@ -261,12 +306,23 @@ pub fn glow_card_with_accent(inner: Div, theme: &HermesTheme, reduced: bool, acc
 
     let halo = if reduced {
         halo.opacity(HALO_STATIC_OPACITY).into_any_element()
-    } else {
+    } else if bloom_generation == 0 {
         halo.with_animation(
             "glow-entrance",
             Animation::new(std::time::Duration::from_millis(GLOW_ENTRANCE_DURATION_MS))
                 .with_easing(|phase| phase * phase * (3.0 - 2.0 * phase)),
             |el, phase| el.opacity(glow_entrance_opacity(phase)),
+        )
+        .into_any_element()
+    } else {
+        halo.with_animation(
+            ("glow-bloom", bloom_generation),
+            Animation::new(std::time::Duration::from_millis(GLOW_BLOOM_DURATION_MS)),
+            move |el, phase| {
+                let envelope = glow_bloom_envelope(phase);
+                el.shadow(glow_shadow_stack_bloom(accent, envelope))
+                    .opacity(HALO_STATIC_OPACITY + 0.26 * envelope)
+            },
         )
         .into_any_element()
     };
@@ -459,9 +515,10 @@ mod planning_tests {
 #[cfg(test)]
 mod glow_tests {
     use super::{
-        breathe_easing, context_label, glow_alpha, glow_entrance_opacity, glow_gradient_stops,
-        glow_shadow_stack, GLOW_END_ALPHA, GLOW_ENTRANCE_DURATION_MS, GLOW_MAX_ALPHA,
-        GLOW_MIN_ALPHA, GLOW_START_ALPHA, HALO_BLUR, HALO_STATIC_OPACITY,
+        breathe_easing, context_label, glow_alpha, glow_bloom_envelope, glow_entrance_opacity,
+        glow_gradient_stops, glow_shadow_stack, glow_shadow_stack_bloom, GLOW_BLOOM_DURATION_MS,
+        GLOW_END_ALPHA, GLOW_ENTRANCE_DURATION_MS, GLOW_MAX_ALPHA, GLOW_MIN_ALPHA,
+        GLOW_START_ALPHA, HALO_BLUR, HALO_STATIC_OPACITY,
     };
 
     #[test]
@@ -529,5 +586,19 @@ mod glow_tests {
         assert_eq!(context_label(0.0), "Context 0% full");
         assert_eq!(context_label(1.0), "Context 100% full");
         assert_eq!(context_label(0.376), "Context 38% full");
+    }
+
+    #[test]
+    fn test_glow_bloom_envelope_rises_and_settles_smoothly() {
+        assert_eq!(GLOW_BLOOM_DURATION_MS, 900);
+        assert!((glow_bloom_envelope(0.0) - 0.0).abs() < 1e-5);
+        assert!((glow_bloom_envelope(0.28) - 1.0).abs() < 1e-5);
+        assert!((glow_bloom_envelope(1.0) - 0.0).abs() < 1e-5);
+        assert!(glow_bloom_envelope(0.14) < glow_bloom_envelope(0.28));
+        assert!(glow_bloom_envelope(0.60) > glow_bloom_envelope(0.90));
+
+        let shadows = glow_shadow_stack_bloom(gpui::rgb(0x7aa7ff), 1.0);
+        assert_eq!(shadows.len(), 2);
+        assert!(shadows[0].blur_radius > gpui::px(HALO_BLUR));
     }
 }

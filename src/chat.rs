@@ -52,7 +52,7 @@ use crate::shortcuts::{
 };
 use crate::theme::{HermesTheme, MockupTypeScale};
 use crate::ui::composer::{
-    context_bar, glow_card_with_accent, matching_slash_commands, parse_slash_dispatch,
+    context_bar, glow_card_with_bloom, matching_slash_commands, parse_slash_dispatch,
     SlashDispatch, COMPOSER_COLUMN_GAP, SESSION_PLACEHOLDER,
 };
 use crate::ui::feed::{ApprovalCard, ApprovalCardState, ApprovalVisual, MessageFeed, MessageItem};
@@ -288,6 +288,7 @@ pub fn init_app(cx: &mut App) {
     }
     HermesTheme::init(cx);
     cx.set_global(motion::MotionSystem::new());
+    cx.set_global(crate::ui::TextSelectionGlobal::default());
     init_shortcuts(cx);
     init_menus(cx);
     cx.bind_keys(composer_keybindings());
@@ -757,6 +758,8 @@ pub struct ChatView {
     /// Full-page Extensions destination below Teams in the sidebar.
     show_extensions: bool,
     extensions_page: ExtensionsModal,
+    extensions_search_request: u64,
+    composer_bloom_gen: u64,
     /// Latest verified update plan from `cloud/update/check` (signed in only).
     cloud_update: Option<CloudUpdatePlan>,
     /// Current or exiting banner content kept mounted until its springs settle.
@@ -992,6 +995,8 @@ impl ChatView {
             team_workspace,
             show_extensions: false,
             extensions_page: ExtensionsModal::new(),
+            extensions_search_request: 0,
+            composer_bloom_gen: 0,
             cloud_update: None,
             update_banner_visual: None,
             feed_list,
@@ -1473,7 +1478,11 @@ impl ChatView {
                 .set_error("Runtime offline — connect HEX to manage extensions.");
         } else {
             self.extensions_page.clear_feedback();
+            let needs_discovery = !self.extensions_page.discovery_loaded;
             self.refresh_extensions(cx);
+            if needs_discovery {
+                self.search_extensions(false, cx);
+            }
         }
         cx.notify();
     }
@@ -2970,6 +2979,9 @@ impl ChatView {
             {
                 self.server_version = Some(format!("{server_name} {server_version}"));
                 self.refresh_extensions(cx);
+                if !self.extensions_page.discovery_loaded {
+                    self.search_extensions(false, cx);
+                }
             }
             if let AcpEvent::Disconnected { reason } = &event {
                 self.shell.feed.add_system_notice(format!(
@@ -4252,11 +4264,16 @@ impl ChatView {
     // Turns
     // ------------------------------------------------------------------
 
+    fn trigger_composer_bloom(&mut self) {
+        self.composer_bloom_gen = self.composer_bloom_gen.wrapping_add(1).max(1);
+    }
+
     fn submit_prompt(&mut self, cx: &mut Context<Self>) {
         let text = self.content.trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
+        self.trigger_composer_bloom();
         self.submit_text(text, cx);
     }
 
@@ -4288,6 +4305,7 @@ impl ChatView {
 
     fn set_session_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
         self.session_mode = mode;
+        self.trigger_composer_bloom();
         if let Some(session_id) = self.shell.active_session_id.clone() {
             let bridge = self.bridge.clone();
             let rt = self.rt.clone();
@@ -6536,6 +6554,11 @@ impl ChatView {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
+        } else if let Some(selected) = cx
+            .try_global::<crate::ui::TextSelectionGlobal>()
+            .and_then(|g| g.selected_text())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
         } else if let Some(text) = self.last_assistant_content() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -7045,6 +7068,9 @@ impl ChatView {
     ) {
         if self.shell.active_modal.is_open() {
             return;
+        }
+        if !self.focus_handle.is_focused(window) {
+            self.trigger_composer_bloom();
         }
         self.focus_handle.focus(window);
         self.is_selecting = true;
@@ -8460,8 +8486,13 @@ impl ChatView {
             .child(toolbar);
 
         let accent = self.current_mode_glow_accent(theme, cx);
-        let glow =
-            glow_card_with_accent(column, theme, motion::MotionSystem::is_reduced(cx), accent);
+        let glow = glow_card_with_bloom(
+            column,
+            theme,
+            motion::MotionSystem::is_reduced(cx),
+            accent,
+            self.composer_bloom_gen,
+        );
 
         let slash_matches = matching_slash_commands(&self.content);
         let slash_popover = (!slash_matches.is_empty() && !running && !clarifying).then(|| {
@@ -9320,6 +9351,14 @@ impl ChatView {
         }
     }
 
+    fn extensions_target_mut(&mut self) -> &mut ExtensionsModal {
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal
+        } else {
+            &mut self.extensions_page
+        }
+    }
+
     fn open_extensions_modal(&mut self, cx: &mut Context<Self>) {
         if matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
             self.extensions_generation = self.extensions_generation.wrapping_add(1);
@@ -9357,8 +9396,9 @@ impl ChatView {
         let selected_id = self
             .active_extensions()
             .and_then(|modal| modal.selected_id.clone());
-        if let Some(modal) = self.active_extensions_mut() {
-            modal.busy = true;
+        let is_open = self.has_extensions_surface();
+        if is_open && !self.extensions_target_mut().discovery_loaded {
+            self.extensions_target_mut().busy = true;
         }
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
@@ -9385,18 +9425,17 @@ impl ChatView {
                                 let presentation = response.presentation.clone();
                                 let count = response.extensions.len();
                                 view.shell.sidebar.extensions_count = count;
-                                if let Some(modal) = view.active_extensions_mut() {
-                                    refresh_detail = selected_id.as_ref().is_some_and(|id| {
-                                        response.extensions.iter().any(|extension| &extension.id == id)
-                                    });
-                                    modal.apply_list(response);
-                                    trigger_discover = !modal.discovery_loaded;
-                                }
+                                let modal = view.extensions_target_mut();
+                                refresh_detail = selected_id.as_ref().is_some_and(|id| {
+                                    response.extensions.iter().any(|extension| &extension.id == id)
+                                });
+                                modal.apply_list(response);
+                                trigger_discover = !modal.discovery_loaded;
                                 view.apply_extension_presentation(presentation, cx);
                             }
                             Err(error) => {
-                                if let Some(modal) = view.active_extensions_mut() {
-                                    modal.set_error(format!(
+                                if view.has_extensions_surface() {
+                                    view.extensions_target_mut().set_error(format!(
                                         "Could not load extensions: {}",
                                         extension_error("load extensions", &error)
                                     ));
@@ -9404,19 +9443,15 @@ impl ChatView {
                             }
                         }
                         if let Ok(skills_resp) = skills_res {
-                            if let Some(modal) = view.active_extensions_mut() {
-                                modal.apply_skills(skills_resp.skills);
-                            }
+                            view.extensions_target_mut().apply_skills(skills_resp.skills);
                         }
                         if let Ok(tools) = tools_res {
-                            if let Some(modal) = view.active_extensions_mut() {
-                                modal.apply_tools(tools);
-                            }
+                            view.extensions_target_mut().apply_tools(tools);
                         }
                     }
                     Err(error) => {
-                        if let Some(modal) = view.active_extensions_mut() {
-                            modal.set_error(format!(
+                        if view.has_extensions_surface() {
+                            view.extensions_target_mut().set_error(format!(
                                 "Extension inventory task aborted: {error}"
                             ));
                         }
@@ -9424,7 +9459,7 @@ impl ChatView {
                 }
                 if refresh_detail {
                     view.request_extension_detail(selected_id.expect("selected id"), cx);
-                } else if trigger_discover && view.show_extensions && view.bridge.is_connected() {
+                } else if trigger_discover && view.bridge.is_connected() {
                     view.search_extensions(false, cx);
                 }
                 cx.notify();
@@ -9622,21 +9657,20 @@ impl ChatView {
             return;
         }
         let generation = self.extensions_generation;
-        self.extensions_request = self.extensions_request.wrapping_add(1);
-        let request = self.extensions_request;
-        let Some((query, cursor)) = (match self.active_extensions_mut() {
-            Some(modal) => {
-                if modal.query.chars().count() > 200 {
-                    modal.set_error("Search is too long.");
-                    return;
-                }
-                modal.busy = true;
-                modal.clear_feedback();
-                Some((modal.query.clone(), append.then(|| modal.next_cursor.clone()).flatten()))
+        self.extensions_search_request = self.extensions_search_request.wrapping_add(1);
+        let request = self.extensions_search_request;
+        let is_open = self.has_extensions_surface();
+        let (query, cursor) = {
+            let modal = self.extensions_target_mut();
+            if modal.query.chars().count() > 200 {
+                modal.set_error("Search is too long.");
+                return;
             }
-            None => None,
-        }) else {
-            return;
+            if is_open && (!modal.discovery_loaded || !modal.query.trim().is_empty() || append) {
+                modal.busy = true;
+            }
+            modal.clear_feedback();
+            (modal.query.clone(), append.then(|| modal.next_cursor.clone()).flatten())
         };
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
@@ -9648,19 +9682,32 @@ impl ChatView {
             };
             let result = rt.spawn(async move { bridge.extensions_search(params).await }).await;
             this.update(cx, |view, cx| {
-                if view.extensions_generation != generation || view.extensions_request != request {
+                if view.extensions_generation != generation
+                    || view.extensions_search_request != request
+                {
                     return;
                 }
-                let Some(modal) = view.active_extensions_mut() else {
-                    return;
-                };
+                let is_open = view.has_extensions_surface();
+                let modal = view.extensions_target_mut();
                 match result {
                     Ok(Ok(response)) => modal.apply_search(response, append),
-                    Ok(Err(error)) => modal.set_error(format!(
-                        "Marketplace search failed: {}",
-                        extension_error("search", &error)
-                    )),
-                    Err(error) => modal.set_error(format!("Marketplace search task aborted: {error}")),
+                    Ok(Err(error)) => {
+                        if is_open {
+                            modal.set_error(format!(
+                                "Marketplace search failed: {}",
+                                extension_error("search", &error)
+                            ));
+                        } else {
+                            modal.busy = false;
+                        }
+                    }
+                    Err(error) => {
+                        if is_open {
+                            modal.set_error(format!("Marketplace search task aborted: {error}"));
+                        } else {
+                            modal.busy = false;
+                        }
+                    }
                 }
                 cx.notify();
             }).ok();

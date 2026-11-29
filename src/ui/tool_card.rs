@@ -596,7 +596,16 @@ impl ToolCallCard {
             } else {
                 theme.mockup_text_muted
             })
-            .child(preview);
+            .child(crate::ui::SelectableText::new(
+                format!(
+                    "sel_tool_{}_{}",
+                    self.call_id,
+                    if is_output { "out" } else { "in" }
+                ),
+                preview,
+                None,
+                rgba(0x7aa7ff40).into(),
+            ));
         if truncated {
             block = block.child(preview_notice(theme));
         }

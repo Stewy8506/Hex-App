@@ -18,6 +18,7 @@ pub mod payload;
 pub mod pill;
 pub mod planning;
 pub mod reasoning;
+pub mod selectable_text;
 pub mod session_list;
 pub mod shell;
 pub mod sidebar;
@@ -42,6 +43,10 @@ pub use planning::{
     ClarifyCard, ClarifyOutcome, PlanAction, PlanActionHandler, PlanArtifactCard, PlanningState,
 };
 pub use reasoning::{format_reasoning_elapsed, ThinkingDisclosure};
+pub use selectable_text::{
+    copy_image_bytes_to_clipboard, copy_image_file_to_clipboard, SelectableText,
+    TextSelectionGlobal,
+};
 pub use session_list::{
     classify_session_date, format_relative_time, SessionGroupCategory, SessionItem,
     SessionListView,
