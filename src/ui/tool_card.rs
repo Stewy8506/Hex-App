@@ -414,8 +414,8 @@ impl ToolCallCard {
         let values = reveal.map(|(reveal, cx)| reveal.values(cx));
         if values.map_or(self.input_expanded, RevealValues::is_visible) {
             let mut body = self.render_mono_block(theme, &self.arguments_json, false, on_copy);
-            if let Some(values) = values {
-                body = values.apply(body);
+            if let (Some((reveal, _)), Some(values)) = (reveal, values) {
+                body = reveal.collapsible(body, values);
             }
             section = section.child(body);
         }
@@ -447,8 +447,8 @@ impl ToolCallCard {
         let values = reveal.map(|(reveal, cx)| reveal.values(cx));
         if values.map_or(self.output_expanded, RevealValues::is_visible) {
             let mut body = self.render_mono_block(theme, output, true, on_copy);
-            if let Some(values) = values {
-                body = values.apply(body);
+            if let (Some((reveal, _)), Some(values)) = (reveal, values) {
+                body = reveal.collapsible(body, values);
             }
             section = section.child(body);
         }

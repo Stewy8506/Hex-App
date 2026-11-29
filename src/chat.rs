@@ -83,8 +83,8 @@ use crate::ui::pill::{
     mockup_icon_button, mockup_icon_button_motion, mockup_pill_chevron, text_tooltip,
 };
 use crate::ui::planning::{
-    is_planning_tool, render_todo_stack, ClarificationHandlers, ClarifyCard, ClarifyOutcome,
-    PlanAction, PlanActionHandler, PlanArtifactCard, PlanningState,
+    is_planning_tool, render_todo_stack_collapsible, ClarificationHandlers, ClarifyCard,
+    ClarifyOutcome, PlanAction, PlanActionHandler, PlanArtifactCard, PlanningState,
 };
 use crate::ui::session_list::SessionItem;
 use crate::ui::shell::AppShell;
@@ -506,11 +506,14 @@ async fn build_restored_feed(
             }
         };
         if !response.is_empty() {
-            feed.add_assistant_message(response);
+            feed.add_assistant_message(response.clone());
             if let Some(secs) = paged.turn.duration.filter(|d| *d >= 0.0) {
                 if let Some(MessageItem::Assistant(a)) = feed.messages.last_mut() {
                     a.work_duration_secs = Some(secs);
                 }
+            }
+            for plan in extract_restored_plans(&load.cwd, &response) {
+                feed.add_plan_artifact(PlanArtifactCard::new(plan));
             }
         }
     }
@@ -520,6 +523,50 @@ async fn build_restored_feed(
         );
     }
     MessageFeed::with_messages(feed.messages)
+}
+
+/// Extract any `.hex/plans/*.md` artifacts referenced in a restored turn and
+/// hydrate their Markdown content from the workspace when still present on disk.
+fn extract_restored_plans(cwd: &str, response: &str) -> Vec<PlanArtifact> {
+    let workspace = std::path::Path::new(cwd);
+    let mut seen = HashSet::new();
+    let mut plans = Vec::new();
+    let mut search_from = 0;
+    while let Some(rel_idx) = response[search_from..].find(".hex/plans/") {
+        let start = search_from + rel_idx;
+        let rest = &response[start..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '/' | '.' | '_' | '-'))
+            .unwrap_or(rest.len());
+        let candidate = &rest[..end];
+        search_from = start + end.max(1);
+        if !candidate.ends_with(".md") || !seen.insert(candidate.to_string()) {
+            continue;
+        }
+        let probe = PlanArtifactCard::new(PlanArtifact {
+            path: candidate.to_string(),
+            title: String::new(),
+            markdown: None,
+        });
+        let Some(disk_path) = probe.confined_workspace_path(workspace) else {
+            continue;
+        };
+        let Ok(markdown) = std::fs::read_to_string(&disk_path) else {
+            continue;
+        };
+        let title = markdown
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("# ").map(str::trim))
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Implementation Plan")
+            .to_string();
+        plans.push(PlanArtifact {
+            path: candidate.to_string(),
+            title,
+            markdown: Some(markdown),
+        });
+    }
+    plans
 }
 
 /// Fetch and validate every page of one turn field; None on any inconsistency.
@@ -635,6 +682,7 @@ pub struct ChatView {
     glow_mode_to: SessionMode,
     glow_from_color: Option<Hsla>,
     planning: PlanningState,
+    todos_expanded: bool,
     pending_planning: HashMap<String, DeferredPlanning>,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
@@ -722,6 +770,7 @@ pub struct ChatView {
     toast_generation: u64,
     /// True when the user scrolled up away from the bottom of the feed.
     feed_scrolled_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    feed_scroll_anim: Option<(f32, f32)>,
 }
 
 impl Focusable for ChatView {
@@ -864,6 +913,7 @@ impl ChatView {
             glow_mode_to: SessionMode::Agent,
             glow_from_color: None,
             planning: PlanningState::default(),
+            todos_expanded: true,
             pending_planning: HashMap::new(),
             model_id: None,
             model_catalog: cached_models,
@@ -913,6 +963,7 @@ impl ChatView {
             toast_message: None,
             toast_generation: 0,
             feed_scrolled_up,
+            feed_scroll_anim: None,
         };
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
@@ -3554,11 +3605,11 @@ impl ChatView {
                     .items_center()
                     .child(
                         div()
-                            .w(px(
+                            .w_full()
+                            .max_w(px(
                                 crate::ui::feed::FEED_COLUMN_WIDTH
                                     + 2.0 * crate::ui::feed::FEED_GUTTER,
                             ))
-                            .max_w_full()
                             .min_w_0()
                             .flex_1()
                             .pt(px(24.0))
@@ -3568,8 +3619,8 @@ impl ChatView {
                             .justify_end()
                             .child(
                                 div()
-                                    .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
-                                    .max_w_full()
+                                    .w_full()
+                                    .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
@@ -3580,11 +3631,11 @@ impl ChatView {
                     .child(
                         div()
                             .debug_selector(|| "home_composer_slot".to_string())
-                            .w(px(
+                            .w_full()
+                            .max_w(px(
                                 crate::ui::feed::FEED_COLUMN_WIDTH
                                     + 2.0 * crate::ui::feed::FEED_GUTTER,
                             ))
-                            .max_w_full()
                             .min_w_0()
                             .flex_none()
                             .flex()
@@ -3593,8 +3644,8 @@ impl ChatView {
                             .child(
                                 div()
                                     .relative()
-                                    .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
-                                    .max_w_full()
+                                    .w_full()
+                                    .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                     .min_w_0()
                                     .child(home_dock)
                                     .child(self.render_home_composer(theme, window, cx)),
@@ -3613,9 +3664,9 @@ impl ChatView {
                             .justify_start()
                             .when_some(self.home_connection_error.clone(), |c, msg| {
                                 c.child(
-                                    div()
-                                        .w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
-                                        .max_w_full()
+                                div()
+                                    .w_full()
+                                    .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                         .mt(px(34.0))
                                         .px(px(14.0))
                                         .py(px(8.0))
@@ -7747,8 +7798,8 @@ impl ChatView {
         });
         let mut composer = if session {
             div()
-                .w(px(crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
-                .max_w_full()
+                .w_full()
+                .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
                 .min_w_0()
                 .flex_none()
                 .flex()
@@ -7765,7 +7816,29 @@ impl ChatView {
                     ))
                 })
                 .when_some(
-                    render_todo_stack(&self.planning.todos, theme),
+                    {
+                        let weak = cx.entity().downgrade();
+                        let on_toggle: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+                            Rc::new(move |_, _, cx| {
+                                weak.update(cx, |this, cx| {
+                                    this.todos_expanded = !this.todos_expanded;
+                                    cx.notify();
+                                })
+                                .ok();
+                            });
+                        let reveal = motion::RevealMotion::for_identity(
+                            cx.entity().entity_id(),
+                            "todo_stack_reveal",
+                            "composer_todos",
+                        );
+                        render_todo_stack_collapsible(
+                            &self.planning.todos,
+                            self.todos_expanded,
+                            theme,
+                            Some(on_toggle),
+                            Some((reveal, cx)),
+                        )
+                    },
                     |c, stack| c.child(stack),
                 )
                 .when_some(clarification_card, |c, card| c.child(card))
@@ -7876,6 +7949,7 @@ impl ChatView {
             .unwrap_or(motion::RevealValues {
                 spatial: 1.0,
                 opacity: 1.0,
+                measured_height: None,
             });
         let mut layer = div()
             .relative()
@@ -7948,15 +8022,8 @@ impl ChatView {
                             .text_size(px(12.0))
                             .text_color(theme.mockup_text)
                             .hover(|s| s.bg(theme.mockup_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let count = this.shell.feed.len();
-                                this.feed_list.scroll_to(gpui::ListOffset {
-                                    item_ix: count,
-                                    offset_in_item: px(0.0),
-                                });
-                                this.feed_scrolled_up
-                                    .store(false, std::sync::atomic::Ordering::Relaxed);
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_jump_to_latest(window, cx);
                             }))
                             .child(crate::ui::icon_svg("chevron-down", 12.0).text_color(theme.accent_blue))
                             .child("Jump to latest"),
@@ -9635,6 +9702,71 @@ impl ChatView {
         .detach();
     }
 
+    fn feed_scroll_key(&self, cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity().entity_id(), "feed_jump_scroll")
+    }
+
+    fn start_jump_to_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.shell.feed.len();
+        let max_y = f32::from(self.feed_list.max_offset_for_scrollbar().height);
+        let start_y = (-f32::from(self.feed_list.scroll_px_offset_for_scrollbar().y)).clamp(0.0, max_y);
+        let key = self.feed_scroll_key(cx);
+        if motion::MotionSystem::is_reduced(cx) || (max_y - start_y) <= 1.0 {
+            self.feed_scroll_anim = None;
+            motion::MotionSystem::remove(cx, key);
+            self.feed_list.scroll_to(gpui::ListOffset {
+                item_ix: count,
+                offset_in_item: px(0.0),
+            });
+            self.feed_scrolled_up
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            cx.notify();
+            return;
+        }
+        self.feed_scroll_anim = Some((start_y, max_y));
+        motion::MotionSystem::snap(window, cx, key, 0.0, motion::SMOOTH);
+        motion::MotionSystem::set_target(window, cx, key, 1.0, motion::SMOOTH);
+        cx.notify();
+    }
+
+    fn sync_feed_scroll_motion(&mut self, cx: &mut Context<Self>) {
+        let Some((start_y, target_y)) = self.feed_scroll_anim else {
+            return;
+        };
+        let key = self.feed_scroll_key(cx);
+        let t = motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0);
+        let desired_y = start_y + (target_y - start_y) * t;
+        let current_y = -f32::from(self.feed_list.scroll_px_offset_for_scrollbar().y);
+        let delta = desired_y - current_y;
+        if delta.abs() > 0.25 {
+            self.feed_list.scroll_by(px(delta));
+        }
+        if t >= 1.0 || motion::MotionSystem::is_settled(&*cx, key) {
+            self.feed_list.scroll_to(gpui::ListOffset {
+                item_ix: self.shell.feed.len(),
+                offset_in_item: px(0.0),
+            });
+            self.feed_scroll_anim = None;
+            motion::MotionSystem::remove(cx, key);
+            self.feed_scrolled_up
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn sync_todo_stack_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let reveal = motion::RevealMotion::for_identity(
+            cx.entity().entity_id(),
+            "todo_stack_reveal",
+            "composer_todos",
+        );
+        if self.planning.todos.is_empty() {
+            motion::MotionSystem::remove(cx, reveal.spatial);
+            motion::MotionSystem::remove(cx, reveal.opacity);
+        } else {
+            reveal.set(window, cx, self.todos_expanded);
+        }
+    }
+
     fn mode_glow_accent(theme: &HermesTheme, mode: SessionMode) -> Rgba {
         match mode {
             SessionMode::Agent => theme.accent_blue(),
@@ -9970,6 +10102,8 @@ impl Render for ChatView {
         self.sync_connection_popup_motion(window, cx);
         self.sync_update_banner_motion(window, cx);
         self.sync_mode_glow_motion(window, cx);
+        self.sync_todo_stack_motion(window, cx);
+        self.sync_feed_scroll_motion(cx);
         if self.show_home {
             self.pending_session_transition = None;
         } else {
@@ -13395,6 +13529,147 @@ mod tests {
                     top.offset_in_item
                 );
             });
+        });
+    }
+
+    #[test]
+    fn extract_restored_plans_hydrates_confined_workspace_markdown() {
+        let dir = std::env::temp_dir().join(format!("hex_restored_plan_{}", std::process::id()));
+        let plans_dir = dir.join(".hex").join("plans");
+        std::fs::create_dir_all(&plans_dir).unwrap();
+        let plan_file = plans_dir.join("2026-11-29_qa.md");
+        std::fs::write(&plan_file, "# Plan Mode QA\n\n## Steps\n- Check card\n").unwrap();
+
+        let response = "Created [.hex/plans/2026-11-29_qa.md](.hex/plans/2026-11-29_qa.md) and ignored .hex/plans/../secret.md.";
+        let restored = extract_restored_plans(dir.to_str().unwrap(), response);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].path, ".hex/plans/2026-11-29_qa.md");
+        assert_eq!(restored[0].title, "Plan Mode QA");
+        assert!(restored[0]
+            .markdown
+            .as_deref()
+            .unwrap()
+            .contains("## Steps"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn todo_stack_collapses_symmetrically_with_measured_height(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        let window_id = vc.update(|window, _| window.window_handle().window_id());
+        let reveal = vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                chat.show_home = false;
+                chat.shell.active_session_id = Some("ses_todos".to_string());
+                chat.planning.todos = vec![hex_protocol::models::TodoItem {
+                    id: "t1".to_string(),
+                    content: "Verify collapsible checklist".to_string(),
+                    status: hex_protocol::models::TodoStatus::Completed,
+                    parent: None,
+                    updated_at: None,
+                }];
+                chat.sync_todo_stack_motion(window, cx);
+                let reveal = motion::RevealMotion::for_identity(
+                    cx.entity().entity_id(),
+                    "todo_stack_reveal",
+                    "composer_todos",
+                );
+                assert_eq!(reveal.values(cx).spatial, 1.0);
+                motion::MotionSystem::set_measured_height(cx, reveal.spatial, 72.0);
+                chat.todos_expanded = false;
+                chat.sync_todo_stack_motion(window, cx);
+                reveal
+            })
+        });
+
+        for _ in 0..4 {
+            vc.update(|_, app| {
+                app.global_mut::<motion::MotionSystem>()
+                    .tick(window_id, Duration::from_millis(16));
+            });
+        }
+        vc.update(|_, app| {
+            let values = reveal.values(app);
+            assert!(values.spatial > 0.0 && values.spatial < 1.0);
+            assert!(values.measured_height.is_some_and(|h| h > 0.0));
+        });
+
+        vc.update(|_, app| advance_motion(app, window_id, 600));
+        vc.update(|_, app| {
+            let values = reveal.values(app);
+            assert_eq!(values.spatial, 0.0);
+            assert!(!values.is_visible());
+        });
+    }
+
+    #[gpui::test]
+    fn jump_to_latest_scrolls_smoothly_to_bottom(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        let window_id = vc.update(|window, _| window.window_handle().window_id());
+        vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                chat.show_home = false;
+                chat.shell.active_session_id = Some("ses_jump".to_string());
+                for i in 0..8 {
+                    chat.shell.feed.add_user_message(format!("Question {i}"));
+                    chat.shell
+                        .feed
+                        .add_assistant_message(vec![format!("Answer {i} line"); 18].join("\n\n"));
+                }
+                chat.shell.feed.mark_changed();
+                cx.notify();
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+
+        vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                chat.feed_list.scroll_to(gpui::ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.0),
+                });
+                cx.notify();
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+
+        let start_y = vc.update(|window, app| {
+            view.update(app, |chat, cx| {
+                let y0 = -f32::from(chat.feed_list.scroll_px_offset_for_scrollbar().y);
+                chat.start_jump_to_latest(window, cx);
+                assert!(chat.feed_scroll_anim.is_some());
+                y0
+            })
+        });
+
+        for _ in 0..4 {
+            vc.update(|window, app| {
+                app.global_mut::<motion::MotionSystem>()
+                    .tick(window_id, Duration::from_millis(16));
+                view.update(app, |chat, cx| {
+                    chat.sync_feed_scroll_motion(cx);
+                });
+                window.refresh();
+            });
+        }
+        let mid_y = vc.update(|_, app| {
+            view.update(app, |chat, _| {
+                assert!(chat.feed_scroll_anim.is_some());
+                -f32::from(chat.feed_list.scroll_px_offset_for_scrollbar().y)
+            })
+        });
+        assert!(mid_y > start_y, "expected smooth intermediate scroll down");
+
+        vc.update(|window, app| {
+            advance_motion(app, window_id, 600);
+            view.update(app, |chat, cx| {
+                chat.sync_feed_scroll_motion(cx);
+                assert!(chat.feed_scroll_anim.is_none());
+            });
+            window.refresh();
         });
     }
 }

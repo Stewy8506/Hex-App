@@ -59,8 +59,8 @@ pub const CARD_PADDING_BOTTOM: f32 = 14.0;
 /// Gap between the composer input row and its toolbar (mockup `gap:30px`).
 pub const COMPOSER_COLUMN_GAP: f32 = 30.0;
 
-/// Context bar width (session screen, mockup `width:560px`).
-pub const CONTEXT_BAR_WIDTH: f32 = 560.0;
+/// Context bar width (matches `FEED_COLUMN_WIDTH`).
+pub const CONTEXT_BAR_WIDTH: f32 = 760.0;
 /// Context track width / height / radius (mockup 88×4, radius 2).
 pub const CONTEXT_TRACK_WIDTH: f32 = 88.0;
 pub const CONTEXT_TRACK_HEIGHT: f32 = 4.0;
@@ -297,8 +297,8 @@ pub fn context_label(fraction: f64) -> String {
 pub fn context_bar(fraction: f64, theme: &HermesTheme) -> Div {
     let fill = fraction.clamp(0.0, 1.0) as f32;
     div()
-        .w(px(CONTEXT_BAR_WIDTH))
-        .max_w_full()
+        .w_full()
+        .max_w(px(CONTEXT_BAR_WIDTH))
         .flex()
         .flex_row()
         .items_center()

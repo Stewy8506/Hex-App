@@ -1395,20 +1395,21 @@ impl AssistantMessageView {
 
         let summary = self.work_group_summary(&steps);
         let mut motion = motion;
-        let (group_values, group_progress) = if let Some((window, cx, owner)) = motion.as_mut() {
-            let reveal = RevealMotion::for_identity(
-                *owner,
-                "work_reveal",
-                &format!("work_{}", self.id),
-            );
-            // `set` both initializes new springs cleanly and animates transitions
-            // when `work_expanded` auto-collapses on TurnComplete.
-            reveal.set(window, cx, self.work_expanded);
-            let values = reveal.values(cx);
-            (Some(values), values.spatial.clamp(0.0, 1.0))
-        } else {
-            (None, f32::from(self.work_expanded))
-        };
+        let (group_reveal, group_values, group_progress) =
+            if let Some((window, cx, owner)) = motion.as_mut() {
+                let reveal = RevealMotion::for_identity(
+                    *owner,
+                    "work_reveal",
+                    &format!("work_{}", self.id),
+                );
+                // `set` both initializes new springs cleanly and animates transitions
+                // when `work_expanded` auto-collapses on TurnComplete.
+                reveal.set(window, cx, self.work_expanded);
+                let values = reveal.values(cx);
+                (Some(reveal), Some(values), values.spatial.clamp(0.0, 1.0))
+            } else {
+                (None, None, f32::from(self.work_expanded))
+            };
 
         let chevron = svg()
             .path("icons/chevron-right.svg")
@@ -1495,8 +1496,8 @@ impl AssistantMessageView {
                 ));
             }
 
-            if let Some(values) = group_values {
-                spine = values.apply(spine);
+            if let (Some(reveal), Some(values)) = (group_reveal, group_values) {
+                spine = reveal.collapsible(spine, values);
             }
             container = container.child(spine);
         }
@@ -1700,16 +1701,16 @@ impl AssistantMessageView {
 
         let mut row_col = div().w_full().min_w_0().flex().flex_col().child(row_header);
 
-        let step_values = if let Some((window, cx, owner)) = motion.as_mut() {
+        let (step_reveal, step_values) = if let Some((window, cx, owner)) = motion.as_mut() {
             let reveal = RevealMotion::for_identity(
                 *owner,
                 "work_step_reveal",
                 &format!("{}:{idx}", self.id),
             );
             reveal.set(window, cx, step_expanded);
-            Some(reveal.values(cx))
+            (Some(reveal), Some(reveal.values(cx)))
         } else {
-            None
+            (None, None)
         };
 
         if step_values.map_or(step_expanded, RevealValues::is_visible) {
@@ -1771,8 +1772,8 @@ impl AssistantMessageView {
                 drawer = drawer.child(details);
             }
 
-            if let Some(values) = step_values {
-                drawer = values.apply(drawer);
+            if let (Some(reveal), Some(values)) = (step_reveal, step_values) {
+                drawer = reveal.collapsible(drawer, values);
             }
             row_col = row_col.child(drawer);
         }
@@ -2014,8 +2015,8 @@ impl AssistantMessageView {
                     ));
                 }
             }
-            if let Some(values) = values {
-                body = values.apply(body);
+            if let (Some((reveal, _)), Some(values)) = (reveal, values) {
+                body = reveal.collapsible(body, values);
             }
             column = column.child(body);
         }

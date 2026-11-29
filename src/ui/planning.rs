@@ -390,6 +390,16 @@ impl PlanAction {
 }
 
 pub fn render_todo_stack(todos: &[TodoItem], theme: &HermesTheme) -> Option<Div> {
+    render_todo_stack_collapsible(todos, true, theme, None, None)
+}
+
+pub fn render_todo_stack_collapsible(
+    todos: &[TodoItem],
+    expanded: bool,
+    theme: &HermesTheme,
+    on_toggle: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    reveal: Option<(motion::RevealMotion, &App)>,
+) -> Option<Div> {
     if todos.is_empty() {
         return None;
     }
@@ -401,87 +411,129 @@ pub fn render_todo_stack(todos: &[TodoItem], theme: &HermesTheme) -> Option<Div>
         .iter()
         .filter(|todo| todo.status == TodoStatus::InProgress)
         .count();
-    let mut rows = div()
+    let values = reveal.map(|(reveal, cx)| reveal.values(cx));
+    let progress = values
+        .map(|v| v.spatial.clamp(0.0, 1.0))
+        .unwrap_or(f32::from(expanded));
+    let body_visible = values.map_or(expanded, motion::RevealValues::is_visible);
+
+    let chevron = svg()
+        .path("icons/chevron-right.svg")
+        .w(px(12.0))
+        .h(px(12.0))
+        .flex_none()
+        .text_color(theme.mockup_text_dim)
+        .with_transformation(Transformation::rotate(radians(
+            progress * std::f32::consts::FRAC_PI_2,
+        )));
+
+    let header = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(7.0))
+        .child(chevron)
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.mockup_text_muted)
+                .child(format!("Tasks  {completed}/{} complete", todos.len())),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(if in_progress > 0 {
+                    theme.warning_amber()
+                } else {
+                    theme.mockup_text_dim
+                })
+                .child(if in_progress > 0 {
+                    format!("{in_progress} active")
+                } else {
+                    "Live checklist".to_string()
+                }),
+        );
+    let header: AnyElement = match on_toggle {
+        Some(handler) => header
+            .id("todo_stack_header")
+            .debug_selector(|| "todo_stack_header".into())
+            .cursor_pointer()
+            .rounded(px(6.0))
+            .on_click(move |event, window, cx| handler(event, window, cx))
+            .into_any_element(),
+        None => header.into_any_element(),
+    };
+
+    let mut card = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(5.0))
-        .max_h(px(176.0))
-        .scroll_y("todo_stack_scroll")
-        .debug_selector(|| "todo_stack_rows".into());
-    for todo in todos {
-        let (marker, color) = match todo.status {
-            TodoStatus::Pending => ("[ ]", theme.mockup_text_dim),
-            TodoStatus::InProgress => ("[~]", theme.warning_amber()),
-            TodoStatus::Completed => ("[x]", theme.sage_fg()),
-            TodoStatus::Cancelled => ("[-]", theme.mockup_text_dim),
-        };
-        let id = format!("todo_{}", motion::slot(&todo.id));
-        rows = rows.child(
-            div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id)
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(11.5))
-                        .text_color(color)
-                        .child(marker),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.5))
-                        .line_height(px(18.0))
-                        .text_color(if todo.status == TodoStatus::Cancelled {
-                            theme.mockup_text_dim
-                        } else {
-                            theme.mockup_text
-                        })
-                        .child(todo.content.clone()),
-                ),
-        );
-    }
-    Some(
-        planning_card(theme, theme.mockup_border_strong)
-            .child(
+        .p(px(14.0))
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(theme.mockup_border_strong)
+        .bg(theme.mockup_surface)
+        .child(header);
+
+    if body_visible {
+        let mut rows = div()
+            .w_full()
+            .pt(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .max_h(px(186.0))
+            .scroll_y("todo_stack_scroll")
+            .debug_selector(|| "todo_stack_rows".into());
+        for todo in todos {
+            let (marker, color) = match todo.status {
+                TodoStatus::Pending => ("[ ]", theme.mockup_text_dim),
+                TodoStatus::InProgress => ("[~]", theme.warning_amber()),
+                TodoStatus::Completed => ("[x]", theme.sage_fg()),
+                TodoStatus::Cancelled => ("[-]", theme.mockup_text_dim),
+            };
+            let id = format!("todo_{}", motion::slot(&todo.id));
+            rows = rows.child(
                 div()
+                    .id(SharedString::from(id.clone()))
+                    .debug_selector(move || id)
                     .w_full()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .gap(px(7.0))
+                    .items_start()
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .flex_1()
+                            .font_family(theme.font_mono()[0].clone())
                             .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.mockup_text_muted)
-                            .child(format!("Tasks  {completed}/{} complete", todos.len())),
+                            .text_color(color)
+                            .child(marker),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .text_color(if in_progress > 0 {
-                                theme.warning_amber()
-                            } else {
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .line_height(px(18.0))
+                            .text_color(if todo.status == TodoStatus::Cancelled {
                                 theme.mockup_text_dim
-                            })
-                            .child(if in_progress > 0 {
-                                format!("{in_progress} active")
                             } else {
-                                "Live checklist".to_string()
-                            }),
+                                theme.mockup_text
+                            })
+                            .child(todo.content.clone()),
                     ),
-            )
-            .child(rows),
-    )
+            );
+        }
+        if let (Some((reveal, _)), Some(values)) = (reveal, values) {
+            rows = reveal.collapsible(rows, values);
+        }
+        card = card.child(rows);
+    }
+
+    Some(card)
 }
 
 fn planning_card(theme: &HermesTheme, border: Rgba) -> Div {

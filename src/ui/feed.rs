@@ -29,10 +29,10 @@ pub const FEED_PAD_TOP: f32 = 10.0;
 pub const FEED_PAD_BOTTOM: f32 = 6.0;
 /// Height of the canvas fade across the feed's top edge (mockup mask fade).
 pub const FEED_FADE_HEIGHT: f32 = 28.0;
-/// Feed column width (mockup `width:560px`).
-pub const FEED_COLUMN_WIDTH: f32 = 560.0;
+/// Adaptive maximum feed column width (`760px`), shrinking fluidly on narrower viewports.
+pub const FEED_COLUMN_WIDTH: f32 = 760.0;
 /// Minimum horizontal canvas gutter retained in narrow windows.
-pub const FEED_GUTTER: f32 = 16.0;
+pub const FEED_GUTTER: f32 = 24.0;
 
 /// Painted bounds of the feed fade overlay, recorded for tests. Production
 /// never sets this global, so the paint listener is a no-op read.
@@ -649,8 +649,8 @@ impl MessageFeed {
 
         let mut column = div()
             .debug_selector(|| "feed_column".to_string())
-            .w(px(FEED_COLUMN_WIDTH))
-            .max_w_full()
+            .w_full()
+            .max_w(px(FEED_COLUMN_WIDTH))
             .min_w_0()
             .h_full()
             .flex()

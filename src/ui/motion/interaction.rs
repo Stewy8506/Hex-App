@@ -3,7 +3,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use gpui::{px, App, EntityId, Hsla, InteractiveElement, MouseButton, Styled, Window};
+use gpui::{div, px, App, Div, EntityId, Hsla, InteractiveElement, MouseButton, ParentElement, Styled, Window};
 
 use super::lerp::lerp_hsla;
 use super::system::{MotionSystem, SpringKey};
@@ -85,7 +85,44 @@ impl RevealMotion {
         RevealValues {
             spatial: MotionSystem::value_or(cx, self.spatial, 0.0),
             opacity: MotionSystem::value_or(cx, self.opacity, 0.0),
+            measured_height: MotionSystem::measured_height(cx, self.spatial),
         }
+    }
+
+    /// Wraps a collapsible body so both opening and closing smoothly animate
+    /// height (`0 <-> measured_height`) and opacity (`0 <-> 1`) symmetrically.
+    pub fn collapsible(&self, body: Div, values: RevealValues) -> Div {
+        let key = self.spatial;
+        let spatial = values.spatial.clamp(0.0, 1.0);
+        let opacity = values.opacity.clamp(0.0, 1.0);
+        let inner = div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .on_children_prepainted(move |children, _window, cx| {
+                if spatial >= 0.98 {
+                    if let Some(child) = children.first() {
+                        let h = f32::from(child.size.height);
+                        if h > 0.0 {
+                            MotionSystem::set_measured_height(cx, key, h);
+                        }
+                    }
+                }
+            })
+            .child(body);
+        let mut clip = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .opacity(opacity);
+        if let Some(h) = values.measured_height {
+            if spatial < 0.999 {
+                clip = clip.h(px((h * spatial).max(0.0)));
+            }
+        } else {
+            clip = clip.mt(px(REVEAL_RISE * (1.0 - spatial)));
+        }
+        clip.child(inner)
     }
 
     /// Unregisters both reveal springs when the associated item is removed.
@@ -100,6 +137,7 @@ impl RevealMotion {
 pub struct RevealValues {
     pub spatial: f32,
     pub opacity: f32,
+    pub measured_height: Option<f32>,
 }
 
 impl RevealValues {

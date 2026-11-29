@@ -244,8 +244,8 @@ impl ThinkingDisclosure {
                 .whitespace_normal()
                 .text_color(theme.mockup_text_muted)
                 .child(preview);
-            if let Some(values) = reveal_values {
-                body = values.apply(body);
+            if let (Some((reveal, _)), Some(values)) = (reveal, reveal_values) {
+                body = reveal.collapsible(body, values);
             }
             container = container.child(body);
             if truncated {

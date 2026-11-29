@@ -50,6 +50,7 @@ struct FrameDriver {
 pub struct MotionSystem {
     springs: HashMap<SpringKey, SpringEntry>,
     drivers: HashMap<WindowId, FrameDriver>,
+    measured_heights: HashMap<SpringKey, f32>,
     policy: MotionPolicy,
 }
 
@@ -67,6 +68,7 @@ impl MotionSystem {
         Self {
             springs: HashMap::new(),
             drivers: HashMap::new(),
+            measured_heights: HashMap::new(),
             policy: MotionPolicy::new(reduced_motion()),
         }
     }
@@ -76,6 +78,7 @@ impl MotionSystem {
         Self {
             springs: HashMap::new(),
             drivers: HashMap::new(),
+            measured_heights: HashMap::new(),
             policy,
         }
     }
@@ -148,8 +151,23 @@ impl MotionSystem {
     /// Removes `key` from the spring map once a transient surface unmounts.
     pub fn remove(cx: &mut App, key: SpringKey) {
         if cx.has_global::<Self>() {
-            cx.global_mut::<Self>().springs.remove(&key);
+            let system = cx.global_mut::<Self>();
+            system.springs.remove(&key);
+            system.measured_heights.remove(&key);
         }
+    }
+
+    /// Records the latest expanded natural height (in logical pixels) for a collapsible reveal.
+    pub fn set_measured_height(cx: &mut App, key: SpringKey, height: f32) {
+        if height > 0.0 {
+            cx.default_global::<Self>().measured_heights.insert(key, height);
+        }
+    }
+
+    /// Returns the last measured expanded height for `key`, if any.
+    pub fn measured_height(cx: &App, key: SpringKey) -> Option<f32> {
+        cx.try_global::<Self>()
+            .and_then(|system| system.measured_heights.get(&key).copied())
     }
 
     /// Immediately sets and settles `key` at `target` without scheduling a frame tick.
