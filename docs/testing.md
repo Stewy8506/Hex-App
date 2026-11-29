@@ -86,7 +86,7 @@ The following require a native run and are not established by CI:
 - interactive Metal rendering, high-DPI layout, native titlebar and window behavior;
 - real Python ACP startup, provider errors, streaming, cancellation, and reconnect;
 - project registration/switching/removal;
-- Extensions manager layout, local folder installation, candidate approval, enable/disable/uninstall, health/details, and real OS-keychain prompts;
+- Extensions manager layout, Discover search/pagination, local and remote installation, update/reapproval, project locking, candidate approval, enable/disable/uninstall, health/details, and real OS-keychain prompts;
 - Teams peer connection, approvals, handoff, task queue, replication flush, and vault transfer;
 - keyboard-only navigation and screen-reader behavior;
 - reduced-motion settings on each supported operating system;

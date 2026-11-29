@@ -3,7 +3,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use hex_protocol::models::{
-    ExtensionDetail, ExtensionDetailResponse, ExtensionSummary, ExtensionsListResponse,
+    ExtensionDetail, ExtensionDetailResponse, ExtensionSearchResponse, ExtensionSummary,
+    ExtensionUpdateItem, ExtensionsListResponse, MarketplaceEntry,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -24,16 +25,23 @@ pub enum ExtensionsTab {
     Extensions,
     Skills,
     Connectors,
+    Discover,
 }
 
 impl ExtensionsTab {
-    pub const ALL: [Self; 3] = [Self::Extensions, Self::Skills, Self::Connectors];
+    pub const ALL: [Self; 4] = [
+        Self::Extensions,
+        Self::Skills,
+        Self::Connectors,
+        Self::Discover,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Extensions => "Extensions",
             Self::Skills => "Skills",
             Self::Connectors => "Connectors",
+            Self::Discover => "Discover",
         }
     }
 }
@@ -44,6 +52,12 @@ pub enum ExtensionsInteraction {
     Refresh,
     AddLocal,
     Install(String),
+    InstallMarketplace(String),
+    Search,
+    LoadMore,
+    CheckUpdates,
+    Update(String),
+    LockProject,
     Select(String),
     Back,
     SetTab(ExtensionsTab),
@@ -112,6 +126,10 @@ pub struct ExtensionsModal {
     pub error: Option<String>,
     pub status: Option<String>,
     pub confirm_uninstall: Option<String>,
+    pub marketplace: Vec<MarketplaceEntry>,
+    pub next_cursor: Option<String>,
+    pub updates: Vec<ExtensionUpdateItem>,
+    pub discovery_loaded: bool,
     credential_draft: Option<CredentialDraft>,
 }
 
@@ -134,6 +152,10 @@ impl Default for ExtensionsModal {
             error: None,
             status: None,
             confirm_uninstall: None,
+            marketplace: Vec::new(),
+            next_cursor: None,
+            updates: Vec::new(),
+            discovery_loaded: false,
             credential_draft: None,
         }
     }
@@ -157,6 +179,10 @@ impl PartialEq for ExtensionsModal {
             && self.error == other.error
             && self.status == other.status
             && self.confirm_uninstall == other.confirm_uninstall
+            && self.marketplace == other.marketplace
+            && self.next_cursor == other.next_cursor
+            && self.updates == other.updates
+            && self.discovery_loaded == other.discovery_loaded
             && self.credential_draft.as_ref().map(|draft| {
                 (
                     &draft.extension_id,
@@ -222,6 +248,62 @@ impl ExtensionsModal {
         self.busy = false;
         self.error = None;
         self.confirm_uninstall = None;
+    }
+
+    pub fn apply_search(&mut self, mut response: ExtensionSearchResponse, append: bool) {
+        if append {
+            for entry in response.entries.drain(..) {
+                if !self
+                    .marketplace
+                    .iter()
+                    .any(|current| current.id == entry.id)
+                {
+                    self.marketplace.push(entry);
+                }
+            }
+        } else {
+            self.marketplace = response.entries;
+            self.selected = 0;
+        }
+        self.next_cursor = response.next_cursor;
+        self.discovery_loaded = true;
+        self.busy = false;
+        self.error = None;
+    }
+
+    pub fn apply_updates(&mut self, updates: Vec<ExtensionUpdateItem>, revision: String) {
+        self.updates = updates;
+        self.revision = revision;
+        self.busy = false;
+        self.error = None;
+        let count = self.updates.len();
+        self.status = Some(if count == 0 {
+            "All marketplace extensions are up to date.".to_string()
+        } else {
+            format!("{count} update(s) available. Updates require reapproval.")
+        });
+    }
+
+    fn filtered_marketplace(&self) -> Vec<&MarketplaceEntry> {
+        let query = self.query.trim().to_ascii_lowercase();
+        self.marketplace
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.name.to_ascii_lowercase().contains(&query)
+                    || entry.description.to_ascii_lowercase().contains(&query)
+                    || entry.author.to_ascii_lowercase().contains(&query)
+                    || entry.id.to_ascii_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    fn visible_count(&self) -> usize {
+        if self.active_tab == ExtensionsTab::Discover {
+            self.filtered_marketplace().len()
+        } else {
+            self.filtered_extensions().len()
+        }
     }
 
     pub fn set_detail_loading(&mut self, extension_id: String) {
@@ -445,6 +527,7 @@ impl ExtensionsModal {
                 ExtensionsTab::Extensions => true,
                 ExtensionsTab::Skills => extension.skill_count > 0,
                 ExtensionsTab::Connectors => extension.server_count > 0,
+                ExtensionsTab::Discover => false,
             })
             .filter(|extension| {
                 query.is_empty()
@@ -488,7 +571,7 @@ impl ExtensionsModal {
     }
 
     fn clamp_selection(&mut self) {
-        let count = self.filtered_extensions().len();
+        let count = self.visible_count();
         self.selected = if count == 0 {
             0
         } else {
@@ -497,7 +580,7 @@ impl ExtensionsModal {
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        let count = self.filtered_extensions().len();
+        let count = self.visible_count();
         if count == 0 {
             self.selected = 0;
             return;
@@ -522,6 +605,12 @@ impl ExtensionsModal {
             | ExtensionsInteraction::Refresh
             | ExtensionsInteraction::AddLocal
             | ExtensionsInteraction::Install(_)
+            | ExtensionsInteraction::InstallMarketplace(_)
+            | ExtensionsInteraction::Search
+            | ExtensionsInteraction::LoadMore
+            | ExtensionsInteraction::CheckUpdates
+            | ExtensionsInteraction::Update(_)
+            | ExtensionsInteraction::LockProject
             | ExtensionsInteraction::Select(_)
             | ExtensionsInteraction::Back
             | ExtensionsInteraction::Enable(_)
@@ -546,6 +635,11 @@ impl ExtensionsModal {
                 self.selected = 0;
                 self.searching = false;
                 self.credential_draft = None;
+                if tab == ExtensionsTab::Discover && !self.discovery_loaded {
+                    self.busy = true;
+                    self.clear_feedback();
+                    return Some(ExtensionsInteraction::Search);
+                }
                 None
             }
             ExtensionsInteraction::SetCategory(category) => {
@@ -663,9 +757,9 @@ impl ExtensionsModal {
                     .position(|tab| *tab == self.active_tab)
                     .unwrap_or(0);
                 let next = if key == "tab" {
-                    (current + 1) % 3
+                    (current + 1) % ExtensionsTab::ALL.len()
                 } else {
-                    (current + 2) % 3
+                    (current + ExtensionsTab::ALL.len() - 1) % ExtensionsTab::ALL.len()
                 };
                 self.handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::ALL[next]));
                 None
@@ -688,11 +782,20 @@ impl ExtensionsModal {
                 None
             }
             "enter" => {
-                let extension = self
-                    .filtered_extensions()
-                    .get(self.selected)
-                    .map(|item| item.id.clone())?;
-                Some(ExtensionsInteraction::Select(extension))
+                if self.active_tab == ExtensionsTab::Discover {
+                    let entries = self.filtered_marketplace();
+                    let entry = entries.get(self.selected)?;
+                    if !entry.installable {
+                        return None;
+                    }
+                    Some(ExtensionsInteraction::InstallMarketplace(entry.id.clone()))
+                } else {
+                    let extension = self
+                        .filtered_extensions()
+                        .get(self.selected)
+                        .map(|item| item.id.clone())?;
+                    Some(ExtensionsInteraction::Select(extension))
+                }
             }
             _ => None,
         }
@@ -725,9 +828,17 @@ impl ExtensionsModal {
         } else {
             root = root
                 .child(self.render_tabs(theme, motion, on_action.clone()))
-                .child(self.render_toolbar(theme, motion, on_action.clone()))
-                .child(self.render_categories(theme, motion, on_action.clone()))
-                .child(self.render_grid(theme, motion, columns, on_action.clone()));
+                .child(self.render_toolbar(theme, motion, on_action.clone()));
+            if self.active_tab != ExtensionsTab::Discover {
+                root = root.child(self.render_categories(theme, motion, on_action.clone()));
+            }
+            if self.active_tab == ExtensionsTab::Discover {
+                root = root
+                    .child(self.render_update_inventory(theme, motion, on_action.clone()))
+                    .child(self.render_marketplace(theme, motion, columns, on_action));
+            } else {
+                root = root.child(self.render_grid(theme, motion, columns, on_action.clone()));
+            }
         }
         root.child(self.render_feedback(theme))
     }
@@ -835,6 +946,7 @@ impl ExtensionsModal {
                 .iter()
                 .filter(|item| item.server_count > 0)
                 .count(),
+            self.marketplace.len(),
         ];
         div()
             .px(px(30.0))
@@ -962,15 +1074,49 @@ impl ExtensionsModal {
                         .flex_1(),
                     ),
             )
-            .child(primary_button(
-                theme,
-                motion,
-                "Add Extension",
-                "extensions_toolbar_add",
-                !self.busy,
-                ExtensionsInteraction::AddLocal,
-                on_action,
-            ))
+            .child(if self.active_tab == ExtensionsTab::Discover {
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Check updates",
+                        "extensions_check_updates",
+                        !self.busy,
+                        ExtensionsInteraction::CheckUpdates,
+                        on_action.clone(),
+                    ))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Lock project",
+                        "extensions_lock_project",
+                        !self.busy,
+                        ExtensionsInteraction::LockProject,
+                        on_action.clone(),
+                    ))
+                    .child(primary_button(
+                        theme,
+                        motion,
+                        "Search",
+                        "extensions_marketplace_search",
+                        !self.busy,
+                        ExtensionsInteraction::Search,
+                        on_action,
+                    ))
+            } else {
+                div().child(primary_button(
+                    theme,
+                    motion,
+                    "Add Extension",
+                    "extensions_toolbar_add",
+                    !self.busy,
+                    ExtensionsInteraction::AddLocal,
+                    on_action,
+                ))
+            })
     }
 
     fn text_selection_for_search(&self) -> (String, usize, usize) {
@@ -1050,6 +1196,258 @@ impl ExtensionsModal {
                     .child(category)
             }))
             .child(div().flex_1())
+    }
+
+    fn render_update_inventory(
+        &self,
+        theme: &HermesTheme,
+        motion: ModalMotion<'_>,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        if self.updates.is_empty() {
+            return div().px(px(30.0)).pt(px(14.0)).child(
+                div().text_size(px(11.5)).text_color(theme.mockup_text_dim).child(
+                    "Official MCP Registry and configured Git sources · Remote installs stay disabled until approved",
+                ),
+            );
+        }
+        div()
+            .px(px(30.0))
+            .pt(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Available updates"),
+            )
+            .children(self.updates.iter().map(|update| {
+                div()
+                    .p(px(12.0))
+                    .rounded(px(9.0))
+                    .bg(theme.mockup_body)
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(div().flex_1().text_size(px(11.5)).child(format!(
+                        "{} · {} → {}",
+                        update.id, update.current_version, update.latest_version
+                    )))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Update",
+                        "extensions_update",
+                        !self.busy,
+                        ExtensionsInteraction::Update(update.id.clone()),
+                        on_action.clone(),
+                    ))
+            }))
+    }
+
+    fn render_marketplace(
+        &self,
+        theme: &HermesTheme,
+        motion: ModalMotion<'_>,
+        columns: usize,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let entries = self.filtered_marketplace();
+        if entries.is_empty() {
+            return div()
+                .px(px(30.0))
+                .py(px(44.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.0))
+                .child(extension_mark(theme, 42.0))
+                .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(if self.discovery_loaded {
+                    "No marketplace extensions found"
+                } else {
+                    "Discover extensions"
+                }))
+                .child(div().text_size(px(12.5)).text_color(theme.mockup_text_muted).child(
+                    "Search the Official MCP Registry and configured Git sources. Package-only entries are shown but cannot execute here.",
+                ))
+                .child(primary_button(
+                    theme,
+                    motion,
+                    "Search marketplace",
+                    "extensions_empty_search",
+                    !self.busy,
+                    ExtensionsInteraction::Search,
+                    on_action,
+                ));
+        }
+        let mut grid = div()
+            .px(px(30.0))
+            .pb(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0));
+        for row in entries.chunks(columns) {
+            let mut cards = div().flex().flex_row().gap(px(12.0)).items_start();
+            for entry in row {
+                let highlighted = entries
+                    .get(self.selected)
+                    .is_some_and(|current| current.id == entry.id);
+                cards = cards.child(self.render_marketplace_card(
+                    entry,
+                    highlighted,
+                    theme,
+                    motion,
+                    on_action.clone(),
+                ));
+            }
+            for _ in row.len()..columns {
+                cards = cards.child(div().flex_1());
+            }
+            grid = grid.child(cards);
+        }
+        if self.next_cursor.is_some() {
+            grid = grid.child(div().flex().justify_center().child(secondary_button(
+                theme,
+                motion,
+                "Load more",
+                "extensions_load_more",
+                !self.busy,
+                ExtensionsInteraction::LoadMore,
+                on_action,
+            )));
+        }
+        grid
+    }
+
+    fn render_marketplace_card(
+        &self,
+        entry: &MarketplaceEntry,
+        highlighted: bool,
+        theme: &HermesTheme,
+        motion: ModalMotion<'_>,
+        on_action: ExtensionsHandler,
+    ) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(format!(
+                "marketplace_card_{}",
+                safe_id(&entry.id)
+            )))
+            .flex_1()
+            .min_w_0()
+            .min_h(px(166.0))
+            .p(px(16.0))
+            .rounded(px(12.0))
+            .bg(if highlighted {
+                theme.mockup_hover
+            } else {
+                theme.mockup_body
+            })
+            .border_1()
+            .border_color(if highlighted {
+                theme.mockup_accent_border
+            } else {
+                theme.mockup_border
+            })
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(11.0))
+                    .child(extension_mark(theme, 36.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(entry.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .truncate()
+                                    .child(format!(
+                                        "{} · v{} · {}",
+                                        if entry.author.is_empty() {
+                                            "Marketplace"
+                                        } else {
+                                            &entry.author
+                                        },
+                                        entry.version,
+                                        entry.source.kind
+                                    )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.mockup_text_muted)
+                    .line_clamp(3)
+                    .child(entry.description.clone()),
+            )
+            .child(div().flex().flex_row().flex_wrap().gap(px(5.0)).children(
+                entry.permissions.iter().take(3).map(|permission| {
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(theme.mockup_chip)
+                        .text_size(px(9.5))
+                        .text_color(theme.mockup_text_dim)
+                        .child(permission.clone())
+                }),
+            ))
+            .child(div().flex_1())
+            .when_some(entry.unavailable_reason.clone(), |view, reason| {
+                view.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.warning_amber())
+                        .child(reason),
+                )
+            })
+            .child(if entry.installable {
+                primary_button(
+                    theme,
+                    motion,
+                    "Install",
+                    "extensions_marketplace_install",
+                    !self.busy
+                        && !self
+                            .extensions
+                            .iter()
+                            .any(|extension| extension.id == entry.id),
+                    ExtensionsInteraction::InstallMarketplace(entry.id.clone()),
+                    on_action,
+                )
+            } else {
+                secondary_button(
+                    theme,
+                    motion,
+                    "Unavailable",
+                    "extensions_marketplace_unavailable",
+                    false,
+                    ExtensionsInteraction::Search,
+                    on_action,
+                )
+            })
     }
 
     fn render_grid(
@@ -1213,16 +1611,14 @@ impl ExtensionsModal {
                             .items_center()
                             .justify_center()
                             .when(!self.busy, |view| {
-                                view.cursor_pointer()
-                                    .opacity(1.0)
-                                    .on_click({
-                                        let on_action = on_action.clone();
-                                        let action = action.clone();
-                                        move |event, window, cx| {
-                                            cx.stop_propagation();
-                                            on_action(action.clone(), event, window, cx);
-                                        }
-                                    })
+                                view.cursor_pointer().opacity(1.0).on_click({
+                                    let on_action = on_action.clone();
+                                    let action = action.clone();
+                                    move |event, window, cx| {
+                                        cx.stop_propagation();
+                                        on_action(action.clone(), event, window, cx);
+                                    }
+                                })
                             })
                             .when(self.busy, |view| view.opacity(0.45))
                             .child(icon_svg("plus", 13.0).text_color(theme.mockup_text_muted))
@@ -1357,10 +1753,7 @@ impl ExtensionsModal {
             .child(info_section(
                 theme,
                 "Permissions",
-                detail
-                    .summary
-                    .permissions
-                    .to_vec(),
+                detail.summary.permissions.to_vec(),
             ))
             .child(self.render_inventory(theme, detail, motion, on_action.clone()));
 
@@ -1989,6 +2382,59 @@ mod tests {
         modal.category = "All".to_string();
         modal.active_tab = ExtensionsTab::Connectors;
         assert_eq!(modal.filtered_extensions().len(), 2);
+    }
+
+    fn marketplace_entry(id: &str, installable: bool) -> MarketplaceEntry {
+        MarketplaceEntry {
+            id: id.to_string(),
+            name: "Remote Weather".to_string(),
+            description: "Remote HTTPS MCP connector".to_string(),
+            version: "1.2.3".to_string(),
+            author: "Example".to_string(),
+            homepage: String::new(),
+            category: "Developer Tools".to_string(),
+            permissions: vec!["mcp:http".to_string()],
+            source: hex_protocol::models::ExtensionSource {
+                kind: "mcp-registry".to_string(),
+                registry_url: Some("https://registry.modelcontextprotocol.io".to_string()),
+                server_name: Some("io.example/weather".to_string()),
+                version: Some("1.2.3".to_string()),
+                ..Default::default()
+            },
+            installable,
+            unavailable_reason: (!installable)
+                .then(|| "Package execution is not enabled.".to_string()),
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn discover_loads_once_deduplicates_and_never_enables_on_install() {
+        let mut modal = ExtensionsModal::new();
+        let action =
+            modal.handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::Discover));
+        assert!(matches!(action, Some(ExtensionsInteraction::Search)));
+        assert!(modal.busy);
+        let response = ExtensionSearchResponse {
+            entries: vec![marketplace_entry("io.example.weather", true)],
+            next_cursor: Some("opaque".to_string()),
+            sources: Vec::new(),
+            revision: "rev-1".to_string(),
+        };
+        modal.apply_search(response.clone(), false);
+        modal.apply_search(response, true);
+        assert_eq!(modal.marketplace.len(), 1);
+        assert_eq!(modal.filtered_marketplace().len(), 1);
+        assert!(matches!(
+            modal.handle_key("enter"),
+            Some(ExtensionsInteraction::InstallMarketplace(id)) if id == "io.example.weather"
+        ));
+        assert!(!modal
+            .extensions
+            .iter()
+            .any(|extension| extension.id == "io.example.weather"));
+        modal.marketplace[0].installable = false;
+        assert!(modal.handle_key("enter").is_none());
     }
 
     #[test]

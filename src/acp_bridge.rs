@@ -762,6 +762,123 @@ impl AcpBridge {
         client.extensions_credential_delete(params).await
     }
 
+    pub async fn extensions_search(
+        &self,
+        params: hex_protocol::models::ExtensionSearchParams,
+    ) -> Result<hex_protocol::models::ExtensionSearchResponse, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_search(params).await
+    }
+
+    pub async fn extensions_update(
+        &self,
+        extension_id: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<hex_protocol::models::ExtensionMutationResponse, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client
+            .extensions_update(extension_id, expected_revision)
+            .await
+    }
+
+    pub async fn extensions_updates_check(
+        &self,
+    ) -> Result<hex_protocol::models::ExtensionUpdatesResponse, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_updates_check().await
+    }
+
+    pub async fn extensions_sources_list(
+        &self,
+    ) -> Result<hex_protocol::models::ExtensionSourcesResponse, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_sources_list().await
+    }
+
+    pub async fn extensions_sources_add(
+        &self,
+        params: hex_protocol::models::ExtensionSourceAddParams,
+    ) -> Result<hex_protocol::models::ExtensionSourcesResponse, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_sources_add(params).await
+    }
+
+    pub async fn extensions_sources_remove(
+        &self,
+        source_id: &str,
+    ) -> Result<hex_protocol::models::ExtensionSourcesResponse, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_sources_remove(source_id).await
+    }
+
+    pub async fn extensions_lock_write(
+        &self,
+        expected_revision: Option<&str>,
+    ) -> Result<hex_protocol::models::ExtensionLockWriteResult, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_lock_write(expected_revision).await
+    }
+
+    pub async fn extensions_lock_read(
+        &self,
+    ) -> Result<hex_protocol::models::ExtensionLockDocument, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_lock_read().await
+    }
+
+    pub async fn extensions_lock_sync(
+        &self,
+        expected_revision: Option<&str>,
+    ) -> Result<hex_protocol::models::ExtensionLockSyncResult, AcpError> {
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_lock_sync(expected_revision).await
+    }
+
     pub async fn extension_skills_list(
         &self,
         params: hex_protocol::models::SkillsListParams,

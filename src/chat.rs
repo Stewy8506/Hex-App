@@ -9157,6 +9157,14 @@ impl ChatView {
             }
             ExtensionsInteraction::AddLocal => self.pick_extension_folder(cx),
             ExtensionsInteraction::Install(path) => self.install_extension(path, cx),
+            ExtensionsInteraction::InstallMarketplace(extension_id) => {
+                self.install_marketplace_extension(extension_id, cx)
+            }
+            ExtensionsInteraction::Search => self.search_extensions(false, cx),
+            ExtensionsInteraction::LoadMore => self.search_extensions(true, cx),
+            ExtensionsInteraction::CheckUpdates => self.check_extension_updates(cx),
+            ExtensionsInteraction::Update(extension_id) => self.update_extension(extension_id, cx),
+            ExtensionsInteraction::LockProject => self.lock_extensions(cx),
             ExtensionsInteraction::Select(extension_id) => {
                 if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
                     modal.clear_feedback();
@@ -9203,6 +9211,226 @@ impl ChatView {
         cx.notify();
     }
 
+    fn search_extensions(&mut self, append: bool, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot search marketplaces.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let (query, cursor) = match &mut self.shell.active_modal {
+            ActiveModal::Extensions(modal) => {
+                if modal.query.chars().count() > 200 {
+                    modal.set_error("Search is too long.");
+                    return;
+                }
+                modal.busy = true;
+                modal.clear_feedback();
+                (modal.query.clone(), append.then(|| modal.next_cursor.clone()).flatten())
+            }
+            _ => return,
+        };
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::ExtensionSearchParams {
+                query,
+                cursor,
+                limit: 30,
+            };
+            let result = rt.spawn(async move { bridge.extensions_search(params).await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => modal.apply_search(response, append),
+                    Ok(Err(error)) => modal.set_error(format!("Marketplace search failed: {}", extension_error("search", &error))),
+                    Err(error) => modal.set_error(format!("Marketplace search task aborted: {error}")),
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    fn install_marketplace_extension(&mut self, extension_id: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot install an extension.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let (source, revision) = match &mut self.shell.active_modal {
+            ActiveModal::Extensions(modal) => {
+                let Some(entry) = modal.marketplace.iter().find(|entry| entry.id == extension_id).cloned() else {
+                    modal.set_error("The marketplace entry changed. Search again.");
+                    return;
+                };
+                if !entry.installable || modal.extensions.iter().any(|extension| extension.id == extension_id) {
+                    modal.set_error("This marketplace entry cannot be installed.");
+                    return;
+                }
+                modal.busy = true;
+                modal.clear_feedback();
+                (entry.source, modal.revision.clone())
+            }
+            _ => return,
+        };
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::ExtensionInstallParams {
+                path: None,
+                source: Some(source),
+                enable: Some(false),
+                expected_revision: (!revision.is_empty()).then_some(revision),
+            };
+            let result = rt.spawn(async move { bridge.extensions_install(params).await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => {
+                        modal.selected_id = Some(response.extension.id);
+                        modal.set_status("Remote extension installed disabled. Review and approve it before enabling.");
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Remote install failed: {}", extension_error("install", &error))),
+                    Err(error) => modal.set_error(format!("Remote install task aborted: {error}")),
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    fn check_extension_updates(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot check for updates.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.clear_feedback();
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt.spawn(async move { bridge.extensions_updates_check().await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => modal.apply_updates(response.updates, response.revision),
+                    Ok(Err(error)) => modal.set_error(format!("Update check failed: {}", extension_error("check updates", &error))),
+                    Err(error) => modal.set_error(format!("Update check task aborted: {error}")),
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    fn update_extension(&mut self, extension_id: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot update an extension.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let revision = match &self.shell.active_modal {
+            ActiveModal::Extensions(modal) => modal.revision.clone(),
+            _ => return,
+        };
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.clear_feedback();
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let requested_id = extension_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt.spawn(async move {
+                bridge.extensions_update(&requested_id, (!revision.is_empty()).then_some(revision.as_str())).await
+            }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(_)) => {
+                        modal.updates.retain(|update| update.id != extension_id);
+                        modal.set_status("Extension updated and disabled. Review and reapprove it.");
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Extension update failed: {}", extension_error("update", &error))),
+                    Err(error) => modal.set_error(format!("Extension update task aborted: {error}")),
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    fn lock_extensions(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot lock extensions.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let revision = match &self.shell.active_modal {
+            ActiveModal::Extensions(modal) => modal.revision.clone(),
+            _ => return,
+        };
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.clear_feedback();
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt.spawn(async move {
+                bridge.extensions_lock_write((!revision.is_empty()).then_some(revision.as_str())).await
+            }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => {
+                        modal.revision = response.revision;
+                        modal.set_status(format!("Locked {} extension(s) to {}.", response.extension_count, response.path));
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Project lock failed: {}", extension_error("lock", &error))),
+                    Err(error) => modal.set_error(format!("Project lock task aborted: {error}")),
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
     fn pick_extension_folder(&mut self, cx: &mut Context<Self>) {
         let generation = self.extensions_generation;
         let dialog = rfd::AsyncFileDialog::new()
@@ -9246,7 +9474,8 @@ impl ChatView {
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let params = hex_protocol::models::ExtensionInstallParams {
-                path,
+                path: Some(path),
+                source: None,
                 enable: Some(false),
                 expected_revision: (!revision.is_empty()).then_some(revision),
             };
