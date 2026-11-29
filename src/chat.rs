@@ -267,6 +267,8 @@ const MAX_UNDO_HISTORY: usize = 30;
 /// All other sessions remain available from durable backend history.
 const SESSION_CACHE_CAPACITY: usize = 5;
 const SESSION_TITLE_HYDRATION_CONCURRENCY: usize = 4;
+/// Cap for the memoized per-assistant feed action handlers.
+const ACTION_BAR_HANDLER_CACHE_CAP: usize = 256;
 
 #[derive(Default)]
 struct KeybindCaptureTarget(Option<WeakEntity<ChatView>>);
@@ -836,6 +838,9 @@ pub struct ChatView {
     /// True when the user scrolled up away from the bottom of the feed.
     feed_scrolled_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
     feed_scroll_anim: Option<(f32, f32)>,
+    /// Feed row handlers depend only on `(entity, assistant id)`, so each id is
+    /// built once and reused instead of allocating nine closures per repaint.
+    action_bar_handlers: Rc<std::cell::RefCell<HashMap<String, ActionBarHandlers>>>,
 }
 
 impl Focusable for ChatView {
@@ -1054,6 +1059,7 @@ impl ChatView {
             toast_generation: 0,
             feed_scrolled_up,
             feed_scroll_anim: None,
+            action_bar_handlers: Rc::new(std::cell::RefCell::new(HashMap::new())),
         };
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
@@ -8826,8 +8832,21 @@ impl ChatView {
             Rc::new(move |ix, cx| view_entity.read(cx).shell.feed.messages.get(ix).cloned());
         let handler_weak = weak.clone();
         let plan_weak = weak;
-        let handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers> =
-            Rc::new(move |id, _| Self::action_bar_handlers_for(handler_weak.clone(), id));
+        let handler_cache = self.action_bar_handlers.clone();
+        let handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers> = Rc::new(move |id, _| {
+            let mut cache = handler_cache.borrow_mut();
+            if let Some(existing) = cache.get(id) {
+                return existing.clone();
+            }
+            // Message ids are unique per turn, so the memo is bounded rather
+            // than tracked against feed lifetime.
+            if cache.len() >= ACTION_BAR_HANDLER_CACHE_CAP {
+                cache.clear();
+            }
+            let handlers = ChatView::action_bar_handlers_for(handler_weak.clone(), id);
+            cache.insert(id.to_string(), handlers.clone());
+            handlers
+        });
         let plan_handler: PlanActionHandler = Rc::new(move |path, action, _, window, cx| {
             plan_weak
                 .update(cx, |this, cx| {
@@ -11875,9 +11894,11 @@ impl ChatView {
     /// slot spinners and the running project dot; pending-approval session
     /// ids drive the "Review" chips (sidebar rows and the Home Continue list).
     fn sync_sidebar_live_state(&mut self) {
-        self.shell
-            .sidebar
-            .set_running_sessions(self.running_turns.clone());
+        if self.shell.sidebar.running_sessions != self.running_turns {
+            self.shell
+                .sidebar
+                .set_running_sessions(self.running_turns.clone());
+        }
         let mut review: HashSet<String> = HashSet::new();
         if let ActiveModal::Approval(modal) = &self.shell.active_modal {
             if let Some(sid) = &modal.session_id {
@@ -11891,7 +11912,9 @@ impl ChatView {
                 }
             }
         }
-        self.shell.sidebar.set_review_sessions(review);
+        if self.shell.sidebar.review_sessions != review {
+            self.shell.sidebar.set_review_sessions(review);
+        }
     }
 
     fn clamp_sidebar_width(width: f32, viewport_width: f32) -> f32 {

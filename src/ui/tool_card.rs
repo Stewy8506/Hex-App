@@ -168,12 +168,14 @@ pub fn tool_summary_preview(arguments_json: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let max_chars = 110;
-    if collapsed.chars().count() > max_chars {
-        let mut s: String = collapsed.chars().take(max_chars).collect();
-        s.push('…');
-        s
-    } else {
-        collapsed
+    match collapsed.char_indices().nth(max_chars) {
+        Some((end, _)) => {
+            let mut s = String::with_capacity(end + '…'.len_utf8());
+            s.push_str(&collapsed[..end]);
+            s.push('…');
+            s
+        }
+        None => collapsed,
     }
 }
 
@@ -234,6 +236,9 @@ pub struct ToolCallCard {
     pub call_id: String,
     pub tool_name: String,
     pub arguments_json: String,
+    /// Memoized timeline summary of `arguments_json`; arguments never change
+    /// after construction, so the JSON is parsed once instead of per frame.
+    summary_preview: String,
     pub output_text: Option<String>,
     pub diff: Option<DiffView>,
     pub status: ToolStatus,
@@ -250,10 +255,13 @@ impl ToolCallCard {
         tool_name: impl Into<String>,
         arguments_json: impl Into<String>,
     ) -> Self {
+        let arguments_json = arguments_json.into();
+        let summary_preview = tool_summary_preview(&arguments_json);
         Self {
             call_id: call_id.into(),
             tool_name: tool_name.into(),
-            arguments_json: arguments_json.into(),
+            arguments_json,
+            summary_preview,
             output_text: None,
             diff: None,
             status: ToolStatus::Running,
@@ -263,6 +271,11 @@ impl ToolCallCard {
             output_expanded: true,
             presentation: None,
         }
+    }
+
+    /// Compact single-line argument summary used by the work timeline.
+    pub fn summary_preview(&self) -> &str {
+        &self.summary_preview
     }
 
     pub fn with_presentation(mut self, presentation: ExtensionStructuredCard) -> Self {

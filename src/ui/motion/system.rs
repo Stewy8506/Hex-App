@@ -49,6 +49,10 @@ struct FrameDriver {
 /// GPUI global managing all active Tier B springs and per-window `on_next_frame` drivers.
 pub struct MotionSystem {
     springs: HashMap<SpringKey, SpringEntry>,
+    /// Settled springs stay registered (their value is the render default once
+    /// removed would change), so the frame driver walks only these per-window
+    /// active keys instead of the whole registry every frame.
+    active: HashMap<WindowId, HashSet<SpringKey>>,
     drivers: HashMap<WindowId, FrameDriver>,
     measured_heights: HashMap<SpringKey, f32>,
     policy: MotionPolicy,
@@ -67,6 +71,7 @@ impl MotionSystem {
     pub fn new() -> Self {
         Self {
             springs: HashMap::new(),
+            active: HashMap::new(),
             drivers: HashMap::new(),
             measured_heights: HashMap::new(),
             policy: MotionPolicy::new(reduced_motion()),
@@ -77,6 +82,7 @@ impl MotionSystem {
     pub fn with_policy(policy: MotionPolicy) -> Self {
         Self {
             springs: HashMap::new(),
+            active: HashMap::new(),
             drivers: HashMap::new(),
             measured_heights: HashMap::new(),
             policy,
@@ -119,14 +125,17 @@ impl MotionSystem {
             return Vec::new();
         }
         self.policy = policy;
-        self.springs
-            .iter_mut()
-            .map(|(key, entry)| {
-                let target = entry.spring.target();
-                entry.spring.snap(target);
-                key.owner
-            })
-            .collect()
+        let mut owners = Vec::new();
+        for (key, entry) in self.springs.iter_mut() {
+            let was_active = !entry.spring.is_settled();
+            let target = entry.spring.target();
+            entry.spring.snap(target);
+            if was_active {
+                owners.push(key.owner);
+            }
+        }
+        self.active.clear();
+        owners
     }
 
     /// Reads the current value of `key`, defaulting to `1.0` when unregistered.
@@ -152,8 +161,42 @@ impl MotionSystem {
     pub fn remove(cx: &mut App, key: SpringKey) {
         if cx.has_global::<Self>() {
             let system = cx.global_mut::<Self>();
-            system.springs.remove(&key);
+            if let Some(entry) = system.springs.remove(&key) {
+                system.forget(key, entry.window_id);
+            }
             system.measured_heights.remove(&key);
+        }
+    }
+
+    /// Tracks `key` as animating for `window_id` so the frame driver can skip settled springs.
+    fn remember(&mut self, key: SpringKey, window_id: WindowId) {
+        self.active.entry(window_id).or_default().insert(key);
+    }
+
+    /// Drops `key` from the active set for `window_id`, reclaiming empty windows.
+    fn forget(&mut self, key: SpringKey, window_id: WindowId) {
+        if let Some(keys) = self.active.get_mut(&window_id) {
+            keys.remove(&key);
+        }
+        if self
+            .active
+            .get(&window_id)
+            .is_some_and(|keys| keys.is_empty())
+        {
+            self.active.remove(&window_id);
+        }
+    }
+
+    /// Reconciles the active set with whether `key`'s spring is still stepping.
+    fn sync_active(&mut self, key: SpringKey, window_id: WindowId) {
+        let stepping = self
+            .springs
+            .get(&key)
+            .is_some_and(|entry| !entry.spring.is_settled());
+        if stepping {
+            self.remember(key, window_id);
+        } else {
+            self.forget(key, window_id);
         }
     }
 
@@ -180,12 +223,17 @@ impl MotionSystem {
     ) {
         let window_id = window.window_handle().window_id();
         let system = cx.default_global::<Self>();
+        let previous_window = system.springs.get(&key).map(|entry| entry.window_id);
         let entry = system.springs.entry(key).or_insert_with(|| SpringEntry {
             spring: Spring::new(target, preset),
             window_id,
         });
         entry.window_id = window_id;
         entry.spring.snap(target);
+        if let Some(old) = previous_window.filter(|old| *old != window_id) {
+            system.forget(key, old);
+        }
+        system.forget(key, window_id);
     }
 
     /// Retargets a spatial spring (`MotionKind::Spatial`), snapping immediately when reduced motion is enabled.
@@ -245,26 +293,32 @@ impl MotionSystem {
             .springs
             .get(&key)
             .map_or(0.0, |entry| entry.spring.value());
+        let previous_window = self.springs.get(&key).map(|entry| entry.window_id);
         let preset = self.policy.preset(kind, preset);
         let entry = self.springs.entry(key).or_insert_with(|| SpringEntry {
             spring: Spring::new(current, preset),
             window_id,
         });
         entry.window_id = window_id;
-        if self.policy.snaps(kind) {
+        let changed = if self.policy.snaps(kind) {
             let changed = entry.spring.value() != target;
             entry.spring.snap(target);
             changed
         } else {
             entry.spring.retarget(target, preset)
+        };
+        if let Some(old) = previous_window.filter(|old| *old != window_id) {
+            self.forget(key, old);
         }
+        self.sync_active(key, window_id);
+        changed
     }
 
     /// Returns `true` if any spring assigned to `window_id` has not yet settled.
     pub fn driver_active(&self, window_id: WindowId) -> bool {
-        self.springs
-            .values()
-            .any(|entry| entry.window_id == window_id && !entry.spring.is_settled())
+        self.active
+            .get(&window_id)
+            .is_some_and(|keys| !keys.is_empty())
     }
 
     fn schedule_window(&mut self, window: &mut Window, window_id: WindowId) {
@@ -320,12 +374,29 @@ impl MotionSystem {
     /// Steps all unsettled springs for `window_id` by `dt` and returns affected entity IDs.
     pub fn tick(&mut self, window_id: WindowId, dt: Duration) -> HashSet<EntityId> {
         let mut owners = HashSet::new();
-        for (key, entry) in &mut self.springs {
-            if entry.window_id != window_id || entry.spring.is_settled() {
-                continue;
+        let Some(keys) = self
+            .active
+            .get(&window_id)
+            .map(|keys| keys.iter().copied().collect::<Vec<_>>())
+        else {
+            return owners;
+        };
+        for key in keys {
+            let settled = match self.springs.get_mut(&key) {
+                Some(entry) if entry.window_id == window_id => {
+                    if entry.spring.is_settled() {
+                        true
+                    } else {
+                        entry.spring.step(dt);
+                        owners.insert(key.owner);
+                        entry.spring.is_settled()
+                    }
+                }
+                _ => true,
+            };
+            if settled {
+                self.forget(key, window_id);
             }
-            entry.spring.step(dt);
-            owners.insert(key.owner);
         }
         owners
     }
@@ -359,6 +430,25 @@ mod tests {
         assert!(!system.driver_active(window_id));
         assert!((system.springs[&modal].spring.value() - 1.0).abs() < 1e-6);
         assert!(system.tick(window_id, Duration::from_millis(16)).is_empty());
+    }
+
+    #[test]
+    fn settled_springs_leave_the_active_index_empty() {
+        let mut system = MotionSystem::new();
+        system.policy = MotionPolicy::new(false);
+        let window_id = WindowId::from(1);
+        for slot in 0..200u64 {
+            let key = SpringKey::for_slot(EntityId::from(10), "reveal_spatial", slot);
+            system.retarget_for_window(window_id, key, 1.0, SMOOTH, MotionKind::Spatial);
+            let mut frames = 0;
+            while system.driver_active(window_id) && frames < 600 {
+                system.tick(window_id, Duration::from_millis(16));
+                frames += 1;
+            }
+        }
+        assert!(!system.driver_active(window_id));
+        assert!(system.active.is_empty());
+        assert_eq!(system.springs.len(), 200);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //!   (Copy / thumbs / Retry, 13.5px `#858585`, no emoji), and a collapsed
 //!   "Changes" button that expands into the turn's diff cards.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::VecDeque;
@@ -30,8 +31,7 @@ use crate::ui::payload::{
 };
 use crate::ui::reasoning::{format_reasoning_elapsed, DisclosureClickHandler, ThinkingDisclosure};
 use crate::ui::tool_card::{
-    tool_action_label, tool_summary_preview, tool_timeline_icon, ToolCallCard,
-    ToolFoldClickHandler, ToolStatus,
+    tool_action_label, tool_timeline_icon, ToolCallCard, ToolFoldClickHandler, ToolStatus,
 };
 
 /// Handler signature for the interactive message action bar.
@@ -1274,12 +1274,14 @@ fn thought_summary_preview(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("");
     let max_chars = 110;
-    if first.chars().count() > max_chars {
-        let mut s: String = first.chars().take(max_chars).collect();
-        s.push('…');
-        s
-    } else {
-        first.to_string()
+    match first.char_indices().nth(max_chars) {
+        Some((end, _)) => {
+            let mut s = String::with_capacity(end + '…'.len_utf8());
+            s.push_str(&first[..end]);
+            s.push('…');
+            s
+        }
+        None => first.to_string(),
     }
 }
 
@@ -1422,6 +1424,11 @@ impl AssistantMessageView {
         }
         if !self.work_steps.is_empty() {
             self.work_expanded = false;
+            // The timeline renders from `work_steps`; the aggregate only feeds
+            // the header label, so its duplicate copy of the thought text goes.
+            if let Some(aggregate) = &mut self.reasoning {
+                aggregate.thought_text = String::new();
+            }
         }
         if let Some(secs) = elapsed_seconds {
             self.work_duration_secs = Some(secs);
@@ -1461,10 +1468,11 @@ impl AssistantMessageView {
     }
 
     /// Effective chronological work steps (handles legacy callers mutating
-    /// `reasoning` or `tool_calls` directly).
-    fn effective_work_steps(&self) -> Vec<WorkStep> {
+    /// `reasoning` or `tool_calls` directly). Borrows the stored steps so the
+    /// timeline does not deep-copy every thought on each repaint.
+    fn effective_work_steps(&self) -> Cow<'_, [WorkStep]> {
         if !self.work_steps.is_empty() {
-            return self.work_steps.clone();
+            return Cow::Borrowed(&self.work_steps);
         }
         let mut steps = Vec::new();
         if let Some(reasoning) = &self.reasoning {
@@ -1475,7 +1483,7 @@ impl AssistantMessageView {
                 call_id: tool.call_id.clone(),
             });
         }
-        steps
+        Cow::Owned(steps)
     }
 
     fn work_group_summary(&self, steps: &[WorkStep]) -> String {
@@ -1713,7 +1721,7 @@ impl AssistantMessageView {
                 } else {
                     "Thought".to_string()
                 };
-                let preview = thought_summary_preview(&disc.thought_text);
+                let preview: Cow<'_, str> = Cow::Owned(thought_summary_preview(&disc.thought_text));
                 (
                     sel,
                     disc.is_generating,
@@ -1733,7 +1741,7 @@ impl AssistantMessageView {
                     let running = t.status == ToolStatus::Running;
                     let failed = t.status == ToolStatus::Failed;
                     let verb = tool_action_label(&t.tool_name, running, failed);
-                    let preview = tool_summary_preview(&t.arguments_json);
+                    let preview: Cow<'_, str> = Cow::Borrowed(t.summary_preview());
                     (
                         sel,
                         running,
@@ -1752,7 +1760,7 @@ impl AssistantMessageView {
                         false,
                         "Tool ran".to_string(),
                         Some("settings"),
-                        String::new(),
+                        Cow::Borrowed(""),
                         false,
                         None,
                         None,
