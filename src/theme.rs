@@ -355,6 +355,57 @@ impl HermesTheme {
         theme
     }
 
+    pub fn with_extension_colors(
+        mut self,
+        colors: &std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        fn color(value: &str) -> Option<Rgba> {
+            let hex = value.strip_prefix('#')?;
+            if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some(rgb(u32::from_str_radix(hex, 16).ok()?))
+        }
+        if let Some(accent) = colors.get("accent").and_then(|value| color(value)) {
+            self.accent_blue = accent;
+            self.mockup_accent_border = Rgba { a: 0.30, ..accent };
+            self.mockup_accent_chip_bg = Rgba { a: 0.14, ..accent };
+        }
+        for (token, field) in [
+            ("background", 0),
+            ("surface", 1),
+            ("border", 2),
+            ("text", 3),
+            ("textMuted", 4),
+        ] {
+            let Some(value) = colors.get(token).and_then(|value| color(value)) else {
+                continue;
+            };
+            match field {
+                0 => self.mockup_canvas = value,
+                1 => {
+                    self.mockup_surface = value;
+                    self.mockup_inline_code_bg = value;
+                }
+                2 => {
+                    self.mockup_border = value;
+                    self.mockup_border_strong = value;
+                }
+                3 => {
+                    self.mockup_text = value;
+                    self.mockup_text_bright = value;
+                    self.mockup_text_base = value;
+                    self.mockup_session_inactive = value;
+                }
+                _ => {
+                    self.mockup_text_muted = value;
+                    self.mockup_text_dim = value;
+                }
+            }
+        }
+        self
+    }
+
     pub fn space(&self, base: f32) -> Pixels {
         px(base * self.density.scale())
     }
@@ -615,6 +666,23 @@ mod tests {
         assert_eq!(comfortable.space(10.0), px(10.0));
         assert_eq!(compact.space(10.0), px(8.2));
         assert_eq!(comfortable.body_size(), compact.body_size());
+    }
+
+    #[test]
+    fn extension_colors_only_change_supported_valid_tokens() {
+        let colors = std::collections::BTreeMap::from([
+            ("accent".to_string(), "#8fbf93".to_string()),
+            ("background".to_string(), "#101010".to_string()),
+            ("css".to_string(), "red".to_string()),
+            ("surface".to_string(), "url(https://example.com)".to_string()),
+            ("border".to_string(), "#+fffff".to_string()),
+        ]);
+        let theme = HermesTheme::default().with_extension_colors(&colors);
+        assert_eq!(theme.accent_blue, rgb(0x8fbf93));
+        assert_eq!(theme.mockup_canvas, rgb(0x101010));
+        assert_eq!(theme.mockup_surface, HermesTheme::default().mockup_surface);
+        assert_eq!(theme.mockup_border, HermesTheme::default().mockup_border);
+        assert_eq!(theme.preset, ThemePreset::Hermes);
     }
 
     #[test]

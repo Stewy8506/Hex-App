@@ -37,7 +37,7 @@ Unit tests live beside their implementation modules and cover:
 - spring preset behavior, monotonicity, overshoot, retarget continuity, handoff, dt clamping, settle thresholds, and idle shutdown;
 - color interpolation and reduced-motion policy;
 - ACP notification parsing, coalescing, recovery validation, reconnect transitions, and secret-free extension notifications;
-- extension manifest/lifecycle integration, modal filtering/navigation, approval queueing, stale-request guards, and credential clipboard/undo/IME isolation;
+- extension manifest/lifecycle integration, modal filtering/navigation, approval queueing, stale-request guards, credential clipboard/undo/IME isolation, theme-token application, owner-bound structured fields, and stale presentation removal;
 - atomic preference persistence, migration, shortcut validation, and conflict rejection;
 - Markdown parsing, link sanitization, diff classification, token formatting, and session grouping;
 - theme tokens, type scale, window configuration, and contrast assertions;

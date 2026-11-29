@@ -58,6 +58,8 @@ pub enum ExtensionsInteraction {
     CheckUpdates,
     Update(String),
     LockProject,
+    ApplyTheme { extension_id: String, theme_id: String },
+    ResetTheme,
     Select(String),
     Back,
     SetTab(ExtensionsTab),
@@ -611,6 +613,8 @@ impl ExtensionsModal {
             | ExtensionsInteraction::CheckUpdates
             | ExtensionsInteraction::Update(_)
             | ExtensionsInteraction::LockProject
+            | ExtensionsInteraction::ApplyTheme { .. }
+            | ExtensionsInteraction::ResetTheme
             | ExtensionsInteraction::Select(_)
             | ExtensionsInteraction::Back
             | ExtensionsInteraction::Enable(_)
@@ -1755,7 +1759,8 @@ impl ExtensionsModal {
                 "Permissions",
                 detail.summary.permissions.to_vec(),
             ))
-            .child(self.render_inventory(theme, detail, motion, on_action.clone()));
+            .child(self.render_inventory(theme, detail, motion, on_action.clone()))
+            .child(self.render_themes(theme, detail, motion, on_action.clone()));
 
         if summary.enabled {
             content = content.child(secondary_button(
@@ -1810,6 +1815,117 @@ impl ExtensionsModal {
             ));
         }
         content
+    }
+
+    fn render_themes(
+        &self,
+        theme: &HermesTheme,
+        detail: &ExtensionDetail,
+        motion: ModalMotion<'_>,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(9.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Declarative themes"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(
+                        "Themes apply only to native GPUI color tokens. No scripts, HTML, or remote styles are executed.",
+                    ),
+            );
+        let themes = detail.manifest.get("themes").and_then(|value| value.as_array());
+        let Some(themes) = themes.filter(|themes| !themes.is_empty()) else {
+            return section.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.mockup_text_muted)
+                    .child("This extension does not provide themes."),
+            );
+        };
+        if !detail.summary.enabled {
+            return section.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.mockup_text_muted)
+                    .child("Approve and enable this extension before applying its themes."),
+            );
+        }
+        const BUTTON_NAMES: [&str; 8] = [
+            "extensions_theme_0",
+            "extensions_theme_1",
+            "extensions_theme_2",
+            "extensions_theme_3",
+            "extensions_theme_4",
+            "extensions_theme_5",
+            "extensions_theme_6",
+            "extensions_theme_7",
+        ];
+        for (index, item) in themes.iter().take(BUTTON_NAMES.len()).enumerate() {
+            let Some((id, name)) = item
+                .get("id")
+                .and_then(|value| value.as_str())
+                .zip(item.get("name").and_then(|value| value.as_str()))
+            else {
+                continue;
+            };
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(12.0)).child(name.to_string()))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(
+                                        item.get("description")
+                                            .and_then(|value| value.as_str())
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                    ),
+                            ),
+                    )
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Apply Theme",
+                        BUTTON_NAMES[index],
+                        true,
+                        ExtensionsInteraction::ApplyTheme {
+                            extension_id: detail.summary.id.clone(),
+                            theme_id: id.to_string(),
+                        },
+                        on_action.clone(),
+                    )),
+            );
+        }
+        section.child(secondary_button(
+            theme,
+            motion,
+            "Reset to App Theme",
+            "extensions_theme_reset",
+            true,
+            ExtensionsInteraction::ResetTheme,
+            on_action,
+        ))
     }
 
     fn render_inventory(

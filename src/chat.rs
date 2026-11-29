@@ -35,11 +35,11 @@ use zeroize::Zeroizing;
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
     ApprovalDecisionResponse, ClarifyRequestNotification, ClarifyResponseParams, CloudAuthStatus,
-    CloudUpdatePlan, ModelCatalog, PagedSessionLoad, PlanArtifact, SessionMode, SessionNewResponse,
-    SessionPromptParams, SessionPromptResponse, TeamBlackboardNoteParams, TeamContractChangeParams,
-    TeamPeerQueryParams, TeamRuntimeStatus, TeamScopeClaimParams, TeamScopeReleaseParams,
-    TeamScopeRenewParams, TeamTaskClaimParams, TeamTaskOfferParams, TodoItem, ToolDefinition,
-    ToolsPolicyResponse, VaultStatus, VaultTransferParams,
+    CloudUpdatePlan, ExtensionPresentation, ModelCatalog, PagedSessionLoad, PlanArtifact, SessionMode,
+    SessionNewResponse, SessionPromptParams, SessionPromptResponse, TeamBlackboardNoteParams,
+    TeamContractChangeParams, TeamPeerQueryParams, TeamRuntimeStatus, TeamScopeClaimParams,
+    TeamScopeReleaseParams, TeamScopeRenewParams, TeamTaskClaimParams, TeamTaskOfferParams, TodoItem,
+    ToolDefinition, ToolsPolicyResponse, VaultStatus, VaultTransferParams,
 };
 
 use crate::acp_bridge::{AcpBridge, AcpEvent};
@@ -682,6 +682,8 @@ pub struct ChatView {
     settings_generation: u64,
     extensions_generation: u64,
     extensions_request: u64,
+    extension_presentation: ExtensionPresentation,
+    applied_extension_theme: Option<(String, String)>,
     session_title_revisions: HashMap<String, u64>,
     title_hydration_in_flight: HashSet<String>,
     title_hydration_attempted: HashSet<String>,
@@ -924,6 +926,8 @@ impl ChatView {
             settings_generation: 0,
             extensions_generation: 0,
             extensions_request: 0,
+            extension_presentation: ExtensionPresentation::default(),
+            applied_extension_theme: None,
             session_title_revisions: HashMap::new(),
             title_hydration_in_flight: HashSet::new(),
             title_hydration_attempted: HashSet::new(),
@@ -1020,14 +1024,63 @@ impl ChatView {
         }
     }
 
+    fn configured_extension_theme(&self) -> HermesTheme {
+        let selected = self
+            .applied_extension_theme
+            .as_ref()
+            .and_then(|(extension_id, theme_id)| {
+                self.extension_presentation
+                    .themes
+                    .iter()
+                    .find(|theme| &theme.extension_id == extension_id && &theme.id == theme_id)
+            });
+        HermesTheme::configured(self.preferences.theme, self.preferences.density)
+            .with_extension_colors(&selected.map(|theme| theme.colors.clone()).unwrap_or_default())
+    }
+
+    fn apply_extension_presentation(
+        &mut self,
+        presentation: ExtensionPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        self.extension_presentation = presentation;
+        if self
+            .applied_extension_theme
+            .as_ref()
+            .is_some_and(|(extension_id, theme_id)| {
+                !self.extension_presentation.themes.iter().any(|theme| {
+                    &theme.extension_id == extension_id && &theme.id == theme_id
+                })
+            })
+        {
+            self.applied_extension_theme = None;
+        }
+        cx.set_global(self.configured_extension_theme());
+        let update_feed = |feed: &mut MessageFeed| {
+            for item in &mut feed.messages {
+                if let MessageItem::Assistant(assistant) = item {
+                    for card in &mut assistant.tool_calls {
+                        card.presentation = self
+                            .extension_presentation
+                            .card_for_tool(&card.tool_name)
+                            .cloned();
+                    }
+                }
+            }
+            feed.mark_changed();
+        };
+        update_feed(&mut self.shell.feed);
+        for (_, session) in self.sessions.iter_mut() {
+            update_feed(&mut session.feed);
+        }
+        cx.notify();
+    }
+
     fn apply_desktop_preferences(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let result = self.save_desktop_preferences();
         if result.is_ok() {
             configure_keybindings(cx, &self.preferences);
-            cx.set_global(HermesTheme::configured(
-                self.preferences.theme,
-                self.preferences.density,
-            ));
+            cx.set_global(self.configured_extension_theme());
             motion::MotionSystem::set_policy(
                 cx,
                 motion::MotionPolicy::new(
@@ -2823,6 +2876,7 @@ impl ChatView {
             } = &event
             {
                 self.server_version = Some(format!("{server_name} {server_version}"));
+                self.refresh_extensions(cx);
             }
             if let AcpEvent::Disconnected { reason } = &event {
                 self.shell.feed.add_system_notice(format!(
@@ -2833,9 +2887,9 @@ impl ChatView {
                 return;
             }
             if let AcpEvent::ExtensionsChanged { .. } = &event {
-                let can_refresh = matches!(
+                let can_refresh = !matches!(
                     &self.shell.active_modal,
-                    ActiveModal::Extensions(modal) if !modal.busy
+                    ActiveModal::Extensions(modal) if modal.busy
                 );
                 if can_refresh {
                     self.refresh_extensions(cx);
@@ -3055,7 +3109,13 @@ impl ChatView {
                     if is_planning_tool(&tool_name) {
                         return;
                     }
-                    let card = ToolCallCard::new(call_id, tool_name, arguments_json);
+                    let mut card = ToolCallCard::new(call_id, tool_name, arguments_json);
+                    if let Some(presentation) = self
+                        .extension_presentation
+                        .card_for_tool(&card.tool_name)
+                    {
+                        card = card.with_presentation(presentation.clone());
+                    }
                     let mut changed = false;
                     match turn_assistant
                         .as_deref()
@@ -9011,7 +9071,11 @@ impl ChatView {
             self.extensions_request = self.extensions_request.wrapping_add(1);
             self.shell.dismiss_modal();
             self.clear_modal_history();
-            cx.notify();
+            if self.bridge.is_connected() {
+                self.refresh_extensions(cx);
+            } else {
+                cx.notify();
+            }
             return;
         }
         self.extensions_generation = self.extensions_generation.wrapping_add(1);
@@ -9029,7 +9093,7 @@ impl ChatView {
     }
 
     fn refresh_extensions(&mut self, cx: &mut Context<Self>) {
-        if !self.bridge.is_connected() || !matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
+        if !self.bridge.is_connected() {
             return;
         }
         let generation = self.extensions_generation;
@@ -9051,19 +9115,31 @@ impl ChatView {
                     return;
                 }
                 let mut refresh_detail = false;
-                {
-                    let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
-                        return;
-                    };
-                    match result {
-                        Ok(Ok(response)) => {
+                match result {
+                    Ok(Ok(response)) => {
+                        let presentation = response.presentation.clone();
+                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
                             refresh_detail = selected_id.as_ref().is_some_and(|id| {
                                 response.extensions.iter().any(|extension| &extension.id == id)
                             });
                             modal.apply_list(response);
                         }
-                        Ok(Err(error)) => modal.set_error(format!("Could not load extensions: {}", extension_error("load extensions", &error))),
-                        Err(error) => modal.set_error(format!("Extension inventory task aborted: {error}")),
+                        view.apply_extension_presentation(presentation, cx);
+                    }
+                    Ok(Err(error)) => {
+                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                            modal.set_error(format!(
+                                "Could not load extensions: {}",
+                                extension_error("load extensions", &error)
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                            modal.set_error(format!(
+                                "Extension inventory task aborted: {error}"
+                            ));
+                        }
                     }
                 }
                 if refresh_detail {
@@ -9148,6 +9224,11 @@ impl ChatView {
                 self.extensions_request = self.extensions_request.wrapping_add(1);
                 self.shell.dismiss_modal();
                 self.clear_modal_history();
+                if self.bridge.is_connected() {
+                    self.refresh_extensions(cx);
+                } else {
+                    cx.notify();
+                }
             }
             ExtensionsInteraction::Refresh => {
                 if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
@@ -9165,6 +9246,36 @@ impl ChatView {
             ExtensionsInteraction::CheckUpdates => self.check_extension_updates(cx),
             ExtensionsInteraction::Update(extension_id) => self.update_extension(extension_id, cx),
             ExtensionsInteraction::LockProject => self.lock_extensions(cx),
+            ExtensionsInteraction::ApplyTheme { extension_id, theme_id } => {
+                let selected = self.extension_presentation.themes.iter().find(|theme| {
+                    theme.extension_id == extension_id && theme.id == theme_id
+                }).cloned();
+                if let Some(selected) = selected {
+                    self.applied_extension_theme =
+                        Some((selected.extension_id, selected.id));
+                    cx.set_global(self.configured_extension_theme());
+                }
+                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                    if self.applied_extension_theme.as_ref() ==
+                        Some(&(extension_id, theme_id))
+                    {
+                        modal.set_status("Theme applied to native app colors.");
+                    } else {
+                        modal.set_status(
+                            "Theme unavailable — refresh verified extensions before applying it.",
+                        );
+                    }
+                }
+                cx.notify();
+            }
+            ExtensionsInteraction::ResetTheme => {
+                self.applied_extension_theme = None;
+                cx.set_global(self.configured_extension_theme());
+                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                    modal.set_status("Restored the selected app theme.");
+                }
+                cx.notify();
+            }
             ExtensionsInteraction::Select(extension_id) => {
                 if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
                     modal.clear_feedback();
@@ -14784,6 +14895,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn extension_presentation_refresh_removes_disabled_cards_and_themes(
+        cx: &mut TestAppContext,
+    ) {
+        use hex_protocol::models::{ExtensionStructuredCard, ExtensionTheme};
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                let card = ExtensionStructuredCard {
+                    extension_id: "com.example.demo".into(),
+                    tool_name: "ext:com.example.demo:docs__read".into(),
+                    title: "Documentation".into(),
+                    fields: vec![],
+                };
+                view.shell.feed.add_tool_call(
+                    ToolCallCard::new("call_docs", &card.tool_name, "{}")
+                        .with_presentation(card.clone()),
+                );
+                let theme = ExtensionTheme {
+                    extension_id: "com.example.demo".into(),
+                    id: "demo".into(),
+                    name: "Demo".into(),
+                    description: String::new(),
+                    colors: Default::default(),
+                };
+                view.apply_extension_presentation(
+                    ExtensionPresentation {
+                        themes: vec![theme],
+                        structured_cards: vec![card],
+                    },
+                    cx,
+                );
+                view.applied_extension_theme =
+                    Some(("com.example.demo".into(), "demo".into()));
+                cx.set_global(view.configured_extension_theme());
+                assert!(matches!(&view.shell.feed.messages[0], MessageItem::Assistant(assistant)
+                    if assistant.tool_calls[0].presentation.is_some()));
+
+                view.apply_extension_presentation(ExtensionPresentation::default(), cx);
+                assert!(view.applied_extension_theme.is_none());
+                assert!(matches!(&view.shell.feed.messages[0], MessageItem::Assistant(assistant)
+                    if assistant.tool_calls[0].presentation.is_none()));
+                assert_eq!(
+                    HermesTheme::get(cx).accent_blue,
+                    HermesTheme::default().accent_blue
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
     fn extensions_manager_renders_search_and_keyboard_navigation(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, true);
         vc.update(|_, app| {
@@ -14798,6 +14959,7 @@ mod tests {
                         extension_summary("writing-tools", "Writing Tools", "Productivity"),
                     ],
                     revision: "sha256:extensions-test".to_string(),
+                    presentation: Default::default(),
                 });
                 cx.notify();
             });
@@ -14843,6 +15005,7 @@ mod tests {
                 modal.apply_list(hex_protocol::models::ExtensionsListResponse {
                     extensions: vec![extension_summary("review-me", "Review Me", "Coding")],
                     revision: "sha256:extensions-review".to_string(),
+                    presentation: Default::default(),
                 });
                 assert!(view.handle_modal_key("enter", cx));
                 assert!(view.shell.active_modal.same_instance(&ActiveModal::Extensions(

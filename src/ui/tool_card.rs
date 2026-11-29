@@ -10,6 +10,9 @@
 use std::rc::Rc;
 
 use gpui::*;
+use hex_protocol::models::{
+    ExtensionCardField, ExtensionCardFieldType, ExtensionStructuredCard,
+};
 
 use crate::theme::{HermesTheme, MockupTypeScale};
 use crate::ui::diff_view::DiffView;
@@ -174,6 +177,57 @@ pub fn tool_summary_preview(arguments_json: &str) -> String {
     }
 }
 
+fn structured_field_text(
+    arguments: &serde_json::Value,
+    field: &ExtensionCardField,
+) -> Option<String> {
+    if field.path.split('.').any(|part| {
+        let lower = part.to_ascii_lowercase();
+        [
+            "token",
+            "secret",
+            "password",
+            "passphrase",
+            "credential",
+            "authorization",
+            "auth",
+            "api_key",
+            "api-key",
+            "apikey",
+            "private_key",
+            "pwd",
+            "cookie",
+            "key",
+        ]
+        .iter()
+        .any(|sensitive| lower.contains(sensitive))
+    }) {
+        return None;
+    }
+    let mut value = Some(arguments);
+    for part in field.path.split('.') {
+        value = value
+            .and_then(|current| current.as_object())
+            .and_then(|object| object.get(part));
+    }
+    let text = match (field.field_type, value) {
+        (
+            ExtensionCardFieldType::Text,
+            Some(serde_json::Value::String(value)),
+        ) => value.clone(),
+        (
+            ExtensionCardFieldType::Number,
+            Some(serde_json::Value::Number(value)),
+        ) => value.to_string(),
+        (
+            ExtensionCardFieldType::Boolean,
+            Some(serde_json::Value::Bool(value)),
+        ) => value.to_string(),
+        _ => return None,
+    };
+    Some(text.chars().take(240).collect())
+}
+
 /// Tool call card component.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCallCard {
@@ -187,6 +241,7 @@ pub struct ToolCallCard {
     pub details_expanded: bool,
     pub input_expanded: bool,
     pub output_expanded: bool,
+    pub presentation: Option<ExtensionStructuredCard>,
 }
 
 impl ToolCallCard {
@@ -206,7 +261,13 @@ impl ToolCallCard {
             details_expanded: false,
             input_expanded: false,
             output_expanded: true,
+            presentation: None,
         }
+    }
+
+    pub fn with_presentation(mut self, presentation: ExtensionStructuredCard) -> Self {
+        self.presentation = Some(presentation);
+        self
     }
 
     pub fn with_details_expanded(mut self, expanded: bool) -> Self {
@@ -313,7 +374,12 @@ impl ToolCallCard {
                             .text_size(px(TOOL_NAME_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
-                            .child(self.tool_name.clone()),
+                            .child(
+                                self.presentation.as_ref().map_or_else(
+                                    || self.tool_name.clone(),
+                                    |card| card.title.clone(),
+                                ),
+                            ),
                     ),
             )
             .child(
@@ -330,6 +396,49 @@ impl ToolCallCard {
                     )
                     .child(self.render_status(theme, reduced)),
             )
+    }
+
+    fn render_structured_fields(&self, theme: &HermesTheme) -> Option<Div> {
+        let card = self.presentation.as_ref()?;
+        let arguments = serde_json::from_str::<serde_json::Value>(&self.arguments_json).ok()?;
+        let mut rows = div()
+            .w_full()
+            .px(px(TOOL_BLOCK_PADDING_X))
+            .py(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(7.0));
+        let mut rendered = false;
+        for field in &card.fields {
+            let Some(text) = structured_field_text(&arguments, field) else {
+                continue;
+            };
+            rendered = true;
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w(px(120.0))
+                            .flex_shrink_0()
+                            .text_size(px(10.5))
+                            .text_color(theme.mockup_text_dim)
+                            .child(field.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(theme.mockup_text)
+                            .child(text),
+                    ),
+            );
+        }
+        rendered.then_some(rows)
     }
 
     /// Renders one fold header (caret chevron + label).
@@ -650,13 +759,16 @@ impl ToolCallCard {
             .border_color(theme.mockup_border)
             .bg(theme.mockup_surface)
             .overflow_hidden()
-            .child(self.render_header(theme, reduced))
-            .child(self.render_input_fold(
-                theme,
-                on_input.as_ref(),
-                on_copy.as_ref(),
-                input_reveal,
-            ));
+            .child(self.render_header(theme, reduced));
+        if let Some(fields) = self.render_structured_fields(theme) {
+            card = card.child(fields);
+        }
+        card = card.child(self.render_input_fold(
+            theme,
+            on_input.as_ref(),
+            on_copy.as_ref(),
+            input_reveal,
+        ));
 
         if let Some(diff_view) = &self.diff {
             card = card.child(
@@ -724,5 +836,85 @@ mod tests {
 
         card.toggle_output();
         assert!(!card.output_expanded);
+    }
+
+    #[test]
+    fn structured_fields_are_typed_bounded_and_secret_free() {
+        use hex_protocol::models::{ExtensionCardField, ExtensionCardFieldType};
+        let arguments = serde_json::json!({
+            "document": {"path": "docs/guide.md", "pages": 12, "ready": true, "api_key": "hidden"},
+            "long": "x".repeat(500),
+        });
+        let field = |path: &str, field_type| ExtensionCardField {
+            label: "Field".into(),
+            path: path.into(),
+            field_type,
+        };
+        assert_eq!(
+            structured_field_text(
+                &arguments,
+                &field("document.path", ExtensionCardFieldType::Text)
+            )
+            .as_deref(),
+            Some("docs/guide.md")
+        );
+        assert_eq!(
+            structured_field_text(
+                &arguments,
+                &field("document.pages", ExtensionCardFieldType::Number)
+            )
+            .as_deref(),
+            Some("12")
+        );
+        assert_eq!(
+            structured_field_text(
+                &arguments,
+                &field("document.ready", ExtensionCardFieldType::Boolean)
+            )
+            .as_deref(),
+            Some("true")
+        );
+        assert!(structured_field_text(
+            &arguments,
+            &field("document.api_key", ExtensionCardFieldType::Text)
+        )
+        .is_none());
+        assert!(structured_field_text(
+            &arguments,
+            &field("document.private-key", ExtensionCardFieldType::Text)
+        )
+        .is_none());
+        assert!(structured_field_text(
+            &arguments,
+            &field("document.path", ExtensionCardFieldType::Number)
+        )
+        .is_none());
+        assert_eq!(
+            structured_field_text(&arguments, &field("long", ExtensionCardFieldType::Text))
+                .unwrap()
+                .chars()
+                .count(),
+            240
+        );
+    }
+
+    #[test]
+    fn structured_card_binding_cannot_style_another_owner_or_builtin_tool() {
+        use hex_protocol::models::{ExtensionPresentation, ExtensionStructuredCard};
+        let card = ExtensionStructuredCard {
+            extension_id: "com.example.demo".into(),
+            tool_name: "ext:com.example.demo:docs__read".into(),
+            title: "Docs".into(),
+            fields: vec![],
+        };
+        let mut presentation = ExtensionPresentation::default();
+        presentation.structured_cards.push(card);
+        assert!(presentation
+            .card_for_tool("ext:com.example.demo:docs__read")
+            .is_some());
+        assert!(presentation
+            .card_for_tool("ext:other:docs__read")
+            .is_none());
+        assert!(presentation.card_for_tool("read_file").is_none());
     }
 }

@@ -76,7 +76,7 @@ The desktop bridge exposes typed methods for the following domains. The Python r
 | Models | `list_models`, `set_session_model` | `session/models`, `session/command` |
 | Configuration | `get_config`, `set_config` | Revision-checked `config/get`, `config/set` |
 | Providers | `providers_list`, credential set/delete, endpoint set | `providers/*` |
-| Extensions | List/get/health, local/remote install, enable/disable/uninstall, credentials, Discover search/pagination, update checks/update, source management, project lock write/read/sync, extension skills | `extensions/*`, `skills/list` |
+| Extensions | List/get/health, verified enabled-only theme/card presentation, local/remote install, enable/disable/uninstall, credentials, Discover search/pagination, update checks/update, source management, project lock write/read/sync, extension skills | `extensions/*`, `skills/list` |
 | Tools and skills | `tools_list`, policy get/set, `list_skills`, `toggle_skill` | `tools/*`, `session/command` |
 | Maintenance | `gc_preview` | Read-only `maintenance/gcPreview` |
 | Cloud account | Auth status/register/login/logout, device list/revoke, update check, config evaluation | `cloud/*` |
