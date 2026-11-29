@@ -13,6 +13,7 @@
 
 pub mod account;
 pub mod approval;
+pub mod branch_picker;
 pub mod model_picker;
 pub mod palette;
 pub mod session_actions;
@@ -21,6 +22,7 @@ pub mod text_input;
 
 pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModal, AccountMode};
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
+pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
 pub use model_picker::{
     ModelEntry, ModelPickerActions, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
 };
@@ -48,6 +50,8 @@ pub enum ActiveModal {
     Approval(ToolApprovalModal),
     /// Global command palette (Cmd+K).
     Palette(CommandPaletteModal),
+    /// Git branch switcher & creator opened from the Home dock.
+    BranchPicker(BranchPickerModal),
     /// Model selector dialog.
     ModelPicker(ModelPickerModal),
     /// Cloud account sign in / device management.

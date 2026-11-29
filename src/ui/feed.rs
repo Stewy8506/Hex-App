@@ -808,7 +808,10 @@ impl MessageFeed {
                     item.into_any_element()
                 };
                 if ix + 1 >= count {
-                    item
+                    div()
+                        .pb(px(FEED_FADE_HEIGHT + 8.0))
+                        .child(item)
+                        .into_any_element()
                 } else {
                     div().pb(px(FEED_GAP)).child(item).into_any_element()
                 }
@@ -816,7 +819,10 @@ impl MessageFeed {
             column = column.child(list.flex_1());
         }
 
-        let area = area.child(column).child(fade_overlay(theme));
+        let area = area
+            .child(column)
+            .child(bottom_fade_overlay(theme))
+            .child(fade_overlay(theme));
 
         root.child(area)
     }
@@ -954,6 +960,23 @@ pub fn fade_overlay(theme: &HermesTheme) -> Div {
             180.0,
             linear_color_stop(opaque, 0.0),
             linear_color_stop(transparent, 1.0),
+        ))
+}
+
+/// Bottom-edge canvas fade gradient so scrolled chat content dissolves smoothly
+/// into the composer/context area instead of hard-clipping.
+pub fn bottom_fade_overlay(theme: &HermesTheme) -> Div {
+    let (opaque, transparent) = feed_fade_stops(theme.mockup_canvas);
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(FEED_FADE_HEIGHT + 8.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(transparent, 0.0),
+            linear_color_stop(opaque, 1.0),
         ))
 }
 

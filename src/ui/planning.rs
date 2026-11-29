@@ -471,10 +471,9 @@ pub fn render_todo_stack_collapsible(
         .w_full()
         .flex()
         .flex_col()
-        .p(px(14.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(theme.mockup_border_strong)
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(12.0))
         .bg(theme.mockup_surface)
         .child(header);
 

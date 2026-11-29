@@ -75,7 +75,8 @@ use crate::ui::modals::settings::{
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_modal_container, render_popover_container,
-    AccountModal, ActiveModal, ModalMotion, ModelEntry, PaletteAction, ToolApprovalModal,
+    AccountModal, ActiveModal, BranchAction, BranchActionHandler, BranchPickerModal, ModalMotion,
+    ModelEntry, PaletteAction, ToolApprovalModal,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -669,6 +670,8 @@ pub struct ChatView {
     title_hydration_in_flight: HashSet<String>,
     title_hydration_attempted: HashSet<String>,
     pending_inferred_session_titles: HashMap<String, String>,
+    explicitly_renamed_sessions: HashSet<String>,
+    llm_titled_sessions: HashSet<String>,
     creating_session: bool,
     running_turns: HashSet<String>,
     /// Assistant message id created for each session's current/most recent turn.
@@ -903,6 +906,8 @@ impl ChatView {
             title_hydration_in_flight: HashSet::new(),
             title_hydration_attempted: HashSet::new(),
             pending_inferred_session_titles: HashMap::new(),
+            explicitly_renamed_sessions: HashSet::new(),
+            llm_titled_sessions: HashSet::new(),
             creating_session: false,
             running_turns: HashSet::new(),
             turn_assistants: HashMap::new(),
@@ -1561,6 +1566,156 @@ impl ChatView {
     fn update_banner_line(&self) -> Option<(String, bool)> {
         let (line, mandatory) = self.update_notification_line()?;
         (mandatory || self.preferences.update_banners).then_some((line, mandatory))
+    }
+
+    fn open_branch_picker(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+            self.add_project_via_picker(cx);
+            return;
+        }
+        let current = self.shell.sidebar.git_branch.clone();
+        self.shell
+            .open_branch_picker(BranchPickerModal::loading(current));
+        cx.notify();
+
+        let rt = self.rt.clone();
+        let ws = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn_blocking(move || {
+                    let current = std::process::Command::new("git")
+                        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                        .current_dir(&ws)
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default();
+                    let list_out = std::process::Command::new("git")
+                        .args(["branch", "--format=%(refname:short)"])
+                        .current_dir(&ws)
+                        .output();
+                    match list_out {
+                        Ok(o) if o.status.success() => {
+                            let mut branches: Vec<String> = String::from_utf8_lossy(&o.stdout)
+                                .lines()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .collect();
+                            if !current.is_empty() {
+                                branches.sort_by(|a, b| {
+                                    (b == &current).cmp(&(a == &current)).then_with(|| a.cmp(b))
+                                });
+                            }
+                            Ok((branches, current))
+                        }
+                        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                        Err(err) => Err(err.to_string()),
+                    }
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if let ActiveModal::BranchPicker(modal) = &mut view.shell.active_modal {
+                    match result {
+                        Ok(Ok((branches, current))) => {
+                            modal.set_branches(branches, current);
+                        }
+                        Ok(Err(err)) => {
+                            modal.loading = false;
+                            modal.error = Some(if err.is_empty() {
+                                "Failed to list git branches.".to_string()
+                            } else {
+                                err
+                            });
+                        }
+                        Err(err) => {
+                            modal.loading = false;
+                            modal.error = Some(err.to_string());
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn execute_branch_action(&mut self, action: BranchAction, cx: &mut Context<Self>) {
+        match action {
+            BranchAction::ToggleCreateMode => {
+                if let ActiveModal::BranchPicker(modal) = &mut self.shell.active_modal {
+                    if modal.create_mode {
+                        modal.exit_create_mode();
+                    } else {
+                        modal.enter_create_mode();
+                    }
+                    cx.notify();
+                }
+            }
+            BranchAction::Checkout(ref branch) | BranchAction::Create(ref branch) => {
+                let create = matches!(action, BranchAction::Create(_));
+                let ws = self.workspace.clone();
+                let ws_name = self.shell.sidebar.workspace_name.clone();
+                let rt = self.rt.clone();
+                let target_branch = branch.clone();
+                if let ActiveModal::BranchPicker(modal) = &mut self.shell.active_modal {
+                    modal.loading = true;
+                    modal.error = None;
+                }
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = rt
+                        .spawn_blocking(move || {
+                            let mut cmd = std::process::Command::new("git");
+                            cmd.arg("checkout");
+                            if create {
+                                cmd.arg("-b");
+                            }
+                            cmd.arg(&target_branch).current_dir(&ws);
+                            match cmd.output() {
+                                Ok(o) if o.status.success() => Ok(target_branch),
+                                Ok(o) => {
+                                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                                    Err(if err.is_empty() {
+                                        "Git checkout failed.".to_string()
+                                    } else {
+                                        err
+                                    })
+                                }
+                                Err(err) => Err(err.to_string()),
+                            }
+                        })
+                        .await;
+                    this.update(cx, |view, cx| match res {
+                        Ok(Ok(checked_out)) => {
+                            view.shell.sidebar.set_workspace(ws_name, checked_out);
+                            if matches!(view.shell.active_modal, ActiveModal::BranchPicker(_)) {
+                                view.shell.dismiss_modal();
+                            }
+                            cx.notify();
+                        }
+                        Ok(Err(err)) => {
+                            if let ActiveModal::BranchPicker(modal) = &mut view.shell.active_modal {
+                                modal.loading = false;
+                                modal.error = Some(err);
+                            }
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            if let ActiveModal::BranchPicker(modal) = &mut view.shell.active_modal {
+                                modal.loading = false;
+                                modal.error = Some(err.to_string());
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
     }
 
     /// Resolve the git branch on a blocking pool instead of the UI thread (B35).
@@ -2361,6 +2516,12 @@ impl ChatView {
         title: String,
         cx: &mut Context<Self>,
     ) {
+        if self.llm_titled_sessions.contains(session_id)
+            || self.explicitly_renamed_sessions.contains(session_id)
+        {
+            self.title_hydration_in_flight.remove(session_id);
+            return;
+        }
         let revision = self
             .session_title_revisions
             .get(session_id)
@@ -2692,7 +2853,8 @@ impl ChatView {
 
         if let AcpEvent::SessionTitleUpdated { session_id, title } = &event {
             let trimmed = title.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !self.explicitly_renamed_sessions.contains(session_id) {
+                self.llm_titled_sessions.insert(session_id.clone());
                 self.pending_inferred_session_titles.remove(session_id);
                 self.title_hydration_in_flight.remove(session_id);
                 let rev = self
@@ -2708,9 +2870,8 @@ impl ChatView {
                     .iter_mut()
                     .find(|session| session.id == *session_id)
                 {
-                    if !session.title_is_explicit {
-                        session.title = trimmed.to_string();
-                    }
+                    session.title = trimmed.to_string();
+                    session.title_is_explicit = true;
                 }
                 cx.notify();
             }
@@ -3519,13 +3680,13 @@ impl ChatView {
                 .rounded(px(999.0))
                 .hover(|s| s.bg(theme.mockup_hover))
                 .tooltip(text_tooltip(if has_proj {
-                    "Current git branch (click to refresh)"
+                    "Switch or create git branch"
                 } else {
                     "Choose a project to view its branch"
                 }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.shell.sidebar.has_active_project {
-                        this.start_git_branch_lookup(cx);
+                        this.open_branch_picker(cx);
                     } else {
                         this.add_project_via_picker(cx);
                     }
@@ -5437,6 +5598,14 @@ impl ChatView {
                 "home" | "end" => palette.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
+            ActiveModal::BranchPicker(picker) => match plain_key {
+                "backspace" => picker.backspace(),
+                "delete" => picker.delete(),
+                "left" | "arrowleft" => picker.move_cursor(-1, selecting),
+                "right" | "arrowright" => picker.move_cursor(1, selecting),
+                "home" | "end" => picker.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
             ActiveModal::ModelPicker(picker) => match plain_key {
                 "backspace" => picker.backspace_search(),
                 "delete" => picker.delete_search(),
@@ -5610,6 +5779,35 @@ impl ChatView {
                     true
                 } else {
                     false
+                }
+            }
+            ActiveModal::BranchPicker(picker) => {
+                if key == "escape" {
+                    if picker.create_mode {
+                        picker.exit_create_mode();
+                    } else {
+                        self.shell.dismiss_modal();
+                    }
+                    cx.notify();
+                    return true;
+                }
+                if let Some(action) = picker.handle_key(key) {
+                    self.execute_branch_action(action, cx);
+                    return true;
+                }
+                match key {
+                    "up" | "down" | "arrowup" | "arrowdown" | "enter" => {
+                        cx.notify();
+                        true
+                    }
+                    "backspace" => {
+                        let mut query = picker.query.clone();
+                        query.pop();
+                        picker.set_query(query);
+                        cx.notify();
+                        true
+                    }
+                    _ => false,
                 }
             }
             ActiveModal::Palette(palette) => {
@@ -6522,7 +6720,9 @@ impl ChatView {
     fn modal_accepts_text_edit(&self) -> bool {
         match &self.shell.active_modal {
             ActiveModal::ModelPicker(picker) => picker.stage == ModelPickerStage::Models,
-            ActiveModal::Palette(_) | ActiveModal::SessionSearch(_) => true,
+            ActiveModal::Palette(_) | ActiveModal::BranchPicker(_) | ActiveModal::SessionSearch(_) => {
+                true
+            }
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
             ActiveModal::Settings(modal) => modal.accepts_text_edit(),
@@ -6533,6 +6733,7 @@ impl ChatView {
     fn modal_selected_text(&self) -> Option<String> {
         match &self.shell.active_modal {
             ActiveModal::Palette(modal) => Some(modal.selected_text()),
+            ActiveModal::BranchPicker(modal) => Some(modal.selected_text()),
             ActiveModal::ModelPicker(modal) => Some(modal.selected_search_text()),
             ActiveModal::SessionSearch(modal) => Some(modal.selected_text()),
             ActiveModal::Account(modal) => modal.selected_text(),
@@ -6568,6 +6769,9 @@ impl ChatView {
     fn modal_text_state(&self) -> Option<(String, usize, usize)> {
         match &self.shell.active_modal {
             ActiveModal::Palette(modal) => Some((modal.query.clone(), modal.cursor, modal.anchor)),
+            ActiveModal::BranchPicker(modal) => {
+                Some((modal.query.clone(), modal.cursor, modal.anchor))
+            }
             ActiveModal::ModelPicker(modal) => Some((
                 modal.search_query.clone(),
                 modal.search_cursor,
@@ -6599,6 +6803,11 @@ impl ChatView {
         let end = crate::ui::modals::text_input::boundary(&value, range.end);
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => {
+                modal.move_cursor_to(start, false);
+                modal.move_cursor_to(end, true);
+                modal.push_char(text);
+            }
+            ActiveModal::BranchPicker(modal) => {
                 modal.move_cursor_to(start, false);
                 modal.move_cursor_to(end, true);
                 modal.push_char(text);
@@ -6752,6 +6961,7 @@ impl ChatView {
         self.record_modal_edit(kind);
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.push_char(text),
+            ActiveModal::BranchPicker(modal) => modal.push_char(text),
             ActiveModal::ModelPicker(modal) => modal.push_search_char(text),
             ActiveModal::SessionSearch(modal) => modal.push_char(text),
             ActiveModal::Account(modal) => modal.push_char(text),
@@ -6767,6 +6977,7 @@ impl ChatView {
         self.modal_undo_break = true;
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.select_all_text(),
+            ActiveModal::BranchPicker(modal) => modal.select_all_text(),
             ActiveModal::ModelPicker(modal) => modal.select_all_search(),
             ActiveModal::SessionSearch(modal) => modal.select_all_text(),
             ActiveModal::Account(modal) => modal.select_all_text(),
@@ -9464,6 +9675,8 @@ impl ChatView {
             .iter()
             .find(|s| s.id == session_id)
             .map(|s| s.title.clone());
+        self.explicitly_renamed_sessions
+            .insert(session_id.to_string());
         self.shell
             .sidebar
             .session_list
@@ -10554,6 +10767,20 @@ impl ChatView {
                         .ok();
                     });
                 modal.render(theme, motion, on_action)
+            }
+            ActiveModal::BranchPicker(picker) => {
+                let view = cx.entity().downgrade();
+                let on_action: BranchActionHandler =
+                    std::rc::Rc::new(move |action, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if !matches!(this.shell.active_modal, ActiveModal::BranchPicker(_)) {
+                                return;
+                            }
+                            this.execute_branch_action(action, cx);
+                        })
+                        .ok();
+                    });
+                picker.render(theme, motion, on_action)
             }
             ActiveModal::Palette(palette) => {
                 let view = cx.entity().downgrade();
