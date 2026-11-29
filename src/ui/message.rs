@@ -20,7 +20,9 @@ use gpui::*;
 
 use crate::theme::{HermesTheme, MockupTypeScale};
 use crate::ui::feed::FEED_GAP;
-use crate::ui::markdown::{parse_inline, parse_markdown, InlineToken, MarkdownBlock};
+use crate::ui::markdown::{
+    parse_inline, parse_markdown_with_offsets, InlineToken, MarkdownBlock,
+};
 use crate::ui::motion::{self, RevealMotion, RevealValues};
 use crate::ui::payload::{
     copy_button, preview_notice, preview_text_shared, ScrollablePayload, TextCopyHandler,
@@ -146,6 +148,90 @@ struct MarkdownCacheEntry {
     blocks: Arc<Vec<MarkdownBlock>>,
 }
 
+/// Blocks for one rendered Markdown string: settled segments plus the current
+/// tail. Segments are shared `Arc`s so an append-only streaming re-render
+/// never clones already-parsed blocks.
+pub struct MarkdownBlockView {
+    segments: Vec<Arc<Vec<MarkdownBlock>>>,
+    tail: Arc<Vec<MarkdownBlock>>,
+}
+
+impl MarkdownBlockView {
+    fn single(blocks: Arc<Vec<MarkdownBlock>>) -> Self {
+        Self {
+            segments: Vec::new(),
+            tail: blocks,
+        }
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &MarkdownBlock> + '_ {
+        self.segments
+            .iter()
+            .flat_map(|segment| segment.iter())
+            .chain(self.tail.iter())
+    }
+}
+
+/// Incremental parse state for the message currently streaming. Everything
+/// before `boundary` is byte-verified settled; only the tail re-parses per frame.
+struct StreamingMarkdownState {
+    prefix: Arc<str>,
+    boundary: usize,
+    segments: Vec<Arc<Vec<MarkdownBlock>>>,
+    tail: Arc<Vec<MarkdownBlock>>,
+}
+
+thread_local! {
+    static STREAMING_MD: RefCell<Option<StreamingMarkdownState>> = const { RefCell::new(None) };
+}
+
+fn streaming_markdown_update(content: &str) -> Option<MarkdownBlockView> {
+    STREAMING_MD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let state = slot.as_mut()?;
+        if content.len() < state.boundary {
+            return None;
+        }
+        if content.as_bytes()[..state.boundary] != state.prefix.as_bytes()[..state.boundary] {
+            return None;
+        }
+        let tail_src = &content[state.boundary..];
+        let (mut blocks, offsets) = parse_markdown_with_offsets(tail_src);
+        let last = offsets.len().checked_sub(1)?;
+        let tail_block = blocks.pop()?;
+        if !blocks.is_empty() {
+            state.segments.push(Arc::new(blocks));
+            state.boundary += offsets[last];
+            state.prefix = Arc::from(&content[..state.boundary]);
+        }
+        state.tail = Arc::new(vec![tail_block]);
+        Some(MarkdownBlockView {
+            segments: state.segments.clone(),
+            tail: Arc::clone(&state.tail),
+        })
+    })
+}
+
+fn remember_streaming_source(content: &str, blocks: &[MarkdownBlock], offsets: &[usize]) {
+    let Some((&last_off, head_offsets)) = offsets.split_last() else {
+        return;
+    };
+    let segments = if head_offsets.is_empty() {
+        Vec::new()
+    } else {
+        vec![Arc::new(blocks[..head_offsets.len()].to_vec())]
+    };
+    let tail = Arc::new(vec![blocks[offsets.len() - 1].clone()]);
+    STREAMING_MD.with(|slot| {
+        *slot.borrow_mut() = Some(StreamingMarkdownState {
+            prefix: Arc::from(&content[..last_off]),
+            boundary: last_off,
+            segments,
+            tail,
+        });
+    });
+}
+
 struct InlineTokenCacheEntry {
     hash: u64,
     source: Arc<str>,
@@ -191,7 +277,11 @@ fn rgba_bits(c: Rgba) -> [u32; 4] {
     [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
 }
 
-fn cached_markdown_blocks(content: &str) -> Arc<Vec<MarkdownBlock>> {
+fn cached_markdown_blocks(content: &str) -> MarkdownBlockView {
+    if let Some(view) = streaming_markdown_update(content) {
+        return view;
+    }
+
     let hash = hash_str(content);
     if let Some(hit) = MARKDOWN_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -203,10 +293,11 @@ fn cached_markdown_blocks(content: &str) -> Arc<Vec<MarkdownBlock>> {
         cache.push_back(entry);
         Some(blocks)
     }) {
-        return hit;
+        return MarkdownBlockView::single(hit);
     }
 
-    let blocks = Arc::new(parse_markdown(content));
+    let (parsed, offsets) = parse_markdown_with_offsets(content);
+    let blocks = Arc::new(parsed);
     let source: Arc<str> = Arc::from(content);
     MARKDOWN_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -219,7 +310,8 @@ fn cached_markdown_blocks(content: &str) -> Arc<Vec<MarkdownBlock>> {
             blocks: Arc::clone(&blocks),
         });
     });
-    blocks
+    remember_streaming_source(content, &blocks, &offsets);
+    MarkdownBlockView::single(blocks)
 }
 
 fn cached_inline_tokens(text: &str) -> Arc<Vec<InlineToken>> {
@@ -818,7 +910,7 @@ fn render_markdown_block(
             .pl(px(12.0))
             .text_color(theme.mockup_text_muted)
             .child(render_markdown_blocks(
-                blocks,
+                blocks.iter(),
                 theme,
                 &format!("{id_prefix}_quote"),
                 on_copy,
@@ -838,15 +930,15 @@ fn render_markdown_block(
     }
 }
 
-fn render_markdown_blocks(
-    blocks: &[MarkdownBlock],
+fn render_markdown_blocks<'a>(
+    blocks: impl Iterator<Item = &'a MarkdownBlock>,
     theme: &HermesTheme,
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
     on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let mut container = div().w_full().min_w_0().flex().flex_col().gap_3();
-    for (index, block) in blocks.iter().enumerate() {
+    for (index, block) in blocks.enumerate() {
         container = container.child(render_markdown_block(
             block,
             theme,
@@ -865,7 +957,7 @@ pub fn render_markdown(
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(&blocks, theme, id_prefix, on_copy, None)
+    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None)
 }
 
 /// Render Markdown with an explicit link/citation click callback (e.g. `hex-cite://n`).
@@ -877,7 +969,7 @@ pub fn render_markdown_with_links(
     on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(&blocks, theme, id_prefix, on_copy, on_link)
+    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, on_link)
 }
 
 fn render_code_block(
@@ -2111,6 +2203,7 @@ impl AssistantMessageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::markdown::parse_markdown;
     use crate::ui::diff_view::DiffView;
     use core::prelude::v1::test;
 
@@ -2446,8 +2539,19 @@ mod tests {
         let md = "### Heading\n\nUse `cargo test` in **Hex-App**.\n\n```rust\nfn main() {}\n```";
         let first_blocks = cached_markdown_blocks(md);
         let second_blocks = cached_markdown_blocks(md);
-        assert!(Arc::ptr_eq(&first_blocks, &second_blocks));
-        assert_eq!(*first_blocks, parse_markdown(md));
+        assert_eq!(
+            first_blocks.iter().cloned().collect::<Vec<_>>(),
+            parse_markdown(md)
+        );
+        let third_blocks = cached_markdown_blocks(md);
+        assert_eq!(
+            second_blocks.iter().cloned().collect::<Vec<_>>(),
+            first_blocks.iter().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(second_blocks.segments.len(), third_blocks.segments.len());
+        for (a, b) in second_blocks.segments.iter().zip(&third_blocks.segments) {
+            assert!(Arc::ptr_eq(a, b), "settled segments must be shared");
+        }
 
         let line = "Use `cargo test` in **Hex-App**.";
         let first_tokens = cached_inline_tokens(line);
@@ -2459,6 +2563,50 @@ mod tests {
             build_text_runs(&first_tokens, &theme, false, theme.mockup_text_base);
         assert_eq!(cached_text.as_ref(), uncached_text);
         assert_eq!(cached_runs.len(), uncached_runs.len());
+    }
+
+    #[test]
+    fn streaming_appends_incrementally_match_full_parse() {
+        let chunks = [
+            "Intro paragraph keeps ",
+            "growing across frames.\n\n",
+            "## Steps\n\n",
+            "- first item\n",
+            "- second item\n\n",
+            "```rust\nfn main() {}\n",
+            "```\n",
+            "| a | b |\n",
+            "| - | - |\n",
+            "| 1 | 2 |\n",
+        ];
+        let mut content = String::new();
+        for chunk in chunks {
+            content.push_str(chunk);
+            let view = cached_markdown_blocks(&content);
+            assert_eq!(
+                view.iter().cloned().collect::<Vec<_>>(),
+                parse_markdown(&content),
+                "mismatch after chunk {chunk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_replaces_settled_segments_as_blocks_complete() {
+        let mut content = String::from("one\n\n");
+        let _ = cached_markdown_blocks(&content);
+        content.push_str("two\n\n");
+        let view = cached_markdown_blocks(&content);
+        assert_eq!(
+            view.iter().cloned().collect::<Vec<_>>(),
+            parse_markdown(&content)
+        );
+        content.push_str("three");
+        let view = cached_markdown_blocks(&content);
+        assert_eq!(
+            view.iter().cloned().collect::<Vec<_>>(),
+            parse_markdown(&content)
+        );
     }
 
     #[gpui::test]

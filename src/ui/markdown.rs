@@ -44,8 +44,22 @@ pub struct InlineToken {
 
 /// Parses Markdown source into block-level nodes, handling unclosed streaming code fences.
 pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
+    parse_markdown_with_offsets(input).0
+}
+
+/// Like [`parse_markdown`], additionally returning the byte offset in `input`
+/// where each block starts. Callers appending text to streaming Markdown can
+/// re-parse only from the last block's offset.
+pub fn parse_markdown_with_offsets(input: &str) -> (Vec<MarkdownBlock>, Vec<usize>) {
     let lines: Vec<&str> = input.lines().collect();
+    let mut line_starts = Vec::with_capacity(lines.len());
+    let mut offset = 0usize;
+    for line in input.split('\n') {
+        line_starts.push(offset);
+        offset += line.len() + 1;
+    }
     let mut blocks = Vec::new();
+    let mut block_offsets = Vec::new();
     let mut index = 0;
 
     while index < lines.len() {
@@ -54,6 +68,7 @@ pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
             index += 1;
             continue;
         }
+        let block_start = line_starts[index.min(line_starts.len() - 1)];
 
         if let Some((fence, width, language)) = fence_open(line) {
             index += 1;
@@ -71,17 +86,20 @@ pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
                 language,
                 code: code_lines.join("\n"),
             });
+            block_offsets.push(block_start);
             continue;
         }
 
         if let Some((level, text)) = heading(line) {
             blocks.push(MarkdownBlock::Heading { level, text });
+            block_offsets.push(block_start);
             index += 1;
             continue;
         }
 
         if is_rule(line) {
             blocks.push(MarkdownBlock::Rule);
+            block_offsets.push(block_start);
             index += 1;
             continue;
         }
@@ -99,6 +117,7 @@ pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
             blocks.push(MarkdownBlock::BlockQuote(parse_markdown(
                 &quoted.join("\n"),
             )));
+            block_offsets.push(block_start);
             continue;
         }
 
@@ -134,6 +153,7 @@ pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
                 index += 1;
             }
             blocks.push(MarkdownBlock::List { items });
+            block_offsets.push(block_start);
             continue;
         }
 
@@ -153,6 +173,7 @@ pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
                 index += 1;
             }
             blocks.push(MarkdownBlock::Table { headers, rows });
+            block_offsets.push(block_start);
             continue;
         }
 
@@ -170,12 +191,13 @@ pub fn parse_markdown(input: &str) -> Vec<MarkdownBlock> {
         }
         if !paragraph.is_empty() {
             blocks.push(MarkdownBlock::Paragraph(paragraph));
+            block_offsets.push(block_start);
         } else {
             index += 1;
         }
     }
 
-    blocks
+    (blocks, block_offsets)
 }
 
 fn starts_block(lines: &[&str], index: usize) -> bool {
