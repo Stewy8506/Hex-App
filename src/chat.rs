@@ -269,6 +269,10 @@ const SESSION_CACHE_CAPACITY: usize = 5;
 const SESSION_TITLE_HYDRATION_CONCURRENCY: usize = 4;
 /// Cap for the memoized per-assistant feed action handlers.
 const ACTION_BAR_HANDLER_CACHE_CAP: usize = 256;
+/// Cap for planning snapshots deferred for sessions that are not loaded
+/// locally. Entries drain when their session is adopted; once a turn ends the
+/// snapshot is dead weight unless the user opens that session again.
+const PENDING_PLANNING_CAP: usize = 32;
 
 #[derive(Default)]
 struct KeybindCaptureTarget(Option<WeakEntity<ChatView>>);
@@ -1124,10 +1128,11 @@ impl ChatView {
                     continue;
                 };
                 for card in &mut assistant.tool_calls {
-                    card.presentation = self
-                        .extension_presentation
-                        .card_for_tool(&card.tool_name)
-                        .cloned();
+                    card.set_presentation(
+                        self.extension_presentation
+                            .card_for_tool(&card.tool_name)
+                            .cloned(),
+                    );
                 }
             }
             feed.mark_changed();
@@ -2673,6 +2678,7 @@ impl ChatView {
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in stale {
+                    view.forget_session_state(&id);
                     view.sessions.pop(&id);
                 }
                 view.schedule_session_title_hydration(cx);
@@ -3362,11 +3368,7 @@ impl ChatView {
         } else if let Some(state) = self.sessions.get_mut(session_id) {
             state.planning.todos = todos;
         } else {
-            self.pending_planning
-                .entry(session_id.to_string())
-                .or_default()
-                .state
-                .todos = todos;
+            self.deferred_planning(session_id).state.todos = todos;
         }
     }
 
@@ -3378,11 +3380,7 @@ impl ChatView {
         } else if let Some(state) = self.sessions.get_mut(session_id) {
             state.feed.add_plan_artifact(PlanArtifactCard::new(plan));
         } else {
-            self.pending_planning
-                .entry(session_id.to_string())
-                .or_default()
-                .plans
-                .push(plan);
+            self.deferred_planning(session_id).plans.push(plan);
         }
     }
 
@@ -3393,9 +3391,7 @@ impl ChatView {
         } else if let Some(state) = self.sessions.get_mut(&session_id) {
             state.planning.request_clarification(request)
         } else {
-            self.pending_planning
-                .entry(session_id.clone())
-                .or_default()
+            self.deferred_planning(&session_id)
                 .state
                 .request_clarification(request)
         };
@@ -3418,9 +3414,7 @@ impl ChatView {
         } else if let Some(state) = self.sessions.get_mut(session_id) {
             state.feed.add_clarify_card(card);
         } else {
-            self.pending_planning
-                .entry(session_id.to_string())
-                .or_default()
+            self.deferred_planning(session_id)
                 .clarify_history
                 .push(card);
         }
@@ -3646,6 +3640,21 @@ impl ChatView {
                 },
             );
         }
+    }
+
+    /// Deferred planning slot for a session that is neither active nor cached.
+    /// Past the cap, snapshots whose turn already finished are dropped so a
+    /// long run of background sessions cannot accumulate drained plan artifacts.
+    fn deferred_planning(&mut self, session_id: &str) -> &mut DeferredPlanning {
+        if self.pending_planning.len() >= PENDING_PLANNING_CAP
+            && !self.pending_planning.contains_key(session_id)
+        {
+            self.pending_planning
+                .retain(|pending_id, _| self.running_turns.contains(pending_id));
+        }
+        self.pending_planning
+            .entry(session_id.to_string())
+            .or_default()
     }
 
     fn adopt_planning_updates(&mut self, session_id: &str) {
@@ -11242,10 +11251,26 @@ impl ChatView {
         .detach();
     }
 
-    fn apply_session_delete(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        let was_active = self.shell.active_session_id.as_deref() == Some(session_id);
+    /// Drop every per-session side table. Without this, titles, hydration
+    /// markers and subagent snapshots for deleted sessions live for the whole
+    /// app run.
+    fn forget_session_state(&mut self, session_id: &str) {
         self.running_turns.remove(session_id);
         self.turn_assistants.remove(session_id);
+        self.thought_starts.remove(session_id);
+        self.pending_planning.remove(session_id);
+        self.session_title_revisions.remove(session_id);
+        self.title_hydration_in_flight.remove(session_id);
+        self.title_hydration_attempted.remove(session_id);
+        self.pending_inferred_session_titles.remove(session_id);
+        self.explicitly_renamed_sessions.remove(session_id);
+        self.llm_titled_sessions.remove(session_id);
+        self.session_subagents.remove(session_id);
+    }
+
+    fn apply_session_delete(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        let was_active = self.shell.active_session_id.as_deref() == Some(session_id);
+        self.forget_session_state(session_id);
         self.sessions.pop(session_id);
         self.shell.sidebar.session_list.delete_session(session_id);
         if was_active {

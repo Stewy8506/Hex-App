@@ -19,8 +19,8 @@ use crate::ui::diff_view::DiffView;
 use crate::ui::icon_svg;
 use crate::ui::motion::{self, RevealMotion, RevealValues};
 use crate::ui::payload::{
-    copy_button, preview_notice, preview_text_shared, ScrollablePayload, TextCopyHandler,
-    PAYLOAD_MAX_HEIGHT,
+    copy_button, preview_notice, preview_text, ScrollablePayload, TextCopyHandler,
+    PAYLOAD_MAX_HEIGHT, PAYLOAD_MAX_LINES,
 };
 
 pub type ToolFoldClickHandler = Rc<dyn Fn(&str, &ClickEvent, &mut Window, &mut App)>;
@@ -37,6 +37,37 @@ pub const TOOL_META_SIZE: f32 = 11.5;
 /// Inner mono-block horizontal padding.
 pub const TOOL_BLOCK_PADDING_X: f32 = 16.0;
 pub const TOOL_BLOCK_PADDING_Y: f32 = 10.0;
+
+/// Upper bound on the tool output retained per card (`256 KiB`). The fold only
+/// ever renders [`PAYLOAD_MAX_LINES`] lines, so uncapped payloads are pure
+/// retention cost for the life of the session.
+const TOOL_OUTPUT_RETENTION_BYTES: usize = 256 * 1024;
+/// Upper bound on the tool arguments retained per card (`128 KiB`).
+const TOOL_INPUT_RETENTION_BYTES: usize = 128 * 1024;
+
+/// Clips `text` to `limit` bytes on a char boundary, keeping a visible marker so
+/// a truncated copy is distinguishable from the full payload.
+fn bound_payload(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded = String::with_capacity(end + 48);
+    bounded.push_str(&text[..end]);
+    bounded.push_str("\n… [");
+    bounded.push_str(&(text.len() - end).to_string());
+    bounded.push_str(" bytes truncated]");
+    bounded
+}
+
+/// Builds the render-time preview pair for a bounded payload.
+fn payload_preview(text: &str) -> (SharedString, bool) {
+    let (preview, truncated) = preview_text(text, PAYLOAD_MAX_LINES);
+    (SharedString::from(preview), truncated)
+}
 
 /// Execution status of a tool invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +210,23 @@ pub fn tool_summary_preview(arguments_json: &str) -> String {
     }
 }
 
+/// Resolves an extension card's bound field values from its arguments JSON so
+/// parsing happens once per card instead of once per repaint.
+fn structured_rows_for(
+    arguments_json: &str,
+    card: &ExtensionStructuredCard,
+) -> Vec<(String, String)> {
+    let Ok(arguments) = serde_json::from_str::<serde_json::Value>(arguments_json) else {
+        return Vec::new();
+    };
+    card.fields
+        .iter()
+        .filter_map(|field| {
+            structured_field_text(&arguments, field).map(|text| (field.label.clone(), text))
+        })
+        .collect()
+}
+
 fn structured_field_text(
     arguments: &serde_json::Value,
     field: &ExtensionCardField,
@@ -239,6 +287,12 @@ pub struct ToolCallCard {
     /// Memoized timeline summary of `arguments_json`; arguments never change
     /// after construction, so the JSON is parsed once instead of per frame.
     summary_preview: String,
+    /// Memoized fold preview for `arguments_json` (`SharedString` = refcount).
+    input_preview: Option<(SharedString, bool)>,
+    /// Memoized fold preview for `output_text`.
+    output_preview: Option<(SharedString, bool)>,
+    /// Field rows resolved once from `arguments_json` + `presentation`.
+    structured_rows: Vec<(String, String)>,
     pub output_text: Option<String>,
     pub diff: Option<DiffView>,
     pub status: ToolStatus,
@@ -255,13 +309,18 @@ impl ToolCallCard {
         tool_name: impl Into<String>,
         arguments_json: impl Into<String>,
     ) -> Self {
-        let arguments_json = arguments_json.into();
+        let arguments_json: String = arguments_json.into();
+        let arguments_json = bound_payload(&arguments_json, TOOL_INPUT_RETENTION_BYTES);
         let summary_preview = tool_summary_preview(&arguments_json);
+        let input_preview = Some(payload_preview(&arguments_json));
         Self {
             call_id: call_id.into(),
             tool_name: tool_name.into(),
             arguments_json,
             summary_preview,
+            input_preview,
+            output_preview: None,
+            structured_rows: Vec::new(),
             output_text: None,
             diff: None,
             status: ToolStatus::Running,
@@ -279,8 +338,31 @@ impl ToolCallCard {
     }
 
     pub fn with_presentation(mut self, presentation: ExtensionStructuredCard) -> Self {
-        self.presentation = Some(presentation);
+        self.set_presentation(Some(presentation));
         self
+    }
+
+    /// Attaches an extension card layout and resolves its bound field values,
+    /// so the arguments JSON is parsed here rather than on every repaint.
+    pub fn set_presentation(&mut self, presentation: Option<ExtensionStructuredCard>) {
+        self.structured_rows = presentation
+            .as_ref()
+            .map(|card| structured_rows_for(&self.arguments_json, card))
+            .unwrap_or_default();
+        self.presentation = presentation;
+    }
+
+    /// Records a tool result, bounding the retained payload and memoizing its
+    /// fold preview.
+    pub fn set_output(&mut self, output: &str, is_error: bool) {
+        let bounded = bound_payload(output, TOOL_OUTPUT_RETENTION_BYTES);
+        self.output_preview = Some(payload_preview(&bounded));
+        self.output_text = Some(bounded);
+        self.status = if is_error {
+            ToolStatus::Failed
+        } else {
+            ToolStatus::Success
+        };
     }
 
     pub fn with_details_expanded(mut self, expanded: bool) -> Self {
@@ -293,14 +375,14 @@ impl ToolCallCard {
     }
 
     pub fn with_output(mut self, output: impl Into<String>) -> Self {
-        self.output_text = Some(output.into());
-        self.status = ToolStatus::Success;
+        let output: String = output.into();
+        self.set_output(&output, false);
         self
     }
 
     pub fn with_error(mut self, error: impl Into<String>) -> Self {
-        self.output_text = Some(error.into());
-        self.status = ToolStatus::Failed;
+        let error: String = error.into();
+        self.set_output(&error, true);
         self
     }
 
@@ -412,8 +494,9 @@ impl ToolCallCard {
     }
 
     fn render_structured_fields(&self, theme: &HermesTheme) -> Option<Div> {
-        let card = self.presentation.as_ref()?;
-        let arguments = serde_json::from_str::<serde_json::Value>(&self.arguments_json).ok()?;
+        if self.presentation.is_none() || self.structured_rows.is_empty() {
+            return None;
+        }
         let mut rows = div()
             .w_full()
             .px(px(TOOL_BLOCK_PADDING_X))
@@ -421,12 +504,7 @@ impl ToolCallCard {
             .flex()
             .flex_col()
             .gap(px(7.0));
-        let mut rendered = false;
-        for field in &card.fields {
-            let Some(text) = structured_field_text(&arguments, field) else {
-                continue;
-            };
-            rendered = true;
+        for (label, text) in &self.structured_rows {
             rows = rows.child(
                 div()
                     .flex()
@@ -439,7 +517,7 @@ impl ToolCallCard {
                             .flex_shrink_0()
                             .text_size(px(10.5))
                             .text_color(theme.mockup_text_dim)
-                            .child(field.label.clone()),
+                            .child(label.clone()),
                     )
                     .child(
                         div()
@@ -447,11 +525,11 @@ impl ToolCallCard {
                             .min_w_0()
                             .text_size(px(11.5))
                             .text_color(theme.mockup_text)
-                            .child(text),
+                            .child(text.clone()),
                     ),
             );
         }
-        rendered.then_some(rows)
+        Some(rows)
     }
 
     /// Renders one fold header (caret chevron + label).
@@ -535,7 +613,7 @@ impl ToolCallCard {
 
         let values = reveal.map(|(reveal, cx)| reveal.values(cx));
         if values.map_or(self.input_expanded, RevealValues::is_visible) {
-            let mut body = self.render_mono_block(theme, &self.arguments_json, false, on_copy);
+            let mut body = self.render_mono_block(theme, false);
             if let (Some((reveal, _)), Some(values)) = (reveal, values) {
                 body = reveal.collapsible(body, values);
             }
@@ -568,7 +646,7 @@ impl ToolCallCard {
 
         let values = reveal.map(|(reveal, cx)| reveal.values(cx));
         if values.map_or(self.output_expanded, RevealValues::is_visible) {
-            let mut body = self.render_mono_block(theme, output, true, on_copy);
+            let mut body = self.render_mono_block(theme, true);
             if let (Some((reveal, _)), Some(values)) = (reveal, values) {
                 body = reveal.collapsible(body, values);
             }
@@ -578,16 +656,13 @@ impl ToolCallCard {
         Some(section)
     }
 
-    fn render_mono_block(
-        &self,
-        theme: &HermesTheme,
-        text: &str,
-        is_output: bool,
-        on_copy: Option<&TextCopyHandler>,
-    ) -> Div {
-        let (preview, truncated) = on_copy
-            .map(|_| preview_text_shared(text, 400))
-            .unwrap_or_else(|| (SharedString::from(text.to_string()), false));
+    /// Renders a payload block from the card's memoized fold preview.
+    fn render_mono_block(&self, theme: &HermesTheme, is_output: bool) -> Div {
+        let (preview, truncated) = if is_output {
+            self.output_preview.clone().unwrap_or_default()
+        } else {
+            self.input_preview.clone().unwrap_or_default()
+        };
         let mut block = div()
             .w_full()
             .min_w_0()

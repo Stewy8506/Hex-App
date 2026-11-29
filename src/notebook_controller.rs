@@ -74,11 +74,11 @@ impl ChatView {
         self.notebooks_workspace.add_source_mode = None;
         self.notebooks_workspace.switcher_open = false;
         match store::open_or_create_active(&root) {
-            Ok((index, notebook, texts)) => {
+            Ok((index, notebook)) => {
                 self.notebooks_workspace.active_acp_session_id = notebook.acp_session_id.clone();
                 self.notebooks_workspace.index = index;
                 self.notebooks_workspace.active_notebook = Some(notebook);
-                self.notebooks_workspace.source_texts = texts;
+                self.notebooks_workspace.source_texts.clear();
                 self.notebooks_workspace.error_message = None;
                 self.shell.sidebar.notebooks_count =
                     self.notebooks_workspace.index.notebooks.len();
@@ -208,13 +208,13 @@ impl ChatView {
                     return;
                 };
                 match store::load_notebook(&root, &id) {
-                    Ok((nb, texts)) => {
+                    Ok(nb) => {
                         self.notebooks_workspace.index.last_active_notebook_id = Some(nb.id.clone());
                         let _ = store::save_index(&root, &self.notebooks_workspace.index);
                         self.notebooks_workspace.active_acp_session_id =
                             nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
-                        self.notebooks_workspace.source_texts = texts;
+                        self.notebooks_workspace.source_texts.clear();
                         self.notebooks_workspace.inspector = None;
                         self.notebooks_workspace.switcher_open = false;
                         self.notebooks_workspace.editing_note_ids.clear();
@@ -263,11 +263,11 @@ impl ChatView {
                     return;
                 };
                 match store::duplicate_notebook(&root, &mut self.notebooks_workspace.index, &id) {
-                    Ok((nb, texts)) => {
+                    Ok(nb) => {
                         self.notebooks_workspace.active_acp_session_id =
                             nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
-                        self.notebooks_workspace.source_texts = texts;
+                        self.notebooks_workspace.source_texts.clear();
                         self.notebooks_workspace.switcher_open = false;
                         self.shell.sidebar.notebooks_count =
                             self.notebooks_workspace.index.notebooks.len();
@@ -287,11 +287,11 @@ impl ChatView {
                     return;
                 };
                 match store::delete_notebook(&root, &mut self.notebooks_workspace.index, &id) {
-                    Ok(Some((nb, texts))) => {
+                    Ok(Some(nb)) => {
                         self.notebooks_workspace.active_acp_session_id =
                             nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
-                        self.notebooks_workspace.source_texts = texts;
+                        self.notebooks_workspace.source_texts.clear();
                     }
                     Ok(None) => {
                         self.load_notebooks_store(cx);
@@ -413,6 +413,7 @@ impl ChatView {
             } => {
                 self.notebooks_workspace.sources_collapsed = false;
                 self.notebooks_workspace.compact_tab = NotebookPaneTab::Sources;
+                self.ensure_source_text_loaded(&source_id);
                 self.notebooks_workspace.inspector =
                     Some(crate::ui::notebooks::SourceInspection {
                         source_id,
@@ -731,6 +732,25 @@ impl ChatView {
                 self.persist_active_notebook();
                 cx.notify();
             }
+        }
+    }
+
+    /// Inspector bodies load on demand so an open notebook does not retain the
+    /// full text of every source alongside the chunks already stored for it.
+    fn ensure_source_text_loaded(&mut self, source_id: &str) {
+        if self.notebooks_workspace.source_texts.contains_key(source_id) {
+            return;
+        }
+        let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+            return;
+        };
+        let Some(notebook) = self.notebooks_workspace.active_notebook.as_ref() else {
+            return;
+        };
+        if let Some(text) = store::source_text(&root, notebook, source_id) {
+            self.notebooks_workspace
+                .source_texts
+                .insert(source_id.to_string(), text);
         }
     }
 

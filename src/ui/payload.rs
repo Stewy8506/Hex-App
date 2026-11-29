@@ -5,7 +5,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::*;
 
@@ -79,18 +78,60 @@ pub fn preview_text(text: &str, max_lines: usize) -> (String, bool) {
     (preview, truncated)
 }
 
+/// LRU list bounded by entry count and by the source bytes each entry was
+/// built from, so a long session cannot grow a render cache without limit.
+///
+/// Entries are identified by `(hash, len)` of their source rather than a
+/// retained copy of it: keeping the source would duplicate the very payload
+/// the cache exists to stop re-parsing.
+pub(crate) struct ByteBudgetedCache<T> {
+    pub(crate) entries: VecDeque<T>,
+    retained: usize,
+    cap_entries: usize,
+    cap_bytes: usize,
+}
+
+impl<T> ByteBudgetedCache<T> {
+    pub(crate) const fn new(cap_entries: usize, cap_bytes: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            retained: 0,
+            cap_entries,
+            cap_bytes,
+        }
+    }
+
+    /// Inserts the most-recently-used entry, evicting from the coldest end
+    /// until both budgets hold. The newest entry is always kept.
+    pub(crate) fn push(&mut self, entry: T, weight_of: fn(&T) -> usize) {
+        self.retained += weight_of(&entry);
+        self.entries.push_back(entry);
+        while self.entries.len() > 1
+            && (self.entries.len() > self.cap_entries || self.retained > self.cap_bytes)
+        {
+            match self.entries.pop_front() {
+                Some(evicted) => self.retained -= weight_of(&evicted),
+                None => break,
+            }
+        }
+    }
+}
+
 struct PreviewCacheEntry {
     hash: u64,
     max_lines: usize,
-    source: Arc<str>,
+    len: usize,
     preview: SharedString,
     truncated: bool,
 }
 
 const PREVIEW_CACHE_CAP: usize = 256;
+/// Retained source bytes for the payload preview cache.
+const PREVIEW_CACHE_BYTES: usize = 6 * 1024 * 1024;
 
 thread_local! {
-    static PREVIEW_CACHE: RefCell<VecDeque<PreviewCacheEntry>> = RefCell::new(VecDeque::with_capacity(PREVIEW_CACHE_CAP));
+    static PREVIEW_CACHE: RefCell<ByteBudgetedCache<PreviewCacheEntry>> =
+        const { RefCell::new(ByteBudgetedCache::new(PREVIEW_CACHE_CAP, PREVIEW_CACHE_BYTES)) };
 }
 
 /// Cached variant of [`preview_text`] returning a ref-counted [`SharedString`]
@@ -103,15 +144,15 @@ pub fn preview_text_shared(text: &str, max_lines: usize) -> (SharedString, bool)
 
     if let Some(hit) = PREVIEW_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache.iter().position(|entry| {
-            entry.hash == hash
-                && entry.max_lines == max_lines
-                && entry.source.len() == text.len()
-                && entry.source.as_ref() == text
-        })?;
-        let entry = cache.remove(pos).expect("valid cache position");
+        let pos = cache
+            .entries
+            .iter()
+            .position(|entry| {
+                entry.hash == hash && entry.max_lines == max_lines && entry.len == text.len()
+            })?;
+        let entry = cache.entries.remove(pos).expect("valid cache position");
         let result = (entry.preview.clone(), entry.truncated);
-        cache.push_back(entry);
+        cache.entries.push_back(entry);
         Some(result)
     }) {
         return hit;
@@ -119,19 +160,17 @@ pub fn preview_text_shared(text: &str, max_lines: usize) -> (SharedString, bool)
 
     let (preview, truncated) = preview_text(text, max_lines);
     let shared = SharedString::from(preview);
-    let source: Arc<str> = Arc::from(text);
     PREVIEW_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= PREVIEW_CACHE_CAP {
-            cache.pop_front();
-        }
-        cache.push_back(PreviewCacheEntry {
-            hash,
-            max_lines,
-            source,
-            preview: shared.clone(),
-            truncated,
-        });
+        cache.borrow_mut().push(
+            PreviewCacheEntry {
+                hash,
+                max_lines,
+                len: text.len(),
+                preview: shared.clone(),
+                truncated,
+            },
+            |entry| entry.len,
+        );
     });
     (shared, truncated)
 }
@@ -213,5 +252,24 @@ mod tests {
             preview_text("short\ntext", 400),
             ("short\ntext".into(), false)
         );
+    }
+
+    #[test]
+    fn byte_budget_evicts_before_entry_count_allows_growth() {
+        let mut cache = ByteBudgetedCache::<usize>::new(8, 24);
+        for _ in 0..6 {
+            cache.push(10usize, |entry| *entry);
+        }
+        assert_eq!(cache.entries.len(), 2, "10 bytes each, 24-byte budget");
+        assert_eq!(cache.retained, 20);
+    }
+
+    #[test]
+    fn entry_cap_keeps_the_newest_entry() {
+        let mut cache = ByteBudgetedCache::<usize>::new(2, usize::MAX);
+        for value in 1..=5 {
+            cache.push(value, |_| 1);
+        }
+        assert_eq!(cache.entries.iter().copied().collect::<Vec<_>>(), vec![4, 5]);
     }
 }

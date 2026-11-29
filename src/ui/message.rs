@@ -11,7 +11,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,8 +25,8 @@ use crate::ui::markdown::{
 };
 use crate::ui::motion::{self, RevealMotion, RevealValues};
 use crate::ui::payload::{
-    copy_button, preview_notice, preview_text_shared, ScrollablePayload, TextCopyHandler,
-    PAYLOAD_MAX_HEIGHT,
+    copy_button, preview_notice, preview_text_shared, ByteBudgetedCache, ScrollablePayload,
+    TextCopyHandler, PAYLOAD_MAX_HEIGHT,
 };
 use crate::ui::reasoning::{format_reasoning_elapsed, DisclosureClickHandler, ThinkingDisclosure};
 use crate::ui::tool_card::{
@@ -144,7 +143,9 @@ fn split_inline_token_lines(tokens: &[InlineToken]) -> Vec<Vec<InlineToken>> {
 
 struct MarkdownCacheEntry {
     hash: u64,
-    source: Arc<str>,
+    /// Length of the rendered source; identity is `(hash, len)`, so the cache
+    /// never retains a second copy of the text it was built from.
+    len: usize,
     blocks: Arc<Vec<MarkdownBlock>>,
 }
 
@@ -234,7 +235,7 @@ fn remember_streaming_source(content: &str, blocks: &[MarkdownBlock], offsets: &
 
 struct InlineTokenCacheEntry {
     hash: u64,
-    source: Arc<str>,
+    len: usize,
     tokens: Arc<Vec<InlineToken>>,
 }
 
@@ -251,7 +252,7 @@ struct TextRunsStyleKey {
 
 struct TextRunsCacheEntry {
     hash: u64,
-    source: Arc<str>,
+    len: usize,
     style: TextRunsStyleKey,
     full_text: SharedString,
     runs: Vec<TextRun>,
@@ -260,11 +261,18 @@ struct TextRunsCacheEntry {
 const MARKDOWN_CACHE_CAP: usize = 32;
 const INLINE_CACHE_CAP: usize = 128;
 const TEXT_RUNS_CACHE_CAP: usize = 128;
+/// Retained source bytes per render cache.
+const MARKDOWN_CACHE_BYTES: usize = 6 * 1024 * 1024;
+const INLINE_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const TEXT_RUNS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 thread_local! {
-    static MARKDOWN_CACHE: RefCell<VecDeque<MarkdownCacheEntry>> = RefCell::new(VecDeque::with_capacity(MARKDOWN_CACHE_CAP));
-    static INLINE_CACHE: RefCell<VecDeque<InlineTokenCacheEntry>> = RefCell::new(VecDeque::with_capacity(INLINE_CACHE_CAP));
-    static TEXT_RUNS_CACHE: RefCell<VecDeque<TextRunsCacheEntry>> = RefCell::new(VecDeque::with_capacity(TEXT_RUNS_CACHE_CAP));
+    static MARKDOWN_CACHE: RefCell<ByteBudgetedCache<MarkdownCacheEntry>> =
+        const { RefCell::new(ByteBudgetedCache::new(MARKDOWN_CACHE_CAP, MARKDOWN_CACHE_BYTES)) };
+    static INLINE_CACHE: RefCell<ByteBudgetedCache<InlineTokenCacheEntry>> =
+        const { RefCell::new(ByteBudgetedCache::new(INLINE_CACHE_CAP, INLINE_CACHE_BYTES)) };
+    static TEXT_RUNS_CACHE: RefCell<ByteBudgetedCache<TextRunsCacheEntry>> =
+        const { RefCell::new(ByteBudgetedCache::new(TEXT_RUNS_CACHE_CAP, TEXT_RUNS_CACHE_BYTES)) };
 }
 
 fn hash_str(text: &str) -> u64 {
@@ -285,12 +293,13 @@ fn cached_markdown_blocks(content: &str) -> MarkdownBlockView {
     let hash = hash_str(content);
     if let Some(hit) = MARKDOWN_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache.iter().position(|entry| {
-            entry.hash == hash && entry.source.len() == content.len() && entry.source.as_ref() == content
-        })?;
-        let entry = cache.remove(pos).expect("valid cache position");
+        let pos = cache
+            .entries
+            .iter()
+            .position(|entry| entry.hash == hash && entry.len == content.len())?;
+        let entry = cache.entries.remove(pos).expect("valid cache position");
         let blocks = Arc::clone(&entry.blocks);
-        cache.push_back(entry);
+        cache.entries.push_back(entry);
         Some(blocks)
     }) {
         return MarkdownBlockView::single(hit);
@@ -298,17 +307,15 @@ fn cached_markdown_blocks(content: &str) -> MarkdownBlockView {
 
     let (parsed, offsets) = parse_markdown_with_offsets(content);
     let blocks = Arc::new(parsed);
-    let source: Arc<str> = Arc::from(content);
     MARKDOWN_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= MARKDOWN_CACHE_CAP {
-            cache.pop_front();
-        }
-        cache.push_back(MarkdownCacheEntry {
-            hash,
-            source,
-            blocks: Arc::clone(&blocks),
-        });
+        cache.borrow_mut().push(
+            MarkdownCacheEntry {
+                hash,
+                len: content.len(),
+                blocks: Arc::clone(&blocks),
+            },
+            |entry| entry.len,
+        );
     });
     remember_streaming_source(content, &blocks, &offsets);
     MarkdownBlockView::single(blocks)
@@ -318,29 +325,28 @@ fn cached_inline_tokens(text: &str) -> Arc<Vec<InlineToken>> {
     let hash = hash_str(text);
     if let Some(hit) = INLINE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache.iter().position(|entry| {
-            entry.hash == hash && entry.source.len() == text.len() && entry.source.as_ref() == text
-        })?;
-        let entry = cache.remove(pos).expect("valid cache position");
+        let pos = cache
+            .entries
+            .iter()
+            .position(|entry| entry.hash == hash && entry.len == text.len())?;
+        let entry = cache.entries.remove(pos).expect("valid cache position");
         let tokens = Arc::clone(&entry.tokens);
-        cache.push_back(entry);
+        cache.entries.push_back(entry);
         Some(tokens)
     }) {
         return hit;
     }
 
     let tokens = Arc::new(parse_inline(text));
-    let source: Arc<str> = Arc::from(text);
     INLINE_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= INLINE_CACHE_CAP {
-            cache.pop_front();
-        }
-        cache.push_back(InlineTokenCacheEntry {
-            hash,
-            source,
-            tokens: Arc::clone(&tokens),
-        });
+        cache.borrow_mut().push(
+            InlineTokenCacheEntry {
+                hash,
+                len: text.len(),
+                tokens: Arc::clone(&tokens),
+            },
+            |entry| entry.len,
+        );
     });
     tokens
 }
@@ -375,15 +381,15 @@ fn cached_text_runs(
 
     if let Some(hit) = TEXT_RUNS_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache.iter().position(|entry| {
-            entry.hash == hash
-                && entry.source.len() == raw.len()
-                && entry.style == style
-                && entry.source.as_ref() == raw
-        })?;
-        let entry = cache.remove(pos).expect("valid cache position");
+        let pos = cache
+            .entries
+            .iter()
+            .position(|entry| {
+                entry.hash == hash && entry.len == raw.len() && entry.style == style
+            })?;
+        let entry = cache.entries.remove(pos).expect("valid cache position");
         let result = (entry.full_text.clone(), entry.runs.clone());
-        cache.push_back(entry);
+        cache.entries.push_back(entry);
         Some(result)
     }) {
         return hit;
@@ -391,19 +397,17 @@ fn cached_text_runs(
 
     let (full_text, runs) = build_text_runs(tokens, theme, default_bold, default_color);
     let shared = SharedString::from(full_text);
-    let source: Arc<str> = Arc::from(raw);
     TEXT_RUNS_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= TEXT_RUNS_CACHE_CAP {
-            cache.pop_front();
-        }
-        cache.push_back(TextRunsCacheEntry {
-            hash,
-            source,
-            style,
-            full_text: shared.clone(),
-            runs: runs.clone(),
-        });
+        cache.borrow_mut().push(
+            TextRunsCacheEntry {
+                hash,
+                len: raw.len(),
+                style,
+                full_text: shared.clone(),
+                runs: runs.clone(),
+            },
+            |entry| entry.len,
+        );
     });
     (shared, runs)
 }

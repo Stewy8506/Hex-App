@@ -90,32 +90,45 @@ pub fn save_index(workspace: &Path, index: &NotebookIndex) -> Result<()> {
     write_json_atomic(&index_path(workspace), index)
 }
 
-/// Load a notebook and its cached full source texts from disk.
-pub fn load_notebook(
-    workspace: &Path,
-    notebook_id: &str,
-) -> Result<(Notebook, HashMap<String, String>)> {
+/// Read one source's full text: the `sources/<id>.txt` blob when present,
+/// otherwise the chunk sequence carried by the notebook JSON.
+pub fn source_text(workspace: &Path, notebook: &Notebook, source_id: &str) -> Option<String> {
+    let source = notebook.sources.iter().find(|s| s.id == source_id)?;
+    let txt_path = source_text_path(workspace, &notebook.id, source_id);
+    if let Ok(text) = fs::read_to_string(&txt_path) {
+        return Some(text);
+    }
+    if source.chunks.is_empty() {
+        return None;
+    }
+    Some(
+        source
+            .chunks
+            .iter()
+            .map(|chunk| chunk.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Full text for every source of a notebook. Only needed where the blobs are
+/// copied (duplication); the inspector reads one source at a time.
+fn source_texts(workspace: &Path, notebook: &Notebook) -> HashMap<String, String> {
+    let mut texts = HashMap::new();
+    for source in &notebook.sources {
+        if let Some(text) = source_text(workspace, notebook, &source.id) {
+            texts.insert(source.id.clone(), text);
+        }
+    }
+    texts
+}
+
+/// Load a notebook manifest from disk.
+pub fn load_notebook(workspace: &Path, notebook_id: &str) -> Result<Notebook> {
     let path = notebook_file(workspace, notebook_id);
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed to read notebook {}", path.display()))?;
-    let notebook: Notebook = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse notebook {}", path.display()))?;
-    let mut texts = HashMap::new();
-    for source in &notebook.sources {
-        let txt_path = source_text_path(workspace, &notebook.id, &source.id);
-        if let Ok(text) = fs::read_to_string(&txt_path) {
-            texts.insert(source.id.clone(), text);
-        } else if !source.chunks.is_empty() {
-            let reconstructed = source
-                .chunks
-                .iter()
-                .map(|c| c.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            texts.insert(source.id.clone(), reconstructed);
-        }
-    }
-    Ok((notebook, texts))
+    serde_json::from_str(&raw).with_context(|| format!("failed to parse notebook {}", path.display()))
 }
 
 /// Atomically persist a notebook JSON manifest and update `index.json`.
@@ -167,9 +180,7 @@ pub fn create_notebook(
 }
 
 /// Ensure the standalone notebooks root has at least one notebook loaded on open.
-pub fn open_or_create_active(
-    root: &Path,
-) -> Result<(NotebookIndex, Notebook, HashMap<String, String>)> {
+pub fn open_or_create_active(root: &Path) -> Result<(NotebookIndex, Notebook)> {
     let mut index = load_index(root);
     if let Some(target_id) = index
         .last_active_notebook_id
@@ -177,12 +188,12 @@ pub fn open_or_create_active(
         .filter(|id| index.notebooks.iter().any(|m| &m.id == id))
         .or_else(|| index.notebooks.first().map(|m| m.id.clone()))
     {
-        if let Ok((nb, texts)) = load_notebook(root, &target_id) {
-            return Ok((index, nb, texts));
+        if let Ok(nb) = load_notebook(root, &target_id) {
+            return Ok((index, nb));
         }
     }
     let nb = create_notebook(root, &mut index, "Untitled Notebook")?;
-    Ok((index, nb, HashMap::new()))
+    Ok((index, nb))
 }
 
 /// Duplicate a notebook with fresh IDs and copied source text blobs.
@@ -190,8 +201,9 @@ pub fn duplicate_notebook(
     workspace: &Path,
     index: &mut NotebookIndex,
     source_id: &str,
-) -> Result<(Notebook, HashMap<String, String>)> {
-    let (mut copy, texts) = load_notebook(workspace, source_id)?;
+) -> Result<Notebook> {
+    let mut copy = load_notebook(workspace, source_id)?;
+    let texts = source_texts(workspace, &copy);
     let now = now_iso();
     copy.id = generate_notebook_id("nb");
     copy.title = format!("{} (Copy)", copy.title);
@@ -210,8 +222,7 @@ pub fn duplicate_notebook(
         }
     }
     save_notebook(workspace, index, &copy)?;
-    let (_, reloaded_texts) = load_notebook(workspace, &copy.id)?;
-    Ok((copy, reloaded_texts))
+    Ok(copy)
 }
 
 /// Delete a notebook directory from disk and update `index.json`.
@@ -219,7 +230,7 @@ pub fn delete_notebook(
     workspace: &Path,
     index: &mut NotebookIndex,
     notebook_id: &str,
-) -> Result<Option<(Notebook, HashMap<String, String>)>> {
+) -> Result<Option<Notebook>> {
     index.notebooks.retain(|m: &NotebookMeta| m.id != notebook_id);
     if index.last_active_notebook_id.as_deref() == Some(notebook_id) {
         index.last_active_notebook_id = index.notebooks.first().map(|m| m.id.clone());
@@ -386,10 +397,57 @@ mod tests {
         assert_eq!(reloaded_index.notebooks.len(), 1);
         assert!(reloaded_index.hidden_acp_session_ids.contains("ses_nb_1"));
 
-        let (reloaded_nb, texts) = load_notebook(dir.path(), &nb.id).unwrap();
+        let reloaded_nb = load_notebook(dir.path(), &nb.id).unwrap();
         assert_eq!(reloaded_nb.title, "Architecture Study");
         assert_eq!(reloaded_nb.sources.len(), 1);
-        assert_eq!(texts.get(&src_id).map(String::as_str), Some(raw_text));
+        assert_eq!(
+            source_text(dir.path(), &reloaded_nb, &src_id).as_deref(),
+            Some(raw_text)
+        );
+    }
+
+    #[test]
+    fn source_text_falls_back_to_chunks_without_a_blob() {
+        let dir = TempDir::new().expect("tempdir");
+        let mut index = NotebookIndex::default();
+        let mut nb = create_notebook(dir.path(), &mut index, "Chunk only").unwrap();
+        nb.sources.push(NotebookSource {
+            id: "src_chunk".into(),
+            title: "pasted".into(),
+            kind: SourceKind::PastedText,
+            included: true,
+            char_count: 11,
+            estimated_tokens: 3,
+            content_hash: fnv1a_hex("hello world"),
+            disk_mtime_secs: None,
+            stale: false,
+            added_at: now_iso(),
+            updated_at: now_iso(),
+            chunks: vec![
+                SourceChunk {
+                    chunk_id: "chk_0".into(),
+                    source_id: "src_chunk".into(),
+                    index: 0,
+                    start_line: 1,
+                    end_line: 1,
+                    text: "hello".into(),
+                },
+                SourceChunk {
+                    chunk_id: "chk_1".into(),
+                    source_id: "src_chunk".into(),
+                    index: 1,
+                    start_line: 2,
+                    end_line: 2,
+                    text: "world".into(),
+                },
+            ],
+        });
+
+        assert_eq!(
+            source_text(dir.path(), &nb, "src_chunk").as_deref(),
+            Some("hello\nworld")
+        );
+        assert_eq!(source_text(dir.path(), &nb, "missing"), None);
     }
 
     #[test]
@@ -402,7 +460,7 @@ mod tests {
         let recovered = load_index(dir.path());
         assert!(recovered.notebooks.is_empty());
 
-        let (idx, nb, _) = open_or_create_active(dir.path()).unwrap();
+        let (idx, nb) = open_or_create_active(dir.path()).unwrap();
         assert_eq!(idx.notebooks.len(), 1);
         assert_eq!(nb.title, "Untitled Notebook");
     }
@@ -429,10 +487,13 @@ mod tests {
         });
         save_notebook(dir.path(), &mut index, &nb).unwrap();
 
-        let (dup, dup_texts) = duplicate_notebook(dir.path(), &mut index, &nb.id).unwrap();
+        let dup = duplicate_notebook(dir.path(), &mut index, &nb.id).unwrap();
         assert_ne!(dup.id, nb.id);
         assert_eq!(dup.title, "Primary (Copy)");
-        assert_eq!(dup_texts.values().next().map(String::as_str), Some("alpha body"));
+        assert_eq!(
+            source_text(dir.path(), &dup, &dup.sources[0].id).as_deref(),
+            Some("alpha body")
+        );
 
         let next = delete_notebook(dir.path(), &mut index, &nb.id).unwrap();
         assert!(next.is_some());

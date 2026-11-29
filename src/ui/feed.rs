@@ -19,7 +19,7 @@ use crate::ui::message::{ActionBarHandlers, AssistantMessageView, UserMessageCar
 use crate::ui::motion;
 use crate::ui::payload::ScrollablePayload;
 use crate::ui::planning::{ClarifyCard, PlanActionHandler, PlanArtifactCard};
-use crate::ui::tool_card::{tool_icon, ToolCallCard, ToolStatus};
+use crate::ui::tool_card::{tool_icon, ToolCallCard};
 
 /// Vertical gap between feed items (mockup `gap:20px`).
 pub const FEED_GAP: f32 = 20.0;
@@ -485,12 +485,7 @@ impl MessageFeed {
         if let Some(MessageItem::Assistant(assistant)) = self.get_mut_item(index) {
             for tool in &mut assistant.tool_calls {
                 if tool.call_id == call_id {
-                    tool.output_text = Some(output.to_string());
-                    tool.status = if is_error {
-                        ToolStatus::Failed
-                    } else {
-                        ToolStatus::Success
-                    };
+                    tool.set_output(output, is_error);
                     if let Some(patch) = diff {
                         tool.diff = Some(crate::ui::diff_view::DiffView::from_patch(patch));
                     }
