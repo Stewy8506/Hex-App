@@ -50,6 +50,7 @@ pub enum PaletteAction {
     SwitchModel,
     SwitchMode(SessionMode),
     OpenSettings,
+    OpenExtensions,
     OpenSetting(String),
     ToggleSidebar,
     SelectSession(String),
@@ -223,6 +224,10 @@ impl CommandPaletteModal {
         items.push(
             PaletteItem::new("nav_notebooks", "Open Notebooks", PaletteCategory::Navigation, "notebooks", PaletteAction::OpenNotebooks)
                 .with_subtitle("Open standalone source-grounded Notebooks & Studio"),
+        );
+        items.push(
+            PaletteItem::new("nav_extensions", "Open Extensions", PaletteCategory::Navigation, "settings", PaletteAction::OpenExtensions)
+                .with_subtitle("Discover, install, approve, and manage extensions"),
         );
         items.push(
             PaletteItem::new("nav_settings", "Open Settings", PaletteCategory::Navigation, "settings", PaletteAction::OpenSettings)

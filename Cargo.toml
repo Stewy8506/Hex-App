@@ -20,6 +20,7 @@ unicode-segmentation = "1.10"
 log = "0.4"
 rfd = "0.15"
 lru = "0.12"
+zeroize = "1.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

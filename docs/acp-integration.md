@@ -57,6 +57,7 @@ Candidates must successfully import the runtime CLI and YAML support.
 | `status` or `provider/status` | `StatusUpdate` |
 | `cloud/event` for `team/*` | `Team` |
 | Other `cloud/event` | `CloudAccount` |
+| `extensions/changed` | `ExtensionsChanged` with the catalog revision only; refreshes an idle open manager |
 
 Malformed notifications are ignored at the dispatch boundary rather than being allowed to corrupt UI state.
 
@@ -75,6 +76,7 @@ The desktop bridge exposes typed methods for the following domains. The Python r
 | Models | `list_models`, `set_session_model` | `session/models`, `session/command` |
 | Configuration | `get_config`, `set_config` | Revision-checked `config/get`, `config/set` |
 | Providers | `providers_list`, credential set/delete, endpoint set | `providers/*` |
+| Extensions | List/get/health, local install, enable/disable/uninstall, credential set/delete, extension skills | `extensions/*`, `skills/list` |
 | Tools and skills | `tools_list`, policy get/set, `list_skills`, `toggle_skill` | `tools/*`, `session/command` |
 | Maintenance | `gc_preview` | Read-only `maintenance/gcPreview` |
 | Cloud account | Auth status/register/login/logout, device list/revoke, update check, config evaluation | `cloud/*` |
@@ -122,6 +124,9 @@ Disconnects are retried with exponential backoff from 500ms to a 30s maximum. Af
 - Team status may include peer signing public keys as routing metadata. These are not provider credentials.
 - Desktop handoff eligibility hints are advisory. Backend role and session authorization remain authoritative.
 - Team replication uses verified copy-on-write deltas in the runtime. The desktop does not speak a separate UI-feed or delta network protocol.
+- Extension credential methods are write-only. Values go directly to the runtime's `HEX Extensions` OS-keychain service; list/detail/health responses expose metadata only.
+- Extension credential drafts and modal text snapshots use zeroizing storage. Secret fields are masked, excluded from clipboard/undo/IME snapshots, and cleared before asynchronous ACP requests.
+- `extensions/changed` forwards only the catalog revision. Manager generations and serial request IDs reject stale responses after close, reopen, selection changes, or newer mutations.
 
 See [Teams Architecture](teams-architecture.md) and [Security](../SECURITY.md).
 

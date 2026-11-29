@@ -112,6 +112,8 @@ pub enum AcpEvent {
     },
     /// Cloud account lifecycle change pushed by the backend (`cloud/event`)
     CloudAccount(hex_protocol::models::CloudEvent),
+    /// Extension lifecycle or credential state changed; payload carries only a revision.
+    ExtensionsChanged { revision: String },
     /// Verified team runtime lifecycle, peer, and turn event.
     Team(hex_protocol::models::TeamEvent),
 }
@@ -509,6 +511,19 @@ impl AcpBridge {
                     });
                 }
             }
+            "extensions/changed" => {
+                if let Some(revision) = notif
+                    .params
+                    .as_ref()
+                    .and_then(|params| params.get("revision"))
+                    .and_then(|revision| revision.as_str())
+                    .filter(|revision| !revision.is_empty())
+                {
+                    event_tx.send(AcpEvent::ExtensionsChanged {
+                        revision: revision.to_string(),
+                    });
+                }
+            }
             "cloud/event" => {
                 if let Some(ref params_val) = notif.params {
                     if let Ok(event) = serde_json::from_value::<hex_protocol::models::CloudEvent>(params_val.clone()) {
@@ -681,6 +696,78 @@ impl AcpBridge {
         } else {
             Err(AcpError::ConnectionClosed)
         }
+    }
+
+    pub async fn extensions_list(
+        &self,
+    ) -> Result<hex_protocol::models::ExtensionsListResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_list().await
+    }
+
+    pub async fn extensions_get(
+        &self,
+        extension_id: &str,
+    ) -> Result<hex_protocol::models::ExtensionDetailResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_get(extension_id).await
+    }
+
+    pub async fn extensions_set_enabled(
+        &self,
+        params: hex_protocol::models::ExtensionSetEnabledParams,
+    ) -> Result<hex_protocol::models::ExtensionMutationResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_set_enabled(params).await
+    }
+
+    pub async fn extensions_install(
+        &self,
+        params: hex_protocol::models::ExtensionInstallParams,
+    ) -> Result<hex_protocol::models::ExtensionMutationResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_install(params).await
+    }
+
+    pub async fn extensions_uninstall(
+        &self,
+        extension_id: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<hex_protocol::models::ExtensionUninstallResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_uninstall(extension_id, expected_revision).await
+    }
+
+    pub async fn extensions_health(
+        &self,
+        extension_id: &str,
+    ) -> Result<hex_protocol::models::ExtensionHealthResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_health(extension_id).await
+    }
+
+    pub async fn extensions_credential_set(
+        &self,
+        params: hex_protocol::models::ExtensionCredentialSetParams,
+    ) -> Result<hex_protocol::models::ExtensionCredentialSetResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_credential_set(params).await
+    }
+
+    pub async fn extensions_credential_delete(
+        &self,
+        params: hex_protocol::models::ExtensionCredentialDeleteParams,
+    ) -> Result<hex_protocol::models::ExtensionCredentialDeleteResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.extensions_credential_delete(params).await
+    }
+
+    pub async fn extension_skills_list(
+        &self,
+        params: hex_protocol::models::SkillsListParams,
+    ) -> Result<hex_protocol::models::SkillsListResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.skills_list(params).await
     }
 
     pub async fn get_config(&self) -> Result<hex_protocol::models::ConfigGetResponse, AcpError> {
@@ -1778,6 +1865,29 @@ mod tests {
             }
             other => panic!("expected ToolResult, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn extension_notifications_forward_only_the_catalog_revision() {
+        let tx = AcpEventBus::default();
+        let mut rx = tx.subscribe();
+        let notification: JsonRpcNotification = serde_json::from_value(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "extensions/changed",
+            "params": {
+                "revision": "sha256:catalog-v7",
+                "credential": "must-not-be-forwarded"
+            }
+        }))
+        .unwrap();
+
+        AcpBridge::dispatch_notification(&notification, &tx);
+
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AcpEvent::ExtensionsChanged { revision }) if revision == "sha256:catalog-v7"
+        ));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

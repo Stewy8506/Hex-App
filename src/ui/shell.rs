@@ -6,7 +6,7 @@
 
 use crate::acp_bridge::{AcpBridge, AcpEvent};
 use crate::ui::modals::{
-    ActiveModal, CommandPaletteModal, ModelPickerModal, ToolApprovalModal,
+    ActiveModal, CommandPaletteModal, ExtensionsModal, ModelPickerModal, ToolApprovalModal,
 };
 use crate::ui::planning::{is_planning_tool, PlanArtifactCard};
 use crate::ui::sidebar::{ProviderState, SidebarView};
@@ -135,6 +135,12 @@ impl AppShell {
         }
     }
 
+    pub fn show_extensions(&mut self, modal: ExtensionsModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Extensions(_)));
+        self.push_modal(ActiveModal::Extensions(modal));
+    }
+
     /// Open the application identity panel.
     pub fn open_about(&mut self) {
         self.push_modal(ActiveModal::About);
@@ -240,6 +246,9 @@ impl AppShell {
             }
             AcpEvent::Team(_) => {
                 // Routed by ChatView into the live Teams workspace.
+            }
+            AcpEvent::ExtensionsChanged { .. } => {
+                // Routed by ChatView into the native Extensions manager.
             }
         }
     }
@@ -463,5 +472,18 @@ mod tests {
         assert!(matches!(shell.active_modal, ActiveModal::ModelPicker(_)));
         shell.dismiss_modal();
         assert_eq!(shell.active_modal, ActiveModal::None);
+    }
+
+    #[test]
+    fn test_extensions_queue_behind_unresolved_approval() {
+        let mut shell = AppShell::new();
+        shell.open_approval(ToolApprovalModal::new("appr_1", "bash", "cargo build", "R3"));
+
+        shell.show_extensions(ExtensionsModal::new());
+
+        assert!(matches!(shell.active_modal, ActiveModal::Approval(_)));
+        assert!(matches!(shell.modal_queue[0], ActiveModal::Extensions(_)));
+        shell.dismiss_modal();
+        assert!(matches!(shell.active_modal, ActiveModal::Extensions(_)));
     }
 }

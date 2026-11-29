@@ -180,7 +180,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 44] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -435,6 +435,13 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 44] = [
         label: "Build cache cleanup",
         description: "Dry-run inspection or cleanup report for derived project build caches.",
         kind: SettingKind::Info,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Tools,
+        key: "desktop.action.extensions",
+        label: "Manage extensions",
+        description: "Discover, install, approve, and manage skill packs and MCP connectors.",
+        kind: SettingKind::Action,
     },
     SettingDescriptor {
         section: SettingsSection::Tools,
@@ -4258,7 +4265,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 33 + keyboard_count);
+        assert_eq!(modal.fields.len(), 34 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 14);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -4437,7 +4444,10 @@ mod tests {
         modal.apply_view(&sample_view());
         modal.select_section(SettingsSection::Tools);
         assert_eq!(modal.tools, InventoryState::Loading);
-        assert_eq!(modal.selected_action(), None);
+        assert_eq!(
+            modal.selected_action(),
+            Some("desktop.action.extensions")
+        );
 
         modal.set_tools(vec![
             ToolDefinition {
@@ -5396,7 +5406,7 @@ mod tests {
         );
         assert_eq!(
             modal.section_indices().last(),
-            Some(&(modal.fields.len() - 11))
+            Some(&(modal.fields.len() - 12))
         );
         assert_eq!(modal.selected, 14);
 
@@ -5405,7 +5415,7 @@ mod tests {
         assert_eq!(modal.section_indices().first(), Some(&20));
         assert_eq!(
             modal.section_indices().last(),
-            Some(&(modal.fields.len() - 14))
+            Some(&(modal.fields.len() - 15))
         );
         assert_eq!(modal.selected, 20);
 

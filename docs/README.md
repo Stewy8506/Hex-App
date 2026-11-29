@@ -11,6 +11,7 @@ Technical documentation for the native GPUI client and its integration with the 
 | [ACP Integration](acp-integration.md) | Protocol and runtime developers | Process discovery, typed events, outbound RPCs, reconnect and canonical recovery |
 | [Motion Architecture](motion-architecture.md) | UI engineers | Spring model, presets, scheduler, interaction helpers, reduced motion, delivered choreography |
 | [Teams Architecture](teams-architecture.md) | Systems and UI architects | Delivered desktop/Harness/backend Teams flow, queue, approvals, replication, transports, and provider-key vault |
+| [Extensions](../Harness/docs/guides/EXTENSIONS.md) | Users, runtime developers, and UI contributors | Bundle format, trust lifecycle, keychain secrets, ACP/CLI operations, and native manager behavior |
 | [Testing and Verification](testing.md) | Contributors and CI maintainers | Headless GPUI tests, CI workflow, manual native-QA requirements |
 
 ## Policies and Standards

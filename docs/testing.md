@@ -36,7 +36,8 @@ Unit tests live beside their implementation modules and cover:
 
 - spring preset behavior, monotonicity, overshoot, retarget continuity, handoff, dt clamping, settle thresholds, and idle shutdown;
 - color interpolation and reduced-motion policy;
-- ACP notification parsing, coalescing, recovery validation, and reconnect transitions;
+- ACP notification parsing, coalescing, recovery validation, reconnect transitions, and secret-free extension notifications;
+- extension manifest/lifecycle integration, modal filtering/navigation, approval queueing, stale-request guards, and credential clipboard/undo/IME isolation;
 - atomic preference persistence, migration, shortcut validation, and conflict rejection;
 - Markdown parsing, link sanitization, diff classification, token formatting, and session grouping;
 - theme tokens, type scale, window configuration, and contrast assertions;
@@ -85,6 +86,7 @@ The following require a native run and are not established by CI:
 - interactive Metal rendering, high-DPI layout, native titlebar and window behavior;
 - real Python ACP startup, provider errors, streaming, cancellation, and reconnect;
 - project registration/switching/removal;
+- Extensions manager layout, local folder installation, candidate approval, enable/disable/uninstall, health/details, and real OS-keychain prompts;
 - Teams peer connection, approvals, handoff, task queue, replication flush, and vault transfer;
 - keyboard-only navigation and screen-reader behavior;
 - reduced-motion settings on each supported operating system;

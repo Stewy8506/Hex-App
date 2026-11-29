@@ -30,6 +30,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use tokio::runtime::{Handle, Runtime};
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroizing;
 
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
@@ -78,8 +79,9 @@ use crate::ui::modals::settings::{
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_modal_container, render_popover_container,
-    AccountModal, ActiveModal, BranchAction, BranchActionHandler, BranchPickerModal, ModalMotion,
-    ModelEntry, PaletteAction, ToolApprovalModal,
+    AccountModal, ActiveModal, BranchAction, BranchActionHandler, BranchPickerModal,
+    ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ModalMotion, ModelEntry, PaletteAction,
+    ToolApprovalModal,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -115,6 +117,14 @@ enum PreparedTeamRequest {
     VaultActivate(String),
     Conflicts,
     Connect { device_record_id: String, transport: String },
+}
+
+fn extension_error(action: &str, error: &AcpError) -> String {
+    if error.is_extension_revision_conflict() {
+        "The extension catalog changed. Refresh and retry the action.".to_string()
+    } else {
+        format!("{action}: {error}")
+    }
 }
 
 async fn team_loaded(
@@ -670,6 +680,8 @@ pub struct ChatView {
     model_picker_generation: u64,
     model_identity_generation: u64,
     settings_generation: u64,
+    extensions_generation: u64,
+    extensions_request: u64,
     session_title_revisions: HashMap<String, u64>,
     title_hydration_in_flight: HashSet<String>,
     title_hydration_attempted: HashSet<String>,
@@ -910,6 +922,8 @@ impl ChatView {
             model_picker_generation: 0,
             model_identity_generation: 0,
             settings_generation: 0,
+            extensions_generation: 0,
+            extensions_request: 0,
             session_title_revisions: HashMap::new(),
             title_hydration_in_flight: HashSet::new(),
             title_hydration_attempted: HashSet::new(),
@@ -2817,6 +2831,16 @@ impl ChatView {
                 self.shell.handle_acp_event(event);
                 self.begin_supervision(cx);
                 return;
+            }
+            if let AcpEvent::ExtensionsChanged { .. } = &event {
+                let can_refresh = matches!(
+                    &self.shell.active_modal,
+                    ActiveModal::Extensions(modal) if !modal.busy
+                );
+                if can_refresh {
+                    self.refresh_extensions(cx);
+                    return;
+                }
             }
             self.shell.handle_acp_event(event);
             self.sync_transport_state();
@@ -4902,6 +4926,7 @@ impl ChatView {
                 cx.notify();
             }
             PaletteAction::OpenSettings => self.open_settings_modal(cx),
+            PaletteAction::OpenExtensions => self.open_extensions_modal(cx),
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
             PaletteAction::ExportTranscript => self.export_transcript(cx),
             PaletteAction::Custom(label) => {
@@ -5636,7 +5661,13 @@ impl ChatView {
             return false;
         }
         if matches!(key, "backspace" | "delete") {
-            self.record_modal_edit(TextEditKind::Delete);
+            let credential_edit = matches!(
+                &self.shell.active_modal,
+                ActiveModal::Extensions(modal) if modal.editing_credential()
+            );
+            if !credential_edit {
+                self.record_modal_edit(TextEditKind::Delete);
+            }
         }
         let selecting = key.starts_with("shift-");
         let plain_key = key.trim_start_matches("shift-");
@@ -5684,6 +5715,14 @@ impl ChatView {
                 _ => {}
             },
             ActiveModal::SessionAction(modal) => match plain_key {
+                "backspace" => modal.backspace(),
+                "delete" => modal.delete(),
+                "left" | "arrowleft" => modal.move_cursor(-1, selecting),
+                "right" | "arrowright" => modal.move_cursor(1, selecting),
+                "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
+            ActiveModal::Extensions(modal) => match plain_key {
                 "backspace" => modal.backspace(),
                 "delete" => modal.delete(),
                 "left" | "arrowleft" => modal.move_cursor(-1, selecting),
@@ -5767,6 +5806,7 @@ impl ChatView {
             let busy = match &self.shell.active_modal {
                 ActiveModal::Account(modal) => modal.busy,
                 ActiveModal::SessionAction(modal) => modal.busy,
+                ActiveModal::Extensions(modal) => modal.busy || modal.editing_credential(),
                 ActiveModal::Settings(modal) => modal.busy,
                 _ => false,
             };
@@ -6130,6 +6170,40 @@ impl ChatView {
                         | "end"
                         | "delete"
                         | "/"
+                ) {
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            ActiveModal::Extensions(_) => {
+                let interaction = match &mut self.shell.active_modal {
+                    ActiveModal::Extensions(modal) => modal.handle_key(key),
+                    _ => unreachable!("extensions modal"),
+                };
+                if let Some(interaction) = interaction {
+                    self.execute_extension_interaction(interaction, cx);
+                    return true;
+                }
+                if matches!(
+                    key,
+                    "up" | "arrowup"
+                        | "down"
+                        | "arrowdown"
+                        | "left"
+                        | "arrowleft"
+                        | "right"
+                        | "arrowright"
+                        | "home"
+                        | "end"
+                        | "enter"
+                        | "tab"
+                        | "shift-tab"
+                        | "backspace"
+                        | "delete"
+                        | "/"
+                        | "escape"
                 ) {
                     cx.notify();
                     true
@@ -6891,6 +6965,7 @@ impl ChatView {
             }
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
+            ActiveModal::Extensions(modal) => modal.accepts_text_edit(),
             ActiveModal::Settings(modal) => modal.accepts_text_edit(),
             _ => false,
         }
@@ -6904,6 +6979,7 @@ impl ChatView {
             ActiveModal::SessionSearch(modal) => Some(modal.selected_text()),
             ActiveModal::Account(modal) => modal.selected_text(),
             ActiveModal::SessionAction(modal) => modal.selected_text(),
+            ActiveModal::Extensions(modal) => modal.selected_text(),
             ActiveModal::Settings(modal) => modal.selected_text(),
             _ => None,
         }
@@ -6932,31 +7008,34 @@ impl ChatView {
         Some(convert(range.start)..convert(range.end))
     }
 
-    fn modal_text_state(&self) -> Option<(String, usize, usize)> {
+    fn modal_text_state(&self) -> Option<(Zeroizing<String>, usize, usize)> {
         match &self.shell.active_modal {
-            ActiveModal::Palette(modal) => Some((modal.query.clone(), modal.cursor, modal.anchor)),
+            ActiveModal::Palette(modal) => Some((modal.query.clone().into(), modal.cursor, modal.anchor)),
             ActiveModal::BranchPicker(modal) => {
-                Some((modal.query.clone(), modal.cursor, modal.anchor))
+                Some((modal.query.clone().into(), modal.cursor, modal.anchor))
             }
             ActiveModal::ModelPicker(modal) => Some((
-                modal.search_query.clone(),
+                modal.search_query.clone().into(),
                 modal.search_cursor,
                 modal.search_anchor,
             )),
-            ActiveModal::SessionSearch(modal) => Some((modal.query.clone(), modal.cursor, modal.anchor)),
+            ActiveModal::SessionSearch(modal) => Some((modal.query.clone().into(), modal.cursor, modal.anchor)),
             ActiveModal::Account(modal) => {
                 if modal.focus_password() {
-                    Some((modal.password.clone(), modal.password_cursor, modal.password_anchor))
+                    Some((modal.password.clone().into(), modal.password_cursor, modal.password_anchor))
                 } else {
-                    Some((modal.email.clone(), modal.email_cursor, modal.email_anchor))
+                    Some((modal.email.clone().into(), modal.email_cursor, modal.email_anchor))
                 }
             }
             ActiveModal::SessionAction(modal) => Some((
-                modal.draft.clone(),
+                modal.draft.clone().into(),
                 modal.draft_cursor,
                 modal.draft_anchor,
             )),
-            ActiveModal::Settings(modal) => modal.text_selection(),
+            ActiveModal::Extensions(modal) => modal.text_selection(),
+            ActiveModal::Settings(modal) => modal
+                .text_selection()
+                .map(|(value, cursor, anchor)| (value.into(), cursor, anchor)),
             _ => None,
         }
     }
@@ -6998,6 +7077,9 @@ impl ChatView {
                 modal.move_cursor_to(end, true);
                 modal.push_char(text);
             }
+            ActiveModal::Extensions(modal) => {
+                modal.replace_text_range(start..end, text);
+            }
             ActiveModal::Settings(modal) => {
                 modal.replace_text_range(start..end, text);
             }
@@ -7028,6 +7110,7 @@ impl ChatView {
                 modal.move_cursor_to(range.start, false);
                 modal.move_cursor_to(range.end, true);
             }
+            ActiveModal::Extensions(modal) => modal.select_text_range(range),
             ActiveModal::Settings(modal) => modal.select_text_range(range),
             _ => {}
         }
@@ -7040,6 +7123,7 @@ impl ChatView {
             ActiveModal::SessionSearch(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Account(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::SessionAction(modal) => modal.move_cursor_to(offset, selecting),
+            ActiveModal::Extensions(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Settings(modal) => modal.move_cursor_to(offset, selecting),
             _ => {}
         }
@@ -7132,6 +7216,7 @@ impl ChatView {
             ActiveModal::SessionSearch(modal) => modal.push_char(text),
             ActiveModal::Account(modal) => modal.push_char(text),
             ActiveModal::SessionAction(modal) => modal.push_char(text),
+            ActiveModal::Extensions(modal) => modal.push_char(text),
             ActiveModal::Settings(modal) => modal.push_char(text),
             _ => {}
         }
@@ -7148,6 +7233,7 @@ impl ChatView {
             ActiveModal::SessionSearch(modal) => modal.select_all_text(),
             ActiveModal::Account(modal) => modal.select_all_text(),
             ActiveModal::SessionAction(modal) => modal.select_all_text(),
+            ActiveModal::Extensions(modal) => modal.select_all_text(),
             ActiveModal::Settings(modal) => modal.select_all_text(),
             _ => return,
         }
@@ -7167,6 +7253,9 @@ impl ChatView {
         if matches!(
             &self.shell.active_modal,
             ActiveModal::Settings(modal) if modal.is_editing_provider()
+        ) || matches!(
+            &self.shell.active_modal,
+            ActiveModal::Extensions(modal) if modal.editing_credential()
         ) {
             return;
         }
@@ -8916,6 +9005,479 @@ impl ChatView {
         cx.notify();
     }
 
+    fn open_extensions_modal(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
+            self.extensions_generation = self.extensions_generation.wrapping_add(1);
+            self.extensions_request = self.extensions_request.wrapping_add(1);
+            self.shell.dismiss_modal();
+            self.clear_modal_history();
+            cx.notify();
+            return;
+        }
+        self.extensions_generation = self.extensions_generation.wrapping_add(1);
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let mut modal = ExtensionsModal::new();
+        if !self.bridge.is_connected() {
+            modal.set_error("Runtime offline — connect HEX to manage extensions.");
+        }
+        self.shell.show_extensions(modal);
+        self.clear_modal_history();
+        if self.bridge.is_connected() {
+            self.refresh_extensions(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_extensions(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() || !matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let selected_id = match &self.shell.active_modal {
+            ActiveModal::Extensions(modal) => modal.selected_id.clone(),
+            _ => None,
+        };
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt.spawn(async move { bridge.extensions_list().await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let mut refresh_detail = false;
+                {
+                    let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                        return;
+                    };
+                    match result {
+                        Ok(Ok(response)) => {
+                            refresh_detail = selected_id.as_ref().is_some_and(|id| {
+                                response.extensions.iter().any(|extension| &extension.id == id)
+                            });
+                            modal.apply_list(response);
+                        }
+                        Ok(Err(error)) => modal.set_error(format!("Could not load extensions: {}", extension_error("load extensions", &error))),
+                        Err(error) => modal.set_error(format!("Extension inventory task aborted: {error}")),
+                    }
+                }
+                if refresh_detail {
+                    view.request_extension_detail(selected_id.expect("selected id"), cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn request_extension_detail(&mut self, extension_id: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() || !matches!(self.shell.active_modal, ActiveModal::Extensions(_)) {
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.set_detail_loading(extension_id.clone());
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let requested_id = extension_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.extensions_get(&requested_id).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                if modal.selected_id.as_deref() != Some(extension_id.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => modal.apply_detail(response),
+                    Ok(Err(error)) => modal.set_error(format!("Could not load extension details: {}", extension_error("load details", &error))),
+                    Err(error) => modal.set_error(format!("Extension detail task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn execute_extension_interaction(
+        &mut self,
+        interaction: ExtensionsInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(&self.shell.active_modal, ActiveModal::Extensions(modal) if modal.busy)
+            && !matches!(interaction, ExtensionsInteraction::Close)
+        {
+            cx.notify();
+            return;
+        }
+        let clears_credential_history = matches!(
+            &interaction,
+            ExtensionsInteraction::BeginCredential { .. }
+                | ExtensionsInteraction::CancelCredential
+                | ExtensionsInteraction::Close
+        );
+        let Some(action) = (match &mut self.shell.active_modal {
+            ActiveModal::Extensions(modal) => modal.handle_interaction(interaction),
+            _ => None,
+        }) else {
+            if clears_credential_history {
+                self.clear_modal_history();
+            }
+            cx.notify();
+            return;
+        };
+        match action {
+            ExtensionsInteraction::Close => {
+                self.extensions_generation = self.extensions_generation.wrapping_add(1);
+                self.extensions_request = self.extensions_request.wrapping_add(1);
+                self.shell.dismiss_modal();
+                self.clear_modal_history();
+            }
+            ExtensionsInteraction::Refresh => {
+                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                    modal.clear_feedback();
+                }
+                self.refresh_extensions(cx);
+            }
+            ExtensionsInteraction::AddLocal => self.pick_extension_folder(cx),
+            ExtensionsInteraction::Install(path) => self.install_extension(path, cx),
+            ExtensionsInteraction::Select(extension_id) => {
+                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                    modal.clear_feedback();
+                }
+                self.request_extension_detail(extension_id, cx);
+            }
+            ExtensionsInteraction::Back => {
+                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                    modal.detail = None;
+                    modal.selected_id = None;
+                    modal.confirm_uninstall = None;
+                    modal.clear_feedback();
+                }
+            }
+            ExtensionsInteraction::Enable(extension_id) => {
+                self.set_extension_enabled(extension_id, true, false, cx)
+            }
+            ExtensionsInteraction::Disable(extension_id) => {
+                self.set_extension_enabled(extension_id, false, false, cx)
+            }
+            ExtensionsInteraction::ApproveAndEnable(extension_id) => {
+                self.set_extension_enabled(extension_id, true, true, cx)
+            }
+            ExtensionsInteraction::RequestUninstall(extension_id) => {
+                if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+                    modal.confirm_uninstall = Some(extension_id);
+                    modal.clear_feedback();
+                }
+            }
+            ExtensionsInteraction::ConfirmUninstall(extension_id) => self.uninstall_extension(extension_id, cx),
+            ExtensionsInteraction::SaveCredential { extension_id, key, credential } => {
+                self.save_extension_credential(extension_id, key, credential, cx)
+            }
+            ExtensionsInteraction::DeleteCredential { extension_id, key } => {
+                self.delete_extension_credential(extension_id, key, cx)
+            }
+            ExtensionsInteraction::SetTab(_)
+            | ExtensionsInteraction::SetCategory(_)
+            | ExtensionsInteraction::FocusSearch
+            | ExtensionsInteraction::CancelUninstall => unreachable!("local extension interaction"),
+            ExtensionsInteraction::BeginCredential { .. } | ExtensionsInteraction::CancelCredential => {}
+            ExtensionsInteraction::SubmitCredential => unreachable!("credential submission must produce a save"),
+        }
+        cx.notify();
+    }
+
+    fn pick_extension_folder(&mut self, cx: &mut Context<Self>) {
+        let generation = self.extensions_generation;
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Install HEX Extension")
+            .pick_folder();
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = dialog.await else {
+                return;
+            };
+            let path = folder.path().to_string_lossy().to_string();
+            let _ = cx.update(|cx| {
+                let _ = this.update(cx, |view, cx| {
+                    if view.extensions_generation == generation
+                        && matches!(view.shell.active_modal, ActiveModal::Extensions(_))
+                    {
+                        view.install_extension(path, cx);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn install_extension(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot install an extension.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let revision = match &self.shell.active_modal {
+            ActiveModal::Extensions(modal) => modal.revision.clone(),
+            _ => return,
+        };
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.set_status("Validating and installing the local extension…");
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::ExtensionInstallParams {
+                path,
+                enable: Some(false),
+                expected_revision: (!revision.is_empty()).then_some(revision),
+            };
+            let result = rt.spawn(async move { bridge.extensions_install(params).await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => {
+                        modal.selected_id = Some(response.extension.id);
+                        modal.set_status("Extension installed. Review and approve it before enabling.");
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Extension install failed: {}", extension_error("install", &error))),
+                    Err(error) => modal.set_error(format!("Extension install task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_extension_enabled(
+        &mut self,
+        extension_id: String,
+        enabled: bool,
+        approve: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot change extension state.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let revision = match &self.shell.active_modal {
+            ActiveModal::Extensions(modal) => modal.revision.clone(),
+            _ => return,
+        };
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.clear_feedback();
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::ExtensionSetEnabledParams {
+                extension_id,
+                enabled,
+                approve: approve.then_some(true),
+                expected_revision: (!revision.is_empty()).then_some(revision),
+            };
+            let result = rt.spawn(async move { bridge.extensions_set_enabled(params).await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(_)) => {
+                        modal.set_status(if enabled { "Extension enabled." } else { "Extension disabled." });
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Extension state change failed: {}", extension_error("change extension state", &error))),
+                    Err(error) => modal.set_error(format!("Extension state task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn uninstall_extension(&mut self, extension_id: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot uninstall an extension.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let revision = match &self.shell.active_modal {
+            ActiveModal::Extensions(modal) => modal.revision.clone(),
+            _ => return,
+        };
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.clear_feedback();
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let expected_revision = (!revision.is_empty()).then_some(revision);
+            let result = rt.spawn(async move {
+                bridge.extensions_uninstall(&extension_id, expected_revision.as_deref()).await
+            }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(_)) => {
+                        modal.detail = None;
+                        modal.selected_id = None;
+                        modal.confirm_uninstall = None;
+                        modal.set_status("Extension uninstalled and credentials removed.");
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Extension uninstall failed: {}", extension_error("uninstall", &error))),
+                    Err(error) => modal.set_error(format!("Extension uninstall task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn save_extension_credential(
+        &mut self,
+        extension_id: String,
+        key: String,
+        credential: Zeroizing<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot save a credential.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::ExtensionCredentialSetParams {
+                extension_id: extension_id.clone(),
+                key: key.clone(),
+                credential: credential.to_string(),
+            };
+            let result = rt.spawn(async move { bridge.extensions_credential_set(params).await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(_)) => {
+                        view.request_extension_detail(extension_id, cx);
+                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                            modal.set_status("Credential saved to the OS keychain.");
+                        }
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Credential save failed: {}", extension_error("save credential", &error))),
+                    Err(error) => modal.set_error(format!("Credential save task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn delete_extension_credential(
+        &mut self,
+        extension_id: String,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot delete a credential.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.clear_feedback();
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::ExtensionCredentialDeleteParams {
+                extension_id: extension_id.clone(),
+                key,
+            };
+            let result = rt.spawn(async move { bridge.extensions_credential_delete(params).await }).await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(_)) => {
+                        view.request_extension_detail(extension_id, cx);
+                        if let ActiveModal::Extensions(modal) = &mut view.shell.active_modal {
+                            modal.set_status("Credential deleted from the OS keychain.");
+                        }
+                    }
+                    Ok(Err(error)) => modal.set_error(format!("Credential delete failed: {}", extension_error("delete credential", &error))),
+                    Err(error) => modal.set_error(format!("Credential delete task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_extensions_error(&mut self, message: impl Into<String>) {
+        if let ActiveModal::Extensions(modal) = &mut self.shell.active_modal {
+            modal.set_error(message);
+        }
+    }
+
     /// DX3: opens the editable settings modal and hydrates it from the
     /// runtime via `config/get`. Offline: the modal states that honestly
     /// instead of inventing values.
@@ -9113,7 +9675,7 @@ impl ChatView {
         }
         if !matches!(
             key,
-            "desktop.action.models" | "desktop.action.sessions" | "desktop.action.cloud"
+            "desktop.action.models" | "desktop.action.sessions" | "desktop.action.cloud" | "desktop.action.extensions"
         ) {
             return;
         }
@@ -9132,6 +9694,7 @@ impl ChatView {
             "desktop.action.models" => self.request_model_picker(cx),
             "desktop.action.sessions" => self.open_session_search(cx),
             "desktop.action.cloud" => self.open_account_modal(cx),
+            "desktop.action.extensions" => self.open_extensions_modal(cx),
             _ => unreachable!("validated settings action"),
         }
     }
@@ -10880,8 +11443,14 @@ impl ChatView {
         active: &ActiveModal,
         theme: &HermesTheme,
         max_picker_list_height: Option<f32>,
+        viewport_width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let ActiveModal::Extensions(modal) = active {
+            if modal.revision.is_empty() && !modal.busy && modal.error.is_none() && self.bridge.is_connected() {
+                self.refresh_extensions(cx);
+            }
+        }
         let motion = ModalMotion {
             owner: cx.entity().entity_id(),
             cx: &**cx,
@@ -11156,6 +11725,23 @@ impl ChatView {
                     });
                 modal.render(theme, motion, on_action)
             }
+            ActiveModal::Extensions(modal) => {
+                let generation = self.extensions_generation;
+                let view = cx.entity().downgrade();
+                let on_action: ExtensionsHandler =
+                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if this.extensions_generation != generation
+                                || !matches!(this.shell.active_modal, ActiveModal::Extensions(_))
+                            {
+                                return;
+                            }
+                            this.execute_extension_interaction(interaction, cx);
+                        })
+                        .ok();
+                    });
+                modal.render(theme, motion, viewport_width, on_action)
+            }
             ActiveModal::Settings(modal) => {
                 let view = cx.entity().downgrade();
                 let on_action: SettingsHandler =
@@ -11269,6 +11855,7 @@ impl ChatView {
                 &active,
                 theme,
                 max_picker_list_height,
+                window.viewport_size().width.into(),
                 cx,
             );
             let (card, scrim) = Self::modal_spring_keys(cx, instance);
@@ -11514,10 +12101,16 @@ impl EntityInputHandler for ChatView {
             let Some((value, cursor, anchor)) = self.modal_text_state() else {
                 return;
             };
+            let credential_edit = matches!(
+                &self.shell.active_modal,
+                ActiveModal::Extensions(modal) if modal.editing_credential()
+            );
             if self.modal_ime_snapshot.is_none() {
                 self.record_modal_edit(TextEditKind::Replace);
-                self.modal_ime_snapshot = Some(self.shell.active_modal.clone());
-                self.modal_undo_break = true;
+                if !credential_edit {
+                    self.modal_ime_snapshot = Some(self.shell.active_modal.clone());
+                    self.modal_undo_break = true;
+                }
             }
             let range = self
                 .modal_marked_range
@@ -12031,6 +12624,30 @@ mod tests {
                 cx,
             )
         })
+    }
+
+    fn extension_summary(id: &str, name: &str, category: &str) -> hex_protocol::models::ExtensionSummary {
+        hex_protocol::models::ExtensionSummary {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: format!("{name} productivity tools"),
+            version: "1.0.0".to_string(),
+            category: category.to_string(),
+            author: "HEX test".to_string(),
+            homepage: String::new(),
+            license: "Apache-2.0".to_string(),
+            permissions: vec!["structured-cards".to_string()],
+            enabled: false,
+            status: "candidate".to_string(),
+            source_kind: "local".to_string(),
+            source_ref: "/tmp/fixture".to_string(),
+            manifest_sha256: format!("sha256:{id}"),
+            skill_count: 1,
+            server_count: 0,
+            secret_count: 0,
+            installed_at: "2026-11-29T00:00:00Z".to_string(),
+            updated_at: "2026-11-29T00:00:00Z".to_string(),
+        }
     }
 
     fn clarify_request(session_id: &str, clarify_id: &str) -> ClarifyRequestNotification {
@@ -13933,6 +14550,154 @@ mod tests {
                     "expected static offset_in_item ~36px, got {:?}",
                     top.offset_in_item
                 );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn extensions_manager_renders_search_and_keyboard_navigation(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.open_extensions_modal(cx);
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    panic!("expected extensions manager");
+                };
+                modal.apply_list(hex_protocol::models::ExtensionsListResponse {
+                    extensions: vec![
+                        extension_summary("database-tools", "Database Tools", "Database & Analytics"),
+                        extension_summary("writing-tools", "Writing Tools", "Productivity"),
+                    ],
+                    revision: "sha256:extensions-test".to_string(),
+                });
+                cx.notify();
+            });
+        });
+        vc.run_until_parked();
+        assert!(vc.debug_bounds("extensions_search").is_some());
+        assert!(vc.debug_bounds("extensions_toolbar_add").is_some());
+
+        vc.simulate_keystrokes("/");
+        vc.simulate_input("database");
+        vc.run_until_parked();
+        vc.read(|app| {
+            let view = view.read(app);
+            let ActiveModal::Extensions(modal) = &view.shell.active_modal else {
+                panic!("expected extensions manager");
+            };
+            assert!(modal.searching);
+            assert_eq!(modal.query, "database");
+            assert_eq!(modal.filtered_extensions().len(), 1);
+        });
+        vc.simulate_keystrokes("enter");
+        vc.simulate_keystrokes("tab");
+        vc.run_until_parked();
+        vc.read(|app| {
+            let view = view.read(app);
+            let ActiveModal::Extensions(modal) = &view.shell.active_modal else {
+                panic!("expected extensions manager");
+            };
+            assert!(!modal.searching);
+            assert_eq!(modal.active_tab, crate::ui::modals::ExtensionsTab::Skills);
+        });
+    }
+
+    #[gpui::test]
+    fn extensions_candidate_requires_explicit_approval(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.open_extensions_modal(cx);
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    panic!("expected extensions manager");
+                };
+                modal.apply_list(hex_protocol::models::ExtensionsListResponse {
+                    extensions: vec![extension_summary("review-me", "Review Me", "Coding")],
+                    revision: "sha256:extensions-review".to_string(),
+                });
+                assert!(view.handle_modal_key("enter", cx));
+                assert!(view.shell.active_modal.same_instance(&ActiveModal::Extensions(
+                    ExtensionsModal::new(),
+                )));
+                view.execute_extension_interaction(
+                    ExtensionsInteraction::Enable("review-me".to_string()),
+                    cx,
+                );
+                let ActiveModal::Extensions(modal) = &view.shell.active_modal else {
+                    panic!("expected extensions manager");
+                };
+                assert!(!modal.extensions[0].enabled);
+                assert_eq!(modal.extensions[0].status, "candidate");
+                assert!(modal.error.as_deref().is_some_and(|error| error.contains("offline")));
+
+                view.execute_extension_interaction(
+                    ExtensionsInteraction::ApproveAndEnable("review-me".to_string()),
+                    cx,
+                );
+                let ActiveModal::Extensions(modal) = &view.shell.active_modal else {
+                    panic!("expected extensions manager");
+                };
+                assert!(!modal.extensions[0].enabled);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn extensions_credentials_never_enter_undo_or_ime_snapshots(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.open_extensions_modal(cx);
+                let ActiveModal::Extensions(modal) = &mut view.shell.active_modal else {
+                    panic!("expected extensions manager");
+                };
+                modal.handle_interaction(ExtensionsInteraction::BeginCredential {
+                    extension_id: "review-me".to_string(),
+                    key: "api_key".to_string(),
+                });
+                view.clear_modal_history();
+                view.modal_insert_text("fixture-value", cx);
+                view.replace_and_mark_text_in_range(
+                    Some(std::ops::Range { start: 0, end: 1 }),
+                    "x",
+                    None,
+                    window,
+                    cx,
+                );
+                assert!(view.modal_ime_snapshot.is_none());
+                assert!(view.modal_undo.is_empty());
+                assert!(view.modal_redo.is_empty());
+                assert!(!view.undo_modal());
+                assert!(!view.redo_modal());
+                assert!(view.modal_selected_text().is_none());
+                assert!(view.handle_modal_key("cmd-c", cx));
+                assert!(view.modal_selected_text().is_none());
+                let ActiveModal::Extensions(modal) = &view.shell.active_modal else {
+                    panic!("expected extensions manager");
+                };
+                assert!(modal.editing_credential());
+                assert_eq!(modal.text_selection().expect("credential draft").0.len(), 13);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn extensions_manager_waits_behind_unresolved_approvals(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.shell.open_approval(ToolApprovalModal::new(
+                    "approval-extensions",
+                    "bash",
+                    "cargo test",
+                    "R2",
+                ));
+                view.open_extensions_modal(cx);
+                assert!(matches!(view.shell.active_modal, ActiveModal::Approval(_)));
+                assert!(matches!(view.shell.modal_queue[0], ActiveModal::Extensions(_)));
+                view.shell.dismiss_modal();
+                assert!(matches!(view.shell.active_modal, ActiveModal::Extensions(_)));
+                assert!(view.shell.modal_queue.is_empty());
             });
         });
     }
