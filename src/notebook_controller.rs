@@ -21,8 +21,9 @@ use crate::ui::notebooks::retrieval::{
 use crate::ui::notebooks::runner::{execute_python_cell, execute_shell_cell};
 use crate::ui::notebooks::{
     generate_notebook_id, now_iso, store, AddSourceMode, CellLanguage, CellRunStatus, CodeCell,
-    NotebookAction, NotebookActionHandler, NotebookFocusField, NotebookPaneTab, NotebookTurn,
-    SourceKind, StudioGeneratorKind, StudioNote, TurnRole, DEFAULT_CELL_TIMEOUT_SECS,
+    Notebook, NotebookAction, NotebookActionHandler, NotebookFocusField, NotebookIndex,
+    NotebookPaneTab, NotebookTurn, SourceKind, StudioGeneratorKind, StudioNote, TurnRole,
+    DEFAULT_CELL_TIMEOUT_SECS,
 };
 use crate::ui::payload::TextCopyHandler;
 
@@ -70,10 +71,54 @@ impl ChatView {
                 Some("Notebooks storage directory (~/.hex/notebooks/) is unavailable.".to_string());
             return;
         };
+        self.notebooks_load_generation += 1;
         self.notebooks_workspace.inspector = None;
         self.notebooks_workspace.add_source_mode = None;
         self.notebooks_workspace.switcher_open = false;
-        match store::open_or_create_active(&root) {
+        let loaded = store::open_or_create_active(&root);
+        self.apply_notebooks_load(loaded, cx);
+    }
+
+    /// Startup variant: the store read runs on the shared runtime so opening
+    /// the app is not gated on the notebooks directory. A synchronous visit to
+    /// the Notebooks page while it is in flight supersedes this result.
+    pub fn preload_notebooks_store(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+            self.load_notebooks_store(cx);
+            return;
+        };
+        self.notebooks_load_generation += 1;
+        let generation = self.notebooks_load_generation;
+        self.notebooks_workspace.inspector = None;
+        self.notebooks_workspace.add_source_mode = None;
+        self.notebooks_workspace.switcher_open = false;
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let loaded = rt
+                .spawn(async move { store::open_or_create_active(&root) })
+                .await;
+            _ = this.update(cx, |view, cx| {
+                if view.notebooks_load_generation != generation {
+                    return;
+                }
+                match loaded {
+                    Ok(loaded) => view.apply_notebooks_load(loaded, cx),
+                    Err(err) => view.apply_notebooks_load(
+                        Err(anyhow::anyhow!("notebooks preload task failed: {err}")),
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_notebooks_load(
+        &mut self,
+        loaded: anyhow::Result<(NotebookIndex, Notebook)>,
+        cx: &mut Context<Self>,
+    ) {
+        match loaded {
             Ok((index, notebook)) => {
                 self.notebooks_workspace.active_acp_session_id = notebook.acp_session_id.clone();
                 self.notebooks_workspace.index = index;

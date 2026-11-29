@@ -82,7 +82,10 @@ fn main() {
             .nth(1)
             .map(std::path::PathBuf::from);
         let cwd = std::env::current_dir().ok();
-        let prefs = DesktopPreferences::load().unwrap_or_default();
+        let prefs = DesktopPreferences::load().unwrap_or_else(|error| {
+            eprintln!("{error}; using default desktop preferences");
+            DesktopPreferences::default()
+        });
         let resolved = resolve_startup_workspace(cli_workspace, cwd, &prefs);
         let (bridge, workspace) = match resolved {
             Some(ws) => (AcpBridge::with_workspace(ws.clone()), ws),
@@ -90,7 +93,7 @@ fn main() {
         };
         let rt = app_runtime().handle().clone();
 
-        if let Err(err) = open_chat_window(cx, bridge, rt, workspace) {
+        if let Err(err) = open_chat_window(cx, bridge, rt, workspace, prefs) {
             eprintln!("HEX Desktop failed to open its window: {err}");
         }
     });

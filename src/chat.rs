@@ -347,11 +347,8 @@ pub fn open_chat_window(
     bridge: AcpBridge,
     rt: Handle,
     workspace: PathBuf,
+    preferences: DesktopPreferences,
 ) -> anyhow::Result<WindowHandle<ChatView>> {
-    let preferences = DesktopPreferences::load().unwrap_or_else(|error| {
-        log::warn!("{error}; using default desktop preferences");
-        DesktopPreferences::default()
-    });
     cx.set_global(HermesTheme::configured(
         preferences.theme,
         preferences.density,
@@ -774,6 +771,9 @@ pub struct ChatView {
     show_notebooks: bool,
     notebooks_workspace: crate::ui::notebooks::NotebookWorkspace,
     notebook_cell_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    /// Bumped by every notebooks store load so an in-flight startup preload
+    /// cannot overwrite state a later synchronous load already applied.
+    notebooks_load_generation: usize,
     /// Live Teams destination and its session-scoped runtime state.
     show_teams: bool,
     team_workspace: TeamWorkspace,
@@ -1026,6 +1026,7 @@ impl ChatView {
             show_notebooks: false,
             notebooks_workspace: crate::ui::notebooks::NotebookWorkspace::new(),
             notebook_cell_cancel: None,
+            notebooks_load_generation: 0,
             show_teams: false,
             team_workspace,
             show_extensions: false,
@@ -1067,7 +1068,7 @@ impl ChatView {
         };
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
-        view.load_notebooks_store(cx);
+        view.preload_notebooks_store(cx);
         view.refresh_cloud_status(cx);
         view.maybe_trigger_startup_connected_popup(cx);
         cx.set_global(KeybindCaptureTarget(Some(cx.entity().downgrade())));
