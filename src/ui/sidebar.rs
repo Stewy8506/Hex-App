@@ -101,6 +101,9 @@ impl ProviderStatus {
 
 // --- Mockup sidebar metrics (docs/design mockups-desktop) ---
 
+/// Maximum number of chats shown per project before folding behind `+ Show X more`.
+pub const PROJECT_CHAT_FOLD_LIMIT: usize = 5;
+
 /// Sidebar width in px.
 pub const SIDEBAR_WIDTH: f32 = 296.0;
 /// Compact sidebar width used when the whole window leaves too little room for chat.
@@ -231,6 +234,10 @@ pub struct SidebarHandlers {
     pub on_search: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_settings: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_toggle_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Toggle collapse/expand for a specific registered project's chat list.
+    pub on_toggle_project_group: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
+    /// Toggle `+ Show X more` / `Show less` for a specific project's chat list.
+    pub on_toggle_project_chats: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     /// Open folder picker to register/open a HEX project.
     pub on_add_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Switch active workspace to another registered project path.
@@ -268,6 +275,10 @@ pub struct SidebarView {
     pub review_sessions: HashSet<String>,
     /// Whether the project group body is collapsed.
     pub projects_collapsed: bool,
+    /// Project paths whose nested chat list is currently collapsed.
+    pub collapsed_projects: HashSet<String>,
+    /// Project paths whose nested chat list is expanded beyond `PROJECT_CHAT_FOLD_LIMIT`.
+    pub expanded_project_chats: HashSet<String>,
     /// Account footer primary line (email when signed in to HEX cloud).
     pub account_label: String,
     /// Account footer secondary line (cloud/local connection state).
@@ -306,6 +317,8 @@ impl SidebarView {
             running_sessions: HashSet::new(),
             review_sessions: HashSet::new(),
             projects_collapsed: false,
+            collapsed_projects: HashSet::new(),
+            expanded_project_chats: HashSet::new(),
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
             notebooks_active: false,
@@ -334,6 +347,8 @@ impl SidebarView {
             running_sessions: HashSet::new(),
             review_sessions: HashSet::new(),
             projects_collapsed: false,
+            collapsed_projects: HashSet::new(),
+            expanded_project_chats: HashSet::new(),
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
             notebooks_active: false,
@@ -526,23 +541,44 @@ impl SidebarView {
             .child(add_btn)
     }
 
-    /// Inactive registered project row: clicking switches active workspace to it.
-    fn render_inactive_project_row(
+    /// Registered project header row: shows folder/cloud icon, name, optional
+    /// running dot or chat count, hover remove button (inactive projects), and
+    /// collapse chevron. Tech stack badge is intentionally omitted.
+    #[allow(clippy::too_many_arguments)]
+    fn render_registered_project_row(
         &self,
         theme: &HermesTheme,
         project: &SidebarProject,
+        is_active: bool,
+        is_collapsed: bool,
+        session_count: usize,
+        any_running: bool,
+        reduced: bool,
         handlers: &SidebarHandlers,
     ) -> Stateful<Div> {
+        let icon_color = if is_active && !is_collapsed {
+            theme.accent_blue
+        } else if is_active {
+            theme.mockup_text
+        } else {
+            theme.mockup_text_dim
+        };
+        let text_color = if is_active {
+            theme.mockup_text
+        } else {
+            theme.mockup_session_inactive
+        };
+
         let mut row = Self::mockup_row(theme)
             .id(SharedString::from(format!("sidebar_proj_{}", project.id)))
-            .group("sidebar_inactive_project")
+            .group("sidebar_project_group")
             .cursor_pointer()
             .child(Self::tinted_icon(
                 project_icon_name(
                     project.is_cloud || is_cloud_project_location(&project.path, &project.stack),
                 ),
                 PROJECT_ICON,
-                theme.mockup_text_dim,
+                icon_color,
             ))
             .child(
                 div()
@@ -550,14 +586,16 @@ impl SidebarView {
                     .min_w_0()
                     .truncate()
                     .text_size(px(MockupTypeScale::SESSION_TITLE_SIZE))
-                    .text_color(theme.mockup_session_inactive)
+                    .text_color(text_color)
                     .child(project.name.clone()),
-            )
-            .child(
+            );
+
+        if !is_active {
+            row = row.child(
                 div()
                     .flex_none()
                     .opacity(0.0)
-                    .group_hover("sidebar_inactive_project", |s| s.opacity(1.0))
+                    .group_hover("sidebar_project_group", |s| s.opacity(1.0))
                     .child({
                         let mut remove = div()
                             .id(SharedString::from(format!("sidebar_proj_rm_{}", project.id)))
@@ -578,25 +616,95 @@ impl SidebarView {
                         }
                         remove
                     }),
-            )
-            .when(!project.stack.is_empty() && project.stack != "generic", |r| {
-                r.child(
-                    div()
-                        .flex_none()
-                        .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(10.5))
-                        .text_color(theme.mockup_text_dim)
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(theme.mockup_chip)
-                        .child(project.stack.clone()),
+            );
+        }
+
+        if any_running {
+            let dot = div()
+                .size(px(RUNNING_DOT))
+                .rounded_full()
+                .bg(theme.accent_blue);
+            let indicator = if reduced {
+                dot.into_any_element()
+            } else {
+                dot.with_animation(
+                    SharedString::from(format!("sidebar_proj_pl_{}", project.id)),
+                    Animation::new(motion::PULSE_PERIOD).repeat(),
+                    |el, phase| {
+                        let elapsed = Duration::from_secs_f32(
+                            phase * motion::PULSE_PERIOD.as_secs_f32(),
+                        );
+                        el.opacity(motion::pulse_opacity(elapsed))
+                    },
                 )
-            });
-        if let Some(on_select) = &handlers.on_select_project {
+                .into_any_element()
+            };
+            row = row.child(indicator);
+        } else if session_count > 0 {
+            row = row.child(
+                div()
+                    .text_size(px(MockupTypeScale::PROJECT_COUNT_SIZE))
+                    .text_color(theme.mockup_text_dim)
+                    .child(session_count.to_string()),
+            );
+        }
+
+        row = row.child(Self::tinted_icon(
+            if is_collapsed {
+                "chevron-right"
+            } else {
+                "chevron-down"
+            },
+            CHEVRON_ICON,
+            theme.mockup_text_dim,
+        ));
+
+        if let Some(on_toggle) = &handlers.on_toggle_project_group {
+            let on_toggle = on_toggle.clone();
+            let key = project.path.clone();
+            row = row.on_click(move |event, window, cx| on_toggle(key.clone(), event, window, cx));
+        } else if let Some(on_select) = &handlers.on_select_project {
             let on_select = on_select.clone();
             let path = project.path.clone();
             row = row.on_click(move |event, window, cx| on_select(path.clone(), event, window, cx));
+        }
+        row
+    }
+
+    fn render_project_show_more_row(
+        theme: &HermesTheme,
+        element_id: &str,
+        toggle_key: &str,
+        remaining: usize,
+        expanded: bool,
+        handlers: &SidebarHandlers,
+    ) -> Stateful<Div> {
+        let label = if expanded {
+            "Show less".to_string()
+        } else {
+            format!("+ Show {remaining} more")
+        };
+        let mut row = div()
+            .id(SharedString::from(format!("sidebar_proj_more_{element_id}")))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .pl(px(SESSION_ROW_INDENT))
+            .pr(px(ROW_PADDING_X))
+            .py(px(4.0))
+            .rounded(px(ROW_RADIUS))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .text_size(px(12.5))
+            .text_color(theme.mockup_text_dim)
+            .child(label);
+        if let Some(on_toggle_chats) = &handlers.on_toggle_project_chats {
+            let on_toggle_chats = on_toggle_chats.clone();
+            let key = toggle_key.to_string();
+            row = row.on_click(move |event, window, cx| {
+                on_toggle_chats(key.clone(), event, window, cx);
+            });
         }
         row
     }
@@ -1135,46 +1243,99 @@ impl SidebarView {
 
         if !self.projects.is_empty() {
             let active_path = self.active_project_path.as_deref();
-            let mut rendered_active = false;
+            let mut matched_session_ids: HashSet<&str> = HashSet::new();
+
             for project in &self.projects {
                 let is_active = active_path == Some(project.path.as_str())
                     || (active_path.is_none() && project.name == self.workspace_name);
-                if is_active && !rendered_active {
-                    rendered_active = true;
-                    project_list = project_list.child(self.render_project_row(
-                        theme,
-                        handlers,
-                        ordered.len(),
-                        any_running,
-                        reduced,
-                    ));
-                    if !self.projects_collapsed {
-                        for session in &ordered {
-                            project_list = project_list.child(
-                                self.render_session_row(theme, session, handlers, reduced),
-                            );
+                let proj_path = std::path::Path::new(&project.path);
+
+                let project_sessions: Vec<&SessionItem> = ordered
+                    .iter()
+                    .copied()
+                    .filter(|s| {
+                        let cwd = s.cwd.as_deref().unwrap_or("").trim();
+                        let matches = if cwd.is_empty() {
+                            is_active
+                        } else {
+                            std::path::Path::new(cwd) == proj_path
+                        };
+                        if matches {
+                            matched_session_ids.insert(s.id.as_str());
                         }
-                    }
-                } else {
-                    project_list = project_list.child(
-                        self.render_inactive_project_row(theme, project, handlers),
-                    );
-                }
-            }
-            if !rendered_active && self.has_active_project {
-                project_list = project_list.child(self.render_project_row(
+                        matches
+                    })
+                    .collect();
+
+                let proj_running = project_sessions
+                    .iter()
+                    .any(|s| self.running_sessions.contains(&s.id));
+                let is_collapsed = self.collapsed_projects.contains(&project.path);
+                let is_expanded = self.expanded_project_chats.contains(&project.path);
+
+                project_list = project_list.child(self.render_registered_project_row(
                     theme,
-                    handlers,
-                    ordered.len(),
-                    any_running,
+                    project,
+                    is_active,
+                    is_collapsed,
+                    project_sessions.len(),
+                    proj_running,
                     reduced,
+                    handlers,
                 ));
-                if !self.projects_collapsed {
-                    for session in &ordered {
+
+                if !is_collapsed && !project_sessions.is_empty() {
+                    let visible_limit = if is_expanded {
+                        project_sessions.len()
+                    } else {
+                        project_sessions.len().min(PROJECT_CHAT_FOLD_LIMIT)
+                    };
+                    for session in project_sessions.iter().take(visible_limit) {
                         project_list = project_list.child(
                             self.render_session_row(theme, session, handlers, reduced),
                         );
                     }
+                    if project_sessions.len() > PROJECT_CHAT_FOLD_LIMIT {
+                        let remaining = project_sessions.len() - PROJECT_CHAT_FOLD_LIMIT;
+                        project_list = project_list.child(Self::render_project_show_more_row(
+                            theme,
+                            &project.id,
+                            &project.path,
+                            remaining,
+                            is_expanded,
+                            handlers,
+                        ));
+                    }
+                }
+            }
+
+            let unmatched: Vec<&SessionItem> = ordered
+                .iter()
+                .copied()
+                .filter(|s| !matched_session_ids.contains(s.id.as_str()))
+                .collect();
+            if !unmatched.is_empty() {
+                let is_expanded = self.expanded_project_chats.contains("__other__");
+                let visible_limit = if is_expanded {
+                    unmatched.len()
+                } else {
+                    unmatched.len().min(PROJECT_CHAT_FOLD_LIMIT)
+                };
+                for session in unmatched.iter().take(visible_limit) {
+                    project_list = project_list.child(
+                        self.render_session_row(theme, session, handlers, reduced),
+                    );
+                }
+                if unmatched.len() > PROJECT_CHAT_FOLD_LIMIT {
+                    let remaining = unmatched.len() - PROJECT_CHAT_FOLD_LIMIT;
+                    project_list = project_list.child(Self::render_project_show_more_row(
+                        theme,
+                        "__other__",
+                        "__other__",
+                        remaining,
+                        is_expanded,
+                        handlers,
+                    ));
                 }
             }
         } else if !self.has_active_project {
@@ -1188,9 +1349,26 @@ impl SidebarView {
                 reduced,
             ));
             if !self.projects_collapsed {
-                for session in &ordered {
+                let is_expanded = self.expanded_project_chats.contains("__active__");
+                let visible_limit = if is_expanded {
+                    ordered.len()
+                } else {
+                    ordered.len().min(PROJECT_CHAT_FOLD_LIMIT)
+                };
+                for session in ordered.iter().take(visible_limit) {
                     project_list =
                         project_list.child(self.render_session_row(theme, session, handlers, reduced));
+                }
+                if ordered.len() > PROJECT_CHAT_FOLD_LIMIT {
+                    let remaining = ordered.len() - PROJECT_CHAT_FOLD_LIMIT;
+                    project_list = project_list.child(Self::render_project_show_more_row(
+                        theme,
+                        "__active__",
+                        "__active__",
+                        remaining,
+                        is_expanded,
+                        handlers,
+                    ));
                 }
             }
         }

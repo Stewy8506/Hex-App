@@ -3790,15 +3790,38 @@ impl ChatView {
             }
             return;
         }
-        if !self
+        let target_cwd = self
             .shell
             .sidebar
             .session_list
             .sessions
             .iter()
-            .any(|s| s.id == id)
-        {
+            .find(|s| s.id == id)
+            .and_then(|s| s.cwd.clone());
+        let Some(target_cwd) = target_cwd.map(Some).or_else(|| {
+            self.shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .any(|s| s.id == id)
+                .then_some(None)
+        }) else {
             return;
+        };
+        if let Some(cwd) = target_cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            let cwd_path = PathBuf::from(cwd);
+            if cwd_path != self.workspace && cwd_path.is_dir() {
+                self.apply_active_workspace(cwd_path, cx);
+                if self.running_turns.is_empty() && self.bridge.is_connected() {
+                    let bridge = self.bridge.clone();
+                    let rt = self.rt.clone();
+                    let path_owned = cwd.to_string();
+                    rt.spawn(async move {
+                        let _ = bridge.project_switch(&path_owned).await;
+                    });
+                }
+            }
         }
         let was_home = self.show_home;
         let transition = self.capture_session_transition(!was_home);
@@ -9226,63 +9249,6 @@ impl ChatView {
                     .flex_none(),
             )
             .child(
-                div()
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child({
-                        let label = if self.shell.sidebar.has_active_project {
-                            let branch = &self.shell.sidebar.git_branch;
-                            if !branch.is_empty() && branch != "…" && branch != "no git" {
-                                format!("{} · {}", self.shell.sidebar.workspace_name, branch)
-                            } else {
-                                self.shell.sidebar.workspace_name.clone()
-                            }
-                        } else {
-                            "Add project".to_string()
-                        };
-                        div()
-                            .id("header_project_pill")
-                            .cursor_pointer()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded_full()
-                            .bg(theme.mockup_dock)
-                            .border_1()
-                            .border_color(theme.mockup_dock_border)
-                            .hover(|s| s.bg(theme.mockup_hover))
-                            .tooltip(text_tooltip("Add or switch HEX project"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.add_project_via_picker(cx);
-                            }))
-                            .child(
-                                crate::ui::icon_svg(
-                                    crate::ui::sidebar::project_icon_name(
-                                        self.shell.sidebar.has_active_project
-                                            && self.shell.sidebar.active_project_is_cloud(),
-                                    ),
-                                    12.0,
-                                )
-                                .text_color(theme.mockup_text_muted),
-                            )
-                            .child(
-                                div()
-                                    .max_w(px(200.0))
-                                    .truncate()
-                                    .font_family(theme.font_mono()[0].clone())
-                                    .text_size(px(11.5))
-                                    .text_color(theme.mockup_text_muted)
-                                    .child(label),
-                            )
-                    }),
-            )
-            .child(
                 platform::titlebar_drag_region("header_drag_region")
                     .flex_1()
                     .min_w_0(),
@@ -12291,6 +12257,30 @@ impl Render for ChatView {
                 this.shell.sidebar.projects_collapsed = !this.shell.sidebar.projects_collapsed;
                 cx.notify();
             }));
+        let on_toggle_project_group: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
+            let weak = cx.entity().downgrade();
+            Rc::new(move |key, _event, _window, cx| {
+                weak.update(cx, |this, cx| {
+                    if !this.shell.sidebar.collapsed_projects.remove(&key) {
+                        this.shell.sidebar.collapsed_projects.insert(key);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+        };
+        let on_toggle_project_chats: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
+            let weak = cx.entity().downgrade();
+            Rc::new(move |key, _event, _window, cx| {
+                weak.update(cx, |this, cx| {
+                    if !this.shell.sidebar.expanded_project_chats.remove(&key) {
+                        this.shell.sidebar.expanded_project_chats.insert(key);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+        };
         let on_add_project: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| {
                 this.add_project_via_picker(cx);
@@ -12324,6 +12314,8 @@ impl Render for ChatView {
             on_search: Some(on_search),
             on_settings: Some(on_settings),
             on_toggle_project: Some(on_toggle_project),
+            on_toggle_project_group: Some(on_toggle_project_group),
+            on_toggle_project_chats: Some(on_toggle_project_chats),
             on_add_project: Some(on_add_project),
             on_select_project: Some(on_select_project),
             on_remove_project: Some(on_remove_project),

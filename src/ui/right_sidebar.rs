@@ -328,7 +328,8 @@ fn collect_tool_call_telemetry(
         }
     }
 
-    // 2. Skills & Tools
+    // 2. Skills & Tools (only activated skills and special/MCP/extension tools,
+    // skipping routine built-in file, shell, search, planning, and subagent tools)
     if let Some(skill_name) = detect_skill_invocation(&tc.tool_name, args.as_ref()) {
         record_skill_or_tool(
             skill_tool_index,
@@ -338,15 +339,16 @@ fn collect_tool_call_telemetry(
             "sparkles".to_string(),
             is_running,
         );
+    } else if !is_routine_builtin_tool(&tc.tool_name) {
+        record_skill_or_tool(
+            skill_tool_index,
+            skills_and_tools,
+            tc.tool_name.clone(),
+            false,
+            tool_icon(&tc.tool_name).to_string(),
+            is_running,
+        );
     }
-    record_skill_or_tool(
-        skill_tool_index,
-        skills_and_tools,
-        tc.tool_name.clone(),
-        false,
-        tool_icon(&tc.tool_name).to_string(),
-        is_running,
-    );
 
     // 3. Websites (web_extract, browser, web_search args + output URLs)
     if let Some(ref val) = args {
@@ -416,6 +418,44 @@ fn record_skill_or_tool(
             running,
         });
     }
+}
+
+fn is_routine_builtin_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "read_file"
+            | "list_files"
+            | "search_files"
+            | "write_file"
+            | "patch"
+            | "edit_file"
+            | "terminal"
+            | "bash"
+            | "run_command"
+            | "run_tests"
+            | "process"
+            | "start_process"
+            | "read_terminal"
+            | "kill_process"
+            | "list_processes"
+            | "web_search"
+            | "web_extract"
+            | "todo"
+            | "write_plan"
+            | "clarify"
+            | "memory"
+            | "session_search"
+            | "delegate"
+            | "subagent_status"
+            | "subagent_wait"
+            | "ask_peer"
+            | "lsp_diagnostics"
+            | "lsp_definition"
+            | "lsp_references"
+            | "lsp_hover"
+            | "git_push_remote"
+            | "modify_system_policy"
+    )
 }
 
 fn detect_skill_invocation(tool_name: &str, args: Option<&Value>) -> Option<String> {
@@ -1271,6 +1311,11 @@ mod tests {
             "delegate",
             r#"{"role":"coder","goal":"Implement right sidebar"}"#,
         ));
+        assistant.push_tool_call(ToolCallCard::new(
+            "c6",
+            "browser-use:browser-use",
+            r#"{"action":"navigate","url":"https://example.com"}"#,
+        ));
         feed.messages.push(MessageItem::Assistant(assistant));
 
         let data = RightSidebarData::extract(
@@ -1298,9 +1343,16 @@ mod tests {
         assert!(data
             .skills_and_tools
             .iter()
-            .any(|e| !e.is_skill && e.name == "web_search"));
+            .any(|e| !e.is_skill && e.name == "browser-use:browser-use"));
+        assert!(!data
+            .skills_and_tools
+            .iter()
+            .any(|e| matches!(
+                e.name.as_str(),
+                "read_file" | "web_search" | "web_extract" | "write_file" | "delegate"
+            )));
 
-        assert_eq!(data.websites.len(), 2);
+        assert_eq!(data.websites.len(), 3);
         assert_eq!(data.websites[0].display_label, "gpui.rs/docs");
         assert!(data.websites[1].is_github);
 
