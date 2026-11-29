@@ -57,7 +57,7 @@ declare_actions!(
     NewChat,
     /// Submit current composer prompt to the agent (Cmd+Enter).
     SubmitPrompt,
-    /// Cycle Plan, Agent, and Code modes from the composer (Shift+Tab).
+    /// Cycle Plan, Agent, and Code modes from the composer (Tab / Shift+Tab).
     CycleSessionMode,
     /// Toggle left sidebar collapse (Cmd+B).
     ToggleSidebar,

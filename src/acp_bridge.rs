@@ -62,6 +62,11 @@ pub enum AcpEvent {
         session_id: String,
         mode: SessionMode,
     },
+    /// Runtime synthesized or updated the session title.
+    SessionTitleUpdated {
+        session_id: String,
+        title: String,
+    },
     /// Authoritative replacement snapshot for the session's live checklist.
     TodosUpdated {
         session_id: String,
@@ -398,6 +403,16 @@ impl AcpBridge {
                                 session_id: update.session_id.clone(),
                                 mode,
                             });
+                        }
+
+                        if let Some(title) = update.title.clone() {
+                            let trimmed = title.trim();
+                            if !trimmed.is_empty() {
+                                let _ = event_tx.send(AcpEvent::SessionTitleUpdated {
+                                    session_id: update.session_id.clone(),
+                                    title: trimmed.to_string(),
+                                });
+                            }
                         }
 
                         if let Some(todos) = update.todos {
@@ -1805,6 +1820,24 @@ mod tests {
                 assert_eq!(plan.markdown.as_deref(), Some("# Parser Plan"));
             }
             other => panic!("expected PlanArtifactReady, got {other:?}"),
+        }
+
+        let title_notif = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "ses_plan",
+                "updateType": "title",
+                "title": "Plan Mode QA Guide"
+            }
+        });
+        AcpBridge::dispatch_notification(&serde_json::from_value(title_notif).unwrap(), &tx);
+        match rx.try_recv().unwrap() {
+            AcpEvent::SessionTitleUpdated { session_id, title } => {
+                assert_eq!(session_id, "ses_plan");
+                assert_eq!(title, "Plan Mode QA Guide");
+            }
+            other => panic!("expected SessionTitleUpdated, got {other:?}"),
         }
 
         let clarify = serde_json::json!({

@@ -222,6 +222,7 @@ pub fn composer_keybindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new("enter", shortcuts::SubmitPrompt, Some("Composer")),
         KeyBinding::new("shift-enter", InsertNewline, Some("Composer")),
+        KeyBinding::new("tab", CycleSessionMode, Some("Composer")),
         KeyBinding::new("shift-tab", CycleSessionMode, Some("Composer")),
         // Modal overlay owns focus while open; the same keys drive modal
         // navigation/confirmation instead of the editor underneath.
@@ -630,6 +631,9 @@ pub struct ChatView {
     current_model: String,
     current_provider: String,
     session_mode: SessionMode,
+    glow_mode_from: SessionMode,
+    glow_mode_to: SessionMode,
+    glow_from_color: Option<Hsla>,
     planning: PlanningState,
     pending_planning: HashMap<String, DeferredPlanning>,
     model_id: Option<String>,
@@ -856,6 +860,9 @@ impl ChatView {
             current_model: String::new(),
             current_provider: String::new(),
             session_mode: SessionMode::Agent,
+            glow_mode_from: SessionMode::Agent,
+            glow_mode_to: SessionMode::Agent,
+            glow_from_color: None,
             planning: PlanningState::default(),
             pending_planning: HashMap::new(),
             model_id: None,
@@ -2536,6 +2543,7 @@ impl ChatView {
             | AcpEvent::ToolResult { session_id, .. }
             | AcpEvent::ApprovalRequest { session_id, .. }
             | AcpEvent::ModeChanged { session_id, .. }
+            | AcpEvent::SessionTitleUpdated { session_id, .. }
             | AcpEvent::TodosUpdated { session_id, .. }
             | AcpEvent::PlanArtifactReady { session_id, .. }
             | AcpEvent::ClarificationRequested(ClarifyRequestNotification { session_id, .. }) => {
@@ -2628,6 +2636,33 @@ impl ChatView {
         if let AcpEvent::ModeChanged { session_id, mode } = &event {
             self.apply_session_mode(session_id, *mode);
             self.sync_transport_state();
+            return;
+        }
+
+        if let AcpEvent::SessionTitleUpdated { session_id, title } = &event {
+            let trimmed = title.trim();
+            if !trimmed.is_empty() {
+                self.pending_inferred_session_titles.remove(session_id);
+                self.title_hydration_in_flight.remove(session_id);
+                let rev = self
+                    .session_title_revisions
+                    .entry(session_id.clone())
+                    .or_insert(0);
+                *rev += 1;
+                if let Some(session) = self
+                    .shell
+                    .sidebar
+                    .session_list
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == *session_id)
+                {
+                    if !session.title_is_explicit {
+                        session.title = trimmed.to_string();
+                    }
+                }
+                cx.notify();
+            }
             return;
         }
 
@@ -7418,11 +7453,6 @@ impl ChatView {
         let mode_values = mode_motion.values(cx);
         let model_values = model.values(cx);
         let send_values = send.values(cx);
-        let mode_color = match mode {
-            SessionMode::Plan => theme.warning_amber(),
-            SessionMode::Agent => theme.accent_blue(),
-            SessionMode::Code => theme.sage_fg(),
-        };
         let send_background: Hsla = if running {
             theme.rose_fg().into()
         } else {
@@ -7466,7 +7496,7 @@ impl ChatView {
                         div()
                             .id("composer_mode")
                             .debug_selector(|| "composer_mode".into())
-                            .tooltip(text_tooltip("Session mode — click or Shift+Tab to cycle")),
+                            .tooltip(text_tooltip("Session mode — click or Tab to cycle")),
                         mode_motion,
                         cx,
                     ),
@@ -7482,18 +7512,14 @@ impl ChatView {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
                         .rounded(px(8.0))
                         .px(px(8.0))
                         .py(px(5.0))
-                        .border_1()
-                        .border_color(mode_color)
                         .bg(mode_values
                             .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into()))
                         .text_size(px(12.5))
                         .line_height(px(17.0))
                         .text_color(theme.mockup_text)
-                        .child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(mode_color))
                         .child(mode.label()),
                 ),
             )
@@ -7625,11 +7651,7 @@ impl ChatView {
             .child(input_area)
             .child(toolbar);
 
-        let accent = if mode == SessionMode::Plan {
-            theme.warning_amber()
-        } else {
-            theme.accent_blue()
-        };
+        let accent = self.current_mode_glow_accent(theme, cx);
         let glow =
             glow_card_with_accent(column, theme, motion::MotionSystem::is_reduced(cx), accent);
 
@@ -9613,6 +9635,65 @@ impl ChatView {
         .detach();
     }
 
+    fn mode_glow_accent(theme: &HermesTheme, mode: SessionMode) -> Rgba {
+        match mode {
+            SessionMode::Agent => theme.accent_blue(),
+            SessionMode::Code => theme.sage_fg(),
+            SessionMode::Plan => theme.warning_amber(),
+        }
+    }
+
+    fn mode_glow_key(&self, cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity().entity_id(), "composer_mode_glow")
+    }
+
+    fn sync_mode_glow_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.mode_glow_key(cx);
+        if self.session_mode != self.glow_mode_to {
+            let theme = HermesTheme::get(cx);
+            let prev_t = motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0);
+            let prev_target: Hsla = Self::mode_glow_accent(theme, self.glow_mode_to).into();
+            let current_color = if prev_t >= 1.0 {
+                prev_target
+            } else {
+                let from = self
+                    .glow_from_color
+                    .unwrap_or_else(|| Self::mode_glow_accent(theme, self.glow_mode_from).into());
+                motion::lerp_hsla(from, prev_target, prev_t)
+            };
+            self.glow_from_color = Some(current_color);
+            self.glow_mode_from = self.glow_mode_to;
+            self.glow_mode_to = self.session_mode;
+            if motion::MotionSystem::is_reduced(cx) {
+                motion::MotionSystem::snap(window, cx, key, 1.0, motion::SMOOTH);
+                self.glow_from_color = None;
+            } else {
+                motion::MotionSystem::snap(window, cx, key, 0.0, motion::SMOOTH);
+                motion::MotionSystem::set_target(window, cx, key, 1.0, motion::SMOOTH);
+            }
+        } else if motion::MotionSystem::has(&*cx, key) && motion::MotionSystem::is_settled(&*cx, key) {
+            motion::MotionSystem::remove(cx, key);
+            self.glow_from_color = None;
+            self.glow_mode_from = self.glow_mode_to;
+        }
+    }
+
+    fn current_mode_glow_accent(&self, theme: &HermesTheme, cx: &Context<Self>) -> Rgba {
+        let key = self.mode_glow_key(cx);
+        if !motion::MotionSystem::has(&*cx, key) {
+            return Self::mode_glow_accent(theme, self.session_mode);
+        }
+        let t = motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            return Self::mode_glow_accent(theme, self.glow_mode_to);
+        }
+        let target: Hsla = Self::mode_glow_accent(theme, self.glow_mode_to).into();
+        let from = self
+            .glow_from_color
+            .unwrap_or_else(|| Self::mode_glow_accent(theme, self.glow_mode_from).into());
+        motion::lerp_hsla(from, target, t).into()
+    }
+
     fn connection_popup_keys(&self, cx: &Context<Self>) -> (motion::SpringKey, motion::SpringKey) {
         let owner = cx.entity().entity_id();
         (
@@ -9888,6 +9969,7 @@ impl Render for ChatView {
         self.sync_sidebar_motion(window, cx);
         self.sync_connection_popup_motion(window, cx);
         self.sync_update_banner_motion(window, cx);
+        self.sync_mode_glow_motion(window, cx);
         if self.show_home {
             self.pending_session_transition = None;
         } else {
@@ -12599,6 +12681,73 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_cycles_mode_and_smoothly_transitions_glow_color(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        let window_id = vc.update(|window, _| window.window_handle().window_id());
+        let (blue, green, amber) = vc.update(|_, app| {
+            let theme = HermesTheme::get(app);
+            (theme.accent_blue(), theme.sage_fg(), theme.warning_amber())
+        });
+
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                let theme = HermesTheme::get(cx).clone();
+                assert_eq!(view.session_mode, SessionMode::Agent);
+                assert_eq!(view.current_mode_glow_accent(&theme, cx), blue);
+
+                // Pressing Tab in Composer cycles Agent -> Code and starts a glow transition.
+                view.focus_handle.focus(window);
+                view.on_cycle_session_mode(&CycleSessionMode, window, cx);
+                assert_eq!(view.session_mode, SessionMode::Code);
+                view.sync_mode_glow_motion(window, cx);
+                let start = view.current_mode_glow_accent(&theme, cx);
+                assert!((start.r - blue.r).abs() < 0.01 && (start.g - blue.g).abs() < 0.01 && (start.b - blue.b).abs() < 0.01);
+            });
+
+            // Mid-transition frame must interpolate between blue and green.
+            for _ in 0..4 {
+                app.global_mut::<motion::MotionSystem>()
+                    .tick(window_id, Duration::from_millis(16));
+            }
+            view.update(app, |view, cx| {
+                let theme = HermesTheme::get(cx).clone();
+                let mid = view.current_mode_glow_accent(&theme, cx);
+                assert_ne!(mid, blue);
+                assert_ne!(mid, green);
+            });
+
+            // After settling, glow reaches Code green and cleans up the spring.
+            advance_motion(app, window_id, 600);
+            view.update(app, |view, cx| {
+                view.sync_mode_glow_motion(window, cx);
+                let theme = HermesTheme::get(cx).clone();
+                assert_eq!(view.current_mode_glow_accent(&theme, cx), green);
+                assert!(!motion::MotionSystem::has(cx, view.mode_glow_key(cx)));
+
+                // Cycling to Plan transitions to Plan amber.
+                view.on_cycle_session_mode(&CycleSessionMode, window, cx);
+                assert_eq!(view.session_mode, SessionMode::Plan);
+                view.sync_mode_glow_motion(window, cx);
+            });
+
+            advance_motion(app, window_id, 600);
+            view.update(app, |view, cx| {
+                view.sync_mode_glow_motion(window, cx);
+                let theme = HermesTheme::get(cx).clone();
+                assert_eq!(view.current_mode_glow_accent(&theme, cx), amber);
+            });
+        });
+
+        // Verify Tab is actually bound in Composer keybindings.
+        vc.simulate_keystrokes("tab");
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                assert_eq!(view.session_mode, SessionMode::Agent);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn prompt_params_carry_the_live_session_mode(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, false);
         vc.update(|_, app| {
@@ -12631,6 +12780,26 @@ mod tests {
                     cx,
                 );
                 assert_eq!(view.session_mode, SessionMode::Plan);
+
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_mode_active", "Initial prompt..."));
+                view.route_event(
+                    AcpEvent::SessionTitleUpdated {
+                        session_id: "ses_mode_active".to_string(),
+                        title: "Plan Mode QA Guide".to_string(),
+                    },
+                    cx,
+                );
+                let updated_title = view
+                    .shell
+                    .sidebar
+                    .session_list
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == "ses_mode_active")
+                    .map(|s| s.title.as_str());
+                assert_eq!(updated_title, Some("Plan Mode QA Guide"));
 
                 view.route_event(
                     AcpEvent::ModeChanged {

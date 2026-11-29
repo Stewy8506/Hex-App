@@ -371,8 +371,6 @@ impl PlanArtifactCard {
                 div()
                     .w_full()
                     .min_w_0()
-                    .max_h(px(240.0))
-                    .scroll_y(&format!("plan_scroll_{}", self.instance_id))
                     .debug_selector(move || preview_id)
                     .child(preview),
             )

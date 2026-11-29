@@ -192,8 +192,8 @@ impl AppShell {
                 // Gauge update is owned by ChatView's route_event; shell keeps
                 // no gauge state of its own.
             }
-            AcpEvent::ModeChanged { .. } => {
-                // Live mode state is owned by ChatView.
+            AcpEvent::ModeChanged { .. } | AcpEvent::SessionTitleUpdated { .. } => {
+                // Live mode and title state are owned by ChatView.
             }
             AcpEvent::TodosUpdated { .. } | AcpEvent::ClarificationRequested(_) => {
                 // Session-scoped planning state is owned by ChatView.

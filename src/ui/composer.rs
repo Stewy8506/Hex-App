@@ -233,13 +233,17 @@ pub fn glow_card(inner: Div, theme: &HermesTheme, reduced: bool) -> Div {
 }
 
 pub fn glow_card_with_accent(inner: Div, theme: &HermesTheme, reduced: bool, accent: Rgba) -> Div {
+    let border_color = Rgba {
+        a: theme.mockup_accent_border.a,
+        ..accent
+    };
     let card = div()
         .relative()
         .w_full()
         .rounded(px(CARD_RADIUS))
         .bg(theme.mockup_surface)
         .border_1()
-        .border_color(theme.mockup_accent_border)
+        .border_color(border_color)
         .pt(theme.space(CARD_PADDING_TOP))
         .px(theme.space(CARD_PADDING_X))
         .pb(theme.space(CARD_PADDING_BOTTOM))
