@@ -67,18 +67,16 @@ pub fn build_source_with_text(
     (source, normalized)
 }
 
-fn resolve_display_path(workspace: &Path, target: &Path) -> String {
-    if let (Ok(ws_canon), Ok(target_canon)) = (workspace.canonicalize(), target.canonicalize()) {
-        if let Ok(rel) = target_canon.strip_prefix(&ws_canon) {
-            return rel.to_string_lossy().to_string();
-        }
-        return target_canon.to_string_lossy().to_string();
-    }
-    target.to_string_lossy().to_string()
+fn canonical_display_path(target: &Path) -> String {
+    target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf())
+        .to_string_lossy()
+        .to_string()
 }
 
 /// Read an operator-chosen local file as a grounded Notebook text source.
-pub fn ingest_workspace_file(workspace: &Path, path: &Path) -> Result<(NotebookSource, String)> {
+pub fn ingest_local_file(path: &Path) -> Result<(NotebookSource, String)> {
     let bytes = fs::read(path)
         .with_context(|| format!("failed to read source file {}", path.display()))?;
     let sample_len = bytes.len().min(4096);
@@ -87,7 +85,7 @@ pub fn ingest_workspace_file(workspace: &Path, path: &Path) -> Result<(NotebookS
     }
     let text = String::from_utf8(bytes)
         .or_else(|err| Ok::<_, anyhow::Error>(String::from_utf8_lossy(err.as_bytes()).into_owned()))?;
-    let display_path = resolve_display_path(workspace, path);
+    let display_path = canonical_display_path(path);
     let title = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -272,9 +270,9 @@ pub fn parse_graphify_result(query: &str, raw_output: &str) -> Result<(NotebookS
 }
 
 /// Extract text page-by-page from a local PDF file off the UI thread.
-pub async fn ingest_pdf_file(workspace: &Path, path: &Path) -> Result<(NotebookSource, String)> {
+pub async fn ingest_pdf_file(path: &Path) -> Result<(NotebookSource, String)> {
     let target = path.to_path_buf();
-    let display_path = resolve_display_path(workspace, path);
+    let display_path = canonical_display_path(path);
     let title = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -384,7 +382,7 @@ print(chunks.joined(separator: "\n\n"))
 }
 
 /// Update `.stale` flags on disk-backed sources (`WorkspaceFile`, `PdfDocument`).
-pub fn check_source_staleness(workspace: &Path, sources: &mut [NotebookSource]) -> usize {
+pub fn check_source_staleness(fallback_dir: Option<&Path>, sources: &mut [NotebookSource]) -> usize {
     let mut stale_count = 0usize;
     for source in sources {
         let Some(raw_path) = source.disk_path() else {
@@ -394,8 +392,10 @@ pub fn check_source_staleness(workspace: &Path, sources: &mut [NotebookSource]) 
         let candidate = PathBuf::from(raw_path);
         let full = if candidate.is_absolute() {
             candidate
+        } else if let Some(base) = fallback_dir {
+            base.join(candidate)
         } else {
-            workspace.join(candidate)
+            candidate
         };
         let current_mtime = modified_secs(&full);
         let is_stale = match (source.disk_mtime_secs, current_mtime) {
@@ -422,7 +422,7 @@ mod tests {
         let file = dir.path().join("README.md");
         fs::write(&file, "# Hello\nLine 2\n").unwrap();
 
-        let (mut src, text) = ingest_workspace_file(dir.path(), &file).unwrap();
+        let (mut src, text) = ingest_local_file(&file).unwrap();
         assert_eq!(src.title, "README.md");
         assert!(text.contains("Line 2"));
         assert!(!src.stale);
@@ -430,7 +430,7 @@ mod tests {
         // Simulate older recorded mtime
         src.disk_mtime_secs = src.disk_mtime_secs.map(|t| t.saturating_sub(10));
         let mut list = vec![src];
-        let stale = check_source_staleness(dir.path(), &mut list);
+        let stale = check_source_staleness(None, &mut list);
         assert_eq!(stale, 1);
         assert!(list[0].stale);
     }

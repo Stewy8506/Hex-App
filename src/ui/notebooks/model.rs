@@ -1,6 +1,7 @@
 //! Domain models and interactive state for Hex Notebooks.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -311,7 +312,7 @@ pub struct CodeCell {
     pub last_run_at: Option<String>,
 }
 
-/// Complete persisted Notebook state saved under `<workspace>/.hex/notebooks/<id>/notebook.json`.
+/// Complete persisted Notebook state saved under `~/.hex/notebooks/<id>/notebook.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notebook {
     pub id: String,
@@ -371,7 +372,7 @@ impl Notebook {
     }
 }
 
-/// Summary row stored in `<workspace>/.hex/notebooks/index.json`.
+/// Summary row stored in `~/.hex/notebooks/index.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotebookMeta {
     pub id: String,
@@ -387,7 +388,7 @@ pub struct NotebookMeta {
     pub acp_session_id: Option<String>,
 }
 
-/// Workspace-scoped Notebook registry persisted at `<workspace>/.hex/notebooks/index.json`.
+/// Standalone Notebook registry persisted at `~/.hex/notebooks/index.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotebookIndex {
     #[serde(default = "default_index_version")]
@@ -533,11 +534,10 @@ pub enum NotebookAction {
     FocusField(NotebookFocusField),
 }
 
-/// Top-level Notebooks state owned by `ChatView` (outside `AppShell` or alongside `TeamWorkspace`).
+/// Top-level Notebooks state owned by `ChatView`, independent of work projects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NotebookWorkspace {
-    pub workspace_root: Option<String>,
-    pub has_active_project: bool,
+    pub storage_root: Option<PathBuf>,
     pub index: NotebookIndex,
     pub active_notebook: Option<Notebook>,
     pub source_texts: HashMap<String, String>,
@@ -579,8 +579,7 @@ impl Default for NotebookWorkspace {
 impl NotebookWorkspace {
     pub fn new() -> Self {
         Self {
-            workspace_root: None,
-            has_active_project: false,
+            storage_root: super::store::default_notebooks_root(),
             index: NotebookIndex::default(),
             active_notebook: None,
             source_texts: HashMap::new(),

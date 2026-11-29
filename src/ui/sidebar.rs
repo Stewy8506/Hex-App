@@ -222,7 +222,7 @@ pub struct SidebarHandlers {
     pub on_new_chat: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_select_session: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     pub on_needs_you: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    /// Open the project-scoped Notebooks workspace.
+    /// Open the standalone Notebooks workspace (above Teams).
     pub on_notebooks: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Open the live multi-device Teams workspace.
     pub on_teams: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -270,9 +270,9 @@ pub struct SidebarView {
     pub account_label: String,
     /// Account footer secondary line (cloud/local connection state).
     pub account_sub: String,
-    /// Whether the project-scoped Notebooks workspace is the active destination.
+    /// Whether the standalone Notebooks workspace is the active destination.
     pub notebooks_active: bool,
-    /// Number of notebooks saved for the active workspace.
+    /// Number of saved notebooks.
     pub notebooks_count: usize,
     /// Whether the live Teams workspace is the active destination.
     pub team_active: bool,

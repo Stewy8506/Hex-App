@@ -12,7 +12,7 @@ use crate::acp_bridge::AcpEvent;
 use crate::chat::ChatView;
 use crate::theme::HermesTheme;
 use crate::ui::notebooks::ingestion::{
-    build_source_with_text, check_source_staleness, ingest_workspace_file, parse_graphify_result,
+    build_source_with_text, check_source_staleness, ingest_local_file, parse_graphify_result,
     parse_web_extract_result, parse_web_search_hits,
 };
 use crate::ui::notebooks::retrieval::{
@@ -27,7 +27,7 @@ use crate::ui::notebooks::{
 use crate::ui::payload::TextCopyHandler;
 
 impl ChatView {
-    /// Open the project-scoped Notebooks destination from sidebar or palette.
+    /// Open the standalone Notebooks destination from sidebar or palette.
     pub fn open_notebooks(&mut self, cx: &mut Context<Self>) {
         if self.show_teams {
             self.persist_team_selection();
@@ -37,12 +37,12 @@ impl ChatView {
         self.show_home = false;
         self.show_notebooks = true;
         self.shell.sidebar.notebooks_active = true;
-        self.reload_notebooks_for_workspace(cx);
+        self.ensure_notebooks_loaded(cx);
         self.refresh_notebook_staleness();
         cx.notify();
     }
 
-    /// Leave the Notebooks destination while keeping active workspace state persisted.
+    /// Leave the Notebooks destination while keeping standalone state persisted.
     pub fn close_notebooks(&mut self, cx: &mut Context<Self>) {
         self.persist_active_notebook();
         self.show_notebooks = false;
@@ -50,29 +50,28 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Synchronize `NotebookWorkspace` with the currently active project workspace.
-    pub fn reload_notebooks_for_workspace(&mut self, cx: &mut Context<Self>) {
-        self.notebooks_workspace.has_active_project = self.shell.sidebar.has_active_project;
-        if !self.shell.sidebar.has_active_project {
-            self.notebooks_workspace.workspace_root = None;
-            self.notebooks_workspace.active_notebook = None;
-            self.notebooks_workspace.source_texts.clear();
-            self.shell.sidebar.notebooks_count = 0;
-            return;
-        }
-        let ws = self.workspace.clone();
-        let ws_str = ws.to_string_lossy().to_string();
-        if self.notebooks_workspace.workspace_root.as_deref() == Some(ws_str.as_str())
-            && self.notebooks_workspace.active_notebook.is_some()
-        {
+    fn ensure_notebooks_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.notebooks_workspace.active_notebook.is_some() {
             self.shell.sidebar.notebooks_count = self.notebooks_workspace.index.notebooks.len();
             return;
         }
-        self.notebooks_workspace.workspace_root = Some(ws_str);
+        self.load_notebooks_store(cx);
+    }
+
+    /// Load standalone Notebooks from `storage_root` (`~/.hex/notebooks/`), independent of projects.
+    pub fn load_notebooks_store(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+            self.notebooks_workspace.active_notebook = None;
+            self.notebooks_workspace.source_texts.clear();
+            self.shell.sidebar.notebooks_count = 0;
+            self.notebooks_workspace.error_message =
+                Some("Notebooks storage directory (~/.hex/notebooks/) is unavailable.".to_string());
+            return;
+        };
         self.notebooks_workspace.inspector = None;
         self.notebooks_workspace.add_source_mode = None;
         self.notebooks_workspace.switcher_open = false;
-        match store::open_or_create_active(&ws) {
+        match store::open_or_create_active(&root) {
             Ok((index, notebook, texts)) => {
                 self.notebooks_workspace.active_acp_session_id = notebook.acp_session_id.clone();
                 self.notebooks_workspace.index = index;
@@ -84,7 +83,7 @@ impl ChatView {
             }
             Err(err) => {
                 self.notebooks_workspace.error_message =
-                    Some(format!("Failed to load project notebooks: {err}"));
+                    Some(format!("Failed to load notebooks: {err}"));
                 self.shell.sidebar.notebooks_count = 0;
             }
         }
@@ -92,13 +91,12 @@ impl ChatView {
     }
 
     pub(crate) fn persist_active_notebook(&mut self) {
-        if !self.notebooks_workspace.has_active_project {
+        let Some(root) = self.notebooks_workspace.storage_root.clone() else {
             return;
-        }
-        let ws = self.workspace.clone();
+        };
         if let Some(nb) = &self.notebooks_workspace.active_notebook {
             if let Err(err) =
-                store::save_notebook(&ws, &mut self.notebooks_workspace.index, nb)
+                store::save_notebook(&root, &mut self.notebooks_workspace.index, nb)
             {
                 self.notebooks_workspace.error_message =
                     Some(format!("Failed to save notebook: {err}"));
@@ -107,10 +105,21 @@ impl ChatView {
         }
     }
 
+    fn notebook_exec_cwd(&self) -> PathBuf {
+        if self.shell.sidebar.has_active_project && self.workspace.is_dir() {
+            self.workspace.clone()
+        } else if let Some(root) = &self.notebooks_workspace.storage_root {
+            root.clone()
+        } else {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        }
+    }
+
     fn refresh_notebook_staleness(&mut self) {
-        let ws = self.workspace.clone();
+        let fallback = (self.shell.sidebar.has_active_project && self.workspace.is_dir())
+            .then_some(self.workspace.as_path());
         if let Some(nb) = &mut self.notebooks_workspace.active_notebook {
-            check_source_staleness(&ws, &mut nb.sources);
+            check_source_staleness(fallback, &mut nb.sources);
         }
     }
 
@@ -167,10 +176,12 @@ impl ChatView {
             }
             NotebookAction::CreateNotebook => {
                 self.persist_active_notebook();
+                let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+                    return;
+                };
                 let count = self.notebooks_workspace.index.notebooks.len() + 1;
                 let title = format!("Notebook {count}");
-                let ws = self.workspace.clone();
-                match store::create_notebook(&ws, &mut self.notebooks_workspace.index, title) {
+                match store::create_notebook(&root, &mut self.notebooks_workspace.index, title) {
                     Ok(nb) => {
                         self.notebooks_workspace.active_acp_session_id =
                             nb.acp_session_id.clone();
@@ -191,11 +202,13 @@ impl ChatView {
             }
             NotebookAction::SelectNotebook(id) => {
                 self.persist_active_notebook();
-                let ws = self.workspace.clone();
-                match store::load_notebook(&ws, &id) {
+                let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+                    return;
+                };
+                match store::load_notebook(&root, &id) {
                     Ok((nb, texts)) => {
                         self.notebooks_workspace.index.last_active_notebook_id = Some(nb.id.clone());
-                        let _ = store::save_index(&ws, &self.notebooks_workspace.index);
+                        let _ = store::save_index(&root, &self.notebooks_workspace.index);
                         self.notebooks_workspace.active_acp_session_id =
                             nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
@@ -244,8 +257,10 @@ impl ChatView {
             }
             NotebookAction::DuplicateNotebook(id) => {
                 self.persist_active_notebook();
-                let ws = self.workspace.clone();
-                match store::duplicate_notebook(&ws, &mut self.notebooks_workspace.index, &id) {
+                let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+                    return;
+                };
+                match store::duplicate_notebook(&root, &mut self.notebooks_workspace.index, &id) {
                     Ok((nb, texts)) => {
                         self.notebooks_workspace.active_acp_session_id =
                             nb.acp_session_id.clone();
@@ -266,8 +281,10 @@ impl ChatView {
                 if self.notebooks_workspace.index.notebooks.len() <= 1 {
                     return;
                 }
-                let ws = self.workspace.clone();
-                match store::delete_notebook(&ws, &mut self.notebooks_workspace.index, &id) {
+                let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+                    return;
+                };
+                match store::delete_notebook(&root, &mut self.notebooks_workspace.index, &id) {
                     Ok(Some((nb, texts))) => {
                         self.notebooks_workspace.active_acp_session_id =
                             nb.acp_session_id.clone();
@@ -275,7 +292,7 @@ impl ChatView {
                         self.notebooks_workspace.source_texts = texts;
                     }
                     Ok(None) => {
-                        self.reload_notebooks_for_workspace(cx);
+                        self.load_notebooks_store(cx);
                     }
                     Err(err) => {
                         self.notebooks_workspace.error_message =
@@ -411,9 +428,10 @@ impl ChatView {
                 self.refresh_disk_source(id, cx);
             }
             NotebookAction::RemoveSource(id) => {
-                let ws = self.workspace.clone();
-                if let Some(nb) = &mut self.notebooks_workspace.active_notebook {
-                    store::remove_source_from_notebook(&ws, nb, &id);
+                if let Some(root) = self.notebooks_workspace.storage_root.clone() {
+                    if let Some(nb) = &mut self.notebooks_workspace.active_notebook {
+                        store::remove_source_from_notebook(&root, nb, &id);
+                    }
                 }
                 self.notebooks_workspace.source_texts.remove(&id);
                 if self
@@ -719,9 +737,11 @@ impl ChatView {
         source: crate::ui::notebooks::NotebookSource,
         raw_text: String,
     ) {
-        let ws = self.workspace.clone();
+        let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+            return;
+        };
         if let Some(nb) = &mut self.notebooks_workspace.active_notebook {
-            if let Err(err) = store::save_source_text(&ws, &nb.id, &source.id, &raw_text) {
+            if let Err(err) = store::save_source_text(&root, &nb.id, &source.id, &raw_text) {
                 self.notebooks_workspace.error_message =
                     Some(format!("Failed to write source text: {err}"));
                 return;
@@ -736,11 +756,11 @@ impl ChatView {
     }
 
     fn pick_and_ingest_workspace_files(&mut self, cx: &mut Context<Self>) {
-        let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Add Files to Notebook")
-            .set_directory(&self.workspace)
-            .pick_files();
-        let ws = self.workspace.clone();
+        let mut picker = rfd::AsyncFileDialog::new().set_title("Add Files to Notebook");
+        if self.shell.sidebar.has_active_project && self.workspace.is_dir() {
+            picker = picker.set_directory(&self.workspace);
+        }
+        let dialog = picker.pick_files();
         let rt = self.rt.clone();
         self.notebooks_workspace.add_source_busy = true;
         cx.notify();
@@ -752,7 +772,7 @@ impl ChatView {
                     let mut errs = Vec::new();
                     if let Some(handles) = files {
                         for handle in handles {
-                            match ingest_workspace_file(&ws, handle.path()) {
+                            match ingest_local_file(handle.path()) {
                                 Ok(pair) => loaded.push(pair),
                                 Err(err) => errs.push(err.to_string()),
                             }
@@ -778,12 +798,13 @@ impl ChatView {
     }
 
     fn pick_and_ingest_pdf(&mut self, cx: &mut Context<Self>) {
-        let dialog = rfd::AsyncFileDialog::new()
+        let mut picker = rfd::AsyncFileDialog::new()
             .set_title("Add PDF Document to Notebook")
-            .set_directory(&self.workspace)
-            .add_filter("PDF", &["pdf"])
-            .pick_file();
-        let ws = self.workspace.clone();
+            .add_filter("PDF", &["pdf"]);
+        if self.shell.sidebar.has_active_project && self.workspace.is_dir() {
+            picker = picker.set_directory(&self.workspace);
+        }
+        let dialog = picker.pick_file();
         let rt = self.rt.clone();
         self.notebooks_workspace.add_source_busy = true;
         cx.notify();
@@ -798,7 +819,7 @@ impl ChatView {
             let path = file.path().to_path_buf();
             let res = rt
                 .spawn(async move {
-                    crate::ui::notebooks::ingestion::ingest_pdf_file(&ws, &path).await
+                    crate::ui::notebooks::ingestion::ingest_pdf_file(&path).await
                 })
                 .await;
             this.update(cx, |view, cx| {
@@ -1002,6 +1023,9 @@ impl ChatView {
     }
 
     fn refresh_disk_source(&mut self, source_id: String, cx: &mut Context<Self>) {
+        let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+            return;
+        };
         let Some(path_str) = self
             .notebooks_workspace
             .active_notebook
@@ -1011,14 +1035,13 @@ impl ChatView {
         else {
             return;
         };
-        let ws = self.workspace.clone();
         let raw_path = PathBuf::from(&path_str);
         let full = if raw_path.is_absolute() {
             raw_path
         } else {
-            ws.join(raw_path)
+            self.notebook_exec_cwd().join(raw_path)
         };
-        match ingest_workspace_file(&ws, &full) {
+        match ingest_local_file(&full) {
             Ok((fresh, text)) => {
                 if let Some(nb) = &mut self.notebooks_workspace.active_notebook {
                     let nb_id = nb.id.clone();
@@ -1030,7 +1053,7 @@ impl ChatView {
                         existing.disk_mtime_secs = fresh.disk_mtime_secs;
                         existing.stale = false;
                         existing.updated_at = now_iso();
-                        let _ = store::save_source_text(&ws, &nb_id, &existing.id, &text);
+                        let _ = store::save_source_text(&root, &nb_id, &existing.id, &text);
                     }
                     nb.updated_at = now_iso();
                 }
@@ -1143,7 +1166,7 @@ impl ChatView {
     ) {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
-        let cwd = self.workspace.to_string_lossy().to_string();
+        let cwd = self.notebook_exec_cwd().to_string_lossy().to_string();
         let model = self.model_id.clone();
 
         cx.spawn(async move |this, cx| {
@@ -1384,7 +1407,7 @@ impl ChatView {
         self.notebooks_workspace.running_cell_id = Some(cell_id.clone());
         cx.notify();
 
-        let ws = self.workspace.clone();
+        let ws = self.notebook_exec_cwd();
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         let timeout = Duration::from_secs(DEFAULT_CELL_TIMEOUT_SECS);
@@ -1434,14 +1457,17 @@ impl ChatView {
     }
 
     fn export_active_notebook_markdown(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.notebooks_workspace.storage_root.clone() else {
+            return;
+        };
         let Some(nb) = &self.notebooks_workspace.active_notebook else {
             return;
         };
         let markdown = store::export_notebook_markdown(nb);
-        let export_dir = self.workspace.join(".hex/notebooks/exports");
+        let export_dir = root.join("exports");
         if std::fs::create_dir_all(&export_dir).is_err() {
             self.notebooks_workspace.error_message =
-                Some("Failed to create .hex/notebooks/exports directory.".to_string());
+                Some("Failed to create notebooks/exports directory.".to_string());
             cx.notify();
             return;
         }
@@ -1504,10 +1530,18 @@ impl ChatView {
     }
 
     #[doc(hidden)]
-    pub fn set_workspace_for_test(&mut self, workspace: PathBuf, cx: &mut Context<Self>) {
-        self.workspace = workspace.clone();
-        self.bridge.set_workspace_root(Some(workspace));
-        self.reload_notebooks_for_workspace(cx);
+    pub fn set_notebooks_root_for_test(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.notebooks_workspace.storage_root = Some(root);
+        self.notebooks_workspace.active_notebook = None;
+        self.load_notebooks_store(cx);
+    }
+
+    #[doc(hidden)]
+    pub fn active_notebook_id_for_test(&self) -> Option<String> {
+        self.notebooks_workspace
+            .active_notebook
+            .as_ref()
+            .map(|nb| nb.id.clone())
     }
 
     #[doc(hidden)]

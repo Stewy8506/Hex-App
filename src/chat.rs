@@ -983,7 +983,7 @@ impl ChatView {
         };
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
-        view.reload_notebooks_for_workspace(cx);
+        view.load_notebooks_store(cx);
         view.refresh_cloud_status(cx);
         view.maybe_trigger_startup_connected_popup(cx);
         cx.set_global(KeybindCaptureTarget(Some(cx.entity().downgrade())));
@@ -2092,7 +2092,6 @@ impl ChatView {
                         view.shell.sidebar.has_active_project = false;
                         view.shell.sidebar.active_project_path = None;
                         view.shell.sidebar.set_workspace("No project", "");
-                        view.reload_notebooks_for_workspace(cx);
                         cx.notify();
                         return;
                     }
@@ -2136,7 +2135,6 @@ impl ChatView {
         self.shell.sidebar.active_project_is_cloud = is_cloud;
         self.shell.sidebar.set_workspace(name, "…");
         self.start_git_branch_lookup(cx);
-        self.reload_notebooks_for_workspace(cx);
 
         if self.preferences.active_workspace != path_str {
             self.preferences.active_workspace = path_str.clone();
@@ -2147,6 +2145,11 @@ impl ChatView {
         if let Err(error) = self.save_desktop_preferences() {
             log::warn!("failed to save active workspace preference: {error}");
         }
+    }
+
+    #[doc(hidden)]
+    pub fn apply_active_workspace_for_test(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.apply_active_workspace(path, cx);
     }
 
     fn add_project_via_picker(&mut self, cx: &mut Context<Self>) {

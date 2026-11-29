@@ -4947,12 +4947,14 @@ async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
     cx: &mut TestAppContext,
 ) {
     let (_rt, view, vc) = launch_connected_chat(cx);
-    let tmp = tempfile::TempDir::new().unwrap();
+    let nb_tmp = tempfile::TempDir::new().unwrap();
+    let work_proj_tmp = tempfile::TempDir::new().unwrap();
     vc.simulate_resize(size(px(1440.0), px(900.0)));
     vc.update(|_, app| {
         view.update(app, |view, cx| {
-            view.shell.sidebar.has_active_project = true;
-            view.set_workspace_for_test(tmp.path().to_path_buf(), cx);
+            // Standalone Notebooks must work cleanly even with zero active work projects.
+            view.shell.sidebar.has_active_project = false;
+            view.set_notebooks_root_for_test(nb_tmp.path().to_path_buf(), cx);
             cx.notify();
         });
     });
@@ -4966,7 +4968,7 @@ async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
         "Notebooks ({nb_btn:?}) must sit above Teams ({teams_btn:?})"
     );
 
-    // 2. Clicking Notebooks opens the 3-pane workspace on wide viewports.
+    // 2. Clicking Notebooks opens the 3-pane workspace on wide viewports even with no active project.
     click_debug_element(vc, "feature_notebooks");
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| v.shell.sidebar.notebooks_active));
@@ -4975,6 +4977,8 @@ async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
     let studio_b = vc.debug_bounds("nb_studio_pane").expect("Studio pane rendered");
     assert!(sources_b.right() <= chat_b.left() + px(0.5));
     assert!(chat_b.right() <= studio_b.left() + px(0.5));
+    assert!(nb_tmp.path().join("index.json").is_file());
+    assert!(!work_proj_tmp.path().join(".hex").exists());
 
     // 3. Compact width switches cleanly to tabbed Sources | Chat | Studio layout.
     vc.simulate_resize(size(px(900.0), px(600.0)));
@@ -4997,13 +5001,13 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
     cx: &mut TestAppContext,
 ) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
-    let tmp = tempfile::TempDir::new().unwrap();
+    let nb_tmp = tempfile::TempDir::new().unwrap();
     vc.simulate_resize(size(px(1440.0), px(900.0)));
     vc.update(|_, app| {
         view.update(app, |view, cx| {
             view.start_backend(cx);
-            view.shell.sidebar.has_active_project = true;
-            view.set_workspace_for_test(tmp.path().to_path_buf(), cx);
+            view.shell.sidebar.has_active_project = false;
+            view.set_notebooks_root_for_test(nb_tmp.path().to_path_buf(), cx);
             view.open_notebooks(cx);
         });
     });
@@ -5100,4 +5104,29 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
         snap(vc, &view, |v| v.notebook_sources_len_for_test()),
         2
     );
+
+    // 5. Switching work projects never resets/reloads Notebooks or writes .hex/notebooks into project folders.
+    let nb_id_before = snap(vc, &view, |v| v.active_notebook_id_for_test().unwrap());
+    let proj_a = tempfile::TempDir::new().unwrap();
+    let proj_b = tempfile::TempDir::new().unwrap();
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.apply_active_workspace_for_test(proj_a.path().to_path_buf(), cx);
+            view.apply_active_workspace_for_test(proj_b.path().to_path_buf(), cx);
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+    assert_eq!(
+        snap(vc, &view, |v| v.active_notebook_id_for_test().unwrap()),
+        nb_id_before
+    );
+    assert_eq!(
+        snap(vc, &view, |v| v.notebook_sources_len_for_test()),
+        2
+    );
+    assert_eq!(snap(vc, &view, |v| v.notebook_turns_len_for_test()), 2);
+    assert_eq!(snap(vc, &view, |v| v.notebook_notes_len_for_test()), 1);
+    assert!(!proj_a.path().join(".hex").exists());
+    assert!(!proj_b.path().join(".hex").exists());
 }

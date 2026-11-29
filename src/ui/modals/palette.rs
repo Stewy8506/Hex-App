@@ -222,7 +222,7 @@ impl CommandPaletteModal {
         // Navigation
         items.push(
             PaletteItem::new("nav_notebooks", "Open Notebooks", PaletteCategory::Navigation, "notebooks", PaletteAction::OpenNotebooks)
-                .with_subtitle("Open source-grounded Notebooks & Studio for this project"),
+                .with_subtitle("Open standalone source-grounded Notebooks & Studio"),
         );
         items.push(
             PaletteItem::new("nav_settings", "Open Settings", PaletteCategory::Navigation, "settings", PaletteAction::OpenSettings)

@@ -176,8 +176,8 @@ impl NotebookWorkspace {
         on_action: &NotebookActionHandler,
         on_copy: Option<&TextCopyHandler>,
     ) -> Div {
-        if !self.has_active_project {
-            return self.render_no_project_state(theme);
+        if self.storage_root.is_none() {
+            return self.render_storage_unavailable_state(theme);
         }
 
         let mut root = div()
@@ -275,9 +275,9 @@ impl NotebookWorkspace {
         root
     }
 
-    fn render_no_project_state(&self, theme: &HermesTheme) -> Div {
+    fn render_storage_unavailable_state(&self, theme: &HermesTheme) -> Div {
         div()
-            .debug_selector(|| "notebooks_no_project".to_string())
+            .debug_selector(|| "notebooks_storage_unavailable".to_string())
             .flex_1()
             .h_full()
             .flex()
@@ -308,7 +308,7 @@ impl NotebookWorkspace {
                                     .text_size(px(16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
-                                    .child("Open a project for Notebooks"),
+                                    .child("Notebooks directory unavailable"),
                             ),
                     )
                     .child(
@@ -316,7 +316,7 @@ impl NotebookWorkspace {
                             .text_size(px(13.0))
                             .line_height(px(19.0))
                             .text_color(theme.mockup_text_muted)
-                            .child("Notebooks are scoped to your active project workspace under .hex/notebooks/ so sources, grounded chats, and runnable cells stay alongside your code."),
+                            .child("Could not resolve ~/.hex/notebooks/ storage on this system."),
                     ),
             )
     }
@@ -350,13 +350,13 @@ impl NotebookWorkspace {
                             .text_size(px(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
-                            .child("Create your first project notebook"),
+                            .child("Create your first notebook"),
                     )
                     .child(
                         div()
                             .text_size(px(13.0))
                             .text_color(theme.mockup_text_muted)
-                            .child("Gather repo files, AST slices, PDFs, and web docs into one grounded research space."),
+                            .child("Gather local files, AST slices, PDFs, and web docs into one standalone grounded research space."),
                     )
                     .child(action_pill(
                         "nb_empty_create",

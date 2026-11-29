@@ -1,6 +1,7 @@
-//! Atomic project-scoped persistence under `<workspace>/.hex/notebooks/`.
+//! Atomic standalone persistence under `~/.hex/notebooks/`.
 
 use std::collections::HashMap;
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,29 +12,32 @@ use super::model::{
     generate_notebook_id, now_iso, Notebook, NotebookIndex, NotebookMeta, NotebookSource,
 };
 
-const NOTEBOOKS_DIR: &str = ".hex/notebooks";
 const INDEX_FILE: &str = "index.json";
 const NOTEBOOK_FILE: &str = "notebook.json";
 const SOURCES_DIR: &str = "sources";
 
-pub fn notebooks_root(workspace: &Path) -> PathBuf {
-    workspace.join(NOTEBOOKS_DIR)
+/// Default standalone Notebooks directory (`~/.hex/notebooks/`), independent of work projects.
+pub fn default_notebooks_root() -> Option<PathBuf> {
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    Some(home.join(".hex").join("notebooks"))
 }
 
-fn index_path(workspace: &Path) -> PathBuf {
-    notebooks_root(workspace).join(INDEX_FILE)
+fn index_path(root: &Path) -> PathBuf {
+    root.join(INDEX_FILE)
 }
 
-pub fn notebook_dir(workspace: &Path, notebook_id: &str) -> PathBuf {
-    notebooks_root(workspace).join(sanitize_id(notebook_id))
+pub fn notebook_dir(root: &Path, notebook_id: &str) -> PathBuf {
+    root.join(sanitize_id(notebook_id))
 }
 
-fn notebook_file(workspace: &Path, notebook_id: &str) -> PathBuf {
-    notebook_dir(workspace, notebook_id).join(NOTEBOOK_FILE)
+fn notebook_file(root: &Path, notebook_id: &str) -> PathBuf {
+    notebook_dir(root, notebook_id).join(NOTEBOOK_FILE)
 }
 
-fn source_text_path(workspace: &Path, notebook_id: &str, source_id: &str) -> PathBuf {
-    notebook_dir(workspace, notebook_id)
+fn source_text_path(root: &Path, notebook_id: &str, source_id: &str) -> PathBuf {
+    notebook_dir(root, notebook_id)
         .join(SOURCES_DIR)
         .join(format!("{}.txt", sanitize_id(source_id)))
 }
@@ -135,57 +139,49 @@ pub fn save_notebook(
     save_index(workspace, index)
 }
 
-/// Write normalized source text to `<workspace>/.hex/notebooks/<nb>/sources/<src>.txt`.
+/// Write normalized source text to `~/.hex/notebooks/<nb>/sources/<src>.txt`.
 pub fn save_source_text(
-    workspace: &Path,
+    root: &Path,
     notebook_id: &str,
     source_id: &str,
     text: &str,
 ) -> Result<()> {
-    let path = source_text_path(workspace, notebook_id, source_id);
+    let path = source_text_path(root, notebook_id, source_id);
     write_bytes_atomic(&path, text.as_bytes())
 }
 
-pub fn delete_source_text(workspace: &Path, notebook_id: &str, source_id: &str) {
-    let path = source_text_path(workspace, notebook_id, source_id);
+pub fn delete_source_text(root: &Path, notebook_id: &str, source_id: &str) {
+    let path = source_text_path(root, notebook_id, source_id);
     let _ = fs::remove_file(path);
 }
 
-/// Create a brand-new notebook in `workspace` and persist it immediately.
+/// Create a brand-new notebook under `root` and persist it immediately.
 pub fn create_notebook(
-    workspace: &Path,
+    root: &Path,
     index: &mut NotebookIndex,
     title: impl Into<String>,
 ) -> Result<Notebook> {
     let notebook = Notebook::new(title);
-    save_notebook(workspace, index, &notebook)?;
+    save_notebook(root, index, &notebook)?;
     Ok(notebook)
 }
 
-/// Ensure the workspace has at least one notebook loaded on open.
+/// Ensure the standalone notebooks root has at least one notebook loaded on open.
 pub fn open_or_create_active(
-    workspace: &Path,
+    root: &Path,
 ) -> Result<(NotebookIndex, Notebook, HashMap<String, String>)> {
-    let mut index = load_index(workspace);
+    let mut index = load_index(root);
     if let Some(target_id) = index
         .last_active_notebook_id
         .clone()
         .filter(|id| index.notebooks.iter().any(|m| &m.id == id))
         .or_else(|| index.notebooks.first().map(|m| m.id.clone()))
     {
-        if let Ok((nb, texts)) = load_notebook(workspace, &target_id) {
+        if let Ok((nb, texts)) = load_notebook(root, &target_id) {
             return Ok((index, nb, texts));
         }
     }
-    let default_title = format!(
-        "{} Notebook",
-        workspace
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Workspace")
-    );
-    let nb = create_notebook(workspace, &mut index, default_title)?;
+    let nb = create_notebook(root, &mut index, "Untitled Notebook")?;
     Ok((index, nb, HashMap::new()))
 }
 
@@ -408,7 +404,7 @@ mod tests {
 
         let (idx, nb, _) = open_or_create_active(dir.path()).unwrap();
         assert_eq!(idx.notebooks.len(), 1);
-        assert!(nb.title.contains("Notebook"));
+        assert_eq!(nb.title, "Untitled Notebook");
     }
 
     #[test]
