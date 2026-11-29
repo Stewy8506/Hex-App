@@ -39,7 +39,21 @@ impl SpringKey {
 struct SpringEntry {
     spring: Spring,
     window_id: WindowId,
+    /// Motion-system clock at the last retarget, used to pick eviction victims.
+    age: u64,
 }
+
+/// Registry cap. Reveal keys are scoped per tool call and per work step, so a
+/// long session would otherwise keep every settled spring for the app run.
+/// Evicting settled entries is invisible: each reveal call site re-applies its
+/// model state through `ensure`/`set` (or reads a matching `value_or` default)
+/// before sampling, so a missing key is re-seeded at the resting value.
+const SPRING_REGISTRY_CAP: usize = 4096;
+
+/// Prune only once the registry overflows by a quarter. Otherwise a saturated
+/// registry would scan every spring (and rebuild the animating set) on every
+/// single retarget, which is exactly the per-frame cost this avoids.
+const SPRING_REGISTRY_HIGH_WATER: usize = SPRING_REGISTRY_CAP + SPRING_REGISTRY_CAP / 4;
 
 struct FrameDriver {
     scheduled: bool,
@@ -56,6 +70,8 @@ pub struct MotionSystem {
     drivers: HashMap<WindowId, FrameDriver>,
     measured_heights: HashMap<SpringKey, f32>,
     policy: MotionPolicy,
+    /// Monotonic stamp handed to each retargeted spring; orders eviction.
+    clock: u64,
 }
 
 impl Global for MotionSystem {}
@@ -75,6 +91,7 @@ impl MotionSystem {
             drivers: HashMap::new(),
             measured_heights: HashMap::new(),
             policy: MotionPolicy::new(reduced_motion()),
+            clock: 0,
         }
     }
 
@@ -86,6 +103,7 @@ impl MotionSystem {
             drivers: HashMap::new(),
             measured_heights: HashMap::new(),
             policy,
+            clock: 0,
         }
     }
 
@@ -200,6 +218,38 @@ impl MotionSystem {
         }
     }
 
+    /// Stamps `key` as the most recently retargeted spring and trims the
+    /// registry back under its cap by dropping the coldest settled entries.
+    fn touch(&mut self, key: SpringKey) {
+        self.clock += 1;
+        let age = self.clock;
+        if let Some(entry) = self.springs.get_mut(&key) {
+            entry.age = age;
+        }
+        self.prune_settled();
+    }
+
+    fn prune_settled(&mut self) {
+        if self.springs.len() <= SPRING_REGISTRY_HIGH_WATER {
+            return;
+        }
+        let animating: HashSet<SpringKey> = self.active.values().flatten().copied().collect();
+        let overflow = self.springs.len() - SPRING_REGISTRY_CAP;
+        let mut cold: Vec<(u64, SpringKey)> = self
+            .springs
+            .iter()
+            .filter(|(key, entry)| entry.spring.is_settled() && !animating.contains(key))
+            .map(|(key, entry)| (entry.age, *key))
+            .collect();
+        cold.sort_unstable_by_key(|(age, _)| *age);
+        for (_, key) in cold.into_iter().take(overflow) {
+            if let Some(entry) = self.springs.remove(&key) {
+                self.forget(key, entry.window_id);
+            }
+            self.measured_heights.remove(&key);
+        }
+    }
+
     /// Records the latest expanded natural height (in logical pixels) for a collapsible reveal.
     pub fn set_measured_height(cx: &mut App, key: SpringKey, height: f32) {
         if height > 0.0 {
@@ -227,6 +277,7 @@ impl MotionSystem {
         let entry = system.springs.entry(key).or_insert_with(|| SpringEntry {
             spring: Spring::new(target, preset),
             window_id,
+            age: 0,
         });
         entry.window_id = window_id;
         entry.spring.snap(target);
@@ -234,6 +285,7 @@ impl MotionSystem {
             system.forget(key, old);
         }
         system.forget(key, window_id);
+        system.touch(key);
     }
 
     /// Retargets a spatial spring (`MotionKind::Spatial`), snapping immediately when reduced motion is enabled.
@@ -298,6 +350,7 @@ impl MotionSystem {
         let entry = self.springs.entry(key).or_insert_with(|| SpringEntry {
             spring: Spring::new(current, preset),
             window_id,
+            age: 0,
         });
         entry.window_id = window_id;
         let changed = if self.policy.snaps(kind) {
@@ -311,6 +364,7 @@ impl MotionSystem {
             self.forget(key, old);
         }
         self.sync_active(key, window_id);
+        self.touch(key);
         changed
     }
 
@@ -449,6 +503,56 @@ mod tests {
         assert!(!system.driver_active(window_id));
         assert!(system.active.is_empty());
         assert_eq!(system.springs.len(), 200);
+    }
+
+    #[test]
+    fn registry_stays_under_its_cap() {
+        let mut system = MotionSystem::with_policy(MotionPolicy::new(true));
+        let window_id = WindowId::from(1);
+        let slots = (SPRING_REGISTRY_HIGH_WATER * 2) as u64;
+        for slot in 0..slots {
+            let key = SpringKey::for_slot(EntityId::from(10), "reveal_spatial", slot);
+            system.measured_heights.insert(key, 12.0);
+            system.retarget_for_window(window_id, key, 1.0, SMOOTH, MotionKind::Spatial);
+            assert!(system.springs.len() <= SPRING_REGISTRY_HIGH_WATER);
+        }
+        assert!(
+            system.springs.len() < slots as usize,
+            "settled keys evicted"
+        );
+        assert!(system.measured_heights.len() <= system.springs.len());
+        let newest = SpringKey::for_slot(EntityId::from(10), "reveal_spatial", slots - 1);
+        let oldest = SpringKey::for_slot(EntityId::from(10), "reveal_spatial", 0);
+        assert!(system.springs.contains_key(&newest), "freshest key kept");
+        assert!(!system.springs.contains_key(&oldest), "coldest key evicted");
+    }
+
+    #[test]
+    fn animating_springs_are_never_evicted() {
+        let mut system = MotionSystem::with_policy(MotionPolicy::new(true));
+        let window_id = WindowId::from(1);
+        for slot in 0..SPRING_REGISTRY_HIGH_WATER as u64 + 1 {
+            let key = SpringKey::for_slot(EntityId::from(10), "reveal_spatial", slot);
+            system.retarget_for_window(window_id, key, 1.0, SMOOTH, MotionKind::Spatial);
+        }
+        assert_eq!(system.springs.len(), SPRING_REGISTRY_CAP);
+
+        // The reduced-motion policy above settles every key; switch to full
+        // motion so the next keys stay mid-flight and must survive eviction.
+        system.policy = MotionPolicy::new(false);
+        let live: Vec<SpringKey> = (0..(SPRING_REGISTRY_HIGH_WATER - SPRING_REGISTRY_CAP + 1)
+            as u64)
+            .map(|slot| SpringKey::for_slot(EntityId::from(10), "reveal_opacity", slot))
+            .collect();
+        for key in &live {
+            system.retarget_for_window(window_id, *key, 1.0, SMOOTH, MotionKind::Opacity);
+        }
+        assert!(live.iter().all(|key| system.springs.contains_key(key)));
+        assert!(live
+            .iter()
+            .all(|key| !system.springs[key].spring.is_settled()));
+        assert_eq!(system.springs.len(), SPRING_REGISTRY_CAP);
+        assert!(system.driver_active(window_id));
     }
 
     #[test]
