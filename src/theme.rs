@@ -60,6 +60,7 @@ impl ThemePreset {
                 theme.mockup_body = rgb(0x080b12);
                 theme.mockup_sidebar = rgb(0x0d121b);
                 theme.mockup_surface = rgb(0x151c28);
+                theme.mockup_surface_raised = rgb(0x1b2534);
                 theme.mockup_hover = rgb(0x1d2735);
                 theme.mockup_chip = rgb(0x1a2330);
                 theme.mockup_border = rgb(0x273346);
@@ -87,6 +88,7 @@ impl ThemePreset {
                 theme.mockup_body = rgb(0x080808);
                 theme.mockup_sidebar = rgb(0x0d0d0d);
                 theme.mockup_surface = rgb(0x171717);
+                theme.mockup_surface_raised = rgb(0x1d1d1d);
                 theme.mockup_hover = rgb(0x222222);
                 theme.mockup_chip = rgb(0x202020);
                 theme.mockup_border = rgb(0x343434);
@@ -200,13 +202,13 @@ impl Default for TypographyTokens {
                 "system-ui".into(),
                 "sans-serif".into(),
             ],
-            title_size: px(15.0),
+            title_size: px(16.0),
             title_weight: FontWeight::SEMIBOLD,
-            body_size: px(13.0),
+            body_size: px(14.0),
             body_weight: FontWeight::NORMAL,
             code_size: px(12.0),
             code_weight: FontWeight::NORMAL,
-            caption_size: px(11.0),
+            caption_size: px(12.0),
             caption_weight: FontWeight::NORMAL,
         }
     }
@@ -240,6 +242,10 @@ pub struct HermesTheme {
     pub mockup_sidebar: Rgba,
     /// Composer / card surface (#171717).
     pub mockup_surface: Rgba,
+    /// Raised, short-lived surfaces such as the composer and command palette.
+    /// Keeping this distinct from the ordinary card surface lets the workspace
+    /// retain depth without drawing a border around every piece of content.
+    pub mockup_surface_raised: Rgba,
     /// Hover surface (#1e1e1e).
     pub mockup_hover: Rgba,
     /// Chip background (#1d1d1d).
@@ -305,6 +311,7 @@ impl Default for HermesTheme {
             mockup_body: rgb(0x0a0a0a),
             mockup_sidebar: rgb(0x101010),
             mockup_surface: rgb(0x171717),
+            mockup_surface_raised: rgb(0x1c1c1e),
             mockup_hover: rgb(0x1e1e1e),
             mockup_chip: rgb(0x1d1d1d),
             mockup_border: rgb(0x222222),
@@ -385,6 +392,7 @@ impl HermesTheme {
                 0 => self.mockup_canvas = value,
                 1 => {
                     self.mockup_surface = value;
+                    self.mockup_surface_raised = value;
                     self.mockup_inline_code_bg = value;
                 }
                 2 => {
@@ -688,12 +696,12 @@ mod tests {
     #[test]
     fn test_typography_hierarchy() {
         let theme = HermesTheme::default();
-        assert_eq!(theme.title_size(), px(15.0));
+        assert_eq!(theme.title_size(), px(16.0));
         assert_eq!(theme.title_weight(), FontWeight::SEMIBOLD);
-        assert_eq!(theme.body_size(), px(13.0));
+        assert_eq!(theme.body_size(), px(14.0));
         assert_eq!(theme.body_weight(), FontWeight::NORMAL);
         assert_eq!(theme.code_size(), px(12.0));
-        assert_eq!(theme.caption_size(), px(11.0));
+        assert_eq!(theme.caption_size(), px(12.0));
 
         assert!(theme
             .font_mono()

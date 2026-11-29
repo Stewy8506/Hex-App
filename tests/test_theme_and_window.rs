@@ -287,7 +287,7 @@ async fn test_app_shell_state_in_test_context(cx: &mut TestAppContext) {
         let theme = HermesTheme::get(cx);
         assert_eq!((theme.mockup_canvas.r * 255.0).round() as u8, 0x14);
         assert_eq!((theme.mockup_surface.r * 255.0).round() as u8, 0x17);
-        assert_eq!(theme.title_size(), px(15.0));
+        assert_eq!(theme.title_size(), px(16.0));
     });
 
     // P6: the legacy DesktopWindow root view was retired; ChatView owns

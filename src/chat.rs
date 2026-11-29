@@ -8638,7 +8638,7 @@ impl ChatView {
                 .max_h(px(220.0))
                 .p_1()
                 .rounded(px(12.0))
-                .bg(theme.mockup_surface)
+                .bg(theme.mockup_surface_raised)
                 .border_1()
                 .border_color(theme.mockup_accent_border)
                 .shadow(vec![BoxShadow {
@@ -8948,7 +8948,7 @@ impl ChatView {
                             .px(px(12.0))
                             .py(px(5.0))
                             .rounded_full()
-                            .bg(theme.mockup_surface)
+                            .bg(theme.mockup_surface_raised)
                             .border_1()
                             .border_color(theme.mockup_border_strong)
                             .shadow_md()
