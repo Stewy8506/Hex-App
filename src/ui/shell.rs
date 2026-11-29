@@ -32,8 +32,9 @@ pub const SEGMENT_BUTTON_RADIUS: f32 = 8.0;
 pub const SEGMENT_ICON: f32 = 16.0;
 /// Header view slot: one active segmented button, container padding, and gutter.
 pub const HEADER_VIEW_WIDTH: f32 = SEGMENT_BUTTON + 2.0 * SEGMENTED_PADDING + HEADER_PADDING_X;
-/// Header actions: notifications, local device, settings, and right sidebar toggle.
-pub const HEADER_ACTION_COUNT: f32 = 4.0;
+/// Header actions: notifications, settings, and the contextual work rail.
+/// Account and device management remain available from the sidebar footer.
+pub const HEADER_ACTION_COUNT: f32 = 3.0;
 pub const HEADER_ACTIONS_WIDTH: f32 = HEADER_ACTION_COUNT * SEGMENT_BUTTON + HEADER_PADDING_X;
 
 /// Top-level application shell GPUI component.
@@ -315,7 +316,7 @@ mod tests {
         assert_eq!(SEGMENT_ICON, 16.0);
         assert_eq!(HEADER_VIEW_WIDTH, 58.0);
         assert_eq!(HEADER_ACTION_COUNT, 4.0);
-        assert_eq!(HEADER_ACTIONS_WIDTH, 148.0);
+        assert_eq!(HEADER_ACTIONS_WIDTH, 116.0);
         // Segmented container #191919 / border #232323; active button #262626.
         assert_eq!(theme.mockup_dock, rgb(0x191919));
         assert_eq!(theme.mockup_dock_border, rgb(0x232323));

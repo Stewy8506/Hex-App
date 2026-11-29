@@ -128,6 +128,16 @@ impl RightSidebarData {
             && self.sources.is_empty()
     }
 
+    /// Environment is supporting context. The rail earns permanent screen
+    /// space only after the turn has produced something to inspect.
+    pub fn has_activity(&self) -> bool {
+        !self.subagents.is_empty()
+            || !self.skills_and_tools.is_empty()
+            || !self.websites.is_empty()
+            || !self.artifacts.is_empty()
+            || !self.sources.is_empty()
+    }
+
     pub fn extract(
         feed: &MessageFeed,
         has_environment_context: bool,
@@ -610,7 +620,23 @@ impl RightSidebarView {
             .h_full()
             .flex_none()
             .flex()
-            .flex_col();
+            .flex_col()
+            .bg(theme.mockup_sidebar)
+            .border_l_1()
+            .border_color(theme.mockup_border);
+
+        root = root.child(
+            div()
+                .w_full()
+                .flex_none()
+                .px(px(SECTION_PAD_X + 2.0))
+                .pt(px(15.0))
+                .pb(px(9.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.mockup_text_muted)
+                .child("Context"),
+        );
 
         let mut scroll = div()
             .id("right_sidebar_scroll")

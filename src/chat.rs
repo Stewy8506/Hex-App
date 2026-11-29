@@ -9336,23 +9336,6 @@ impl ChatView {
                     })
                     .child(
                         div()
-                            .id("header_device")
-                            .debug_selector(|| "header_device".to_string())
-                            .cursor_pointer()
-                            .tooltip(text_tooltip("Cloud account & devices"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_account_modal(cx);
-                            }))
-                            .child(mockup_icon_button(
-                                theme,
-                                "device",
-                                crate::ui::shell::HEADER_ICON,
-                                theme.mockup_text_muted,
-                                None,
-                            )),
-                    )
-                    .child(
-                        div()
                             .id("header_more")
                             .debug_selector(|| "header_more".to_string())
                             .cursor_pointer()
@@ -9386,7 +9369,7 @@ impl ChatView {
                                 "sidebar-right",
                                 crate::ui::shell::HEADER_ICON,
                                 if !self.shell.right_sidebar_collapsed
-                                    && !self.right_sidebar_data.is_empty()
+                                    && self.right_sidebar_data.has_activity()
                                 {
                                     theme.mockup_text
                                 } else {
@@ -12080,7 +12063,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.shell.right_sidebar_collapsed
-            && !self.right_sidebar_data.is_empty();
+            && self.right_sidebar_data.has_activity();
         let target = f32::from(visible);
         if !motion::MotionSystem::has(&*cx, width) {
             motion::MotionSystem::snap(window, cx, width, target, motion::SMOOTH);
@@ -12106,7 +12089,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_home
-            && !self.right_sidebar_data.is_empty()
+            && self.right_sidebar_data.has_activity()
             && (!self.shell.right_sidebar_collapsed
                 || right_progress > 0.0
                 || right_alpha > 0.0);
