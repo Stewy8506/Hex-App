@@ -3760,6 +3760,12 @@ impl ChatView {
                 }
                 cx.notify();
             }
+            ChangesInteraction::Toggle(index) => {
+                if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+                    modal.toggle_included(index);
+                }
+                cx.notify();
+            }
             ChangesInteraction::Commit => self.commit_changes(cx),
             ChangesInteraction::Close => {
                 if let ActiveModal::Changes(modal) = &self.shell.active_modal {
@@ -3852,20 +3858,18 @@ impl ChatView {
             .unwrap_or_else(|| "workspace".to_string())
     }
 
-    /// Snapshots the work tree before each turn so the turn can be rolled back.
-    fn capture_turn_checkpoint(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+    /// Snapshots the work tree before each turn so the turn can be rolled
+    /// back. Awaited inside the turn's spawn so the agent's first writes
+    /// cannot race the capture.
+    async fn capture_turn_checkpoint(session_id: &str, workspace: &std::path::Path, rt: Handle) {
+        if workspace.as_os_str().is_empty() || !workspace.is_dir() {
             return;
         }
-        let ws = self.workspace.clone();
-        let rt = self.rt.clone();
+        let ws = workspace.to_path_buf();
         let session = session_id.to_string();
-        cx.spawn(async move |_this, _cx| {
-            let _ = rt
-                .spawn_blocking(move || git_checkpoints::capture(&ws, &session, "Before turn"))
-                .await;
-        })
-        .detach();
+        let _ = rt
+            .spawn_blocking(move || git_checkpoints::capture(&ws, &session, "Before turn"))
+            .await;
     }
 
     fn open_checkpoints_modal(&mut self, cx: &mut Context<Self>) {
@@ -3953,6 +3957,13 @@ impl ChatView {
     }
 
     fn restore_checkpoint(&mut self, commit: String, cx: &mut Context<Self>) {
+        if self.active_turn_running() {
+            self.shell.feed.add_system_notice(
+                "Wait for the current turn to finish before restoring a checkpoint.",
+            );
+            cx.notify();
+            return;
+        }
         let session = match &mut self.shell.active_modal {
             ActiveModal::Checkpoints(modal) => {
                 if modal.busy {
@@ -7621,7 +7632,6 @@ impl ChatView {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        self.capture_turn_checkpoint(&session_id, cx);
         self.shell
             .feed
             .add_user_message_with_attachments(text.clone(), attachments.clone());
@@ -7665,6 +7675,7 @@ impl ChatView {
 
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
+        let workspace = self.workspace.clone();
         // A forked session carries the source transcript as a prompt prefix on
         // its first turn only; the bubble keeps the operator's own text.
         let prompt_text = match self.fork_context.remove(&session_id) {
@@ -7673,6 +7684,9 @@ impl ChatView {
         };
         let params = self.prompt_params(&session_id, &prompt_text, attachments);
         cx.spawn(async move |this, cx| {
+            // The snapshot must land before the prompt reaches the agent, or
+            // the agent's first file writes race it and rollback is incomplete.
+            Self::capture_turn_checkpoint(&session_id, &workspace, rt.clone()).await;
             let result = rt
                 .spawn(async move { bridge.send_prompt_params(params).await })
                 .await;
@@ -15621,6 +15635,21 @@ impl ChatView {
     fn apply_session_delete(&mut self, session_id: &str, cx: &mut Context<Self>) {
         let was_active = self.shell.active_session_id.as_deref() == Some(session_id);
         self.forget_session_state(session_id);
+        // Checkpoint refs are per-session; deleting the session must not leave
+        // the objects rooted forever.
+        if !self.workspace.as_os_str().is_empty() {
+            let workspace = self.workspace.clone();
+            let deleted = session_id.to_string();
+            let rt = self.rt.clone();
+            cx.spawn(async move |_this, _cx| {
+                let _ = rt
+                    .spawn_blocking(move || {
+                        git_checkpoints::delete_refs(&workspace, &deleted)
+                    })
+                    .await;
+            })
+            .detach();
+        }
         if self.drafts.remove(session_id) {
             self.flush_drafts();
         }

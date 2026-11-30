@@ -360,7 +360,7 @@ impl CheckpointsModal {
                     .min_w_0()
                     .text_size(px(11.0))
                     .text_color(theme.mockup_text_dim)
-                    .child("Enter restores the highlighted snapshot; untracked files are kept."),
+                    .child("Enter restores the highlighted snapshot: tracked files return to it (edits made after it are lost), untracked files are kept, and a safety checkpoint preserves the current state."),
             )
             .child(capture_button);
 
@@ -426,7 +426,10 @@ fn render_checkpoint_row(
                             theme.mockup_text
                         })
                         .child(if confirming {
-                            format!("Restore “{}”? Press Enter again to confirm", checkpoint.label)
+                            format!(
+                                "Restore “{}”? Tracked files return to this snapshot — edits made after it are overwritten. A safety checkpoint keeps the current state. Press Enter again to confirm",
+                                checkpoint.label
+                            )
                         } else {
                             checkpoint.label.clone()
                         }),

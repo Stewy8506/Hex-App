@@ -26,6 +26,9 @@ pub enum ChangesInteraction {
     /// Highlight a file (and refresh its diff); clicking the already-loaded
     /// row flips its inclusion instead.
     Select(usize),
+    /// Toggles whether a path is included in the commit. Conflicted files
+    /// ignore this.
+    Toggle(usize),
     Commit,
     Close,
 }
@@ -116,7 +119,12 @@ impl ChangesModal {
             .collect();
         self.included = entries
             .iter()
-            .map(|entry| previous_included.get(entry.path.as_str()).copied().unwrap_or(true))
+            .map(|entry| {
+                previous_included
+                    .get(entry.path.as_str())
+                    .copied()
+                    .unwrap_or(!matches!(entry.kind, ChangeKind::Conflict))
+            })
             .collect();
         self.selected = previous_path
             .and_then(|path| entries.iter().position(|entry| entry.path == path))
@@ -142,11 +150,13 @@ impl ChangesModal {
         self.selected_entry().map(|entry| entry.path.clone())
     }
 
+    /// Paths that will be handed to the commit. Conflicted files cannot be
+    /// committed with explicit paths, so they never appear here.
     pub fn included_paths(&self) -> Vec<String> {
         self.entries
             .iter()
             .zip(self.included.iter())
-            .filter(|(_, included)| **included)
+            .filter(|(entry, included)| **included && !matches!(entry.kind, ChangeKind::Conflict))
             .map(|(entry, _)| entry.path.clone())
             .collect()
     }
@@ -154,7 +164,7 @@ impl ChangesModal {
     pub fn can_commit(&self) -> bool {
         !self.busy
             && !self.message.trim().is_empty()
-            && self.entries.iter().zip(self.included.iter()).any(|(_, included)| *included)
+            && !self.included_paths().is_empty()
     }
 
     pub fn toggle_included(&mut self, index: usize) {
@@ -163,12 +173,10 @@ impl ChangesModal {
         }
     }
 
-    /// Highlights `index`, includes it, and requests a fresh diff. Returns
-    /// true when the diff for the highlight must be reloaded.
+    /// Highlights `index` and requests a fresh diff. Returns true when the
+    /// diff for the highlight must be reloaded. Inclusion is untouched —
+    /// inspecting a file must never silently re-include it.
     pub fn select(&mut self, index: usize) -> bool {
-        if index < self.entries.len() {
-            self.included[index] = true;
-        }
         self.preview(index)
     }
 
@@ -633,6 +641,38 @@ fn render_file_row(
     let path_for_log = path.clone();
     let status = entry.kind.badge();
     let status_color = kind_color(entry.kind, theme);
+    let conflicted = matches!(entry.kind, ChangeKind::Conflict);
+    let toggle_action = on_action.clone();
+    let checkbox = div()
+        .id(SharedString::from(format!("changes_toggle_{index}_{path}")))
+        .flex_none()
+        .w(px(15.0))
+        .h(px(15.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(if included {
+            theme.accent_blue()
+        } else {
+            theme.mockup_border_strong
+        })
+        .when(included, |box_| box_.bg(theme.mockup_accent_chip_bg))
+        .when(conflicted, |box_| box_.opacity(0.4))
+        .when(!conflicted, |box_| {
+            box_.cursor_pointer().hover(|style| style.bg(theme.mockup_row_hover)).on_click(
+                move |event, window, cx| {
+                    cx.stop_propagation();
+                    toggle_action(ChangesInteraction::Toggle(index), event, window, cx);
+                },
+            )
+        })
+        .child(if included {
+            icon_svg("check", 10.0).text_color(theme.accent_blue()).into_any_element()
+        } else {
+            div().into_any_element()
+        });
     let row = div()
         .id(SharedString::from(format!("changes_row_{path}")))
         .debug_selector(move || format!("changes_row_{path_for_log}"))
@@ -650,29 +690,7 @@ fn render_file_row(
         })
         .hover(|style| style.bg(theme_row.mockup_row_hover))
         .cursor_pointer()
-        .child(
-            // Inclusion checkbox: tinted when the path is part of the commit.
-            div()
-                .flex_none()
-                .w(px(15.0))
-                .h(px(15.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(if included {
-                    theme.accent_blue()
-                } else {
-                    theme.mockup_border_strong
-                })
-                .when(included, |box_| box_.bg(theme.mockup_accent_chip_bg))
-                .child(if included {
-                    icon_svg("check", 10.0).text_color(theme.accent_blue()).into_any_element()
-                } else {
-                    div().into_any_element()
-                }),
-        )
+        .child(checkbox)
         .child(
             div()
                 .flex_none()
@@ -779,5 +797,34 @@ mod tests {
         assert_eq!(modal.included_paths(), vec!["src/a.rs"]);
         assert_eq!(modal.handle_key("enter"), ChangesKey::Commit);
         assert_eq!(modal.handle_key("escape"), ChangesKey::Dismiss);
+    }
+
+    #[test]
+    fn selecting_an_excluded_row_does_not_reinclude_it() {
+        let mut modal = two_files();
+        modal.toggle_included(0);
+        assert_eq!(modal.included_paths(), vec!["src/b.rs"]);
+
+        // Inspecting the excluded file's diff leaves it excluded.
+        modal.move_selection(1);
+        assert!(modal.select(0));
+        assert_eq!(modal.selected_path().as_deref(), Some("src/a.rs"));
+        assert_eq!(modal.included_paths(), vec!["src/b.rs"]);
+    }
+
+    #[test]
+    fn conflicted_files_are_never_committable() {
+        let mut modal = ChangesModal::loading("main");
+        modal.message = "msg".into();
+        modal.set_entries(vec![
+            change("src/stuck.rs", ChangeKind::Conflict),
+            change("src/fine.rs", ChangeKind::Modified),
+        ]);
+        assert_eq!(modal.included_paths(), vec!["src/fine.rs"]);
+        assert!(modal.can_commit());
+
+        modal.toggle_included(1);
+        assert!(modal.included_paths().is_empty());
+        assert!(!modal.can_commit());
     }
 }

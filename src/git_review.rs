@@ -9,6 +9,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use crate::git_checkpoints;
+
 /// Diffs larger than this are truncated before reaching the renderer.
 pub const MAX_DIFF_BYTES: usize = 400_000;
 /// Upper bound on a commit message typed in the app.
@@ -47,14 +49,28 @@ impl ChangeKind {
         }
     }
 
-    fn from_status(letter: char) -> Option<Self> {
-        match letter {
+    /// Classifies a porcelain status pair. `index_status`/`worktree_status`
+    /// are the two letters `git status --porcelain` reports.
+    fn from_statuses(index_status: char, worktree_status: char) -> Option<Self> {
+        // Unmerged pairs: UU AA DD AU UA DU UD. Anything with a worktree `U`
+        // or two identical add/delete letters is a conflict.
+        let conflict = index_status == 'U'
+            || worktree_status == 'U'
+            || (index_status == 'A' && worktree_status == 'A')
+            || (index_status == 'D' && worktree_status == 'D');
+        if conflict {
+            return Some(Self::Conflict);
+        }
+        match if index_status == ' ' || index_status == '?' {
+            worktree_status
+        } else {
+            index_status
+        } {
             'M' | 'T' => Some(Self::Modified),
             'A' => Some(Self::Added),
             'D' => Some(Self::Deleted),
             'R' | 'C' => Some(Self::Renamed),
             '?' => Some(Self::Untracked),
-            'U' => Some(Self::Conflict),
             _ => None,
         }
     }
@@ -62,7 +78,7 @@ impl ChangeKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
-    /// Workspace-relative path, exactly as git reports it.
+    /// Repository-root-relative path, exactly as git reports it.
     pub path: String,
     pub kind: ChangeKind,
     /// True when the change is already in the index (staged).
@@ -87,53 +103,41 @@ pub fn parse_porcelain(output: &str) -> Vec<FileChange> {
             // Original path of a rename/copy; not shown in the picker.
             records.next();
         }
-        let letter = if index_status == ' ' || index_status == '?' {
-            worktree_status
-        } else {
-            index_status
-        };
-        let Some(kind) = ChangeKind::from_status(letter) else {
+        let Some(kind) = ChangeKind::from_statuses(index_status, worktree_status) else {
             continue;
         };
         changes.push(FileChange {
             path: path.to_string(),
             kind,
-            staged: index_status != ' ' && index_status != '?',
+            staged: index_status != ' ' && index_status != '?' && !matches!(kind, ChangeKind::Conflict),
         });
     }
     changes
 }
 
-/// Lists every changed path in the repository at `root`.
+/// Lists every changed path in the repository containing `root`, reported
+/// relative to the repository root.
 pub fn load_changes(root: &Path) -> Result<Vec<FileChange>, String> {
-    let output = git(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let repo = git_checkpoints::repo_root(root)?;
+    let output = git(&repo, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
     if !output.status.success() {
         return Err(failure(&output, "Could not read git status."));
     }
     Ok(parse_porcelain(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// Unified diff for one change. Untracked files are diffed against
-/// `/dev/null` so the reviewer still sees their full contents.
+/// Unified diff of what committing the change would record. Tracked files are
+/// diffed against `HEAD` so staged and unstaged edits both show; untracked
+/// files are diffed against `/dev/null`.
 pub fn file_diff(root: &Path, change: &FileChange) -> Result<String, String> {
-    let base: &[&str] = if change.staged {
-        &["diff", "--no-color", "--cached", "--"]
-    } else {
-        &["diff", "--no-color", "--"]
-    };
-    let mut args = base.to_vec();
-    args.push(change.path.as_str());
-    let output = git(root, &args)?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    if !text.trim().is_empty() {
-        return Ok(truncate_diff(text.into_owned()));
-    }
-    if !output.status.success() && output.status.code() != Some(1) {
-        return Err(failure(&output, "Could not read the file diff."));
-    }
-    if !change.staged && change.kind == ChangeKind::Untracked {
+    let repo = git_checkpoints::repo_root(root)?;
+    let head = git(&repo, &["rev-parse", "--verify", "HEAD"])?;
+    let has_head = head.status.success();
+    if !has_head || change.kind == ChangeKind::Untracked {
+        // No commits yet (or untracked): the content a commit would record is
+        // the file itself.
         let output = git(
-            root,
+            &repo,
             &[
                 "diff",
                 "--no-color",
@@ -143,11 +147,24 @@ pub fn file_diff(root: &Path, change: &FileChange) -> Result<String, String> {
                 change.path.as_str(),
             ],
         )?;
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Err(failure(&output, "Could not read the file diff."));
+        }
         return Ok(truncate_diff(
             String::from_utf8_lossy(&output.stdout).into_owned(),
         ));
     }
-    Ok(String::new())
+    let pathspec = literal_pathspec(change.path.as_str());
+    let output = git(
+        &repo,
+        &["diff", "--no-color", "HEAD", "--", pathspec.as_str()],
+    )?;
+    if !output.status.success() && output.status.code() != Some(1) {
+        return Err(failure(&output, "Could not read the file diff."));
+    }
+    Ok(truncate_diff(
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    ))
 }
 
 /// Stages the given paths and commits exactly those paths, leaving any other
@@ -165,20 +182,28 @@ pub fn commit(root: &Path, message: &str, paths: &[String]) -> Result<String, St
     if paths.is_empty() {
         return Err("Select at least one changed file.".to_string());
     }
+    let repo = git_checkpoints::repo_root(root)?;
+    let pathspecs: Vec<String> = paths.iter().map(|path| literal_pathspec(path)).collect();
     let mut add = vec!["add", "-A", "--"];
-    add.extend(paths.iter().map(String::as_str));
-    let output = git(root, &add)?;
+    add.extend(pathspecs.iter().map(String::as_str));
+    let output = git(&repo, &add)?;
     if !output.status.success() {
         return Err(failure(&output, "git add failed."));
     }
     let mut args = vec!["commit", "-m", message, "--"];
-    args.extend(paths.iter().map(String::as_str));
-    let output = git(root, &args)?;
+    args.extend(pathspecs.iter().map(String::as_str));
+    let output = git(&repo, &args)?;
     if !output.status.success() {
         return Err(failure(&output, "git commit failed."));
     }
-    let output = git(root, &["rev-parse", "--short", "HEAD"])?;
+    let output = git(&repo, &["rev-parse", "--short", "HEAD"])?;
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Wraps a repository-relative path as a literal pathspec so names starting
+/// with `:` (pathspec magic) or `-` are never reinterpreted by git.
+fn literal_pathspec(path: &str) -> String {
+    format!(":(literal){path}")
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Output, String> {
@@ -277,7 +302,7 @@ mod tests {
                 .unwrap();
             assert!(output.status.success(), "git {args:?} failed");
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.name", "Hex Test"]);
         run(&["config", "user.email", "hex@test.local"]);
     }
@@ -313,5 +338,136 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "first");
+    }
+
+    fn run_git(root: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn shows_the_worktree_content_a_commit_would_record() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        std::fs::write(root.join("b.txt"), "old\n").unwrap();
+        run_git(root, &["add", "--", "a.txt", "b.txt"]);
+        run_git(root, &["commit", "-q", "-m", "base"]);
+
+        // Partially staged file: "two" staged, "three" left in the work tree.
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        run_git(root, &["add", "--", "a.txt"]);
+        std::fs::write(root.join("a.txt"), "three\n").unwrap();
+        // b.txt keeps hunk-level staging that must survive committing a.txt.
+        std::fs::write(root.join("b.txt"), "new\n").unwrap();
+        run_git(root, &["add", "--", "b.txt"]);
+
+        let changes = load_changes(root).unwrap();
+        let staged = changes.iter().find(|change| change.path == "a.txt").unwrap();
+        assert!(staged.staged);
+        let diff = file_diff(root, staged).unwrap();
+        assert!(diff.contains("+three"), "diff was: {diff}");
+        assert!(!diff.contains("+two"), "diff must not show stale staged text: {diff}");
+
+        commit(root, "only a", &["a.txt".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "three\n");
+
+        // b.txt keeps its staged entry after committing a different path.
+        let cached = Command::new("git")
+            .args(["diff", "--cached", "--name-only"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&cached.stdout).trim(), "b.txt");
+    }
+
+    #[test]
+    fn classifies_merge_conflicts_as_conflicted() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        std::fs::write(root.join("a.txt"), "base\n").unwrap();
+        run_git(root, &["add", "--", "a.txt"]);
+        run_git(root, &["commit", "-q", "-m", "base"]);
+        run_git(root, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(root.join("a.txt"), "side\n").unwrap();
+        run_git(root, &["commit", "-q", "-am", "side"]);
+        run_git(root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("a.txt"), "main\n").unwrap();
+        run_git(root, &["commit", "-q", "-am", "main"]);
+        let merge = Command::new("git")
+            .args(["merge", "side"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "expected a conflict");
+
+        let changes = load_changes(root).unwrap();
+        let conflicted = changes.iter().find(|change| change.path == "a.txt").unwrap();
+        assert_eq!(conflicted.kind, ChangeKind::Conflict);
+        assert!(!conflicted.staged);
+    }
+
+    #[test]
+    fn commits_from_a_repository_subdirectory() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "one\n").unwrap();
+        run_git(root, &["add", "--", "src/lib.rs"]);
+        run_git(root, &["commit", "-q", "-m", "base"]);
+
+        let workspace = root.join("src");
+        std::fs::write(workspace.join("lib.rs"), "two\n").unwrap();
+        let changes = load_changes(&workspace).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "src/lib.rs");
+
+        let diff = file_diff(&workspace, &changes[0]).unwrap();
+        assert!(diff.contains("+two"), "diff was: {diff}");
+
+        commit(&workspace, "from subdir", &["src/lib.rs".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(workspace.join("lib.rs")).unwrap(), "two\n");
+        let dirty = load_changes(&workspace).unwrap();
+        assert!(dirty.is_empty());
+    }
+
+    #[test]
+    fn colon_prefixed_paths_commit_as_literals() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        std::fs::write(root.join(":weird.txt"), "content\n").unwrap();
+
+        let changes = load_changes(root).unwrap();
+        assert_eq!(changes[0].path, ":weird.txt");
+        let diff = file_diff(root, &changes[0]).unwrap();
+        assert!(diff.contains("+content"), "diff was: {diff}");
+
+        commit(root, "weird", &[":weird.txt".into()]).unwrap();
+        let files = Command::new("git")
+            .args(["ls-files"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&files.stdout).contains(":weird.txt"));
     }
 }

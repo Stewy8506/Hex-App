@@ -136,7 +136,7 @@ pub fn list(root: &Path, session: &str) -> Result<Vec<Checkpoint>, String> {
 /// Rewrites the index and work tree to the checkpoint tree. Files tracked at
 /// restore time but absent from the checkpoint are deleted from disk.
 pub fn restore(root: &Path, commit: &str) -> Result<(), String> {
-    if commit.len() < 7 || commit.len() > 40 || !commit.chars().all(|ch| ch.is_ascii_hexdigit()) {
+    if commit.len() < 7 || commit.len() > 64 || !commit.chars().all(|ch| ch.is_ascii_hexdigit()) {
         return Err("Not a checkpoint commit.".to_string());
     }
     let repo = repo_root(root)?;
@@ -188,7 +188,23 @@ fn prune(repo: &Path, session: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn repo_root(root: &Path) -> Result<PathBuf, String> {
+/// Removes every checkpoint ref for `session`. Called when a session is
+/// deleted so checkpoint objects do not accumulate forever.
+pub fn delete_refs(root: &Path, session: &str) -> Result<(), String> {
+    let repo = repo_root(root)?;
+    let prefix = ref_prefix(session);
+    let output = git(&repo, &["for-each-ref", "--format=%(refname)", prefix.as_str()])?;
+    require_ok(output.clone(), "could not list checkpoint refs.")?;
+    for reference in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let _ = git(&repo, &["update-ref", "-d", reference])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn repo_root(root: &Path) -> Result<PathBuf, String> {
     let output = git(root, &["rev-parse", "--show-toplevel"])?;
     if !output.status.success() {
         return Err("Workspace is not a git repository.".to_string());
@@ -283,6 +299,30 @@ mod tests {
             restore(dir.path(), "--upload-pack=touch /tmp/pwned").unwrap_err(),
             "Not a checkpoint commit."
         );
+        // 64 hex chars are valid SHA-256 object ids; beyond that is rejected.
+        let sha256 = "a".repeat(64);
+        assert_ne!(restore(dir.path(), &sha256).unwrap_err(), "Not a checkpoint commit.");
+        assert_eq!(
+            restore(dir.path(), &"a".repeat(65)).unwrap_err(),
+            "Not a checkpoint commit."
+        );
+    }
+
+    #[test]
+    fn delete_refs_removes_the_sessions_checkpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        if !init_repo(root) {
+            return;
+        }
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        capture(root, "sess-d", "Before turn").unwrap();
+        assert_eq!(list(root, "sess-d").unwrap().len(), 1);
+
+        delete_refs(root, "sess-d").unwrap();
+        assert!(list(root, "sess-d").unwrap().is_empty());
+        // Deleting an unknown session is a no-op.
+        delete_refs(root, "other").unwrap();
     }
 
     #[test]
