@@ -721,6 +721,34 @@ enum HomeTransitionDir {
     ToHome,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MentionScope {
+    Files,
+    Directories,
+    Conversations,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MentionEntryKind {
+    Scope(MentionScope),
+    File(String),
+    Directory(String),
+    Conversation { id: String, title: String },
+    TerminalContext,
+    Extension { name: String },
+    OpenExtensions,
+}
+
+#[derive(Debug, Clone)]
+struct MentionEntry {
+    section: &'static str,
+    icon: &'static str,
+    logo: Option<(String, String)>,
+    label: String,
+    detail: String,
+    kind: MentionEntryKind,
+}
+
 /// The interactive desktop root: sidebar + feed + composer wired to ACP.
 pub struct ChatView {
     pub shell: AppShell,
@@ -894,14 +922,18 @@ pub struct ChatView {
     queued_prompts: HashMap<String, PromptQueue>,
     /// Workspace files indexed for composer `@`-mentions.
     mention_files: Vec<String>,
+    /// Unique workspace-relative directory paths derived from `mention_files`.
+    mention_folders: Vec<String>,
+    /// Active drill-down category in the `@`-mention menu.
+    mention_scope: Option<MentionScope>,
     /// Workspace the mention index was built for.
     mention_scan_workspace: Option<PathBuf>,
     /// True while a workspace scan is running.
     mention_scan_started: bool,
     /// Highlighted row in the mention popover.
     mention_selected: usize,
-    /// Query dismissed with Escape, kept hidden until the token changes.
-    mention_dismissed: Option<String>,
+    /// `@` byte offset dismissed with Escape, kept hidden until leaving that token.
+    mention_dismissed: Option<usize>,
     /// Transcript recap to prefix onto the next prompt of a forked session.
     fork_context: HashMap<String, String>,
     /// Armed edit-and-resend awaiting composer submit.
@@ -1092,6 +1124,8 @@ impl ChatView {
             find: ConversationFind::default(),
             queued_prompts: HashMap::new(),
             mention_files: Vec::new(),
+            mention_folders: Vec::new(),
+            mention_scope: None,
             mention_scan_workspace: None,
             mention_scan_started: false,
             mention_selected: 0,
@@ -6652,22 +6686,258 @@ impl ChatView {
         crate::workspace_files::mention_token(&self.content, self.cursor_offset())
     }
 
-    fn mention_matches(&self) -> Vec<String> {
-        let Some((_, query)) = self.mention_query() else {
+    fn mention_entries(&self) -> Vec<MentionEntry> {
+        let Some((at, query)) = self.mention_query() else {
             return Vec::new();
         };
-        if self.mention_dismissed.as_deref() == Some(query.as_str()) {
+        if self.mention_dismissed == Some(at) {
             return Vec::new();
         }
-        crate::workspace_files::rank(
-            &self.mention_files,
-            &query,
-            crate::workspace_files::MAX_MATCHES,
-        )
+        let trimmed = query.trim();
+        let browse_categories = [
+            MentionEntry {
+                section: "Browse",
+                icon: "file",
+                logo: None,
+                label: "Files".to_string(),
+                detail: "Search workspace files".to_string(),
+                kind: MentionEntryKind::Scope(MentionScope::Files),
+            },
+            MentionEntry {
+                section: "Browse",
+                icon: "folder",
+                logo: None,
+                label: "Directories".to_string(),
+                detail: "Search workspace folders".to_string(),
+                kind: MentionEntryKind::Scope(MentionScope::Directories),
+            },
+            MentionEntry {
+                section: "Browse",
+                icon: "chat",
+                logo: None,
+                label: "Conversation".to_string(),
+                detail: "Search conversations".to_string(),
+                kind: MentionEntryKind::Scope(MentionScope::Conversations),
+            },
+            MentionEntry {
+                section: "Browse",
+                icon: "terminal",
+                logo: None,
+                label: "Terminal".to_string(),
+                detail: "Reference terminal context".to_string(),
+                kind: MentionEntryKind::TerminalContext,
+            },
+        ];
+
+        let mut entries = Vec::new();
+        match self.mention_scope {
+            Some(MentionScope::Files) => {
+                for relative in crate::workspace_files::rank(&self.mention_files, trimmed, 12) {
+                    let (parent, name) = match relative.rsplit_once('/') {
+                        Some((parent, name)) => (format!("{parent}/"), name.to_string()),
+                        None => (String::new(), relative.clone()),
+                    };
+                    entries.push(MentionEntry {
+                        section: "Files",
+                        icon: "file",
+                        logo: None,
+                        label: name,
+                        detail: parent,
+                        kind: MentionEntryKind::File(relative),
+                    });
+                }
+            }
+            Some(MentionScope::Directories) => {
+                for relative in crate::workspace_files::rank(&self.mention_folders, trimmed, 12) {
+                    let clean = relative.trim_end_matches('/');
+                    let (parent, name) = match clean.rsplit_once('/') {
+                        Some((parent, name)) => (format!("{parent}/"), name.to_string()),
+                        None => (String::new(), clean.to_string()),
+                    };
+                    entries.push(MentionEntry {
+                        section: "Directories",
+                        icon: "folder",
+                        logo: None,
+                        label: name,
+                        detail: parent,
+                        kind: MentionEntryKind::Directory(relative),
+                    });
+                }
+            }
+            Some(MentionScope::Conversations) => {
+                let mut matched: Vec<_> = self
+                    .shell
+                    .sidebar
+                    .session_list
+                    .sessions
+                    .iter()
+                    .filter(|s| !s.is_archived)
+                    .filter_map(|s| {
+                        crate::workspace_files::fuzzy_score(&s.title, trimmed)
+                            .map(|score| (score, s))
+                    })
+                    .collect();
+                matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+                for (_, session) in matched.into_iter().take(10) {
+                    let detail = session
+                        .project_name()
+                        .map(str::to_string)
+                        .unwrap_or_default();
+                    entries.push(MentionEntry {
+                        section: "Conversations",
+                        icon: "chat",
+                        logo: None,
+                        label: session.title.clone(),
+                        detail,
+                        kind: MentionEntryKind::Conversation {
+                            id: session.id.clone(),
+                            title: session.title.clone(),
+                        },
+                    });
+                }
+            }
+            None if trimmed.is_empty() => {
+                entries.extend(browse_categories);
+                let mut seen_plugins = std::collections::HashSet::new();
+                for ext in &self.extensions_page.extensions {
+                    if seen_plugins.insert(ext.name.to_lowercase()) {
+                        entries.push(MentionEntry {
+                            section: "Plugins",
+                            icon: "extensions",
+                            logo: Some((ext.id.clone(), ext.category.clone())),
+                            label: ext.name.clone(),
+                            detail: ext.description.clone(),
+                            kind: MentionEntryKind::Extension {
+                                name: ext.name.clone(),
+                            },
+                        });
+                    }
+                }
+                for skill in &self.extensions_page.runtime_skills {
+                    if seen_plugins.insert(skill.name.to_lowercase()) {
+                        entries.push(MentionEntry {
+                            section: "Plugins",
+                            icon: "extensions",
+                            logo: Some((skill.name.clone(), "skill".to_string())),
+                            label: skill.name.clone(),
+                            detail: skill.description.clone(),
+                            kind: MentionEntryKind::Extension {
+                                name: skill.name.clone(),
+                            },
+                        });
+                    }
+                }
+                if seen_plugins.is_empty() {
+                    entries.push(MentionEntry {
+                        section: "Plugins",
+                        icon: "extensions",
+                        logo: None,
+                        label: "Browse Extensions & Skills".to_string(),
+                        detail: "Install or enable plugins in Extensions".to_string(),
+                        kind: MentionEntryKind::OpenExtensions,
+                    });
+                }
+            }
+            None => {
+                for entry in browse_categories {
+                    if crate::workspace_files::fuzzy_score(&entry.label, trimmed).is_some() {
+                        entries.push(entry);
+                    }
+                }
+                for relative in crate::workspace_files::rank(&self.mention_files, trimmed, 5) {
+                    let (parent, name) = match relative.rsplit_once('/') {
+                        Some((parent, name)) => (format!("{parent}/"), name.to_string()),
+                        None => (String::new(), relative.clone()),
+                    };
+                    entries.push(MentionEntry {
+                        section: "Files",
+                        icon: "file",
+                        logo: None,
+                        label: name,
+                        detail: parent,
+                        kind: MentionEntryKind::File(relative),
+                    });
+                }
+                for relative in crate::workspace_files::rank(&self.mention_folders, trimmed, 3) {
+                    let clean = relative.trim_end_matches('/');
+                    let (parent, name) = match clean.rsplit_once('/') {
+                        Some((parent, name)) => (format!("{parent}/"), name.to_string()),
+                        None => (String::new(), clean.to_string()),
+                    };
+                    entries.push(MentionEntry {
+                        section: "Directories",
+                        icon: "folder",
+                        logo: None,
+                        label: name,
+                        detail: parent,
+                        kind: MentionEntryKind::Directory(relative),
+                    });
+                }
+                let mut convos: Vec<_> = self
+                    .shell
+                    .sidebar
+                    .session_list
+                    .sessions
+                    .iter()
+                    .filter(|s| !s.is_archived)
+                    .filter_map(|s| {
+                        crate::workspace_files::fuzzy_score(&s.title, trimmed)
+                            .map(|score| (score, s))
+                    })
+                    .collect();
+                convos.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+                for (_, session) in convos.into_iter().take(3) {
+                    entries.push(MentionEntry {
+                        section: "Conversations",
+                        icon: "chat",
+                        logo: None,
+                        label: session.title.clone(),
+                        detail: session
+                            .project_name()
+                            .map(str::to_string)
+                            .unwrap_or_default(),
+                        kind: MentionEntryKind::Conversation {
+                            id: session.id.clone(),
+                            title: session.title.clone(),
+                        },
+                    });
+                }
+                for ext in &self.extensions_page.extensions {
+                    if crate::workspace_files::fuzzy_score(&ext.name, trimmed).is_some() {
+                        entries.push(MentionEntry {
+                            section: "Plugins",
+                            icon: "extensions",
+                            logo: Some((ext.id.clone(), ext.category.clone())),
+                            label: ext.name.clone(),
+                            detail: ext.description.clone(),
+                            kind: MentionEntryKind::Extension {
+                                name: ext.name.clone(),
+                            },
+                        });
+                    }
+                }
+                for skill in &self.extensions_page.runtime_skills {
+                    if crate::workspace_files::fuzzy_score(&skill.name, trimmed).is_some() {
+                        entries.push(MentionEntry {
+                            section: "Plugins",
+                            icon: "extensions",
+                            logo: Some((skill.name.clone(), "skill".to_string())),
+                            label: skill.name.clone(),
+                            detail: skill.description.clone(),
+                            kind: MentionEntryKind::Extension {
+                                name: skill.name.clone(),
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        entries
     }
 
     fn mention_popover_open(&self) -> bool {
-        self.mention_query().is_some() && !self.mention_matches().is_empty()
+        self.mention_query().is_some()
+            && (self.mention_scope.is_some() || !self.mention_entries().is_empty())
     }
 
     /// Indexes the workspace on first use and re-indexes after a workspace
@@ -6681,16 +6951,22 @@ impl ChatView {
         self.mention_scan_started = true;
         self.mention_scan_workspace = Some(self.workspace.clone());
         self.mention_files.clear();
+        self.mention_folders.clear();
         self.mention_selected = 0;
         let workspace = self.workspace.clone();
         cx.spawn(async move |this, cx| {
-            let files = cx
+            let (files, folders) = cx
                 .background_executor()
-                .spawn(async move { crate::workspace_files::scan(&workspace) })
+                .spawn(async move {
+                    let files = crate::workspace_files::scan(&workspace);
+                    let folders = crate::workspace_files::folders_from_files(&files);
+                    (files, folders)
+                })
                 .await;
             this.update(cx, |view, cx| {
                 view.mention_scan_started = false;
                 view.mention_files = files;
+                view.mention_folders = folders;
                 cx.notify();
             })
             .ok();
@@ -6699,7 +6975,7 @@ impl ChatView {
     }
 
     fn move_mention_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let count = self.mention_matches().len();
+        let count = self.mention_entries().len();
         if count == 0 {
             return;
         }
@@ -6708,39 +6984,86 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Replaces the active `@token` with the highlighted path and stages the
-    /// file as a prompt attachment.
+    /// Replaces the active `@token` with the highlighted entry (or drills into a category).
     fn accept_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((start, _)) = self.mention_query() else {
-            return false;
-        };
-        let matches = self.mention_matches();
-        let Some(relative) = matches
-            .get(self.mention_selected.min(matches.len().saturating_sub(1)))
+        let entries = self.mention_entries();
+        let Some(entry) = entries
+            .get(self.mention_selected.min(entries.len().saturating_sub(1)))
             .cloned()
         else {
             return false;
         };
+        self.accept_mention_entry(entry, window, cx)
+    }
+
+    fn accept_mention_entry(
+        &mut self,
+        entry: MentionEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((start, _)) = self.mention_query() else {
+            return false;
+        };
         let cursor = self.cursor_offset();
-        let insert = format!("@{relative} ");
-        let mut content = String::with_capacity(self.content.len() + insert.len());
-        content.push_str(&self.content[..start]);
-        content.push_str(&insert);
-        content.push_str(&self.content[cursor..]);
-        self.content = content;
-        let position = start + insert.len();
-        self.selected_range = position..position;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        self.mention_selected = 0;
-        self.mention_dismissed = None;
-        self.composer_undo_break = true;
-        let path = self
-            .workspace
-            .join(&relative)
-            .to_string_lossy()
-            .to_string();
-        self.stage_attachment(path, window, cx);
+        let replace_token = |this: &mut Self, insert: &str| {
+            let mut content = String::with_capacity(this.content.len() + insert.len());
+            content.push_str(&this.content[..start]);
+            content.push_str(insert);
+            content.push_str(&this.content[cursor..]);
+            this.content = content;
+            let position = start + insert.len();
+            this.selected_range = position..position;
+            this.selection_reversed = false;
+            this.marked_range = None;
+            this.mention_selected = 0;
+            this.mention_dismissed = None;
+            this.composer_undo_break = true;
+        };
+        match entry.kind {
+            MentionEntryKind::Scope(scope) => {
+                replace_token(self, "@");
+                self.mention_scope = Some(scope);
+                cx.notify();
+                return true;
+            }
+            MentionEntryKind::File(relative) => {
+                replace_token(self, &format!("@{relative} "));
+                self.mention_scope = None;
+                let path = self
+                    .workspace
+                    .join(&relative)
+                    .to_string_lossy()
+                    .to_string();
+                self.stage_attachment(path, window, cx);
+            }
+            MentionEntryKind::Directory(relative) => {
+                replace_token(self, &format!("@{relative} "));
+                self.mention_scope = None;
+            }
+            MentionEntryKind::Conversation { title, .. } => {
+                let token = if title.contains(char::is_whitespace) {
+                    format!("@\"{title}\" ")
+                } else {
+                    format!("@{title} ")
+                };
+                replace_token(self, &token);
+                self.mention_scope = None;
+            }
+            MentionEntryKind::TerminalContext => {
+                replace_token(self, "@terminal ");
+                self.mention_scope = None;
+            }
+            MentionEntryKind::Extension { name } => {
+                replace_token(self, &format!("@{name} "));
+                self.mention_scope = None;
+            }
+            MentionEntryKind::OpenExtensions => {
+                replace_token(self, "");
+                self.mention_scope = None;
+                self.open_extensions(cx);
+            }
+        }
         self.sync_draft(true, cx);
         cx.notify();
         true
@@ -6759,9 +7082,23 @@ impl ChatView {
         }
         match keystroke.key.as_str() {
             "escape" => {
-                self.mention_dismissed = self.mention_query().map(|(_, query)| query);
+                self.mention_dismissed = self.mention_query().map(|(at, _)| at);
+                self.mention_scope = None;
                 cx.notify();
                 true
+            }
+            "backspace" if self.mention_scope.is_some() => {
+                if self
+                    .mention_query()
+                    .is_some_and(|(_, query)| query.is_empty())
+                {
+                    self.mention_scope = None;
+                    self.mention_selected = 0;
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
             }
             "up" | "arrowup" => {
                 self.move_mention_selection(-1, cx);
@@ -8659,7 +8996,7 @@ impl ChatView {
         cx.notify();
     }
 
-    fn on_submit(&mut self, _: &shortcuts::SubmitPrompt, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_submit(&mut self, _: &shortcuts::SubmitPrompt, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_teams {
             self.run_team_action("start", cx);
             return;
@@ -8677,6 +9014,9 @@ impl ChatView {
             return;
         }
         if self.handle_modal_key("enter", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.mention_popover_open() && self.accept_mention(window, cx) {
             return;
         }
         self.submit_prompt(cx);
@@ -9348,8 +9688,8 @@ impl ChatView {
         {
             if self.handle_mention_key(event, window, cx) {
                 cx.stop_propagation();
+                return;
             }
-            return;
         }
         if self.show_teams && !self.shell.active_modal.is_open() {
             let key = event.keystroke.key.as_str();
@@ -10266,6 +10606,29 @@ impl ChatView {
             return;
         };
         self.attachments.remove(index);
+        if let Ok(relative) = std::path::Path::new(path).strip_prefix(&self.workspace) {
+            let rel = relative.to_string_lossy().replace('\\', "/");
+            if !rel.is_empty() {
+                let with_space = format!("@{rel} ");
+                let bare = format!("@{rel}");
+                let next = if self.content.contains(&with_space) {
+                    self.content.replacen(&with_space, "", 1)
+                } else if self.content.contains(&bare) {
+                    self.content.replacen(&bare, "", 1)
+                } else {
+                    self.content.clone()
+                };
+                if next != self.content {
+                    self.content = next;
+                    let len = self.content.len();
+                    let start = self.selected_range.start.min(len);
+                    let end = self.selected_range.end.min(len);
+                    self.selected_range = start..end;
+                    self.marked_range = None;
+                    self.composer_undo_break = true;
+                }
+            }
+        }
         if !self
             .outgoing_attachments
             .iter()
@@ -10274,6 +10637,7 @@ impl ChatView {
             self.outgoing_attachments.push(path.to_string());
         }
         self.attachment_reveal(cx, path).exit(window, cx);
+        self.sync_draft(true, cx);
         cx.notify();
     }
 
@@ -10736,6 +11100,8 @@ impl ChatView {
 
         if self.mention_query().is_some() {
             self.ensure_mention_files(cx);
+        } else if self.mention_scope.is_some() {
+            self.mention_scope = None;
         }
 
         let running = self.active_turn_running();
@@ -10775,6 +11141,7 @@ impl ChatView {
             if !outgoing {
                 reveal.ensure(window, cx, 1.0);
             }
+            let values = reveal.values(cx);
             let selector = SharedString::from(format!(
                 "attach_chip_{}",
                 motion::slot(&format!("attachment_reveal:{path}"))
@@ -10794,43 +11161,54 @@ impl ChatView {
                 .max_w(px(220.0))
                 .px(px(8.0))
                 .py(px(3.0))
-                .rounded(px(6.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .bg(theme.mockup_chip)
                 .border_1()
-                .border_color(theme.mockup_border);
+                .border_color(theme.mockup_border)
+                .opacity(values.opacity.clamp(0.0, 1.0));
             if !outgoing {
                 chip = chip
                     .cursor_pointer()
+                    .hover(|style| style.bg(theme.mockup_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.remove_attachment(&path, window, cx);
                     }));
             }
             chips_row = chips_row.child(
-                reveal
-                    .values(cx)
-                    .apply(chip)
-                    .child(
-                        div()
-                            .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
-                            .text_color(theme.mockup_text_muted)
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
-                            .text_color(theme.mockup_text_dim)
-                            .flex_none()
-                            .child("✕"),
-                    ),
+                chip.child(
+                    div()
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_muted)
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .flex_none()
+                        .child("✕"),
+                ),
             );
         }
-        let attachment_chips = (!self.attachments.is_empty()
-            || !self.outgoing_attachments.is_empty())
-        .then_some(chips_row);
+        let chips_visible =
+            !self.attachments.is_empty() || !self.outgoing_attachments.is_empty();
+        let row_reveal = motion::RevealMotion::for_identity(
+            cx.entity().entity_id(),
+            "attachment_row_reveal",
+            "composer",
+        );
+        if chips_visible {
+            row_reveal.enter(window, cx);
+        } else if motion::MotionSystem::has(&*cx, row_reveal.spatial) {
+            row_reveal.exit(window, cx);
+        }
+        let row_values = row_reveal.values(cx);
+        let attachment_chips = (chips_visible || row_values.is_visible())
+            .then(|| row_reveal.collapsible(chips_row, row_values));
 
         let queued_strip = self
             .shell
@@ -10907,7 +11285,9 @@ impl ChatView {
                                         "Send next — stops the current turn to run this",
                                     ))
                                     .cursor_pointer()
-                                    .p(px(2.0))
+                                    .p(px(4.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                    .hover(|style| style.bg(theme.mockup_hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.steer_queued_prompt(id, cx);
                                     }))
@@ -10922,7 +11302,9 @@ impl ChatView {
                                     .debug_selector(move || remove_id.to_string())
                                     .tooltip(text_tooltip("Remove from queue"))
                                     .cursor_pointer()
-                                    .p(px(2.0))
+                                    .p(px(4.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                    .hover(|style| style.bg(theme.mockup_hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.remove_queued_prompt(id, cx);
                                     }))
@@ -11201,14 +11583,17 @@ impl ChatView {
         let slash_popover = (!slash_matches.is_empty() && !running && !clarifying).then(|| {
             let selected = self.slash_selection();
             let mut popover = div()
+                .id("composer_slash_commands_popover")
                 .absolute()
                 .left_0()
-                .bottom(px(150.0))
+                .bottom(relative(1.0))
+                .mb(px(8.0))
                 .w(px(380.0))
                 .max_w_full()
                 .max_h(px(220.0))
+                .overflow_y_scroll()
                 .p_1()
-                .rounded(px(12.0))
+                .rounded(px(crate::theme::RadiusTokens::PANEL))
                 .bg(theme.mockup_surface_raised)
                 .border_1()
                 .border_color(theme.mockup_accent_border)
@@ -11264,21 +11649,44 @@ impl ChatView {
             popover
         });
 
-        let mention_matches = self.mention_matches();
-        let mention_popover = (!mention_matches.is_empty() && !running && !clarifying).then(|| {
-            let selected = self.mention_selected.min(mention_matches.len() - 1);
+        let mention_entries = self.mention_entries();
+        let mention_open = self.mention_query().is_some()
+            && !running
+            && !clarifying
+            && (self.mention_scope.is_some() || !mention_entries.is_empty());
+        let mention_reveal = motion::RevealMotion::for_identity(
+            cx.entity().entity_id(),
+            "mention_popover_reveal",
+            "composer",
+        );
+        if mention_open {
+            mention_reveal.enter(window, cx);
+        } else if motion::MotionSystem::has(&*cx, mention_reveal.spatial) {
+            mention_reveal.remove(cx);
+        }
+        let mention_popover = mention_open.then(|| {
+            let selected = if mention_entries.is_empty() {
+                0
+            } else {
+                self.mention_selected.min(mention_entries.len() - 1)
+            };
+            let reveal_values = mention_reveal.values(cx);
             let mut popover = div()
+                .id("composer_mention_files_popover")
                 .absolute()
                 .left_0()
-                .bottom(px(150.0))
-                .w(px(420.0))
+                .bottom(relative(1.0))
+                .mb(px(8.0 + motion::REVEAL_RISE * (1.0 - reveal_values.spatial.clamp(0.0, 1.0))))
+                .opacity(reveal_values.opacity.clamp(0.0, 1.0))
+                .w(px(480.0))
                 .max_w_full()
-                .max_h(px(300.0))
+                .max_h(px(320.0))
+                .overflow_y_scroll()
                 .p_1()
-                .rounded(px(12.0))
+                .rounded(px(crate::theme::RadiusTokens::PANEL))
                 .bg(theme.mockup_surface_raised)
                 .border_1()
-                .border_color(theme.mockup_accent_border)
+                .border_color(theme.mockup_border_strong)
                 .shadow(vec![BoxShadow {
                     color: gpui::rgba(0x00000066).into(),
                     offset: point(px(0.0), px(8.0)),
@@ -11286,55 +11694,147 @@ impl ChatView {
                     spread_radius: px(0.0),
                 }])
                 .debug_selector(|| "composer_mention_files".into());
-            for (index, relative) in mention_matches.into_iter().enumerate() {
-                let is_selected = index == selected;
-                let (parent, name) = match relative.rsplit_once('/') {
-                    Some((parent, name)) => (format!("{parent}/"), name.to_string()),
-                    None => (String::new(), relative.clone()),
+
+            if let Some(scope) = self.mention_scope {
+                let scope_label = match scope {
+                    MentionScope::Files => "Files",
+                    MentionScope::Directories => "Directories",
+                    MentionScope::Conversations => "Conversation",
                 };
-                let row_id = SharedString::from(format!("mention_{index}"));
                 popover = popover.child(
                     div()
-                        .id(row_id)
-                        .debug_selector(move || format!("mention_row_{index}"))
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(8.0))
-                        .bg(if is_selected {
-                            theme.mockup_accent_chip_bg
-                        } else {
-                            gpui::rgba(0x00000000)
-                        })
-                        .hover(|this| this.bg(theme.mockup_hover))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.mention_selected = index;
-                            this.accept_mention(window, cx);
-                        }))
+                        .py(px(5.0))
+                        .border_b_1()
+                        .border_color(theme.mockup_border)
                         .child(
                             div()
-                                .flex_none()
-                                .font_family(theme.font_mono()[0].clone())
-                                .text_size(px(12.5))
-                                .text_color(theme.mockup_text)
-                                .child(name),
+                                .id("mention_scope_back")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_color(theme.mockup_text_dim)
+                                .hover(|s| s.bg(theme.mockup_hover).text_color(theme.mockup_text))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.mention_scope = None;
+                                    this.mention_selected = 0;
+                                    cx.notify();
+                                }))
+                                .child("‹ Browse"),
                         )
-                        .when(!parent.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(theme.mockup_text_dim)
-                                    .child(parent),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_color(theme.mockup_text_dim)
+                                .child("/"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_color(theme.mockup_text_bright)
+                                .child(scope_label),
+                        ),
                 );
+            }
+
+            if mention_entries.is_empty() {
+                popover = popover.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(14.0))
+                        .text_size(px(12.5))
+                        .text_color(theme.mockup_text_dim)
+                        .child("No matching items"),
+                );
+            } else {
+                let mut last_section: Option<&'static str> = None;
+                for (index, entry) in mention_entries.into_iter().enumerate() {
+                    if self.mention_scope.is_none() && last_section != Some(entry.section) {
+                        last_section = Some(entry.section);
+                        popover = popover.child(
+                            div()
+                                .w_full()
+                                .px(px(10.0))
+                                .pt(px(6.0))
+                                .pb(px(3.0))
+                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_color(theme.mockup_text_dim)
+                                .child(entry.section),
+                        );
+                    }
+                    let is_selected = index == selected;
+                    let row_id = SharedString::from(format!("mention_{index}"));
+                    popover = popover.child(
+                        div()
+                            .id(row_id)
+                            .debug_selector(move || format!("mention_row_{index}"))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::ROW))
+                            .bg(if is_selected {
+                                theme.mockup_row_hover
+                            } else {
+                                gpui::rgba(0x00000000)
+                            })
+                            .hover(|this| this.bg(theme.mockup_hover))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.mention_selected = index;
+                                this.accept_mention(window, cx);
+                            }))
+                            .child(if let Some((logo_id, logo_category)) = &entry.logo {
+                                crate::ui::modals::extensions::render_logo_badge(
+                                    theme,
+                                    None,
+                                    None,
+                                    logo_id,
+                                    logo_category,
+                                    16.0,
+                                    false,
+                                )
+                            } else {
+                                div()
+                                    .size(px(16.0))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        crate::ui::icon_svg(entry.icon, 14.0)
+                                            .text_color(theme.mockup_text_dim),
+                                    )
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(13.0))
+                                    .text_color(theme.mockup_text_bright)
+                                    .child(entry.label),
+                            )
+                            .when(!entry.detail.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.mockup_text_dim)
+                                        .child(entry.detail),
+                                )
+                            }),
+                    );
+                }
             }
             popover
         });
@@ -11362,7 +11862,14 @@ impl ChatView {
             };
             state.render(theme, &handlers)
         });
-        let mut composer = if session {
+        let mut composer_card = div().relative().w_full().child(glow);
+        if let Some(popover) = slash_popover {
+            composer_card = composer_card.child(popover);
+        }
+        if let Some(popover) = mention_popover {
+            composer_card = composer_card.child(popover);
+        }
+        let composer = if session {
             div()
                 .w_full()
                 .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
@@ -11408,17 +11915,10 @@ impl ChatView {
                     |c, stack| c.child(stack),
                 )
                 .when_some(clarification_card, |c, card| c.child(card))
-                .child(div().w_full().child(glow))
+                .child(composer_card)
         } else {
-            glow
+            composer_card
         };
-        composer = composer.relative();
-        if let Some(popover) = slash_popover {
-            composer = composer.child(popover);
-        }
-        if let Some(popover) = mention_popover {
-            composer = composer.child(popover);
-        }
         composer
     }
 

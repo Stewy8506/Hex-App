@@ -317,7 +317,7 @@ impl CheckpointsModal {
                     .gap(px(6.0))
                     .h(px(34.0))
                     .px(px(12.0))
-                    .rounded(px(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(if capture_ready {
                         theme.mockup_accent_chip_bg
                     } else {
@@ -436,7 +436,7 @@ fn render_checkpoint_row(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .font_family(theme.typography.font_mono[0].clone())
+                        .font_family(theme.font_mono()[0].clone())
                         .text_size(px(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(when)

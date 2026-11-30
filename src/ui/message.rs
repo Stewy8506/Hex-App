@@ -1314,7 +1314,7 @@ impl UserMessageCard {
                     .gap(px(4.0))
                     .px(px(6.0))
                     .py(px(3.0))
-                    .rounded(px(5.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .text_size(px(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .cursor_pointer()

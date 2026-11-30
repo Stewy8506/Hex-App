@@ -127,6 +127,42 @@ pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
         .collect()
 }
 
+/// Extracts sorted unique relative folder paths (e.g. `src/`, `src/ui/`) from scanned files.
+pub fn folders_from_files(files: &[String]) -> Vec<String> {
+    let mut dirs = std::collections::BTreeSet::new();
+    for file in files {
+        let mut idx = 0;
+        while let Some(slash) = file[idx..].find('/') {
+            let end = idx + slash + 1;
+            dirs.insert(file[..end].to_string());
+            idx = end;
+        }
+    }
+    dirs.into_iter().collect()
+}
+
+/// Fuzzy-scores `haystack` against `needle`:
+/// `0` = exact prefix, `1` = word/path-segment prefix, `2` = contiguous substring, `3` = subsequence.
+pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<(u8, usize, usize)> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return Some((0, 0, haystack.len()));
+    }
+    let lower = haystack.to_lowercase();
+    if lower.starts_with(&needle) {
+        return Some((0, 0, haystack.len()));
+    }
+    if let Some(pos) = lower.find(&needle) {
+        let at_boundary = pos == 0
+            || matches!(
+                lower[..pos].chars().last(),
+                Some('/' | '_' | '-' | ' ' | '.')
+            );
+        return Some((if at_boundary { 1 } else { 2 }, pos, haystack.len()));
+    }
+    subsequence_position(&lower, &needle).map(|pos| (3, pos, haystack.len()))
+}
+
 fn subsequence_position(haystack: &str, needle: &str) -> Option<usize> {
     let mut haystack_chars = haystack.char_indices();
     let mut first = None;

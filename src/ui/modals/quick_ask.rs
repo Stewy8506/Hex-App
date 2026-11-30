@@ -264,7 +264,7 @@ impl QuickAskModal {
                         .gap(px(6.0))
                         .h(px(30.0))
                         .px(px(11.0))
-                        .rounded(px(7.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(if ready {
                             theme.mockup_accent_chip_bg
                         } else {
@@ -392,7 +392,7 @@ impl QuickAskModal {
                         .gap(px(6.0))
                         .h(px(30.0))
                         .px(px(11.0))
-                        .rounded(px(7.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_accent_chip_bg)
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
