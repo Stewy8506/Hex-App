@@ -968,6 +968,9 @@ pub struct ChatView {
     dock_badge_count: usize,
     /// In-conversation find bar state (Cmd+F).
     find: ConversationFind,
+    /// Feed revision the find matches were last computed against, so live
+    /// feed mutations re-run the search instead of jumping to stale rows.
+    find_feed_revision: u64,
     /// Prompts queued per session while a turn is running.
     queued_prompts: HashMap<String, PromptQueue>,
     /// Workspace files indexed for composer `@`-mentions.
@@ -982,6 +985,10 @@ pub struct ChatView {
     mention_scan_started: bool,
     /// Highlighted row in the mention popover.
     mention_selected: usize,
+    /// Scroll handle for the mention popover so keyboard selection stays visible.
+    mention_scroll: gpui::ScrollHandle,
+    /// Popover child index per mention row (section headers shift row offsets).
+    mention_child_indices: Vec<usize>,
     /// `@` byte offset dismissed with Escape, kept hidden until leaving that token.
     mention_dismissed: Option<usize>,
     /// Currently hovered turn index in the right-edge turn minimap.
@@ -1105,6 +1112,14 @@ impl ChatView {
         persist_preferences: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        // ⌘Q and other quit paths never reach on_close_window; persist drafts
+        // (and queued prompts folded into them) before the process exits.
+        cx.on_app_quit(|view, _cx| {
+            view.fold_queues_into_drafts();
+            view.flush_drafts();
+            async {}
+        })
+        .detach();
         let has_workspace = !workspace.as_os_str().is_empty();
         let workspace_name = if has_workspace {
             workspace
@@ -1178,6 +1193,7 @@ impl ChatView {
             unread_completions: 0,
             dock_badge_count: 0,
             find: ConversationFind::default(),
+            find_feed_revision: 0,
             queued_prompts: HashMap::new(),
             mention_files: Vec::new(),
             mention_folders: Vec::new(),
@@ -1185,6 +1201,8 @@ impl ChatView {
             mention_scan_workspace: None,
             mention_scan_started: false,
             mention_selected: 0,
+            mention_scroll: gpui::ScrollHandle::new(),
+            mention_child_indices: Vec::new(),
             mention_dismissed: None,
             hovered_turn_ix: None,
             last_hovered_turn_ix: None,
@@ -2822,8 +2840,8 @@ impl ChatView {
         }) else {
             return;
         };
-        let content = match self.shell.feed.messages[index].as_ref() {
-            MessageItem::User(card) => card.content.clone(),
+        let (content, attachments) = match self.shell.feed.messages[index].as_ref() {
+            MessageItem::User(card) => (card.content.clone(), card.attachments.clone()),
             _ => return,
         };
         let items: Vec<Rc<MessageItem>> = self.shell.feed.messages[..index].to_vec();
@@ -2835,9 +2853,18 @@ impl ChatView {
             turns,
             title,
         });
+        if !self.content.trim().is_empty() {
+            // The edited prompt replaces whatever is in the composer; flush
+            // the previous draft first so the user knows it is overwritten.
+            self.sync_draft(true, cx);
+            self.shell
+                .feed
+                .add_system_notice("The edited prompt replaces your unsent composer draft.");
+        }
+        self.attachments = attachments;
         self.set_editor_content(content, cx);
         self.shell.feed.add_system_notice(
-            "Editing an earlier prompt — sending forks this chat from here.",
+            "Editing an earlier prompt — sending forks this chat from here. Press Esc to cancel.",
         );
         cx.notify();
     }
@@ -2867,6 +2894,7 @@ impl ChatView {
         let rt = self.rt.clone();
         let cwd = self.workspace.to_string_lossy().to_string();
         let model = self.model_id.clone();
+        let prompt_for_restore = prompt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move { bridge.new_session_full(Some(&cwd), model.as_deref()).await })
@@ -2884,12 +2912,24 @@ impl ChatView {
                         view.shell
                             .feed
                             .add_system_notice(format!("Could not fork the chat: {err}"));
+                        // The composer was already cleared; give the prompt
+                        // back so the typed text is not lost.
+                        if let Some((text, attachments)) = prompt_for_restore {
+                            view.attachments = attachments;
+                            view.set_editor_content(text, cx);
+                            view.sync_draft(false, cx);
+                        }
                         cx.notify();
                     }
                     Err(err) => {
                         view.shell
                             .feed
                             .add_system_notice(format!("Fork task aborted: {err}"));
+                        if let Some((text, attachments)) = prompt_for_restore {
+                            view.attachments = attachments;
+                            view.set_editor_content(text, cx);
+                            view.sync_draft(false, cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -7032,8 +7072,18 @@ impl ChatView {
             self.queue_prompt(text, cx);
             return;
         }
+        if self.route_slash_command(&text, cx) {
+            return;
+        }
         if let Some(plan) = self.pending_edit_resend.clone() {
             if self.shell.active_session_id.as_deref() == Some(plan.session_id.as_str()) {
+                if self.creating_session {
+                    self.shell
+                        .feed
+                        .add_system_notice("Already creating a session — try again in a moment.");
+                    cx.notify();
+                    return;
+                }
                 if !self.bridge.is_connected() {
                     self.shell.feed.add_system_notice(
                         "Not connected to the HEX runtime — cannot fork the chat.",
@@ -7047,9 +7097,6 @@ impl ChatView {
                 return;
             }
             self.pending_edit_resend = None;
-        }
-        if self.route_slash_command(&text, cx) {
-            return;
         }
         if self.show_home {
             self.create_session_for_prompt(text, cx);
@@ -7086,6 +7133,10 @@ impl ChatView {
     /// existing no-op treatment mid-turn.
     fn queue_prompt(&mut self, text: String, cx: &mut Context<Self>) {
         if text.trim_start().starts_with('/') {
+            self.shell.feed.add_system_notice(
+                "Slash commands run at the start of a turn — send it when the current turn finishes.",
+            );
+            cx.notify();
             return;
         }
         if text.trim().is_empty() && self.attachments.is_empty() {
@@ -7094,18 +7145,34 @@ impl ChatView {
         let Some(session_id) = self.shell.active_session_id.clone() else {
             return;
         };
+        // A queued send must never silently fork: cancel any armed
+        // edit-and-resend so the queued prompt sends as a normal turn.
+        if let Some(plan) = &self.pending_edit_resend {
+            if plan.session_id == session_id {
+                self.pending_edit_resend = None;
+                self.shell.feed.add_system_notice(
+                    "Edit-and-resend cancelled — the queued prompt will send as a normal turn.",
+                );
+            }
+        }
         let text_chars = text.chars().count();
-        if !self
-            .queued_prompts
-            .get(&session_id)
-            .is_none_or(|queue| queue.can_push(text_chars))
-        {
-            self.shell.feed.add_system_notice(format!(
-                "Prompt queue is full ({} prompts); send this one after the turn finishes.",
-                crate::prompt_queue::MAX_QUEUED_PROMPTS
-            ));
-            cx.notify();
-            return;
+        if let Some(queue) = self.queued_prompts.get(&session_id) {
+            if queue.at_prompt_cap() {
+                self.shell.feed.add_system_notice(format!(
+                    "Prompt queue is full ({} prompts); send this one after the turn finishes.",
+                    crate::prompt_queue::MAX_QUEUED_PROMPTS
+                ));
+                cx.notify();
+                return;
+            }
+            if queue.at_char_cap(text_chars) {
+                self.shell.feed.add_system_notice(format!(
+                    "Queued prompts would exceed the {}-character budget; send this one after the turn finishes.",
+                    crate::prompt_queue::MAX_QUEUED_CHARS
+                ));
+                cx.notify();
+                return;
+            }
         }
         let attachments = self.take_composer_input(&session_id, cx);
         self.queued_prompts
@@ -7138,6 +7205,15 @@ impl ChatView {
             .is_some_and(PromptQueue::is_empty)
         {
             self.queued_prompts.remove(session_id);
+        }
+        // A queued send must never silently fork over an armed edit.
+        if let Some(plan) = &self.pending_edit_resend {
+            if plan.session_id == session_id {
+                self.pending_edit_resend = None;
+                self.shell.feed.add_system_notice(
+                    "Edit-and-resend cancelled — the queued prompt sends as a normal turn.",
+                );
+            }
         }
         self.trigger_composer_bloom();
         self.start_turn(session_id.to_string(), next.text, next.attachments, cx);
@@ -7493,6 +7569,9 @@ impl ChatView {
         }
         self.mention_selected =
             (self.mention_selected as isize + delta).rem_euclid(count as isize) as usize;
+        if let Some(&child) = self.mention_child_indices.get(self.mention_selected) {
+            self.mention_scroll.scroll_to_item(child);
+        }
         cx.notify();
     }
 
@@ -9521,6 +9600,7 @@ impl ChatView {
     // ------------------------------------------------------------------
 
     fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+        self.fold_queues_into_drafts();
         self.flush_drafts();
         window.remove_window();
     }
@@ -9554,6 +9634,13 @@ impl ChatView {
         if self.handle_modal_key("enter", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            if let Some(index) = self.find.step(1) {
+                self.feed_list.scroll_to_reveal_item(index);
+            }
+            cx.notify();
+            return;
+        }
         if self.mention_popover_open() && self.accept_mention(window, cx) {
             return;
         }
@@ -9568,6 +9655,7 @@ impl ChatView {
     ) {
         if self.active_turn_running()
             || self.shell.active_modal.is_open()
+            || self.find.is_open()
             || self.show_teams
             || self.show_notebooks
             || self.show_extensions
@@ -9643,6 +9731,7 @@ impl ChatView {
 
     fn refresh_find(&mut self, cx: &mut Context<Self>) {
         self.find.recompute(&self.shell.feed.messages);
+        self.find_feed_revision = self.shell.feed.revision();
         if let Some(index) = self.find.current() {
             self.feed_list.scroll_to_reveal_item(index);
         }
@@ -9727,6 +9816,12 @@ impl ChatView {
             || self.show_tasks
         {
             return;
+        }
+        // Drop registrations that no longer repaint so a stale block from an
+        // old session or layout cannot be swept into the quote.
+        if cx.has_global::<crate::ui::TextSelectionGlobal>() {
+            cx.global_mut::<crate::ui::TextSelectionGlobal>()
+                .prune_stale_blocks(std::time::Duration::from_secs(60));
         }
         let Some(selected) = cx
             .try_global::<crate::ui::TextSelectionGlobal>()
@@ -9820,6 +9915,19 @@ impl ChatView {
         if self.handle_modal_key("escape", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.pending_edit_resend.is_some() {
+            self.pending_edit_resend = None;
+            self.shell
+                .feed
+                .add_system_notice("Edit-and-resend cancelled.");
+            cx.notify();
+            return;
+        }
+        if self.find.is_open() {
+            self.find.reset();
+            cx.notify();
+            return;
+        }
         self.cancel_turn(cx);
     }
 
@@ -9870,13 +9978,21 @@ impl ChatView {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
-        } else if let Some(selected) = cx
-            .try_global::<crate::ui::TextSelectionGlobal>()
-            .and_then(|g| g.selected_text())
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected));
-        } else if let Some(text) = self.last_assistant_content() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        } else {
+            let selected = if cx.has_global::<crate::ui::TextSelectionGlobal>() {
+                let global = cx.global_mut::<crate::ui::TextSelectionGlobal>();
+                global.prune_stale_blocks(std::time::Duration::from_secs(60));
+                global
+                    .selected_text()
+                    .filter(|text| !text.trim().is_empty())
+            } else {
+                None
+            };
+            if let Some(selected) = selected {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            } else if let Some(text) = self.last_assistant_content() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
         }
     }
 
@@ -9915,6 +10031,15 @@ impl ChatView {
 
     fn on_paste(&mut self, _: &shortcuts::Paste, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("cmd-v", cx) {
+            return;
+        }
+        if self.find.is_open() && !self.shell.active_modal.is_open() {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                for ch in text.chars() {
+                    self.find.push_char(ch);
+                }
+                self.refresh_find(cx);
+            }
             return;
         }
         if self.show_tasks && !self.shell.active_modal.is_open() {
@@ -9999,6 +10124,12 @@ impl ChatView {
         if self.handle_modal_key("backspace", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            if self.find.pop_char() {
+                self.refresh_find(cx);
+            }
+            return;
+        }
         if self.show_notebooks {
             self.notebooks_workspace.backspace();
             cx.notify();
@@ -10012,6 +10143,10 @@ impl ChatView {
 
     fn on_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("delete", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.find.is_open() {
+            // The find query has no cursor; delete-forward is a no-op.
             return;
         }
         if self.show_notebooks {
@@ -10029,6 +10164,11 @@ impl ChatView {
         if self.handle_modal_key("left", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            // The find query has no cursor; arrows would only move the
+            // composer's off-screen caret.
+            return;
+        }
         if self.show_notebooks {
             self.notebooks_workspace.move_cursor(-1, false);
             cx.notify();
@@ -10043,6 +10183,9 @@ impl ChatView {
 
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("right", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.find.is_open() {
             return;
         }
         if self.show_notebooks {
@@ -10142,6 +10285,13 @@ impl ChatView {
         if self.handle_modal_key("up", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            if let Some(index) = self.find.step(-1) {
+                self.feed_list.scroll_to_reveal_item(index);
+            }
+            cx.notify();
+            return;
+        }
         if !matching_slash_commands(&self.content).is_empty() {
             self.move_slash_selection(-1, cx);
             return;
@@ -10151,6 +10301,13 @@ impl ChatView {
 
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("down", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.find.is_open() {
+            if let Some(index) = self.find.step(1) {
+                self.feed_list.scroll_to_reveal_item(index);
+            }
+            cx.notify();
             return;
         }
         if !matching_slash_commands(&self.content).is_empty() {
@@ -10535,6 +10692,38 @@ impl ChatView {
         }
         if let Err(error) = self.drafts.flush() {
             log::warn!("failed to persist drafts: {error}");
+        }
+    }
+
+    /// Folds queued prompts into their sessions' drafts ahead of a window
+    /// close or quit. Queues live only in memory, so without this a held
+    /// prompt dies with the window.
+    fn fold_queues_into_drafts(&mut self) {
+        if !self.persist_preferences {
+            return;
+        }
+        let queues: Vec<(String, Vec<String>)> = self
+            .queued_prompts
+            .iter()
+            .map(|(session, queue)| {
+                (
+                    session.clone(),
+                    queue.iter().map(|prompt| prompt.text.clone()).collect(),
+                )
+            })
+            .collect();
+        for (session, texts) in queues {
+            if texts.is_empty() {
+                continue;
+            }
+            let queued = texts.join("\n\n");
+            let merged = match self.drafts.get(&session) {
+                Some(existing) if !existing.trim().is_empty() => {
+                    format!("{queued}\n\n{existing}")
+                }
+                _ => queued,
+            };
+            self.drafts.set(&session, &merged);
         }
     }
 
@@ -12272,6 +12461,7 @@ impl ChatView {
                 .max_w_full()
                 .max_h(px(320.0))
                 .overflow_y_scroll()
+                .track_scroll(&self.mention_scroll)
                 .p_1()
                 .rounded(px(crate::theme::RadiusTokens::PANEL))
                 .bg(theme.mockup_surface_raised)
@@ -12285,6 +12475,7 @@ impl ChatView {
                 }])
                 .debug_selector(|| "composer_mention_files".into());
 
+            let mut popover_children = 0usize;
             if let Some(scope) = self.mention_scope {
                 let scope_label = match scope {
                     MentionScope::Files => "Files",
@@ -12331,6 +12522,7 @@ impl ChatView {
                                 .child(scope_label),
                         ),
                 );
+                popover_children += 1;
             }
 
             if mention_entries.is_empty() {
@@ -12345,6 +12537,7 @@ impl ChatView {
                 );
             } else {
                 let mut last_section: Option<&'static str> = None;
+                let mut mention_child_indices = Vec::new();
                 for (index, entry) in mention_entries.into_iter().enumerate() {
                     if self.mention_scope.is_none() && last_section != Some(entry.section) {
                         last_section = Some(entry.section);
@@ -12358,8 +12551,10 @@ impl ChatView {
                                 .text_color(theme.mockup_text_dim)
                                 .child(entry.section),
                         );
+                        popover_children += 1;
                     }
                     let is_selected = index == selected;
+                    mention_child_indices.push(popover_children);
                     let row_id = SharedString::from(format!("mention_{index}"));
                     popover = popover.child(
                         div()
@@ -12425,6 +12620,7 @@ impl ChatView {
                             }),
                     );
                 }
+                self.mention_child_indices = mention_child_indices;
             }
             popover
         });
@@ -12762,6 +12958,13 @@ impl ChatView {
         let item_count = self.shell.feed.len();
         let feed_revision = self.shell.feed.revision();
         let streaming_row = self.shell.feed.streaming_row_index();
+        // The find bar stores feed row indices; live mutations (streamed
+        // deltas, placeholder removal) would otherwise leave it pointing at
+        // rows that no longer hold the match.
+        if self.find.is_open() && self.find_feed_revision != feed_revision {
+            self.find.recompute_preserving_active(&self.shell.feed.messages);
+            self.find_feed_revision = feed_revision;
+        }
         let same_session = self.feed_synced_session_id == self.shell.active_session_id;
         if !same_session {
             self.feed_list.reset(item_count);
@@ -17938,6 +18141,15 @@ impl EntityInputHandler for ChatView {
                 self.notebooks_workspace.insert_text(new_text);
                 cx.notify();
             }
+            return;
+        }
+        if self.find.is_open() {
+            // IME composition and programmatic edits bypass keydown routing;
+            // send their text into the find query instead of the composer.
+            for ch in new_text.chars() {
+                self.find.push_char(ch);
+            }
+            self.refresh_find(cx);
             return;
         }
         if self.show_extensions && !self.shell.active_modal.is_open() {

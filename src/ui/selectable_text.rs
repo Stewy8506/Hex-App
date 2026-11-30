@@ -2,8 +2,16 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use gpui::*;
+
+/// Registrations that have not repainted within this window are dropped, so
+/// blocks from closed sessions or scrolled-away content never re-enter a
+/// cross-block selection.
+const STALE_BLOCK_CUTOFF: Duration = Duration::from_secs(60);
+/// Hard cap keeping the registry bounded even while a long feed streams.
+const MAX_PAINTED_BLOCKS: usize = 4096;
 
 #[derive(Clone)]
 struct PaintedTextBlock {
@@ -11,6 +19,7 @@ struct PaintedTextBlock {
     text: String,
     bounds: Bounds<Pixels>,
     layout: TextLayout,
+    painted_at: Instant,
 }
 
 impl std::fmt::Debug for PaintedTextBlock {
@@ -50,13 +59,18 @@ impl TextSelectionGlobal {
             existing.text = text;
             existing.bounds = bounds;
             existing.layout = layout;
+            existing.painted_at = Instant::now();
         } else {
             self.blocks.push(PaintedTextBlock {
                 id,
                 text,
                 bounds,
                 layout,
+                painted_at: Instant::now(),
             });
+            if self.blocks.len() > MAX_PAINTED_BLOCKS {
+                self.prune_stale_blocks(STALE_BLOCK_CUTOFF);
+            }
         }
         // Keep blocks in top-to-bottom, left-to-right reading order.
         self.blocks.sort_by(|a, b| {
@@ -72,6 +86,17 @@ impl TextSelectionGlobal {
                         .partial_cmp(&b.bounds.origin.x)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
+        });
+    }
+
+    /// Removes registrations that have not repainted recently. Blocks that
+    /// carry the live selection always survive.
+    pub fn prune_stale_blocks(&mut self, max_age: Duration) {
+        let cutoff = Instant::now().checked_sub(max_age).unwrap_or(Instant::now());
+        self.blocks.retain(|block| {
+            block.painted_at >= cutoff
+                || self.active_id.as_deref() == Some(block.id.as_str())
+                || self.cursor_id.as_deref() == Some(block.id.as_str())
         });
     }
 

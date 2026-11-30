@@ -40,6 +40,17 @@ impl PromptQueue {
             && self.queued_chars() + text_chars <= MAX_QUEUED_CHARS
     }
 
+    /// True when the queue already holds the maximum number of prompts.
+    pub fn at_prompt_cap(&self) -> bool {
+        self.entries.len() >= MAX_QUEUED_PROMPTS
+    }
+
+    /// True when adding `text_chars` more characters would exceed the total
+    /// character budget.
+    pub fn at_char_cap(&self, text_chars: usize) -> bool {
+        self.queued_chars() + text_chars > MAX_QUEUED_CHARS
+    }
+
     /// Appends a prompt and returns its id, or `None` when the queue is full or
     /// the prompt would exceed the total character budget.
     pub fn push(&mut self, text: String, attachments: Vec<String>) -> Option<u64> {
