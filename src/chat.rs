@@ -8430,7 +8430,7 @@ impl ChatView {
         if matches!(key, "backspace" | "delete") {
             let credential_edit = matches!(
                 &self.shell.active_modal,
-                ActiveModal::Extensions(modal) if modal.editing_credential()
+                ActiveModal::Extensions(modal) if modal.editing_credential() || modal.editing_mcp_server()
             );
             if !credential_edit {
                 self.record_modal_edit(TextEditKind::Delete);
@@ -8589,7 +8589,9 @@ impl ChatView {
             let busy = match &self.shell.active_modal {
                 ActiveModal::Account(modal) => modal.busy,
                 ActiveModal::SessionAction(modal) => modal.busy,
-                ActiveModal::Extensions(modal) => modal.busy || modal.editing_credential(),
+                ActiveModal::Extensions(modal) => {
+                    modal.busy || modal.editing_credential() || modal.editing_mcp_server()
+                }
                 ActiveModal::Settings(modal) => modal.busy,
                 _ => false,
             };
@@ -10601,7 +10603,7 @@ impl ChatView {
             ActiveModal::Settings(modal) if modal.is_editing_provider()
         ) || matches!(
             &self.shell.active_modal,
-            ActiveModal::Extensions(modal) if modal.editing_credential()
+            ActiveModal::Extensions(modal) if modal.editing_credential() || modal.editing_mcp_server()
         ) {
             return;
         }
@@ -13298,6 +13300,31 @@ impl ChatView {
         }
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
+        let mcp_bridge = self.bridge.clone();
+        let mcp_rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = mcp_rt
+                .spawn(async move { mcp_bridge.mcp_servers_list().await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => view.extensions_target_mut().apply_mcp_servers(response),
+                    Ok(Err(error)) => view.extensions_target_mut().apply_mcp_error(format!(
+                        "Could not load MCP servers: {}",
+                        extension_error("load MCP servers", &error)
+                    )),
+                    Err(error) => view
+                        .extensions_target_mut()
+                        .apply_mcp_error(format!("MCP server inventory task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let result = rt
                 .spawn(async move {
@@ -13422,6 +13449,9 @@ impl ChatView {
             &interaction,
             ExtensionsInteraction::BeginCredential { .. }
                 | ExtensionsInteraction::CancelCredential
+                | ExtensionsInteraction::McpAdd
+                | ExtensionsInteraction::McpEdit(_)
+                | ExtensionsInteraction::McpCancel
                 | ExtensionsInteraction::Close
         );
         let Some(action) = self
@@ -13540,9 +13570,20 @@ impl ChatView {
             | ExtensionsInteraction::SetCategory(_)
             | ExtensionsInteraction::FocusSearch
             | ExtensionsInteraction::ClearSearch
-            | ExtensionsInteraction::CancelUninstall => unreachable!("local extension interaction"),
+            | ExtensionsInteraction::CancelUninstall
+            | ExtensionsInteraction::McpAdd
+            | ExtensionsInteraction::McpEdit(_)
+            | ExtensionsInteraction::McpRemove(_)
+            | ExtensionsInteraction::McpCancelRemove
+            | ExtensionsInteraction::McpSetScope(_)
+            | ExtensionsInteraction::McpSetTransport(_)
+            | ExtensionsInteraction::McpFocusField(_)
+            | ExtensionsInteraction::McpCancel => unreachable!("local extension interaction"),
             ExtensionsInteraction::BeginCredential { .. } | ExtensionsInteraction::CancelCredential => {}
             ExtensionsInteraction::SubmitCredential => unreachable!("credential submission must produce a save"),
+            ExtensionsInteraction::McpSubmit => unreachable!("MCP submission must produce a save"),
+            ExtensionsInteraction::McpSave(params) => self.save_mcp_server(params, cx),
+            ExtensionsInteraction::McpConfirmRemove(id) => self.remove_mcp_server(id, cx),
         }
         cx.notify();
     }
@@ -14041,6 +14082,91 @@ impl ChatView {
                     }
                     Ok(Err(error)) => modal.set_error(format!("Credential delete failed: {}", extension_error("delete credential", &error))),
                     Err(error) => modal.set_error(format!("Credential delete task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn save_mcp_server(
+        &mut self,
+        params: hex_protocol::models::McpServerSaveParams,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot save an MCP server.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.mcp_server_save(params).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let Some(modal) = view.active_extensions_mut() else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => {
+                        modal.finish_mcp_save(response);
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!(
+                        "MCP server save failed: {}",
+                        extension_error("save MCP server", &error)
+                    )),
+                    Err(error) => modal.set_error(format!("MCP server save task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_mcp_server(&mut self, server_id: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot remove an MCP server.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let removed_id = server_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.mcp_server_remove(&removed_id).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let Some(modal) = view.active_extensions_mut() else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => {
+                        modal.finish_mcp_remove(&server_id, response);
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!(
+                        "MCP server removal failed: {}",
+                        extension_error("remove MCP server", &error)
+                    )),
+                    Err(error) => {
+                        modal.set_error(format!("MCP server removal task aborted: {error}"))
+                    }
                 }
                 cx.notify();
             })
@@ -17307,7 +17433,7 @@ impl EntityInputHandler for ChatView {
             };
             let credential_edit = matches!(
                 &self.shell.active_modal,
-                ActiveModal::Extensions(modal) if modal.editing_credential()
+                ActiveModal::Extensions(modal) if modal.editing_credential() || modal.editing_mcp_server()
             );
             if self.modal_ime_snapshot.is_none() {
                 self.record_modal_edit(TextEditKind::Replace);

@@ -102,6 +102,10 @@ struct MockState {
     processes: StdMutex<Vec<Value>>,
     killed_processes: StdMutex<Vec<Value>>,
     terminal_reads: AtomicUsize,
+    mcp_servers: StdMutex<Vec<Value>>,
+    mcp_list_requests: AtomicUsize,
+    mcp_saves: StdMutex<Vec<Value>>,
+    mcp_removes: StdMutex<Vec<String>>,
 }
 
 async fn send_line(writer: &Arc<AsyncMutex<DuplexStream>>, value: Value) {
@@ -110,6 +114,16 @@ async fn send_line(writer: &Arc<AsyncMutex<DuplexStream>>, value: Value) {
     let mut w = writer.lock().await;
     w.write_all(line.as_bytes()).await.unwrap();
     w.flush().await.unwrap();
+}
+
+fn mock_mcp_servers_result(state: &MockState, revision: &str) -> Value {
+    json!({
+        "servers": state.mcp_servers.lock().unwrap().clone(),
+        "revision": revision,
+        "configPath": "/home/mock/.hex/config.yaml",
+        "projectConfigPath": "",
+        "workspace": "/workspace"
+    })
 }
 
 fn mock_config_result(revision: &str) -> Value {
@@ -477,6 +491,48 @@ async fn handle_request(
                         ],
                         "revision": "sha256:mock-skills"
                     }
+                }),
+            )
+            .await;
+        }
+        "mcp/servers/list" => {
+            state.mcp_list_requests.fetch_add(1, Ordering::SeqCst);
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": mock_mcp_servers_result(&state, "sha256:mock-mcp")
+                }),
+            )
+            .await;
+        }
+        "mcp/servers/save" => {
+            state.mcp_saves.lock().unwrap().push(params.clone());
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": mock_mcp_servers_result(&state, "sha256:mock-mcp-2")
+                }),
+            )
+            .await;
+        }
+        "mcp/servers/remove" => {
+            if let Some(server_id) = params.get("id").and_then(Value::as_str) {
+                state
+                    .mcp_removes
+                    .lock()
+                    .unwrap()
+                    .push(server_id.to_string());
+            }
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": mock_mcp_servers_result(&state, "sha256:mock-mcp-3")
                 }),
             )
             .await;
@@ -5498,6 +5554,17 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
         "parameters": {"type": "object"},
         "riskClass": "R2"
     })];
+    *state.mcp_servers.lock().unwrap() = vec![json!({
+        "id": "filesystem",
+        "transport": "stdio",
+        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem"],
+        "url": "",
+        "env": {"ROOT": "/workspace"},
+        "scope": "global",
+        "registered": true,
+        "toolCount": 2,
+        "tools": ["read_file", "write_file"]
+    })];
     click_debug_element(vc, "feature_extensions");
     pump_until(vc, &view, "extensions marketplace loaded", |v| {
         v.show_extensions_for_test() && v.extensions_marketplace_len_for_test() == 1
@@ -5522,7 +5589,21 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("runtime_tool_card_bash").is_some());
 
+    // 3b. Servers tab lists standalone MCP servers from config.yaml and opens the edit form.
+    click_debug_element(vc, "extensions_tab_Servers");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("mcp_server_row_filesystem").is_some());
+    click_debug_element(vc, "mcp_edit_server");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("mcp_save_server").is_some());
+    assert!(vc.debug_bounds("mcp_cancel_edit").is_some());
+    click_debug_element(vc, "mcp_cancel_edit");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("mcp_server_row_filesystem").is_some());
+
     // 4. Installed toggle shows installed view second, and returns cleanly.
+    click_debug_element(vc, "extensions_tab_Extensions");
+    finish_motion(vc, &view);
     click_debug_element(vc, "extensions_installed_toggle");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("extensions_installed_back").is_some());

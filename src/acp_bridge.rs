@@ -903,6 +903,29 @@ impl AcpBridge {
         client.skills_list(params).await
     }
 
+    pub async fn mcp_servers_list(
+        &self,
+    ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.mcp_servers_list().await
+    }
+
+    pub async fn mcp_server_save(
+        &self,
+        params: hex_protocol::models::McpServerSaveParams,
+    ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.mcp_server_save(params).await
+    }
+
+    pub async fn mcp_server_remove(
+        &self,
+        id: &str,
+    ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.mcp_server_remove(id).await
+    }
+
     pub async fn get_config(&self) -> Result<hex_protocol::models::ConfigGetResponse, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
