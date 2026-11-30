@@ -39,8 +39,9 @@ pub use feed::{
 pub use message::{AssistantMessageView, UserMessageCard, WorkStep};
 pub use modals::{
     render_modal_container, ActiveModal, ChangesInteraction, ChangesKey, ChangesModal,
-    CommandPaletteModal, ModelEntry, ModelPickerModal, PaletteAction, PaletteItem,
-    ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult,
+    CheckpointsInteraction, CheckpointsKey, CheckpointsModal, CommandPaletteModal, ModelEntry,
+    ModelPickerModal, PaletteAction, PaletteItem, ToolApprovalChoice, ToolApprovalModal,
+    ToolApprovalResult,
 };
 pub use model_pill::{provider_dot_color, ModelSelectorPill, SendButton};
 pub use pill::{mockup_icon_button, mockup_pill, mockup_pill_chevron};

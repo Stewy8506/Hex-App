@@ -15,6 +15,7 @@ pub mod account;
 pub mod approval;
 pub mod branch_picker;
 pub mod changes;
+pub mod checkpoints;
 pub mod extensions;
 pub mod model_picker;
 pub mod palette;
@@ -26,6 +27,9 @@ pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModa
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
 pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
 pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
+pub use checkpoints::{
+    CheckpointsHandler, CheckpointsInteraction, CheckpointsKey, CheckpointsModal,
+};
 pub use extensions::{
     ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ExtensionsTab,
     EXTENSIONS_CARD_WIDTH,
@@ -61,6 +65,8 @@ pub enum ActiveModal {
     BranchPicker(BranchPickerModal),
     /// Working-tree review and in-app commit surface.
     Changes(ChangesModal),
+    /// Workspace checkpoint browser and restore surface.
+    Checkpoints(CheckpointsModal),
     /// Model selector dialog.
     ModelPicker(ModelPickerModal),
     /// Native extension discovery and lifecycle manager.

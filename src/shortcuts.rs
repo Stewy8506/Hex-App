@@ -71,6 +71,8 @@ declare_actions!(
     QuoteSelection,
     /// Open the working-tree review and commit surface (Cmd+Shift+G).
     ReviewChanges,
+    /// Open the workspace checkpoint browser (Cmd+Shift+H).
+    OpenCheckpoints,
     /// Dismiss active modal or cancel active generation (Esc).
     CancelOrDismiss,
     /// Standard macOS Edit actions
@@ -430,6 +432,7 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-f", FindInConversation, None),
         KeyBinding::new("secondary-shift-q", QuoteSelection, None),
         KeyBinding::new("secondary-shift-g", ReviewChanges, None),
+        KeyBinding::new("secondary-shift-h", OpenCheckpoints, None),
     ];
     #[cfg(target_os = "windows")]
     {

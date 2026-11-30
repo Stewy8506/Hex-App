@@ -126,6 +126,13 @@ impl AppShell {
         self.push_modal(ActiveModal::Changes(modal));
     }
 
+    /// Open (or refresh) the workspace checkpoint browser.
+    pub fn open_checkpoints(&mut self, modal: crate::ui::modals::CheckpointsModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Checkpoints(_)));
+        self.push_modal(ActiveModal::Checkpoints(modal));
+    }
+
     /// Open Model Picker over the live backend catalog (B32).
     pub fn open_model_picker(&mut self, models: Vec<crate::ui::modals::ModelEntry>) {
         let current_model = self.composer.model_pill.model_name.clone();

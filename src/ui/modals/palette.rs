@@ -52,6 +52,7 @@ pub enum PaletteAction {
     OpenSettings,
     OpenExtensions,
     ReviewChanges,
+    OpenCheckpoints,
     OpenSetting(String),
     ToggleSidebar,
     SelectSession(String),
@@ -224,6 +225,11 @@ impl CommandPaletteModal {
             PaletteItem::new("act_review_changes", "Review Changes", PaletteCategory::Actions, "git-branch", PaletteAction::ReviewChanges)
                 .with_subtitle("Inspect the working tree and commit selected files")
                 .with_shortcut("\u{2318}\u{21e7}G"),
+        );
+        items.push(
+            PaletteItem::new("act_open_checkpoints", "Checkpoints...", PaletteCategory::Actions, "refresh", PaletteAction::OpenCheckpoints)
+                .with_subtitle("Browse workspace snapshots and restore one")
+                .with_shortcut("\u{2318}\u{21e7}H"),
         );
 
         // Navigation

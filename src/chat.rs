@@ -45,6 +45,7 @@ use hex_protocol::models::{
 use crate::acp_bridge::{AcpBridge, AcpEvent};
 use crate::drafts::DraftStore;
 use crate::fonts;
+use crate::git_checkpoints;
 use crate::git_review;
 use crate::menu::init_menus;
 use crate::platform;
@@ -66,6 +67,9 @@ use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
 };
 use crate::ui::modals::changes::{ChangesInteraction, ChangesKey, ChangesModal};
+use crate::ui::modals::checkpoints::{
+    CheckpointsInteraction, CheckpointsKey, CheckpointsModal,
+};
 use crate::ui::modals::model_picker::{
     model_display_name, ModelEffortDragStartHandler, ModelEffortHoverHandler, ModelPickerActions,
     ModelPickerModal, ModelPickerStage, ModelRetryHandler, ModelSelectHandler,
@@ -2304,6 +2308,214 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    // ------------------------------------------------------------------
+    // Workspace checkpoints
+    // ------------------------------------------------------------------
+
+    fn checkpoint_session(&self) -> String {
+        self.shell
+            .active_session_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| "workspace".to_string())
+    }
+
+    /// Snapshots the work tree before each turn so the turn can be rolled back.
+    fn capture_turn_checkpoint(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+            return;
+        }
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        let session = session_id.to_string();
+        cx.spawn(async move |_this, _cx| {
+            let _ = rt
+                .spawn_blocking(move || git_checkpoints::capture(&ws, &session, "Before turn"))
+                .await;
+        })
+        .detach();
+    }
+
+    fn open_checkpoints_modal(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+            self.shell
+                .feed
+                .add_system_notice("Open a project before browsing checkpoints.");
+            cx.notify();
+            return;
+        }
+        self.shell
+            .open_checkpoints(CheckpointsModal::loading(self.checkpoint_session()));
+        self.reload_checkpoints(cx);
+    }
+
+    fn reload_checkpoints(&mut self, cx: &mut Context<Self>) {
+        let session = match &self.shell.active_modal {
+            ActiveModal::Checkpoints(modal) => modal.session.clone(),
+            _ => self.checkpoint_session(),
+        };
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || git_checkpoints::list(&ws, &session))
+                .await;
+            this.update(cx, |view, cx| {
+                if let ActiveModal::Checkpoints(modal) = &mut view.shell.active_modal {
+                    match res {
+                        Ok(Ok(checkpoints)) => modal.set_checkpoints(checkpoints),
+                        Ok(Err(err)) => modal.set_error(Some(err)),
+                        Err(err) => modal.set_error(Some(format!("git task aborted: {err}"))),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn capture_checkpoint_now(&mut self, cx: &mut Context<Self>) {
+        let session = match &mut self.shell.active_modal {
+            ActiveModal::Checkpoints(modal) => {
+                if modal.busy {
+                    return;
+                }
+                modal.set_busy(true);
+                modal.session.clone()
+            }
+            _ => return,
+        };
+        cx.notify();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || git_checkpoints::capture(&ws, &session, "Manual checkpoint"))
+                .await;
+            this.update(cx, |view, cx| match res {
+                Ok(Ok(checkpoint)) => {
+                    let short: String = checkpoint.commit.chars().take(7).collect();
+                    view.shell
+                        .feed
+                        .add_system_notice(format!("Captured checkpoint {short}."));
+                    if let ActiveModal::Checkpoints(modal) = &mut view.shell.active_modal {
+                        modal.set_busy(false);
+                    }
+                    view.reload_checkpoints(cx);
+                }
+                Ok(Err(err)) => {
+                    if let ActiveModal::Checkpoints(modal) = &mut view.shell.active_modal {
+                        modal.set_error(Some(err));
+                    }
+                }
+                Err(err) => {
+                    if let ActiveModal::Checkpoints(modal) = &mut view.shell.active_modal {
+                        modal.set_error(Some(format!("git task aborted: {err}")));
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn restore_checkpoint(&mut self, commit: String, cx: &mut Context<Self>) {
+        let session = match &mut self.shell.active_modal {
+            ActiveModal::Checkpoints(modal) => {
+                if modal.busy {
+                    return;
+                }
+                modal.set_busy(true);
+                modal.session.clone()
+            }
+            _ => return,
+        };
+        cx.notify();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        let target = commit.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || {
+                    // Restore is destructive to tracked state, so keep a
+                    // pre-restore snapshot to make it undoable.
+                    let safety = git_checkpoints::capture(&ws, &session, "Before restore")?;
+                    git_checkpoints::restore(&ws, &target)?;
+                    Ok::<_, String>(safety)
+                })
+                .await;
+            this.update(cx, |view, cx| match res {
+                Ok(Ok(safety)) => {
+                    let short: String = commit.chars().take(7).collect();
+                    let safety_short: String = safety.commit.chars().take(7).collect();
+                    view.shell.feed.add_system_notice(format!(
+                        "Restored workspace to {short} (safety checkpoint {safety_short})."
+                    ));
+                    if let ActiveModal::Checkpoints(modal) = &mut view.shell.active_modal {
+                        modal.set_busy(false);
+                    }
+                    view.mention_scan_started = false;
+                    view.mention_scan_workspace = None;
+                    view.mention_files.clear();
+                    view.start_git_branch_lookup(cx);
+                    view.reload_checkpoints(cx);
+                }
+                Ok(Err(err)) => {
+                    if let ActiveModal::Checkpoints(modal) = &mut view.shell.active_modal {
+                        modal.set_error(Some(err));
+                    } else {
+                        view.shell.feed.add_system_notice(format!("Restore failed: {err}"));
+                    }
+                }
+                Err(err) => {
+                    if let ActiveModal::Checkpoints(modal) = &mut view.shell.active_modal {
+                        modal.set_error(Some(format!("git task aborted: {err}")));
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn execute_checkpoints_interaction(
+        &mut self,
+        interaction: CheckpointsInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        match interaction {
+            CheckpointsInteraction::Capture => self.capture_checkpoint_now(cx),
+            CheckpointsInteraction::Select(index) => {
+                let commit = match &mut self.shell.active_modal {
+                    ActiveModal::Checkpoints(modal) => {
+                        if modal.selected == index {
+                            modal.activate_restore()
+                        } else {
+                            modal.select(index);
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                match commit {
+                    Some(commit) => self.restore_checkpoint(commit, cx),
+                    None => cx.notify(),
+                }
+            }
+            CheckpointsInteraction::Restore(commit) => self.restore_checkpoint(commit, cx),
+            CheckpointsInteraction::Close => {
+                if let ActiveModal::Checkpoints(modal) = &self.shell.active_modal {
+                    if modal.busy {
+                        return;
+                    }
+                }
+                self.shell.dismiss_modal();
+                cx.notify();
+            }
+        }
     }
 
     fn refresh_session_subagents(&mut self, session_id: String, cx: &mut Context<Self>) {
@@ -5400,6 +5612,7 @@ impl ChatView {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        self.capture_turn_checkpoint(&session_id, cx);
         self.shell
             .feed
             .add_user_message_with_attachments(text.clone(), attachments.clone());
@@ -5819,6 +6032,7 @@ impl ChatView {
             PaletteAction::OpenSettings => self.open_settings_modal(cx),
             PaletteAction::OpenExtensions => self.open_extensions(cx),
             PaletteAction::ReviewChanges => self.open_changes_modal(cx),
+            PaletteAction::OpenCheckpoints => self.open_checkpoints_modal(cx),
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
             PaletteAction::ExportTranscript => self.export_transcript(cx),
             PaletteAction::Custom(label) => {
@@ -6832,6 +7046,39 @@ impl ChatView {
                     ChangesKey::Ignored => false,
                 }
             }
+            ActiveModal::Checkpoints(modal) => {
+                let busy = modal.busy;
+                let outcome = modal.handle_key(key);
+                match outcome {
+                    CheckpointsKey::Dismiss => {
+                        if !busy {
+                            self.shell.dismiss_modal();
+                        }
+                        cx.notify();
+                        true
+                    }
+                    CheckpointsKey::Capture => {
+                        self.capture_checkpoint_now(cx);
+                        true
+                    }
+                    CheckpointsKey::Activate => {
+                        let commit = match &mut self.shell.active_modal {
+                            ActiveModal::Checkpoints(modal) => modal.activate_restore(),
+                            _ => None,
+                        };
+                        match commit {
+                            Some(commit) => self.restore_checkpoint(commit, cx),
+                            None => cx.notify(),
+                        }
+                        true
+                    }
+                    CheckpointsKey::SelectionChanged => {
+                        cx.notify();
+                        true
+                    }
+                    CheckpointsKey::Ignored => false,
+                }
+            }
             ActiveModal::Palette(palette) => {
                 if key == "escape" {
                     self.shell.dismiss_modal();
@@ -7386,6 +7633,18 @@ impl ChatView {
             return;
         }
         self.open_changes_modal(cx);
+    }
+
+    fn on_open_checkpoints(
+        &mut self,
+        _: &shortcuts::OpenCheckpoints,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shell.active_modal.is_open() {
+            return;
+        }
+        self.open_checkpoints_modal(cx);
     }
 
     fn on_cancel_or_dismiss(
@@ -13545,6 +13804,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_find_in_conversation))
             .on_action(cx.listener(Self::on_quote_selection))
             .on_action(cx.listener(Self::on_review_changes))
+            .on_action(cx.listener(Self::on_open_checkpoints))
             .on_action(cx.listener(Self::on_cancel_or_dismiss))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
@@ -14253,6 +14513,19 @@ impl ChatView {
                         view.update(cx, |this, cx| {
                             if matches!(this.shell.active_modal, ActiveModal::Changes(_)) {
                                 this.execute_changes_interaction(interaction, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                modal.render(theme, motion, on_action)
+            }
+            ActiveModal::Checkpoints(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: crate::ui::modals::CheckpointsHandler =
+                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::Checkpoints(_)) {
+                                this.execute_checkpoints_interaction(interaction, cx);
                             }
                         })
                         .ok();

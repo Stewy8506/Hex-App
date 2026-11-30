@@ -13,6 +13,7 @@ pub mod acp_bridge;
 pub mod chat;
 pub mod drafts;
 pub mod fonts;
+pub mod git_checkpoints;
 pub mod git_review;
 pub mod menu;
 pub mod platform;

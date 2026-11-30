@@ -18,7 +18,7 @@ use std::rc::Rc;
 use gpui::{EntityInputHandler, *};
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, ChatView};
-use hex_desktop::shortcuts::{About, Redo, ReviewChanges, ShortcutId, Undo};
+use hex_desktop::shortcuts::{About, OpenCheckpoints, Redo, ReviewChanges, ShortcutId, Undo};
 use hex_desktop::theme::{HermesTheme, InterfaceDensity, ThemePreset};
 use hex_desktop::ui::composer::{GlowCardPaint, GlowCardProbe};
 use hex_desktop::ui::feed::{ApprovalCard, FeedPaintProbe, MessageItem};
@@ -5341,4 +5341,72 @@ async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppCont
     );
     let status = git(&["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "working tree should be clean");
+}
+
+#[gpui::test]
+async fn test_checkpoints_capture_and_restore_working_tree(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        output
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Hex Test"]);
+    git(&["config", "user.email", "hex@test.local"]);
+    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
+
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+
+    vc.dispatch_action(OpenCheckpoints);
+    pump_until(vc, &view, "checkpoints modal loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Checkpoints(modal) if !modal.loading && modal.checkpoints.is_empty()
+        )
+    });
+
+    finish_motion(vc, &view);
+    click_debug_element(vc, "checkpoints_capture");
+    pump_until(vc, &view, "checkpoint captured", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Checkpoints(modal)
+                if !modal.busy && modal.checkpoints.len() == 1
+        )
+    });
+
+    std::fs::write(repo.path().join("notes.txt"), "drifted\n").unwrap();
+    std::fs::write(repo.path().join("scratch.txt"), "keep me\n").unwrap();
+
+    finish_motion(vc, &view);
+    click_debug_element(vc, "checkpoint_row_0");
+    finish_motion(vc, &view);
+    click_debug_element(vc, "checkpoint_row_0");
+    pump_until(vc, &view, "restore lands", |view| has_notice(view, "Restored workspace"));
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+        "hello world\n"
+    );
+    assert!(
+        repo.path().join("scratch.txt").exists(),
+        "untracked files survive a restore"
+    );
 }
