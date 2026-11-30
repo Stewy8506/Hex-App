@@ -1,9 +1,10 @@
 //! Minimal Mermaid flowchart parsing for assistant messages.
 //!
 //! Supports the common `graph`/`flowchart` subset: node shapes (`[]`, `()`,
-//! `{}`, `(())`), forward arrows (`-->`, `---`, `-.->`, `==>`), and `|label|`
-//! edge text. Anything outside that subset parses as `None` so the caller can
-//! fall back to rendering the source as a code block.
+//! `{}`, `(())`), arrowed edges (`-->`, `-.->`, `==>`) and plain links
+//! (`---`, `--`, no arrowhead), and `|label|` edge text. Anything outside
+//! that subset parses as `None` so the caller can fall back to rendering the
+//! source as a code block.
 
 use std::collections::VecDeque;
 
@@ -36,6 +37,8 @@ pub struct FlowEdge {
     pub to: usize,
     pub label: Option<String>,
     pub dotted: bool,
+    /// False for plain `---`/`--` links, which carry no arrowhead.
+    pub arrow: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +123,13 @@ fn header_direction(header: &str) -> Option<FlowDirection> {
 }
 
 fn ignored_statement(statement: &str) -> bool {
-    const PREFIXES: [&str; 9] = [
+    let trimmed = statement.trim();
+    // `end` closes a subgraph only as a bare keyword; a node id like
+    // `endpoint` must still parse.
+    if trimmed.eq_ignore_ascii_case("end") {
+        return true;
+    }
+    const PREFIXES: [&str; 8] = [
         "classDef",
         "class ",
         "style ",
@@ -129,7 +138,6 @@ fn ignored_statement(statement: &str) -> bool {
         "direction ",
         "accTitle",
         "accDescr",
-        "end",
     ];
     PREFIXES.iter().any(|prefix| statement.starts_with(prefix))
 }
@@ -146,7 +154,7 @@ fn parse_statement(statement: &str, chart: &mut Flowchart) -> Option<()> {
         if pos >= chars.len() {
             break;
         }
-        let (dotted, next) = parse_arrow(&chars, pos)?;
+        let (dotted, arrow, next) = parse_arrow(&chars, pos)?;
         pos = next;
         let (label, next) = parse_edge_label(&chars, pos);
         pos = next;
@@ -158,6 +166,7 @@ fn parse_statement(statement: &str, chart: &mut Flowchart) -> Option<()> {
             to: target,
             label,
             dotted,
+            arrow,
         });
         current = target;
         hop += 1;
@@ -264,18 +273,18 @@ fn parse_node(chars: &[char], start: usize) -> Option<(NodeSpec, usize)> {
     Some((spec, end + 1))
 }
 
-fn parse_arrow(chars: &[char], start: usize) -> Option<(bool, usize)> {
+fn parse_arrow(chars: &[char], start: usize) -> Option<(bool, bool, usize)> {
     let end = (start + 5).min(chars.len());
     let window: String = chars[start..end].iter().collect();
-    for (pattern, dotted) in [
-        ("-.->", true),
-        ("==>", false),
-        ("-->", false),
-        ("---", false),
-        ("--", false),
+    for (pattern, dotted, arrow) in [
+        ("-.->", true, true),
+        ("==>", false, true),
+        ("-->", false, true),
+        ("---", false, false),
+        ("--", false, false),
     ] {
         if window.starts_with(pattern) {
-            return Some((dotted, start + pattern.len()));
+            return Some((dotted, arrow, start + pattern.len()));
         }
     }
     None
@@ -378,7 +387,22 @@ mod tests {
         assert_eq!(chart.direction, FlowDirection::LeftRight);
         assert_eq!(chart.edges.len(), 2);
         assert!(!chart.edges[0].dotted);
+        assert!(chart.edges[0].arrow);
         assert!(chart.edges[1].dotted);
+    }
+
+    #[test]
+    fn node_ids_matching_keywords_still_parse() {
+        let chart = parse_flowchart("flowchart TD\nendpoint --> end").expect("parses");
+        assert_eq!(chart.nodes.len(), 2);
+        assert!(chart.edges[0].arrow);
+    }
+
+    #[test]
+    fn plain_links_render_without_an_arrowhead() {
+        let chart = parse_flowchart("flowchart LR\nA --- B\nC --> D").expect("parses");
+        assert!(!chart.edges[0].arrow);
+        assert!(chart.edges[1].arrow);
     }
 
     #[test]

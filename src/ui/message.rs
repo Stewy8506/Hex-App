@@ -940,7 +940,7 @@ fn render_markdown_block(
             render_code_block(code, language, &format!("code_{id_prefix}"), theme, on_copy)
         }
         MarkdownBlock::Math(text) => {
-            render_math_block(text, &format!("math_{id_prefix}"), theme)
+            render_math_block(text, &format!("math_{id_prefix}"), theme, on_copy)
         }
         MarkdownBlock::Table { headers, rows } => {
             render_markdown_table(headers, rows, theme, id_prefix, on_link)
@@ -1098,8 +1098,14 @@ fn render_code_block(
     block
 }
 
-/// Display math rendered through the TeX-to-Unicode subset in `ui::tex`.
-fn render_math_block(source: &str, id: &str, theme: &HermesTheme) -> Div {
+/// Display math rendered through the TeX-to-Unicode subset in `ui::tex`, with
+/// a header affordance for copying the raw TeX source.
+fn render_math_block(
+    source: &str,
+    id: &str,
+    theme: &HermesTheme,
+    on_copy: Option<&TextCopyHandler>,
+) -> Div {
     let text = crate::ui::tex::to_unicode(source);
     div()
         .w_full()
@@ -1110,18 +1116,39 @@ fn render_math_block(source: &str, id: &str, theme: &HermesTheme) -> Div {
         .border_1()
         .border_color(theme.mockup_border)
         .bg(theme.mockup_sidebar)
-        .px(px(14.0))
-        .py(px(10.0))
-        .font_family(theme.font_mono()[0].clone())
-        .text_size(px(MockupTypeScale::DIFF_SIZE))
-        .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
-        .text_color(theme.mockup_text_bright)
-        .child(crate::ui::SelectableText::new(
-            format!("sel_math_{id}"),
-            text,
-            None,
-            rgba(0x7aa7ff40).into(),
-        ))
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(10.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .child(div().min_w_0().truncate().child("math"))
+                .child(copy_button(id, source, on_copy, theme)),
+        )
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(10.0))
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(MockupTypeScale::DIFF_SIZE))
+                .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
+                .text_color(theme.mockup_text_bright)
+                .child(crate::ui::SelectableText::new(
+                    format!("sel_math_{id}"),
+                    text,
+                    None,
+                    rgba(0x7aa7ff40).into(),
+                )),
+        )
 }
 
 /// A parsed Mermaid flowchart rendered as indented node rows with edge labels.
@@ -1212,9 +1239,10 @@ fn render_mermaid_block(
             .as_ref()
             .map(|label| format!(" ({label})"))
             .unwrap_or_default();
+        let connector = if edge.arrow { "→" } else { "—" };
         extras.push(format!(
-            "{} → {}{}",
-            chart.nodes[edge.from].label, chart.nodes[edge.to].label, label
+            "{} {} {}{}",
+            chart.nodes[edge.from].label, connector, chart.nodes[edge.to].label, label
         ));
     }
     if !extras.is_empty() {

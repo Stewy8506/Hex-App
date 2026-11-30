@@ -939,6 +939,8 @@ pub struct ChatView {
     cloud_update: Option<CloudUpdatePlan>,
     /// Current or exiting banner content kept mounted until its springs settle.
     update_banner_visual: Option<UpdateBannerVisual>,
+    /// Optional update line the user dismissed; a new version line re-shows it.
+    update_banner_dismissed: Option<String>,
     /// Start instant of the current process, used for the cold-start metric.
     started_at: Instant,
     /// One-shot guard so an opt-in telemetry cold start is reported only once.
@@ -1312,6 +1314,7 @@ impl ChatView {
             composer_bloom_gen: 0,
             cloud_update: None,
             update_banner_visual: None,
+            update_banner_dismissed: None,
             started_at: Instant::now(),
             telemetry_cold_start_sent: false,
             turn_started: HashMap::new(),
@@ -11504,7 +11507,12 @@ impl ChatView {
             return;
         }
         let stamp = chrono::Utc::now().timestamp_millis();
-        let path = dir.join(format!("pasted-{stamp}.{extension}"));
+        let mut path = dir.join(format!("pasted-{stamp}.{extension}"));
+        let mut bump = 1;
+        while path.exists() {
+            bump += 1;
+            path = dir.join(format!("pasted-{stamp}-{bump}.{extension}"));
+        }
         if let Err(error) = std::fs::write(&path, bytes) {
             self.shell.feed.add_system_notice(format!(
                 "Could not save the pasted image: {error}"
@@ -11512,7 +11520,40 @@ impl ChatView {
             cx.notify();
             return;
         }
+        Self::prune_stale_pasted_images(&dir, 30);
         self.stage_attachment(path.to_string_lossy().to_string(), window, cx);
+    }
+
+    /// Removes pasted-image spool files older than the retention window so
+    /// the attachments folder does not grow without bound. Best-effort: any
+    /// failure just leaves the file for the next paste.
+    fn prune_stale_pasted_images(dir: &std::path::Path, keep_days: u64) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let cutoff = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|age| age.saturating_sub(std::time::Duration::from_secs(keep_days * 24 * 3600)))
+            .unwrap_or_default();
+        for entry in entries.flatten() {
+            if !entry.file_name().to_string_lossy().starts_with("pasted-") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                continue;
+            }
+            if meta
+                .modified()
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|age| age < cutoff)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn remove_attachment(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -16567,10 +16608,18 @@ impl ChatView {
         )
     }
 
+    /// The update line the banner shows right now, honoring dismissal of
+    /// optional notices (mandatory ones ignore dismissal).
+    fn banner_visible_line(&self) -> Option<(String, bool)> {
+        self.update_banner_line().filter(|(line, mandatory)| {
+            *mandatory || self.update_banner_dismissed.as_deref() != Some(line.as_str())
+        })
+    }
+
     fn sync_update_banner_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (spatial, opacity) = self.update_banner_keys(cx);
         let current = self
-            .update_banner_line()
+            .banner_visible_line()
             .map(|(line, mandatory)| UpdateBannerVisual { line, mandatory });
         if let Some(visual) = current {
             if self.update_banner_visual.as_ref() != Some(&visual) {
@@ -16673,6 +16722,26 @@ impl ChatView {
                     }))
                     .child("Check again"),
             );
+        if !visual.mandatory {
+            pill = pill.child(
+                div()
+                    .id("update_banner_dismiss")
+                    .debug_selector(|| "update_banner_dismiss".to_string())
+                    .cursor_pointer()
+                    .underline()
+                    .hover(|style| style.text_color(theme.mockup_text_bright))
+                    .tooltip(text_tooltip(
+                        "Hide this notice until a new version ships",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some((line, _)) = this.update_banner_line() {
+                            this.update_banner_dismissed = Some(line);
+                        }
+                        cx.notify();
+                    }))
+                    .child("Dismiss"),
+            );
+        }
         if let Some(notes) = notes {
             pill = pill.tooltip(text_tooltip(notes));
         }
@@ -16971,7 +17040,7 @@ impl ChatView {
                     ws.join(p)
                 };
                 if resolved.exists() {
-                    let _ = std::process::Command::new("open").arg(&resolved).spawn();
+                    let _ = crate::platform::open_path(&resolved);
                 }
             })),
             on_toggle_section: Some(Rc::new(move |section, _window, cx| {
@@ -18868,6 +18937,32 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
+    fn prune_stale_pasted_images_only_removes_expired_spool_files() {
+        let dir = std::env::temp_dir().join(format!("hex-prune-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create spool dir");
+        let old = dir.join("pasted-123.png");
+        let fresh = dir.join("pasted-456.png");
+        let keeper = dir.join("notes.txt");
+        std::fs::write(&old, b"x").expect("write old");
+        std::fs::write(&fresh, b"x").expect("write fresh");
+        std::fs::write(&keeper, b"x").expect("write keeper");
+        let stale = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(40 * 24 * 3600);
+        let handle = std::fs::File::options().write(true).open(&old).expect("open old");
+        handle
+            .set_times(std::fs::FileTimes::new().set_modified(stale))
+            .expect("backdate old");
+        drop(handle);
+
+        ChatView::prune_stale_pasted_images(&dir, 30);
+
+        assert!(!old.exists(), "expired spool file should be removed");
+        assert!(fresh.exists(), "recent spool file should be kept");
+        assert!(keeper.exists(), "non-spool files must be left alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sidebar_process_rows_flatten_commands_and_keep_status() {
         let entry = ProcessEntry {
             id: "proc-1".to_string(),
@@ -19984,6 +20079,36 @@ mod tests {
 
                 view.cloud_update.as_mut().unwrap().apply_allowed = Some(false);
                 assert_eq!(view.update_banner_line().unwrap().1, true);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn dismissed_update_banner_returns_when_the_version_changes(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                view.cloud_update = Some(update_plan());
+                assert!(view.banner_visible_line().is_some());
+
+                view.update_banner_dismissed =
+                    Some(view.update_banner_line().unwrap().0);
+                assert!(view.banner_visible_line().is_none());
+
+                view.cloud_update.as_mut().unwrap().mandatory_upgrade_required = Some(true);
+                assert!(
+                    view.banner_visible_line().is_some(),
+                    "mandatory updates ignore dismissal"
+                );
+
+                view.cloud_update.as_mut().unwrap().mandatory_upgrade_required = Some(false);
+                let mut next = update_plan();
+                next.updates.as_mut().unwrap()[0].target_version = Some("1.2.0".to_string());
+                view.cloud_update = Some(next);
+                assert!(
+                    view.banner_visible_line().is_some(),
+                    "a new version line re-shows the banner"
+                );
             });
         });
     }

@@ -47,10 +47,13 @@ pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
         command.arg(path);
         command
     };
+    // explorer.exe takes the path as a plain argv entry and applies the file
+    // association itself; routing through `cmd /C start` would let cmd
+    // reinterpret shell metacharacters inside filenames.
     #[cfg(target_os = "windows")]
     let mut command = {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", ""]).arg(path);
+        let mut command = Command::new("explorer");
+        command.arg(path);
         command
     };
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -131,15 +134,13 @@ pub fn request_attention() {
 pub fn post_notification(identifier: &str, title: &str, body: &str) {
     #[cfg(target_os = "macos")]
     {
-        use std::sync::Once;
         use objc2::MainThreadMarker;
+        use objc2::runtime::Bool;
         use objc2_foundation::{NSBundle, NSError, NSString};
         use objc2_user_notifications::{
             UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
             UNUserNotificationCenter,
         };
-
-        static AUTHORIZATION: Once = Once::new();
 
         if NSBundle::mainBundle().bundleIdentifier().is_none() {
             return;
@@ -148,23 +149,33 @@ pub fn post_notification(identifier: &str, title: &str, body: &str) {
             return;
         };
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        AUTHORIZATION.call_once(|| {
-            let completion: block2::RcBlock<dyn Fn(objc2::runtime::Bool, *mut NSError)> =
-                block2::RcBlock::new(|_granted, _error| {});
-            center.requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
-                &completion,
-            );
-        });
-        let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(title));
-        content.setBody(&NSString::from_str(body));
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-            &NSString::from_str(identifier),
-            &content,
-            None,
+        let deliver_center = center.clone();
+        let identifier = identifier.to_string();
+        let title = title.to_string();
+        let body = body.to_string();
+        // Every call re-requests authorization (already-granted requests
+        // complete immediately). Posting must happen from the completion
+        // handler, otherwise the first notification races the permission
+        // prompt and is dropped.
+        let completion: block2::RcBlock<dyn Fn(Bool, *mut NSError)> =
+            block2::RcBlock::new(move |granted: Bool, _error: *mut NSError| {
+                if !granted.as_bool() {
+                    return;
+                }
+                let content = UNMutableNotificationContent::new();
+                content.setTitle(&NSString::from_str(&title));
+                content.setBody(&NSString::from_str(&body));
+                let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+                    &NSString::from_str(&identifier),
+                    &content,
+                    None,
+                );
+                deliver_center.addNotificationRequest_withCompletionHandler(&request, None);
+            });
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            &completion,
         );
-        center.addNotificationRequest_withCompletionHandler(&request, None);
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -107,18 +107,44 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
             next
         }
         "sqrt" => {
+            let mut index: Option<String> = None;
             if chars.get(i) == Some(&'[') {
-                i = skip_bracket(chars, i);
+                let start = i + 1;
+                let mut depth = 0usize;
+                let mut scan = start;
+                while scan < chars.len() {
+                    match chars[scan] {
+                        '[' => depth += 1,
+                        ']' if depth == 0 => break,
+                        ']' => depth -= 1,
+                        _ => {}
+                    }
+                    scan += 1;
+                }
+                index = Some(chars_to_string(&chars[start..scan.min(chars.len())]));
+                i = (scan + 1).min(chars.len());
             }
             let (body, next) = argument(chars, i);
             let text = to_unicode(&chars_to_string(&body));
-            out.push('√');
-            if text.chars().count() > 1 {
-                out.push('(');
-                out.push_str(&text);
-                out.push(')');
-            } else {
-                out.push_str(&text);
+            match index.as_deref().map(str::trim) {
+                Some("3") => {
+                    out.push('∛');
+                    push_radical_body(out, &text);
+                }
+                Some("4") => {
+                    out.push('∜');
+                    push_radical_body(out, &text);
+                }
+                Some(n) if !n.is_empty() && n != "2" => {
+                    push_radical_body(out, &text);
+                    out.push_str("^(1/");
+                    out.push_str(n);
+                    out.push(')');
+                }
+                _ => {
+                    out.push('√');
+                    push_radical_body(out, &text);
+                }
             }
             next
         }
@@ -144,7 +170,24 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
         "left" | "right" | "big" | "Big" | "bigl" | "bigr" | "Bigl" | "Bigr" | "bigg"
         | "Bigg" => {
             if i < chars.len() && chars[i] == '\\' {
-                command(chars, i, &mut String::new())
+                let glyph_start = i + 1;
+                let mut end = glyph_start;
+                while end < chars.len() && chars[end].is_ascii_alphabetic() {
+                    end += 1;
+                }
+                if end == glyph_start {
+                    // Escaped punctuation delimiter such as \{ \} \| \< \>; \. is invisible.
+                    if glyph_start < chars.len() && chars[glyph_start] != '.' {
+                        out.push(chars[glyph_start]);
+                    }
+                    glyph_start + 1
+                } else {
+                    let name: String = chars[glyph_start..end].iter().collect();
+                    if let Some(mapped) = symbol(&name) {
+                        out.push_str(mapped);
+                    }
+                    end
+                }
             } else if i < chars.len() && matches!(chars[i], '(' | ')' | '[' | ']' | '|' | '.') {
                 if chars[i] != '.' {
                     out.push(chars[i]);
@@ -182,15 +225,14 @@ fn chars_to_string(chars: &[char]) -> String {
     chars.iter().collect()
 }
 
-fn skip_bracket(chars: &[char], start: usize) -> usize {
-    let mut i = start + 1;
-    while i < chars.len() {
-        if chars[i] == ']' {
-            return i + 1;
-        }
-        i += 1;
+fn push_radical_body(out: &mut String, text: &str) {
+    if text.chars().count() > 1 && !text.starts_with('(') {
+        out.push('(');
+        out.push_str(text);
+        out.push(')');
+    } else {
+        out.push_str(text);
     }
-    i
 }
 
 fn write_fraction(numerator: &[char], denominator: &[char], out: &mut String) {
@@ -545,9 +587,19 @@ mod tests {
         assert_eq!(to_unicode("\\frac{x+1}{2}"), "(x+1)/2");
         assert_eq!(to_unicode("\\sqrt{2}"), "√2");
         assert_eq!(to_unicode("\\sqrt{x+1}"), "√(x+1)");
+        assert_eq!(to_unicode("\\sqrt[3]{8}"), "∛8");
+        assert_eq!(to_unicode("\\sqrt[3]{x+1}"), "∛(x+1)");
+        assert_eq!(to_unicode("\\sqrt[5]{x}"), "x^(1/5)");
         assert_eq!(to_unicode("x^2 + y_1"), "x² + y₁");
         assert_eq!(to_unicode("e^{i\\pi}"), "e^(iπ)");
         assert_eq!(to_unicode("a_{n+1}"), "aₙ₊₁");
+    }
+
+    #[test]
+    fn renders_braced_and_named_delimiters() {
+        assert_eq!(to_unicode("\\left\\{ x \\right\\}"), "{ x }");
+        assert_eq!(to_unicode("\\left\\langle a \\right\\rangle"), "⟨ a ⟩");
+        assert_eq!(to_unicode("\\left| x \\right|"), "| x |");
     }
 
     #[test]
