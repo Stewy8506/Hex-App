@@ -488,6 +488,17 @@ fn find_assistant_mut<'a>(
     find_assistant_row_mut(feed, id).map(|(_, assistant)| assistant)
 }
 
+fn truncate_minimap_text(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = normalized.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
 fn session_title_from_prompt(text: &str) -> String {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let title: String = normalized.chars().take(48).collect();
@@ -934,6 +945,12 @@ pub struct ChatView {
     mention_selected: usize,
     /// `@` byte offset dismissed with Escape, kept hidden until leaving that token.
     mention_dismissed: Option<usize>,
+    /// Currently hovered turn index in the right-edge turn minimap.
+    hovered_turn_ix: Option<usize>,
+    /// Last hovered turn index kept for smooth preview fade-out.
+    last_hovered_turn_ix: Option<usize>,
+    /// Latest painted bounds of the turn minimap rail for continuous zone hover.
+    turn_rail_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Transcript recap to prefix onto the next prompt of a forked session.
     fork_context: HashMap<String, String>,
     /// Armed edit-and-resend awaiting composer submit.
@@ -1130,6 +1147,9 @@ impl ChatView {
             mention_scan_started: false,
             mention_selected: 0,
             mention_dismissed: None,
+            hovered_turn_ix: None,
+            last_hovered_turn_ix: None,
+            turn_rail_bounds: Rc::new(std::cell::Cell::new(None)),
             fork_context: HashMap::new(),
             pending_edit_resend: None,
             composer_undo: Vec::new(),
@@ -4734,7 +4754,20 @@ impl ChatView {
                 return;
             }
             let trimmed = title.trim();
-            if !trimmed.is_empty() && !self.explicitly_renamed_sessions.contains(session_id) {
+            let already_titled = self.explicitly_renamed_sessions.contains(session_id)
+                || self.llm_titled_sessions.contains(session_id)
+                || self
+                    .shell
+                    .sidebar
+                    .session_list
+                    .sessions
+                    .iter()
+                    .any(|session| {
+                        session.id == *session_id
+                            && session.title_is_explicit
+                            && !is_placeholder_session_title(&session.title)
+                    });
+            if !trimmed.is_empty() && !already_titled {
                 self.llm_titled_sessions.insert(session_id.clone());
                 self.pending_inferred_session_titles.remove(session_id);
                 self.title_hydration_in_flight.remove(session_id);
@@ -11949,7 +11982,215 @@ impl ChatView {
             });
             frame = frame.child(self.find.render_bar(theme, on_find_action));
         }
+        if let Some(minimap) = self.render_turn_minimap(theme, window, cx) {
+            frame = frame.child(minimap);
+        }
         frame
+    }
+
+    fn collect_turn_minimap(&self) -> Vec<(usize, String, String)> {
+        let messages = &self.shell.feed.messages;
+        let mut turns = Vec::new();
+        for (ix, item) in messages.iter().enumerate() {
+            let MessageItem::User(user) = item.as_ref() else {
+                continue;
+            };
+            let user_preview = truncate_minimap_text(&user.content, 200);
+            let mut assistant_preview = String::new();
+            for next in messages.iter().skip(ix + 1) {
+                match next.as_ref() {
+                    MessageItem::User(_) => break,
+                    MessageItem::Assistant(asst) if !asst.content.trim().is_empty() => {
+                        assistant_preview = truncate_minimap_text(&asst.content, 300);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            turns.push((ix, user_preview, assistant_preview));
+        }
+        turns
+    }
+
+    fn render_turn_minimap(
+        &self,
+        theme: &HermesTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let turns = self.collect_turn_minimap();
+        if turns.is_empty() {
+            return None;
+        }
+        let reduced = motion::MotionSystem::is_reduced(cx);
+        let hovered = self.hovered_turn_ix.filter(|&ix| ix < turns.len());
+        let preview_reveal = motion::RevealMotion::for_identity(
+            cx.entity().entity_id(),
+            "turn_preview_reveal",
+            "minimap",
+        );
+        if hovered.is_some() {
+            preview_reveal.enter(window, cx);
+        } else if motion::MotionSystem::has(&*cx, preview_reveal.spatial) {
+            preview_reveal.exit(window, cx);
+        }
+        let preview_values = preview_reveal.values(cx);
+
+        let turn_count = turns.len();
+        let rail_bounds_capture = Rc::clone(&self.turn_rail_bounds);
+        let rail_bounds_move = Rc::clone(&self.turn_rail_bounds);
+        let mut rail = div()
+            .id("turn_minimap_rail")
+            .debug_selector(|| "turn_minimap_rail".to_string())
+            .flex()
+            .flex_col()
+            .items_end()
+            .py(px(6.0))
+            .px(px(4.0))
+            .cursor_pointer()
+            .on_hover(cx.listener(|this, is_hovered: &bool, _window, cx| {
+                if !*is_hovered && this.hovered_turn_ix.is_some() {
+                    this.hovered_turn_ix = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if let Some(bounds) = rail_bounds_move.get() {
+                    let top_pad = 6.0_f32;
+                    let h: f32 = f32::from(bounds.size.height) - top_pad * 2.0;
+                    if h > 0.0 && turn_count > 0 {
+                        let rel_y: f32 = f32::from(event.position.y - bounds.origin.y) - top_pad;
+                        let t = (rel_y / h).clamp(0.0, 0.9999);
+                        let ix = ((t * turn_count as f32) as usize).min(turn_count - 1);
+                        if this.hovered_turn_ix != Some(ix) {
+                            this.hovered_turn_ix = Some(ix);
+                            this.last_hovered_turn_ix = Some(ix);
+                            cx.notify();
+                        }
+                    }
+                }
+            }));
+
+        for (i, (feed_index, _, _)) in turns.iter().enumerate() {
+            let dist = hovered.map(|h| i.abs_diff(h));
+            let target_w = match dist {
+                Some(0) => 18.0_f32,
+                Some(1) => 13.0_f32,
+                Some(2) => 9.0_f32,
+                _ => 6.0_f32,
+            };
+            let key = motion::SpringKey {
+                owner: cx.entity_id(),
+                name: "turn_tick",
+                slot: i as u64,
+            };
+            if reduced || !motion::MotionSystem::has(&*cx, key) {
+                motion::MotionSystem::snap(window, cx, key, target_w, motion::SNAPPY);
+            } else {
+                motion::MotionSystem::set_target(window, cx, key, target_w, motion::SNAPPY);
+            }
+            let tick_w = motion::MotionSystem::value_or(cx, key, target_w).clamp(4.0, 20.0);
+            let is_active = dist == Some(0);
+            let is_near = matches!(dist, Some(1 | 2));
+            let feed_index = *feed_index;
+            let row_id = SharedString::from(format!("turn_tick_{i}"));
+
+            rail = rail.child(
+                div()
+                    .id(row_id)
+                    .debug_selector(move || format!("turn_tick_{i}"))
+                    .h(px(11.0))
+                    .w(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.feed_list.scroll_to_reveal_item(feed_index);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .h(px(2.0))
+                            .w(px(tick_w))
+                            .rounded_full()
+                            .bg(if is_active {
+                                theme.mockup_text_bright
+                            } else if is_near {
+                                theme.mockup_text_muted
+                            } else {
+                                theme.mockup_text_dim
+                            }),
+                    ),
+            );
+        }
+
+        let rail_zone = div()
+            .on_children_prepainted(move |children, _window, _cx| {
+                if let Some(&bounds) = children.first() {
+                    rail_bounds_capture.set(Some(bounds));
+                }
+            })
+            .child(rail);
+
+        let mut container = div()
+            .debug_selector(|| "turn_minimap_container".to_string())
+            .absolute()
+            .right(px(8.0))
+            .top(px(64.0))
+            .bottom(px(140.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(10.0));
+
+        if preview_values.is_visible() {
+            if let Some(preview_ix) = hovered.or(self.last_hovered_turn_ix) {
+                if let Some((_, user_preview, assistant_preview)) = turns.get(preview_ix) {
+                    let slide = if reduced {
+                        0.0
+                    } else {
+                        (1.0 - preview_values.spatial.clamp(0.0, 1.0)) * 8.0
+                    };
+                    let mut card = div()
+                        .debug_selector(|| "turn_minimap_preview".to_string())
+                        .w(px(300.0))
+                        .max_h(px(320.0))
+                        .overflow_hidden()
+                        .p(px(14.0))
+                        .mr(px(slide))
+                        .opacity(preview_values.opacity.clamp(0.0, 1.0))
+                        .rounded(px(crate::theme::RadiusTokens::PANEL))
+                        .bg(theme.mockup_surface_raised)
+                        .border_1()
+                        .border_color(theme.mockup_border_strong)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .line_height(px(18.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text_bright)
+                                .child(user_preview.clone()),
+                        );
+                    if !assistant_preview.is_empty() {
+                        card = card.child(
+                            div()
+                                .text_size(px(12.0))
+                                .line_height(px(17.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child(assistant_preview.clone()),
+                        );
+                    }
+                    container = container.child(card);
+                }
+            }
+        }
+
+        Some(container.child(rail_zone))
     }
 
     fn render_main_pane_inner(

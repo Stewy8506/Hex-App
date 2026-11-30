@@ -186,6 +186,61 @@ impl DiffView {
         row.child(StyledText::new(text).with_runs(runs))
     }
 
+    fn render_file_body(
+        &self,
+        file: &DiffFile,
+        visible_lines: usize,
+        total_lines: usize,
+        theme: &HermesTheme,
+    ) -> Div {
+        let mut rendered_lines = 0usize;
+        let mut body = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .py(px(DIFF_BODY_PADDING_Y));
+        for hunk in &file.hunks {
+            if rendered_lines >= visible_lines {
+                break;
+            }
+            if let Some(heading) = &hunk.heading {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .px(px(DIFF_LINE_PADDING_X))
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(MockupTypeScale::DIFF_SIZE))
+                        .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
+                        .whitespace_nowrap()
+                        .text_color(theme.mockup_text_dim)
+                        .child(format!("@@ {heading}")),
+                );
+            }
+            for line in &hunk.lines {
+                if rendered_lines >= visible_lines {
+                    break;
+                }
+                body = body.child(self.render_diff_line(line, theme));
+                rendered_lines += 1;
+            }
+        }
+        if total_lines > visible_lines {
+            body = body.child(preview_notice(theme));
+        }
+        body
+    }
+
+    /// Renders diff lines flush without an outer card border or duplicate header.
+    pub fn render_flush(&self, theme: &HermesTheme) -> Div {
+        let mut container = div().w_full().min_w_0().flex().flex_col();
+        for file in &self.diff.files {
+            let total_lines = file.hunks.iter().map(|h| h.lines.len()).sum::<usize>();
+            container = container.child(self.render_file_body(file, total_lines, total_lines, theme));
+        }
+        container
+    }
+
     /// Renders one diff file as the mockup diff card.
     fn render_file(
         &self,
@@ -245,43 +300,10 @@ impl DiffView {
         } else {
             total_lines
         };
-        let mut rendered_lines = 0usize;
-        let mut body = div()
-            .w_full()
-            .min_w_0()
+        let mut body = self.render_file_body(file, visible_lines, total_lines, theme);
+        body = body
             .max_h(px(PAYLOAD_MAX_HEIGHT))
-            .scroll_both(&format!("diff_{id_prefix}_{index}_scroll"))
-            .flex()
-            .flex_col()
-            .py(px(DIFF_BODY_PADDING_Y));
-        for hunk in &file.hunks {
-            if rendered_lines >= visible_lines {
-                break;
-            }
-            if let Some(heading) = &hunk.heading {
-                body = body.child(
-                    div()
-                        .w_full()
-                        .px(px(DIFF_LINE_PADDING_X))
-                        .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::DIFF_SIZE))
-                        .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
-                        .whitespace_nowrap()
-                        .text_color(theme.mockup_text_dim)
-                        .child(format!("@@ {heading}")),
-                );
-            }
-            for line in &hunk.lines {
-                if rendered_lines >= visible_lines {
-                    break;
-                }
-                body = body.child(self.render_diff_line(line, theme));
-                rendered_lines += 1;
-            }
-        }
-        if total_lines > visible_lines {
-            body = body.child(preview_notice(theme));
-        }
+            .scroll_both(&format!("diff_{id_prefix}_{index}_scroll"));
 
         div()
             .w_full()

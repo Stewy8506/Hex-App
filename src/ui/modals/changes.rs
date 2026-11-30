@@ -302,9 +302,9 @@ impl ChangesModal {
                     div()
                         .px(px(7.0))
                         .py(px(2.0))
-                        .rounded(px(5.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_pill)
-                        .font_family(theme.typography.font_mono[0].clone())
+                        .font_family(theme.font_mono()[0].clone())
                         .text_size(px(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(branch.to_string()),
@@ -360,11 +360,11 @@ impl ChangesModal {
             .h(px(36.0))
             .flex()
             .items_center()
-            .px(px(10.0))
-            .rounded(px(8.0))
+            .px(px(12.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .border_1()
             .border_color(theme.mockup_border)
-            .bg(theme.mockup_pill)
+            .bg(theme.mockup_canvas)
             .text_size(px(13.0))
             .child(input_content(
                 &self.message,
@@ -393,7 +393,7 @@ impl ChangesModal {
                 .gap(px(6.0))
                 .h(px(36.0))
                 .px(px(14.0))
-                .rounded(px(8.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .bg(if commit_ready {
                     theme.mockup_accent_chip_bg
                 } else {
@@ -424,18 +424,10 @@ impl ChangesModal {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .px(px(18.0))
+            .px(px(16.0))
             .py(px(12.0))
             .border_t_1()
             .border_color(theme.mockup_border)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.0))
-                    .font_family(theme.typography.font_mono[0].clone())
-                    .text_color(theme.mockup_text_dim)
-                    .child("Enter to commit"),
-            )
             .child(input)
             .child(commit_button);
 
@@ -487,18 +479,28 @@ impl ChangesModal {
         .w_full()
         .h_full();
 
-        let list_height = (row_count as f32 * ROW_HEIGHT).clamp(ROW_HEIGHT, BODY_HEIGHT);
         let left = div()
             .debug_selector(|| "changes_file_list".to_string())
             .w(px(LIST_WIDTH))
-            .h(px(list_height))
+            .h_full()
             .flex_none()
+            .p(px(8.0))
             .border_r_1()
             .border_color(theme.mockup_border)
             .overflow_hidden()
             .child(list);
 
         let entry = &self.entries[self.selected];
+        let parsed_diff = self
+            .diff
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+            .map(DiffView::from_patch);
+        let (adds, dels) = parsed_diff
+            .as_ref()
+            .map(|d| (d.total_additions(), d.total_deletions()))
+            .unwrap_or((0, 0));
+
         let diff_header = div()
             .w_full()
             .flex()
@@ -511,7 +513,7 @@ impl ChangesModal {
             .child(
                 div()
                     .flex_none()
-                    .font_family(theme.typography.font_mono[0].clone())
+                    .font_family(theme.font_mono()[0].clone())
                     .text_size(px(11.0))
                     .text_color(kind_color(entry.kind, theme))
                     .child(entry.kind.label()),
@@ -522,9 +524,9 @@ impl ChangesModal {
                         .flex_none()
                         .px(px(6.0))
                         .py(px(1.0))
-                        .rounded(px(4.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_pill)
-                        .text_size(px(10.0))
+                        .text_size(px(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child("staged"),
                 )
@@ -534,34 +536,46 @@ impl ChangesModal {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(theme.typography.font_mono[0].clone())
+                    .font_family(theme.font_mono()[0].clone())
                     .text_size(px(12.5))
                     .text_color(theme.mockup_text)
                     .child(entry.path.clone()),
-            );
+            )
+            .when(adds > 0 || dels > 0, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(11.5))
+                        .child(div().text_color(theme.sage_fg()).child(format!("+{adds}")))
+                        .child(div().text_color(theme.rose_fg()).child(format!("-{dels}"))),
+                )
+            });
 
         let diff_body = if self.diff_loading {
             div()
-                .p(px(14.0))
+                .p(px(16.0))
                 .text_size(px(12.5))
                 .text_color(theme.mockup_text_dim)
                 .child("Loading diff…")
+        } else if let Some(diff_view) = parsed_diff {
+            diff_view.render_flush(theme)
         } else {
-            match self.diff.as_deref() {
-                Some(diff) if !diff.trim().is_empty() => div()
-                    .p(px(10.0))
-                    .child(DiffView::from_patch(diff).render(theme)),
-                _ => div()
-                    .p(px(14.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.mockup_text_dim)
-                    .child("No textual changes (binary file or empty diff)."),
-            }
+            div()
+                .p(px(16.0))
+                .text_size(px(12.5))
+                .text_color(theme.mockup_text_dim)
+                .child("No textual changes (binary file or empty diff).")
         };
 
         let right = div()
             .flex_1()
             .min_w_0()
+            .h_full()
+            .bg(theme.mockup_canvas)
             .flex()
             .flex_col()
             .child(diff_header)
@@ -570,7 +584,7 @@ impl ChangesModal {
                     .id("changes_diff_scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_scroll()
                     .child(diff_body),
             );
 
@@ -627,10 +641,10 @@ fn render_file_row(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .px(px(12.0))
-        .rounded(px(6.0))
+        .px(px(10.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(if selected {
-            theme_row.mockup_accent_chip_bg
+            theme_row.mockup_row_hover
         } else {
             gpui::rgba(0x00000000)
         })
@@ -663,7 +677,7 @@ fn render_file_row(
             div()
                 .flex_none()
                 .w(px(14.0))
-                .font_family(theme.typography.font_mono[0].clone())
+                .font_family(theme.font_mono()[0].clone())
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(status_color)
@@ -674,7 +688,7 @@ fn render_file_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(theme.typography.font_mono[0].clone())
+                .font_family(theme.font_mono()[0].clone())
                 .text_size(px(12.0))
                 .text_color(if included {
                     theme.mockup_text

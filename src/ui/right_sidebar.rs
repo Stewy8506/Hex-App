@@ -646,9 +646,7 @@ impl RightSidebarView {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(theme.mockup_sidebar)
-            .border_l_1()
-            .border_color(theme.mockup_border);
+            .bg(theme.mockup_canvas);
 
         root = root.child(
             div()
