@@ -431,8 +431,8 @@ pub fn join_command_line(parts: &[String]) -> String {
 
 pub fn parse_env_pairs(line: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
     let mut pairs = std::collections::BTreeMap::new();
-    for raw in line.split(',') {
-        let entry = raw.trim();
+    for entry in split_env_line(line) {
+        let entry = entry.trim();
         if entry.is_empty() {
             continue;
         }
@@ -440,28 +440,70 @@ pub fn parse_env_pairs(line: &str) -> Result<std::collections::BTreeMap<String, 
             return Err(format!("Expected KEY=VALUE but found “{entry}”."));
         };
         let key = key.trim();
-        let value = value.trim();
+        let mut value = value.trim().to_string();
         if key.is_empty() {
             return Err("Environment keys cannot be empty.".to_string());
         }
         if !key
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
         {
-            return Err(format!("“{key}” is not a valid environment key."));
+            return Err(format!(
+                "“{key}” is not a valid key; use letters, digits, ‘_’ or ‘-’."
+            ));
+        }
+        for quote in ['"', '\''] {
+            if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
+                value = value[1..value.len() - 1].to_string();
+                break;
+            }
         }
         if value.is_empty() {
             return Err(format!("“{key}” needs a value."));
         }
-        pairs.insert(key.to_string(), value.to_string());
+        pairs.insert(key.to_string(), value);
     }
     Ok(pairs)
+}
+
+/// Splits `KEY=VALUE` pairs on commas that are not inside quotes so values
+/// like `https://a,https://b` survive the round trip.
+fn split_env_line(line: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        match quote {
+            Some(active) => {
+                if ch == active {
+                    quote = None;
+                }
+                current.push(ch);
+            }
+            None => match ch {
+                '"' | '\'' => {
+                    quote = Some(ch);
+                    current.push(ch);
+                }
+                ',' => entries.push(std::mem::take(&mut current)),
+                _ => current.push(ch),
+            },
+        }
+    }
+    entries.push(current);
+    entries
 }
 
 pub fn join_env_pairs(pairs: &std::collections::BTreeMap<String, String>) -> String {
     pairs
         .iter()
-        .map(|(key, value)| format!("{key}={value}"))
+        .map(|(key, value)| {
+            if value.contains(',') {
+                format!("{key}=\"{value}\"")
+            } else {
+                format!("{key}={value}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -682,6 +724,18 @@ impl ExtensionsModal {
     }
 
     pub fn apply_mcp_servers(&mut self, response: McpServersResponse) {
+        // An identical inventory must not disturb interactive state (armed
+        // removals, open drafts, selection). The revision hash covers only the
+        // global config file, so the rows are compared as well before the
+        // short-circuit is trusted.
+        if self.mcp_loaded
+            && response.revision == self.mcp_revision
+            && response.servers == self.mcp_servers
+            && response.config_path == self.mcp_config_path
+            && response.project_config_path == self.mcp_project_config_path
+        {
+            return;
+        }
         self.mcp_servers = response.servers;
         self.mcp_config_path = response.config_path;
         self.mcp_project_config_path = response.project_config_path;
@@ -1319,6 +1373,20 @@ impl ExtensionsModal {
                     }
                     None => return None,
                 };
+                // The server id is its name: saving under an existing name
+                // would silently overwrite that server unless it is the one
+                // being edited (or renamed away from).
+                let duplicates = self.mcp_servers.iter().any(|server| {
+                    server.id == params.id
+                        && params.previous_id.as_deref() != Some(server.id.as_str())
+                });
+                if duplicates {
+                    self.set_error(format!(
+                        "A server named “{}” already exists; pick another name.",
+                        params.id
+                    ));
+                    return None;
+                }
                 self.busy = true;
                 self.clear_feedback();
                 Some(ExtensionsInteraction::McpSave(params))
@@ -5544,8 +5612,19 @@ mod tests {
         assert_eq!(env.get("API_KEY").map(String::as_str), Some("abc"));
         assert_eq!(join_env_pairs(&env), "API_KEY=abc, REGION=us-east-1");
         assert!(parse_env_pairs("NOVALUE").is_err());
-        assert!(parse_env_pairs("bad-key=1").is_err());
         assert!(parse_env_pairs("EMPTY=").is_err());
+
+        // Header names may carry hyphens; values may carry commas when quoted.
+        let headers = parse_env_pairs("X-Api-Key=hunter2, ALLOW='a,b'").unwrap();
+        assert_eq!(headers.get("X-Api-Key").map(String::as_str), Some("hunter2"));
+        assert_eq!(headers.get("ALLOW").map(String::as_str), Some("a,b"));
+        assert_eq!(
+            join_env_pairs(&headers),
+            "ALLOW=\"a,b\", X-Api-Key=hunter2"
+        );
+        assert!(parse_env_pairs("bad key=1").is_err());
+        let quoted = parse_env_pairs("QUOTED=\"a,b\"").unwrap();
+        assert_eq!(quoted.get("QUOTED").map(String::as_str), Some("a,b"));
     }
 
     #[test]

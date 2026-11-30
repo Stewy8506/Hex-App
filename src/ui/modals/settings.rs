@@ -355,7 +355,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 52] = [
         label: "Warn at",
         description: "Context gauge and rail turn amber at this share of the window.",
         kind: SettingKind::Choice {
-            fallback: &["60", "70", "80"],
+            fallback: &["60%", "70%", "80%"],
         },
     },
     SettingDescriptor {
@@ -364,7 +364,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 52] = [
         label: "Critical at",
         description: "Context gauge turns rose and a notice fires at this share.",
         kind: SettingKind::Choice {
-            fallback: &["80", "90", "95"],
+            fallback: &["80%", "90%", "95%"],
         },
     },
     SettingDescriptor {
@@ -603,8 +603,8 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
         "beta".to_string(),
         "nightly".to_string(),
     ];
-    let warning_options = vec!["60".to_string(), "70".to_string(), "80".to_string()];
-    let critical_options = vec!["80".to_string(), "90".to_string(), "95".to_string()];
+    let warning_options = vec!["60%".to_string(), "70%".to_string(), "80%".to_string()];
+    let critical_options = vec!["80%".to_string(), "90%".to_string(), "95%".to_string()];
     let context_limit_options = vec![
         "64k".to_string(),
         "128k".to_string(),
@@ -670,8 +670,13 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
                         "expanded".to_string()
                     }
                 }
-                "desktop.context.warning" => preferences.context_warning_percent.to_string(),
-                "desktop.context.critical" => preferences.context_critical_percent.to_string(),
+                // Sanitized like the gauge: clamped into range and ordered.
+                "desktop.context.warning" => {
+                    format!("{}%", preferences.context_thresholds().0)
+                }
+                "desktop.context.critical" => {
+                    format!("{}%", preferences.context_thresholds().1)
+                }
                 "desktop.context.limit" => {
                     context_limit_choice(preferences.context_limit_tokens).to_string()
                 }
@@ -3351,12 +3356,12 @@ impl SettingsModal {
                     ("desktop.sidebar", Some("expanded")) => preferences.sidebar_collapsed = false,
                     ("desktop.sidebar", Some("collapsed")) => preferences.sidebar_collapsed = true,
                     ("desktop.context.warning", Some(value)) => {
-                        if let Ok(percent) = value.parse::<u8>() {
+                        if let Ok(percent) = value.trim_end_matches('%').parse::<u8>() {
                             preferences.context_warning_percent = percent;
                         }
                     }
                     ("desktop.context.critical", Some(value)) => {
-                        if let Ok(percent) = value.parse::<u8>() {
+                        if let Ok(percent) = value.trim_end_matches('%').parse::<u8>() {
                             preferences.context_critical_percent = percent;
                         }
                     }
@@ -5485,8 +5490,8 @@ mod tests {
         let mut modal = SettingsModal::loading();
         modal.apply_view(&sample_view());
         for (key, expected) in [
-            ("desktop.context.warning", "70"),
-            ("desktop.context.critical", "90"),
+            ("desktop.context.warning", "70%"),
+            ("desktop.context.critical", "90%"),
             ("desktop.context.limit", "128k"),
         ] {
             let index = modal

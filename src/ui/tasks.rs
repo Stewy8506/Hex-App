@@ -979,6 +979,12 @@ fn cancellable(status: &str) -> bool {
     )
 }
 
+/// True while any listed task can still change state; the page polls the
+/// queue only while this holds.
+pub fn any_active(tasks: &[CloudTaskSummary]) -> bool {
+    tasks.iter().any(|task| cancellable(&task.status))
+}
+
 fn status_color(status: &str, theme: &HermesTheme) -> Rgba {
     match status {
         "COMPLETED" => theme.sage_fg(),

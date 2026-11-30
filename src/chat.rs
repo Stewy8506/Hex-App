@@ -838,7 +838,7 @@ pub struct ChatView {
     context_usage: Option<(String, RightContextInfo)>,
     context_usage_rev: u64,
     /// Highest context threshold already announced in the feed per session.
-    context_notice: Option<(String, GaugeThreshold)>,
+    context_notice: HashMap<String, GaugeThreshold>,
     extension_presentation: ExtensionPresentation,
     applied_extension_theme: Option<(String, String)>,
     session_title_revisions: HashMap<String, u64>,
@@ -933,6 +933,7 @@ pub struct ChatView {
     show_tasks: bool,
     cloud_tasks: CloudTasksView,
     cloud_tasks_generation: u64,
+    cloud_tasks_poll_active: bool,
     composer_bloom_gen: u64,
     /// Latest verified update plan from `cloud/update/check` (signed in only).
     cloud_update: Option<CloudUpdatePlan>,
@@ -1248,7 +1249,7 @@ impl ChatView {
             pending_process_selection: None,
             context_usage: None,
             context_usage_rev: 0,
-            context_notice: None,
+            context_notice: HashMap::new(),
             extension_presentation: ExtensionPresentation::default(),
             applied_extension_theme: None,
             session_title_revisions: HashMap::new(),
@@ -1307,6 +1308,7 @@ impl ChatView {
             show_tasks: false,
             cloud_tasks: CloudTasksView::new(),
             cloud_tasks_generation: 0,
+            cloud_tasks_poll_active: false,
             composer_bloom_gen: 0,
             cloud_update: None,
             update_banner_visual: None,
@@ -1467,6 +1469,8 @@ impl ChatView {
                 RightContextStatus::for_usage(info.used_tokens, info.max_tokens, warning, critical);
         }
         self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
+        // New bands change what deserves a notice; re-arm every session.
+        self.context_notice.clear();
     }
 
     fn reset_context_usage(&mut self) {
@@ -1476,7 +1480,6 @@ impl ChatView {
             .set_tokens(0, self.preferences.context_limit());
         self.context_usage = None;
         self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
-        self.context_notice = None;
     }
 
     /// Mirrors a completed turn's usage into the composer gauge and the rail.
@@ -1519,12 +1522,13 @@ impl ChatView {
     /// a band (for example after runtime compaction) re-arms it.
     fn announce_context_threshold(&mut self, session_id: &str, used: usize, limit: usize) {
         let level = self.shell.composer.token_gauge.threshold();
-        let previous = match &self.context_notice {
-            Some((announced_session, level)) if announced_session == session_id => *level,
-            _ => GaugeThreshold::Normal,
-        };
+        let previous = self
+            .context_notice
+            .get(session_id)
+            .copied()
+            .unwrap_or(GaugeThreshold::Normal);
         if level <= previous {
-            self.context_notice = Some((session_id.to_string(), level));
+            self.context_notice.insert(session_id.to_string(), level);
             return;
         }
         let percentage = (used as f64 / limit.max(1) as f64 * 100.0).round() as u32;
@@ -1542,7 +1546,7 @@ impl ChatView {
             )
         };
         self.shell.feed.add_system_notice(message);
-        self.context_notice = Some((session_id.to_string(), level));
+        self.context_notice.insert(session_id.to_string(), level);
     }
 
     fn toggle_sidebar_and_save(&mut self, cx: &mut Context<Self>) {
@@ -2049,7 +2053,10 @@ impl ChatView {
                     return;
                 }
                 match result {
-                    Ok(Ok(response)) => view.cloud_tasks.finish_load(response.tasks),
+                    Ok(Ok(response)) => {
+                        view.cloud_tasks.finish_load(response.tasks);
+                        view.ensure_cloud_tasks_poll(cx);
+                    }
                     Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
                     Err(error) => {
                         view.cloud_tasks.fail(format!("Cloud task fetch aborted: {error}"))
@@ -2062,8 +2069,74 @@ impl ChatView {
         .detach();
     }
 
+    fn should_poll_cloud_tasks(&self) -> bool {
+        self.show_tasks
+            && self.bridge.is_connected()
+            && self.cloud_tasks.signed_in
+            && crate::ui::tasks::any_active(&self.cloud_tasks.tasks)
+    }
+
+    /// Polls the task queue every few seconds while any listed task can still
+    /// change state, so statuses settle without a manual refresh.
+    fn ensure_cloud_tasks_poll(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_tasks_poll_active || !self.should_poll_cloud_tasks() {
+            return;
+        }
+        self.cloud_tasks_poll_active = true;
+        cx.spawn(async move |this, cx| loop {
+            let keep = this
+                .update(cx, |view, cx| {
+                    if !view.should_poll_cloud_tasks() {
+                        view.cloud_tasks_poll_active = false;
+                        return false;
+                    }
+                    view.poll_cloud_tasks(cx);
+                    true
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_secs(5))
+                .await;
+        })
+        .detach();
+    }
+
+    /// One quiet queue refresh: no busy spinner, no offline error banner.
+    fn poll_cloud_tasks(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let generation = self.cloud_tasks_generation;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_tasks_list().await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                    return;
+                }
+                if let Ok(Ok(response)) = result {
+                    view.cloud_tasks.finish_load(response.tasks);
+                }
+                view.ensure_cloud_tasks_poll(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn submit_cloud_task(&mut self, cx: &mut Context<Self>) {
         if !self.show_tasks || self.shell.active_modal.is_open() {
+            return;
+        }
+        // Enter with no draft open is a no-op, not an error banner.
+        if self.cloud_tasks.draft.is_none() {
             return;
         }
         let params = match self.cloud_tasks.draft_params() {
@@ -2096,7 +2169,10 @@ impl ChatView {
                     return;
                 }
                 match result {
-                    Ok(Ok(response)) => view.cloud_tasks.finish_submit(response.task),
+                    Ok(Ok(response)) => {
+                        view.cloud_tasks.finish_submit(response.task);
+                        view.ensure_cloud_tasks_poll(cx);
+                    }
                     Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
                     Err(error) => view
                         .cloud_tasks
@@ -2134,7 +2210,10 @@ impl ChatView {
                     return;
                 }
                 match result {
-                    Ok(Ok(response)) => view.cloud_tasks.finish_cancel(response.task),
+                    Ok(Ok(response)) => {
+                        view.cloud_tasks.finish_cancel(response.task);
+                        view.ensure_cloud_tasks_poll(cx);
+                    }
                     Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
                     Err(error) => view
                         .cloud_tasks
@@ -2347,6 +2426,19 @@ impl ChatView {
     }
 
     /// Fetch the local cloud account/device status for the footer + device chip.
+    /// Mirrors the current cloud sign-in state into the Tasks page so an
+    /// in-app sign-out (or sign-in) can't leave it showing the stale state.
+    fn sync_tasks_signed_in(&mut self) {
+        let signed_in = self
+            .cloud_status
+            .as_ref()
+            .is_some_and(|status| status.logged_in);
+        self.cloud_tasks.set_signed_in(signed_in);
+        if !signed_in {
+            self.cloud_tasks.clear_feedback();
+        }
+    }
+
     fn refresh_cloud_status(&mut self, cx: &mut Context<Self>) {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
@@ -2357,6 +2449,7 @@ impl ChatView {
             this.update(cx, |view, cx| {
                 if let Ok(Ok(status)) = res {
                     view.cloud_status = Some(status.clone());
+                    view.sync_tasks_signed_in();
                     if status.logged_in {
                         view.shell.sidebar.set_account_status(
                             status.email.clone().unwrap_or_else(|| "Account".into()),
@@ -8634,6 +8727,7 @@ impl ChatView {
                         Ok(Ok(status)) => {
                             modal.status = Some(status.clone());
                             view.cloud_status = Some(status);
+                            view.sync_tasks_signed_in();
                         }
                         Ok(Err(err)) => modal.error = Some(format!("{err}")),
                         Err(err) => {
@@ -8722,6 +8816,7 @@ impl ChatView {
                                 }
                             }
                         }
+                        view.sync_tasks_signed_in();
                         view.refresh_cloud_status(cx);
                         if refresh_modal {
                             view.refresh_account_modal_data(cx);
@@ -9652,6 +9747,10 @@ impl ChatView {
             return;
         }
         if self.show_tasks && !self.shell.active_modal.is_open() {
+            if let Some(task_id) = self.cloud_tasks.confirm_cancel.clone() {
+                self.cancel_cloud_task(task_id, cx);
+                return;
+            }
             self.submit_cloud_task(cx);
             return;
         }
@@ -10481,7 +10580,11 @@ impl ChatView {
                     cx.notify();
                 }
             } else if key == "enter" {
-                self.submit_cloud_task(cx);
+                if let Some(task_id) = self.cloud_tasks.confirm_cancel.clone() {
+                    self.cancel_cloud_task(task_id, cx);
+                } else {
+                    self.submit_cloud_task(cx);
+                }
             } else if self.cloud_tasks.handle_key(key, text.as_deref()) {
                 cx.notify();
             }
@@ -12707,6 +12810,7 @@ impl ChatView {
                 .when(self.shell.composer.token_gauge.current_tokens > 0, |c| {
                     c.child(context_bar(
                         self.shell.composer.token_gauge.fraction(),
+                        self.shell.composer.token_gauge.threshold(),
                         theme,
                     ))
                 })
