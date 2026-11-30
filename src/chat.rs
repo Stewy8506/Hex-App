@@ -110,14 +110,16 @@ use crate::ui::planning::{
     ClarificationHandlers, ClarifyCard, ClarifyOutcome, PlanAction, PlanActionHandler,
     PlanArtifactCard, PlanningState,
 };
-use crate::ui::right_sidebar::{RightProcessEntry, RightProcessStatus};
+use crate::ui::right_sidebar::{
+    RightContextInfo, RightContextStatus, RightProcessEntry, RightProcessStatus,
+};
 use crate::ui::session_list::SessionItem;
 use crate::ui::shell::AppShell;
 use crate::ui::sidebar::{ProviderState, SidebarHandlers, SidebarProject, SIDEBAR_WIDTH};
 use crate::ui::teams::{
     SetupField, TeamAction, TeamActionHandler, TeamCommandResult, TeamFieldHandler, TeamWorkspace,
 };
-use crate::ui::token_gauge::{format_token_number, DEFAULT_CONTEXT_LIMIT};
+use crate::ui::token_gauge::{format_token_number, GaugeThreshold};
 use crate::ui::tool_card::ToolCallCard;
 use crate::window::WindowConfig;
 
@@ -816,6 +818,11 @@ pub struct ChatView {
     sidebar_process_poll_active: bool,
     /// Process highlighted once the supervisor's first list arrives.
     pending_process_selection: Option<String>,
+    /// Latest reported context usage for one session, mirrored into the rail.
+    context_usage: Option<(String, RightContextInfo)>,
+    context_usage_rev: u64,
+    /// Highest context threshold already announced in the feed per session.
+    context_notice: Option<(String, GaugeThreshold)>,
     extension_presentation: ExtensionPresentation,
     applied_extension_theme: Option<(String, String)>,
     session_title_revisions: HashMap<String, u64>,
@@ -867,10 +874,19 @@ pub struct ChatView {
     right_sidebar: crate::ui::RightSidebarView,
     /// Cached data snapshot for the right sidebar.
     right_sidebar_data: crate::ui::RightSidebarData,
-    /// Cache key `(session_id, feed_revision, is_cloud, branch, diff_stats, subagent_version)`
-    /// to avoid re-scanning the feed every frame.
-    right_sidebar_cache_key:
-        Option<(Option<String>, u64, bool, String, Option<(usize, usize)>, u64, u64)>,
+    /// Cache key `(session_id, feed_revision, is_cloud, branch, diff_stats,
+    /// subagent_version, processes_version, context_version)` to avoid
+    /// re-scanning the feed every frame.
+    right_sidebar_cache_key: Option<(
+        Option<String>,
+        u64,
+        bool,
+        String,
+        Option<(usize, usize)>,
+        u64,
+        u64,
+        u64,
+    )>,
     /// Optional user-dragged right sidebar width override in logical pixels.
     right_sidebar_width_override: Option<f32>,
     /// Active `(start_mouse_x, start_width)` while dragging the right sidebar divider.
@@ -1185,6 +1201,9 @@ impl ChatView {
             sidebar_processes_rev: 0,
             sidebar_process_poll_active: false,
             pending_process_selection: None,
+            context_usage: None,
+            context_usage_rev: 0,
+            context_notice: None,
             extension_presentation: ExtensionPresentation::default(),
             applied_extension_theme: None,
             session_title_revisions: HashMap::new(),
@@ -1281,6 +1300,7 @@ impl ChatView {
             transition_session_height: Rc::new(std::cell::Cell::new(None)),
             right_sidebar_force_open: false,
         };
+        view.sync_context_thresholds();
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
         view.preload_notebooks_store(cx);
@@ -1377,9 +1397,101 @@ impl ChatView {
             );
             self.shell
                 .set_sidebar_collapsed(self.preferences.sidebar_collapsed);
+            self.sync_context_thresholds();
         }
         cx.notify();
         result
+    }
+
+    /// Applies the configured warning/critical bands to the gauge and the rail,
+    /// then re-bands the last reported usage under the new thresholds.
+    fn sync_context_thresholds(&mut self) {
+        let (warning, critical) = self.preferences.context_thresholds();
+        self.shell
+            .composer
+            .token_gauge
+            .set_thresholds(warning, critical);
+        if let Some((_, info)) = self.context_usage.as_mut() {
+            info.status =
+                RightContextStatus::for_usage(info.used_tokens, info.max_tokens, warning, critical);
+        }
+        self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
+    }
+
+    fn reset_context_usage(&mut self) {
+        self.shell
+            .composer
+            .token_gauge
+            .set_tokens(0, self.preferences.context_limit());
+        self.context_usage = None;
+        self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
+        self.context_notice = None;
+    }
+
+    /// Mirrors a completed turn's usage into the composer gauge and the rail.
+    fn record_turn_usage(
+        &mut self,
+        session_id: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        context_limit: Option<u64>,
+    ) {
+        if self.shell.active_session_id.as_deref() != Some(session_id) {
+            return;
+        }
+        let (warning, critical) = self.preferences.context_thresholds();
+        let limit = context_limit
+            .filter(|limit| *limit > 0)
+            .map(|limit| limit as usize)
+            .unwrap_or_else(|| self.preferences.context_limit());
+        let used = input_tokens as usize;
+        let output = output_tokens as usize;
+        self.shell
+            .composer
+            .token_gauge
+            .set_thresholds(warning, critical);
+        self.shell.composer.token_gauge.set_tokens(used, limit);
+        self.context_usage = Some((
+            session_id.to_string(),
+            RightContextInfo {
+                used_tokens: used,
+                max_tokens: limit,
+                last_output_tokens: output,
+                status: RightContextStatus::for_usage(used, limit, warning, critical),
+            },
+        ));
+        self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
+        self.announce_context_threshold(session_id, used, limit);
+    }
+
+    /// Announces crossing into a new band once per session; a drop back below
+    /// a band (for example after runtime compaction) re-arms it.
+    fn announce_context_threshold(&mut self, session_id: &str, used: usize, limit: usize) {
+        let level = self.shell.composer.token_gauge.threshold();
+        let previous = match &self.context_notice {
+            Some((announced_session, level)) if announced_session == session_id => *level,
+            _ => GaugeThreshold::Normal,
+        };
+        if level <= previous {
+            self.context_notice = Some((session_id.to_string(), level));
+            return;
+        }
+        let percentage = (used as f64 / limit.max(1) as f64 * 100.0).round() as u32;
+        let message = if level == GaugeThreshold::Critical {
+            format!(
+                "Context {percentage}% full ({} / {}) — consider starting a fresh session.",
+                format_token_number(used),
+                format_token_number(limit)
+            )
+        } else {
+            format!(
+                "Context {percentage}% full ({} / {}).",
+                format_token_number(used),
+                format_token_number(limit)
+            )
+        };
+        self.shell.feed.add_system_notice(message);
+        self.context_notice = Some((session_id.to_string(), level));
     }
 
     fn toggle_sidebar_and_save(&mut self, cx: &mut Context<Self>) {
@@ -2465,6 +2577,7 @@ impl ChatView {
             .sidebar
             .add_session(SessionItem::new(id.clone(), title.clone()).with_model(resp.model.clone()));
         self.shell.select_session(id.clone());
+        self.reset_context_usage();
         let provider =
             self.provider_for_model(&resp.model, resp.provider.clone().unwrap_or_default());
         self.update_model_identity(resp.model.clone(), provider);
@@ -2736,6 +2849,7 @@ impl ChatView {
             .sidebar
             .add_session(SessionItem::new(session_id.clone(), title).with_model(model.clone()));
         self.shell.select_session(session_id.clone());
+        self.reset_context_usage();
         self.update_model_identity(model, state.current_provider.clone());
         self.session_mode = state.mode;
         self.home_connection_error = None;
@@ -4610,6 +4724,7 @@ impl ChatView {
         if let AcpEvent::TurnUsage {
             session_id,
             input_tokens,
+            output_tokens,
             context_limit,
             ..
         } = &event
@@ -4617,13 +4732,7 @@ impl ChatView {
             if self.notebooks_workspace.owns_acp_session(session_id) {
                 return;
             }
-            if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
-                let limit = context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT as u64);
-                self.shell
-                    .composer
-                    .token_gauge
-                    .set_tokens(*input_tokens as usize, limit as usize);
-            }
+            self.record_turn_usage(session_id, *input_tokens, *output_tokens, *context_limit);
             return;
         }
 
@@ -5455,6 +5564,7 @@ impl ChatView {
         item.message_count = item.message_count.max(load.page.history_count);
         self.shell.sidebar.add_session(item);
         self.shell.select_session(id.clone());
+        self.reset_context_usage();
         self.restore_draft(&id, cx);
         if needs_inferred_title {
             if let Some(inferred_title) = prompted_title {
@@ -5561,6 +5671,7 @@ impl ChatView {
                 self.current_provider.clone(),
             );
             self.shell.select_session(id.clone());
+            self.reset_context_usage();
             self.restore_draft(&id, cx);
             self.drain_prompt_queue(&id, cx);
             self.sync_transport_state();
@@ -15717,6 +15828,7 @@ impl ChatView {
         let diff_stats = self.git_diff_stats;
         let subagent_ver = self.right_sidebar_subagent_version;
         let processes_rev = self.sidebar_processes_rev;
+        let context_rev = self.context_usage_rev;
         let key = (
             sid.clone(),
             feed_rev,
@@ -15725,6 +15837,7 @@ impl ChatView {
             diff_stats,
             subagent_ver,
             processes_rev,
+            context_rev,
         );
         if self.right_sidebar_cache_key.as_ref() == Some(&key) {
             return;
@@ -15749,6 +15862,11 @@ impl ChatView {
             now_epoch,
         );
         self.right_sidebar_data.processes = self.sidebar_processes.clone();
+        self.right_sidebar_data.context = self
+            .context_usage
+            .as_ref()
+            .filter(|(usage_session, _)| sid.as_deref() == Some(usage_session.as_str()))
+            .map(|(_, info)| info.clone());
         self.right_sidebar_cache_key = Some(key);
     }
 
@@ -17811,6 +17929,77 @@ mod tests {
                 assert_eq!(view.team_workspace.project_session_id, "project-alpha");
                 assert!(view.persist_preferences);
             })
+        });
+    }
+
+    #[gpui::test]
+    fn turn_usage_drives_gauge_rail_and_threshold_notices(cx: &mut TestAppContext) {
+        fn notice_count(view: &ChatView) -> usize {
+            view.shell
+                .feed
+                .messages
+                .iter()
+                .filter(|message| matches!(message.as_ref(), MessageItem::SystemNotice(_)))
+                .count()
+        }
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                view.shell.active_session_id = Some("sess_ctx".into());
+
+                view.record_turn_usage("sess_ctx", 96_000, 1_500, Some(128_000));
+                assert_eq!(view.shell.composer.token_gauge.current_tokens, 96_000);
+                assert_eq!(view.shell.composer.token_gauge.max_tokens, 128_000);
+                assert_eq!(
+                    view.shell.composer.token_gauge.threshold(),
+                    GaugeThreshold::Warning
+                );
+                assert_eq!(notice_count(view), 1);
+
+                // Staying inside the band does not repeat the notice.
+                view.record_turn_usage("sess_ctx", 97_000, 900, Some(128_000));
+                assert_eq!(notice_count(view), 1);
+
+                view.record_turn_usage("sess_ctx", 120_000, 700, Some(128_000));
+                assert_eq!(
+                    view.shell.composer.token_gauge.threshold(),
+                    GaugeThreshold::Critical
+                );
+                assert_eq!(notice_count(view), 2);
+
+                view.sync_right_sidebar_data();
+                let context = view
+                    .right_sidebar_data
+                    .context
+                    .as_ref()
+                    .expect("rail mirrors the active session usage");
+                assert_eq!(context.used_tokens, 120_000);
+                assert_eq!(context.last_output_tokens, 700);
+                assert_eq!(context.status, RightContextStatus::Critical);
+
+                // Usage from another session never moves the active gauge.
+                view.record_turn_usage("sess_other", 10_000, 10, Some(128_000));
+                assert_eq!(view.shell.composer.token_gauge.current_tokens, 120_000);
+
+                // New bands re-band the stored usage without a new turn.
+                view.preferences.context_warning_percent = 80;
+                view.preferences.context_critical_percent = 95;
+                view.sync_context_thresholds();
+                view.sync_right_sidebar_data();
+                assert_eq!(
+                    view.right_sidebar_data
+                        .context
+                        .as_ref()
+                        .expect("usage survives a band change")
+                        .status,
+                    RightContextStatus::Warning
+                );
+
+                view.reset_context_usage();
+                view.sync_right_sidebar_data();
+                assert!(view.right_sidebar_data.context.is_none());
+                assert_eq!(view.shell.composer.token_gauge.current_tokens, 0);
+            });
         });
     }
 

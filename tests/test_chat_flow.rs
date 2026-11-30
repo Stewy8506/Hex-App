@@ -2535,7 +2535,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 19 + keyboard_count);
+        assert_eq!(modal.fields.len(), 22 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -2635,7 +2635,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert_eq!(modal.desktop_dirty_count(), 1);
         assert!(modal.validation_error().is_none());
         assert!(matches!(
-            &modal.fields[5],
+            &modal.fields[8],
             SettingField::Keybind { value: Some(value), .. }
                 if value == &hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
         ));
