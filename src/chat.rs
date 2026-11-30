@@ -79,7 +79,8 @@ use crate::ui::modals::model_picker::{
 use crate::ui::modals::palette::PaletteActionHandler;
 use crate::ui::modals::processes::{
     gateway_error_text, parse_process_list, parse_terminal_output, parse_tool_ack,
-    ProcessesInteraction, ProcessesKey, ProcessesModal, PROCESS_OUTPUT_TAIL_CHARS,
+    ProcessEntry, ProcessState, ProcessesInteraction, ProcessesKey, ProcessesModal,
+    PROCESS_OUTPUT_TAIL_CHARS,
 };
 use crate::ui::modals::quick_ask::{
     QuickAskAnswer, QuickAskInteraction, QuickAskKey, QuickAskModal,
@@ -109,6 +110,7 @@ use crate::ui::planning::{
     ClarificationHandlers, ClarifyCard, ClarifyOutcome, PlanAction, PlanActionHandler,
     PlanArtifactCard, PlanningState,
 };
+use crate::ui::right_sidebar::{RightProcessEntry, RightProcessStatus};
 use crate::ui::session_list::SessionItem;
 use crate::ui::shell::AppShell;
 use crate::ui::sidebar::{ProviderState, SidebarHandlers, SidebarProject, SIDEBAR_WIDTH};
@@ -769,6 +771,12 @@ pub struct ChatView {
     quick_ask_generation: u64,
     /// Guards process panel results against a closed/reopened supervisor.
     processes_generation: u64,
+    /// Latest process list mirrored into the right rail (survives modal close).
+    sidebar_processes: Vec<RightProcessEntry>,
+    sidebar_processes_rev: u64,
+    sidebar_process_poll_active: bool,
+    /// Process highlighted once the supervisor's first list arrives.
+    pending_process_selection: Option<String>,
     extension_presentation: ExtensionPresentation,
     applied_extension_theme: Option<(String, String)>,
     session_title_revisions: HashMap<String, u64>,
@@ -822,7 +830,8 @@ pub struct ChatView {
     right_sidebar_data: crate::ui::RightSidebarData,
     /// Cache key `(session_id, feed_revision, is_cloud, branch, diff_stats, subagent_version)`
     /// to avoid re-scanning the feed every frame.
-    right_sidebar_cache_key: Option<(Option<String>, u64, bool, String, Option<(usize, usize)>, u64)>,
+    right_sidebar_cache_key:
+        Option<(Option<String>, u64, bool, String, Option<(usize, usize)>, u64, u64)>,
     /// Optional user-dragged right sidebar width override in logical pixels.
     right_sidebar_width_override: Option<f32>,
     /// Active `(start_mouse_x, start_width)` while dragging the right sidebar divider.
@@ -1118,6 +1127,10 @@ impl ChatView {
             extensions_request: 0,
             quick_ask_generation: 0,
             processes_generation: 0,
+            sidebar_processes: Vec::new(),
+            sidebar_processes_rev: 0,
+            sidebar_process_poll_active: false,
+            pending_process_selection: None,
             extension_presentation: ExtensionPresentation::default(),
             applied_extension_theme: None,
             session_title_revisions: HashMap::new(),
@@ -2731,6 +2744,23 @@ impl ChatView {
     // ------------------------------------------------------------------
 
     fn open_processes_modal(&mut self, cx: &mut Context<Self>) {
+        self.open_processes_panel(None, cx);
+    }
+
+    /// Opens the supervisor focused on `id`, or focuses it if already open.
+    fn open_processes_modal_selected(&mut self, id: String, cx: &mut Context<Self>) {
+        if let ActiveModal::Processes(modal) = &mut self.shell.active_modal {
+            if let Some(index) = modal.processes.iter().position(|entry| entry.id == id) {
+                modal.select(index);
+                self.load_process_output(id, cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.open_processes_panel(Some(id), cx);
+    }
+
+    fn open_processes_panel(&mut self, select: Option<String>, cx: &mut Context<Self>) {
         if !self.bridge.is_connected() {
             self.shell.feed.add_system_notice(
                 "Connect to the HEX runtime before inspecting background processes.",
@@ -2738,7 +2768,11 @@ impl ChatView {
             cx.notify();
             return;
         }
+        if self.shell.active_modal.is_open() {
+            return;
+        }
         self.processes_generation = self.processes_generation.wrapping_add(1);
+        self.pending_process_selection = select;
         self.shell.open_processes(ProcessesModal::new());
         self.reload_processes(cx);
         self.start_process_poll(cx);
@@ -2762,6 +2796,7 @@ impl ChatView {
 
     fn dismiss_processes_modal(&mut self, cx: &mut Context<Self>) {
         self.processes_generation = self.processes_generation.wrapping_add(1);
+        self.pending_process_selection = None;
         self.shell.dismiss_modal();
         cx.notify();
     }
@@ -2801,13 +2836,8 @@ impl ChatView {
                 })
                 .await;
             this.update(cx, |view, cx| {
-                if view.processes_generation != generation {
-                    return;
-                }
-                if !matches!(view.shell.active_modal, ActiveModal::Processes(_)) {
-                    return;
-                }
-                view.apply_process_list(res, cx);
+                let modal_current = view.processes_generation == generation;
+                view.apply_process_list(res, modal_current, cx);
             })
             .ok();
         })
@@ -2820,25 +2850,61 @@ impl ChatView {
             Result<hex_protocol::models::ToolCallResponse, hex_protocol::error::AcpError>,
             tokio::task::JoinError,
         >,
+        modal_current: bool,
         cx: &mut Context<Self>,
     ) {
+        let outcome = Self::gateway_tool_text(res).and_then(|text| parse_process_list(&text));
+        let processes = match outcome {
+            Ok(processes) => processes,
+            Err(err) => {
+                if modal_current {
+                    if let ActiveModal::Processes(modal) = &mut self.shell.active_modal {
+                        modal.set_error(err);
+                        cx.notify();
+                    }
+                }
+                return;
+            }
+        };
+
+        let rail: Vec<RightProcessEntry> = processes.iter().map(sidebar_process_entry).collect();
+        if rail != self.sidebar_processes {
+            self.sidebar_processes = rail;
+            self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
+        }
+
+        if !matches!(self.shell.active_modal, ActiveModal::Processes(_)) {
+            self.pending_process_selection = None;
+            cx.notify();
+            return;
+        }
+        if !modal_current {
+            // A stale fetch from a previous opening; keep the pending
+            // selection for the list the current supervisor requested.
+            cx.notify();
+            return;
+        }
+
+        let pending_selection = self.pending_process_selection.take();
         let reload_output = {
             let ActiveModal::Processes(modal) = &mut self.shell.active_modal else {
-                return;
+                unreachable!("guard checked the process supervisor");
             };
             let previous = modal.selected_process().map(|entry| entry.id.clone());
-            match Self::gateway_tool_text(res).and_then(|text| parse_process_list(&text)) {
-                Ok(processes) => modal.set_processes(processes),
-                Err(err) => {
-                    modal.set_error(err);
-                    cx.notify();
-                    return;
-                }
-            }
-            let selected = modal.selected_process();
-            if modal.busy || modal.output_loading {
+            modal.set_processes(processes);
+            if let Some(pending) = pending_selection {
+                modal
+                    .processes
+                    .iter()
+                    .position(|entry| entry.id == pending)
+                    .map(|index| {
+                        modal.select(index);
+                        pending
+                    })
+            } else if modal.busy || modal.output_loading {
                 None
             } else {
+                let selected = modal.selected_process();
                 let changed = selected.map(|entry| entry.id.clone()) != previous;
                 let running = selected.is_some_and(|entry| entry.state.running());
                 if changed || running {
@@ -2982,6 +3048,44 @@ impl ChatView {
             if !keep_polling {
                 break;
             }
+        })
+        .detach();
+    }
+
+    /// The rail polls while a turn runs or a process is still alive; the
+    /// supervisor modal owns polling while it is open.
+    fn should_poll_sidebar_processes(&self) -> bool {
+        self.bridge.is_connected()
+            && !matches!(self.shell.active_modal, ActiveModal::Processes(_))
+            && (self.active_turn_running()
+                || self
+                    .sidebar_processes
+                    .iter()
+                    .any(|entry| entry.status == RightProcessStatus::Running))
+    }
+
+    fn ensure_sidebar_process_poll(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_process_poll_active || !self.should_poll_sidebar_processes() {
+            return;
+        }
+        self.sidebar_process_poll_active = true;
+        cx.spawn(async move |this, cx| loop {
+            let keep = this
+                .update(cx, |view, cx| {
+                    if !view.should_poll_sidebar_processes() {
+                        view.sidebar_process_poll_active = false;
+                        return false;
+                    }
+                    view.reload_processes(cx);
+                    true
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_secs(3))
+                .await;
         })
         .detach();
     }
@@ -6716,6 +6820,7 @@ impl ChatView {
         }
 
         self.running_turns.insert(session_id.clone());
+        self.ensure_sidebar_process_poll(cx);
         self.sync_transport_state();
         cx.notify();
 
@@ -14870,6 +14975,7 @@ impl ChatView {
         let branch = self.shell.sidebar.git_branch.clone();
         let diff_stats = self.git_diff_stats;
         let subagent_ver = self.right_sidebar_subagent_version;
+        let processes_rev = self.sidebar_processes_rev;
         let key = (
             sid.clone(),
             feed_rev,
@@ -14877,6 +14983,7 @@ impl ChatView {
             branch.clone(),
             diff_stats,
             subagent_ver,
+            processes_rev,
         );
         if self.right_sidebar_cache_key.as_ref() == Some(&key) {
             return;
@@ -14900,6 +15007,7 @@ impl ChatView {
             acp_subagents,
             now_epoch,
         );
+        self.right_sidebar_data.processes = self.sidebar_processes.clone();
         self.right_sidebar_cache_key = Some(key);
     }
 
@@ -15033,6 +15141,16 @@ impl ChatView {
             on_select_subagent: Some(Rc::new(move |_id, _window, _cx| {
                 // Reserved for future jump-to-delegate-card action.
             })),
+            on_select_process: {
+                let weak_process = weak.clone();
+                Some(Rc::new(move |id, _window, cx| {
+                    weak_process
+                        .update(cx, |this, cx| {
+                            this.open_processes_modal_selected(id.to_string(), cx);
+                        })
+                        .ok();
+                }))
+            },
             on_review_changes: {
                 let weak_review = weak.clone();
                 Some(Rc::new(move |_window, cx| {
@@ -15060,6 +15178,21 @@ fn parse_git_numstat_totals(stdout: &[u8]) -> (usize, usize) {
         }
     }
     (additions, deletions)
+}
+
+/// Mirrors a runtime process into a compact rail row. Commands are flattened
+/// so multi-line shell snippets still occupy one truncated line.
+fn sidebar_process_entry(entry: &ProcessEntry) -> RightProcessEntry {
+    RightProcessEntry {
+        id: entry.id.clone(),
+        command: entry.command.split_whitespace().collect::<Vec<_>>().join(" "),
+        status: match entry.state {
+            ProcessState::Running => RightProcessStatus::Running,
+            ProcessState::Completed => RightProcessStatus::Completed,
+            ProcessState::Failed => RightProcessStatus::Failed,
+            ProcessState::Killed => RightProcessStatus::Killed,
+        },
+    }
 }
 
 fn compute_git_diff_stats(ws: &std::path::Path) -> (usize, usize) {
@@ -15100,6 +15233,7 @@ impl Render for ChatView {
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
         self.sync_right_sidebar_data();
+        self.ensure_sidebar_process_poll(cx);
         self.sync_right_sidebar_motion(window, cx);
         self.sync_connection_popup_motion(window, cx);
         self.sync_update_banner_motion(window, cx);
@@ -16819,6 +16953,25 @@ mod tests {
     use super::*;
     use crate::ui::reasoning::ThinkingDisclosure;
     use core::prelude::v1::test;
+
+    #[test]
+    fn sidebar_process_rows_flatten_commands_and_keep_status() {
+        let entry = ProcessEntry {
+            id: "proc-1".to_string(),
+            command: "sleep\n45; tail -c 2000 log".to_string(),
+            cwd: "/tmp".to_string(),
+            pid: Some(7),
+            state: ProcessState::Running,
+            uptime_secs: 1.5,
+            exit_code: None,
+            pty: true,
+            output_chars: 10,
+        };
+        let row = sidebar_process_entry(&entry);
+        assert_eq!(row.id, "proc-1");
+        assert_eq!(row.command, "sleep 45; tail -c 2000 log");
+        assert_eq!(row.status, RightProcessStatus::Running);
+    }
 
     fn modal_test_view<'a>(
         cx: &'a mut TestAppContext,
