@@ -37,6 +37,36 @@ pub fn on_titlebar_mouse_down(event: &MouseDownEvent, window: &mut Window, cx: &
 #[cfg(target_os = "macos")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/branding/AppIcon.png");
 
+/// Opens a local file with the OS default handler (preview/editor app).
+pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(path);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", ""]).arg(path);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
 /// Install the embedded HEX Desktop icon onto `NSApplication` so `cargo run`
 /// shows the proper brand icon in the macOS Dock and Cmd+Tab switcher even
 /// without an `.app` bundle wrapper.

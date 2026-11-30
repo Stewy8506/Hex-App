@@ -1,0 +1,414 @@
+//! Minimal Mermaid flowchart parsing for assistant messages.
+//!
+//! Supports the common `graph`/`flowchart` subset: node shapes (`[]`, `()`,
+//! `{}`, `(())`), forward arrows (`-->`, `---`, `-.->`, `==>`), and `|label|`
+//! edge text. Anything outside that subset parses as `None` so the caller can
+//! fall back to rendering the source as a code block.
+
+use std::collections::VecDeque;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowDirection {
+    TopDown,
+    BottomUp,
+    LeftRight,
+    RightLeft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeShape {
+    Box,
+    Rounded,
+    Decision,
+    Circle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowNode {
+    pub id: String,
+    pub label: String,
+    pub shape: NodeShape,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowEdge {
+    pub from: usize,
+    pub to: usize,
+    pub label: Option<String>,
+    pub dotted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flowchart {
+    pub direction: FlowDirection,
+    pub nodes: Vec<FlowNode>,
+    pub edges: Vec<FlowEdge>,
+}
+
+/// One node in depth order, with the edge that first reached it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowRow {
+    pub node: usize,
+    pub depth: usize,
+    pub via: Option<usize>,
+}
+
+pub fn parse_flowchart(source: &str) -> Option<Flowchart> {
+    let mut lines = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("%%"));
+
+    let header_line = lines.next()?;
+    let (header, remainder) = match header_line.split_once(';') {
+        Some((header, remainder)) => (header, Some(remainder)),
+        None => (header_line, None),
+    };
+    let direction = header_direction(header)?;
+    let mut body = String::new();
+    if let Some(remainder) = remainder {
+        body.push_str(remainder);
+        body.push('\n');
+    }
+    for line in lines {
+        body.push_str(line);
+        body.push('\n');
+    }
+
+    let mut chart = Flowchart {
+        direction,
+        nodes: Vec::new(),
+        edges: Vec::new(),
+    };
+
+    for statement in body.split([';', '\n']) {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            continue;
+        }
+        if ignored_statement(statement) {
+            continue;
+        }
+        if statement.starts_with("subgraph") {
+            return None;
+        }
+        if parse_statement(statement, &mut chart).is_none() {
+            return None;
+        }
+    }
+
+    if chart.nodes.is_empty() {
+        return None;
+    }
+    Some(chart)
+}
+
+fn header_direction(header: &str) -> Option<FlowDirection> {
+    let mut parts = header.split_whitespace();
+    let keyword = parts.next()?;
+    if keyword != "graph" && keyword != "flowchart" {
+        return None;
+    }
+    let direction = parts.next().unwrap_or("TD");
+    Some(match direction {
+        "TD" | "TB" => FlowDirection::TopDown,
+        "BT" => FlowDirection::BottomUp,
+        "LR" => FlowDirection::LeftRight,
+        "RL" => FlowDirection::RightLeft,
+        _ => return None,
+    })
+}
+
+fn ignored_statement(statement: &str) -> bool {
+    const PREFIXES: [&str; 9] = [
+        "classDef",
+        "class ",
+        "style ",
+        "linkStyle",
+        "click ",
+        "direction ",
+        "accTitle",
+        "accDescr",
+        "end",
+    ];
+    PREFIXES.iter().any(|prefix| statement.starts_with(prefix))
+}
+
+fn parse_statement(statement: &str, chart: &mut Flowchart) -> Option<()> {
+    let chars: Vec<char> = statement.chars().collect();
+    let (spec, mut pos) = parse_node(&chars, 0)?;
+    let first = upsert_node(chart, spec);
+
+    let mut current = first;
+    let mut hop = 0usize;
+    loop {
+        pos = skip_spaces(&chars, pos);
+        if pos >= chars.len() {
+            break;
+        }
+        let (dotted, next) = parse_arrow(&chars, pos)?;
+        pos = next;
+        let (label, next) = parse_edge_label(&chars, pos);
+        pos = next;
+        let (spec, next) = parse_node(&chars, pos)?;
+        pos = next;
+        let target = upsert_node(chart, spec);
+        chart.edges.push(FlowEdge {
+            from: current,
+            to: target,
+            label,
+            dotted,
+        });
+        current = target;
+        hop += 1;
+        if hop > 128 {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn upsert_node(chart: &mut Flowchart, spec: NodeSpec) -> usize {
+    if let Some(index) = chart.nodes.iter().position(|node| node.id == spec.id) {
+        if spec.explicit {
+            chart.nodes[index].label = spec.label;
+            chart.nodes[index].shape = spec.shape;
+        }
+        index
+    } else {
+        chart.nodes.push(FlowNode {
+            id: spec.id,
+            label: spec.label,
+            shape: spec.shape,
+        });
+        chart.nodes.len() - 1
+    }
+}
+
+struct NodeSpec {
+    id: String,
+    label: String,
+    shape: NodeShape,
+    explicit: bool,
+}
+
+fn parse_node(chars: &[char], start: usize) -> Option<(NodeSpec, usize)> {
+    let mut pos = skip_spaces(chars, start);
+    let id_start = pos;
+    while pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
+        pos += 1;
+    }
+    if pos == id_start {
+        return None;
+    }
+    let id: String = chars[id_start..pos].iter().collect();
+    let mut spec = NodeSpec {
+        id: id.clone(),
+        label: id,
+        shape: NodeShape::Box,
+        explicit: false,
+    };
+    if pos >= chars.len() || !matches!(chars[pos], '[' | '(' | '{' | '>') {
+        return Some((spec, pos));
+    }
+    let close = match chars[pos] {
+        '[' | '>' => ']',
+        '(' => ')',
+        _ => '}',
+    };
+    let shape_char = chars[pos];
+    // `[[`, `((`, `{{` keep the label past the doubled opener; the scan below
+    // still starts at the first opener so depth pairing stays symmetric.
+    let mut body_start = pos + 1;
+    let doubled = chars.get(pos + 1) == Some(&shape_char);
+    if doubled {
+        body_start = pos + 2;
+    }
+    // Stadium/capsule `([ ... ])`.
+    let stadium = shape_char == '(' && chars.get(body_start) == Some(&'[');
+    if stadium {
+        body_start += 1;
+    }
+    let mut depth = 1usize;
+    let mut end = pos + 1;
+    while end < chars.len() {
+        let ch = chars[end];
+        if ch == shape_char || (stadium && ch == '[') {
+            depth += 1;
+        } else if ch == close || (stadium && ch == ']') {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        end += 1;
+    }
+    if end >= chars.len() {
+        return None;
+    }
+    let mut label: String = chars[body_start..end].iter().collect();
+    if label.len() >= 2 && label.starts_with('"') && label.ends_with('"') {
+        label = label[1..label.len() - 1].to_string();
+    }
+    spec.label = label.trim().to_string();
+    spec.shape = match (shape_char, close) {
+        ('{', '}') => NodeShape::Decision,
+        ('(', ')') => NodeShape::Rounded,
+        ('>', ']') => NodeShape::Box,
+        _ => NodeShape::Box,
+    };
+    if doubled && chars.get(pos) == Some(&'(') {
+        spec.shape = NodeShape::Circle;
+    }
+    spec.explicit = true;
+    Some((spec, end + 1))
+}
+
+fn parse_arrow(chars: &[char], start: usize) -> Option<(bool, usize)> {
+    let end = (start + 5).min(chars.len());
+    let window: String = chars[start..end].iter().collect();
+    for (pattern, dotted) in [
+        ("-.->", true),
+        ("==>", false),
+        ("-->", false),
+        ("---", false),
+        ("--", false),
+    ] {
+        if window.starts_with(pattern) {
+            return Some((dotted, start + pattern.len()));
+        }
+    }
+    None
+}
+
+fn parse_edge_label(chars: &[char], start: usize) -> (Option<String>, usize) {
+    let mut pos = skip_spaces(chars, start);
+    if chars.get(pos) != Some(&'|') {
+        return (None, pos);
+    }
+    pos += 1;
+    let label_start = pos;
+    while pos < chars.len() && chars[pos] != '|' {
+        pos += 1;
+    }
+    if pos >= chars.len() {
+        return (None, start);
+    }
+    let label: String = chars[label_start..pos].iter().collect();
+    let label = label.trim();
+    let label = if label.is_empty() {
+        None
+    } else {
+        Some(label.to_string())
+    };
+    (label, pos + 1)
+}
+
+fn skip_spaces(chars: &[char], start: usize) -> usize {
+    let mut pos = start;
+    while pos < chars.len() && chars[pos].is_whitespace() {
+        pos += 1;
+    }
+    pos
+}
+
+/// Depth-first-compatible breadth layout: roots first, then each node's depth.
+pub fn layout(chart: &Flowchart) -> Vec<FlowRow> {
+    let count = chart.nodes.len();
+    let mut incoming = vec![0usize; count];
+    for edge in &chart.edges {
+        incoming[edge.to] += 1;
+    }
+    let mut visited = vec![false; count];
+    let mut queue: VecDeque<(usize, usize, Option<usize>)> = (0..count)
+        .filter(|&index| incoming[index] == 0)
+        .map(|index| (index, 0, None))
+        .collect();
+    if queue.is_empty() && count > 0 {
+        queue.push_back((0, 0, None));
+    }
+    let mut rows = Vec::new();
+    while let Some((node, depth, via)) = queue.pop_front() {
+        if visited[node] {
+            continue;
+        }
+        visited[node] = true;
+        rows.push(FlowRow { node, depth, via });
+        for (index, edge) in chart.edges.iter().enumerate() {
+            if edge.from == node && !visited[edge.to] {
+                queue.push_back((edge.to, depth + 1, Some(index)));
+            }
+        }
+    }
+    for (index, visited) in visited.iter().enumerate() {
+        if !visited {
+            rows.push(FlowRow {
+                node: index,
+                depth: 0,
+                via: None,
+            });
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{layout, parse_flowchart, FlowDirection, NodeShape};
+
+    #[test]
+    fn parses_a_chain_with_labels_and_shapes() {
+        let chart = parse_flowchart(
+            "graph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C(Run)\n  B -->|no| D((Wait))",
+        )
+        .expect("flowchart parses");
+        assert_eq!(chart.direction, FlowDirection::TopDown);
+        assert_eq!(chart.nodes.len(), 4);
+        assert_eq!(chart.nodes[0].label, "Start");
+        assert_eq!(chart.nodes[1].shape, NodeShape::Decision);
+        assert_eq!(chart.nodes[2].shape, NodeShape::Rounded);
+        assert_eq!(chart.nodes[3].shape, NodeShape::Circle);
+        assert_eq!(chart.edges.len(), 3);
+        assert_eq!(chart.edges[1].label.as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn parses_inline_arrows_and_dotted_edges() {
+        let chart = parse_flowchart("flowchart LR; A-->B-.->C").expect("parses");
+        assert_eq!(chart.direction, FlowDirection::LeftRight);
+        assert_eq!(chart.edges.len(), 2);
+        assert!(!chart.edges[0].dotted);
+        assert!(chart.edges[1].dotted);
+    }
+
+    #[test]
+    fn layout_orders_roots_then_children_and_reports_the_edge() {
+        let chart = parse_flowchart("graph TD\nA --> B\nA --> C\nB --> D").expect("parses");
+        let rows = layout(&chart);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].node, 0);
+        assert_eq!(rows[0].depth, 0);
+        assert_eq!(rows[1].depth, 1);
+        assert!(rows[1].via.is_some());
+        let d = rows.iter().find(|row| row.node == 3).unwrap();
+        assert_eq!(d.depth, 2);
+    }
+
+    #[test]
+    fn rejects_unsupported_or_malformed_diagrams() {
+        assert!(parse_flowchart("sequenceDiagram\nA->>B: hi").is_none());
+        assert!(parse_flowchart("graph TD\nA --> ").is_none());
+        assert!(parse_flowchart("graph TD\nsubgraph one\nA\nend").is_none());
+        assert!(parse_flowchart("graph TD\nA <--> B").is_none());
+    }
+
+    #[test]
+    fn ignores_style_directives() {
+        let chart = parse_flowchart(
+            "graph TD\nA --> B\nclassDef red fill:#f00\nclass A red\nstyle B fill:#0f0",
+        )
+        .expect("parses");
+        assert_eq!(chart.nodes.len(), 2);
+        assert_eq!(chart.edges.len(), 1);
+    }
+}

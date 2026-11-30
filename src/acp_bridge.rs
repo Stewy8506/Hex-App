@@ -1522,6 +1522,44 @@ impl AcpBridge {
         }
     }
 
+    /// Check for updates with an explicit installed set, channel, and platform.
+    pub async fn cloud_update_check_with(
+        &self,
+        params: hex_protocol::models::CloudUpdateCheckParams,
+    ) -> Result<hex_protocol::models::CloudUpdatePlan, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.cloud_update_check_with(params).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Read whether telemetry is enabled for this signed-in client.
+    pub async fn cloud_telemetry_status(
+        &self,
+    ) -> Result<hex_protocol::models::CloudTelemetryStatus, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.cloud_telemetry_status().await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Record one anonymous operational telemetry event.
+    pub async fn cloud_telemetry_record(
+        &self,
+        event: hex_protocol::models::CloudTelemetryEvent,
+    ) -> Result<hex_protocol::models::CloudTelemetryReceipt, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.cloud_telemetry_record(event).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
     /// Fetch the verified remote-config bundle (`cloud/config/evaluate`).
     pub async fn cloud_config_evaluate(
         &self,

@@ -79,14 +79,14 @@ The desktop bridge exposes typed methods for the following domains. The Python r
 | Extensions | List/get/health, verified enabled-only theme/card presentation, local/remote install, enable/disable/uninstall, credentials, Discover search/pagination, update checks/update, source management, project lock write/read/sync, extension skills | `extensions/*`, `skills/list` |
 | Tools and skills | `tools_list`, policy get/set, `list_skills`, `toggle_skill` | `tools/*`, `session/command` |
 | Maintenance | `gc_preview` | Read-only `maintenance/gcPreview` |
-| Cloud account | Auth status/register/login/logout, device list/revoke, update check, config evaluation | `cloud/*` |
+| Cloud account | Auth status/register/login/logout, device list/revoke, parameterized update check (`installed_versions`, `channel`, `platform`), opt-in telemetry status/record, config evaluation | `cloud/*` |
 | Teams lifecycle | `team_start`, `team_status`, `team_stop`, `team_connect`, `team_disconnect`, `team_handoff`, `team_flush` | `team/*` |
 | Team approvals and activity | Approval status/respond, activity status, scope claim/release/renew, blackboard, contract change, peer query | `team/*` |
 | Team task queue | `team_task_offer`, `team_task_claim`, `team_task_list` | `team/*` |
 | Team conflicts | `team_conflict_report` | `team/*` |
 | Provider-key vault | `vault_status`, `vault_push`, `vault_pull`, `vault_activate` | `vault/*` |
 
-Personal sync, signaling, registry, telemetry, support, and notification RPCs are runtime capabilities. They are not wired into the current desktop UI. Some Python RPCs also lack named convenience methods in the Rust `AcpClient`; integrators must use the protocol client's generic request API when appropriate.
+Personal sync, signaling, registry, support, and notification RPCs are runtime capabilities. They are not wired into the current desktop UI. The desktop app does call `cloud/update/check` with the selected channel and its installed `hex-desktop` version, and `cloud/telemetry/record` only when the operator opts in (operational metrics such as latency and success flags; never prompts, responses, code, or paths). Some Python RPCs also lack named convenience methods in the Rust `AcpClient`; integrators must use the protocol client's generic request API when appropriate.
 
 ## 4. Prompt, Approval, and Recovery Semantics
 
@@ -138,4 +138,4 @@ See [Teams Architecture](teams-architecture.md) and [Security](../SECURITY.md).
 | `connect_socket` | Explicit programmatic use only |
 | `team_replication_doctor` / `team_replication_prune` | Exposed by the shared protocol client; no desktop bridge/UI caller |
 | `PaletteAction::Custom(label)` | Reports that the action is unavailable in the desktop |
-| Personal sync, registry, telemetry, support, notifications | Runtime/CLI surfaces, not current desktop UI features |
+| Personal sync, registry, support, notifications | Runtime/CLI surfaces, not current desktop UI features |

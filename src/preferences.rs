@@ -57,6 +57,10 @@ pub struct DesktopPreferences {
     pub update_badges: bool,
     /// Whether optional cloud update banners render above the active pane.
     pub update_banners: bool,
+    /// Signed release channel checked for updates (`stable`, `beta`, or `nightly`).
+    pub update_channel: String,
+    /// Opt-in to anonymous operational telemetry (latency, cold starts, tool failures).
+    pub telemetry_opt_in: bool,
     /// Last selected Teams team identifier.
     pub team_id: String,
     /// Last selected Teams project session identifier.
@@ -92,6 +96,8 @@ impl Default for DesktopPreferences {
             approval_badges: true,
             update_badges: true,
             update_banners: true,
+            update_channel: "stable".to_string(),
+            telemetry_opt_in: false,
             team_id: String::new(),
             project_session_id: String::new(),
             active_workspace: String::new(),

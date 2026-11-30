@@ -504,6 +504,15 @@ fn truncate_minimap_text(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Release platform tag sent to `cloud/update/check`, e.g. `darwin-arm64`.
+fn platform_tag() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    format!("{os}-{}", std::env::consts::ARCH)
+}
+
 fn session_title_from_prompt(text: &str) -> String {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let title: String = normalized.chars().take(48).collect();
@@ -926,6 +935,12 @@ pub struct ChatView {
     cloud_update: Option<CloudUpdatePlan>,
     /// Current or exiting banner content kept mounted until its springs settle.
     update_banner_visual: Option<UpdateBannerVisual>,
+    /// Start instant of the current process, used for the cold-start metric.
+    started_at: Instant,
+    /// One-shot guard so an opt-in telemetry cold start is reported only once.
+    telemetry_cold_start_sent: bool,
+    /// Per-session turn start instants feeding the client-health metric.
+    turn_started: HashMap<String, Instant>,
     /// Scroll state of the bottom-anchored message list; owned here because
     /// `AppShell` derives Debug/Clone/PartialEq and `ListState` cannot.
     feed_list: ListState,
@@ -1273,6 +1288,9 @@ impl ChatView {
             composer_bloom_gen: 0,
             cloud_update: None,
             update_banner_visual: None,
+            started_at: Instant::now(),
+            telemetry_cold_start_sent: false,
+            turn_started: HashMap::new(),
             feed_list,
             outgoing_feed_list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             feed_synced_count: 0,
@@ -2323,6 +2341,7 @@ impl ChatView {
                             "Cloud connected",
                         );
                         view.refresh_cloud_update(cx);
+                        view.maybe_record_cold_start(cx);
                     } else {
                         view.shell
                             .sidebar
@@ -2341,9 +2360,18 @@ impl ChatView {
     fn refresh_cloud_update(&mut self, cx: &mut Context<Self>) {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
+        let channel = self.preferences.update_channel.clone();
         cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::CloudUpdateCheckParams {
+                installed_versions: std::collections::BTreeMap::from([(
+                    "hex-desktop".to_string(),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                )]),
+                channel: Some(channel),
+                platform: Some(platform_tag()),
+            };
             let res = rt
-                .spawn(async move { bridge.cloud_update_check().await })
+                .spawn(async move { bridge.cloud_update_check_with(params).await })
                 .await;
             this.update(cx, |view, cx| {
                 view.cloud_update = match res {
@@ -2355,6 +2383,58 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    /// Fire-and-forget telemetry gated on the opt-in preference. Metrics never
+    /// carry prompts, responses, code, or paths.
+    fn record_telemetry(
+        &self,
+        event: hex_protocol::models::CloudTelemetryEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preferences.telemetry_opt_in {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |_this, _cx| {
+            let _ = rt
+                .spawn(async move { bridge.cloud_telemetry_record(event).await })
+                .await;
+        })
+        .detach();
+    }
+
+    fn telemetry_event(
+        kind: &str,
+        metrics: std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> hex_protocol::models::CloudTelemetryEvent {
+        hex_protocol::models::CloudTelemetryEvent {
+            kind: kind.to_string(),
+            metrics,
+            component: Some("hex-desktop".to_string()),
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            os: Some(platform_tag()),
+            enabled: Some(true),
+        }
+    }
+
+    /// Reports a single cold-start duration per process once signed in with
+    /// telemetry enabled.
+    fn maybe_record_cold_start(&mut self, cx: &mut Context<Self>) {
+        if !self.preferences.telemetry_opt_in || self.telemetry_cold_start_sent {
+            return;
+        }
+        self.telemetry_cold_start_sent = true;
+        let duration_ms = self.started_at.elapsed().as_millis() as u64;
+        let event = Self::telemetry_event(
+            "cold_start",
+            std::collections::BTreeMap::from([(
+                "duration_ms".to_string(),
+                serde_json::json!(duration_ms),
+            )]),
+        );
+        self.record_telemetry(event, cx);
     }
 
     /// Pending approval modals (active + queued), mirroring the render badge.
@@ -7578,6 +7658,7 @@ impl ChatView {
         }
 
         self.running_turns.insert(session_id.clone());
+        self.turn_started.insert(session_id.clone(), Instant::now());
         self.ensure_sidebar_process_poll(cx);
         self.sync_transport_state();
         cx.notify();
@@ -7613,6 +7694,22 @@ impl ChatView {
             "Turn ended before the clarification was answered.".to_string(),
         );
         self.notify_turn_finished(session_id);
+        if let Some(duration_ms) = self
+            .turn_started
+            .remove(session_id)
+            .map(|started| started.elapsed().as_millis() as u64)
+        {
+            let succeeded = matches!(&result, Ok(Ok(resp)) if resp.is_completed());
+            let event = Self::telemetry_event(
+                "client_health",
+                std::collections::BTreeMap::from([
+                    ("duration_ms".to_string(), serde_json::json!(duration_ms)),
+                    ("count".to_string(), serde_json::json!(1)),
+                    ("success".to_string(), serde_json::json!(succeeded)),
+                ]),
+            );
+            self.record_telemetry(event, cx);
+        }
         let is_active = self.shell.active_session_id.as_deref() == Some(session_id);
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
@@ -15259,6 +15356,7 @@ impl ChatView {
             }
             (modal.dirty_updates(), modal.changed_desktop_preferences())
         };
+        let previous_channel = self.preferences.update_channel.clone();
         let mut desktop_saved = false;
         if let Some(preferences) = changed_desktop {
             self.preferences = preferences.clone();
@@ -15277,6 +15375,14 @@ impl ChatView {
                 modal.error = None;
                 modal.status = Some("Desktop preferences saved on this device.".to_string());
             }
+        }
+        if previous_channel != self.preferences.update_channel
+            && self
+                .cloud_status
+                .as_ref()
+                .is_some_and(|status| status.logged_in)
+        {
+            self.refresh_cloud_update(cx);
         }
         if !updates.as_object().is_some_and(|m| !m.is_empty()) {
             if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
@@ -16133,31 +16239,77 @@ impl ChatView {
         } else {
             (theme.mockup_diff_add_bg, theme.mockup_diff_add_fg)
         };
+        let channel_note = self
+            .cloud_update
+            .as_ref()
+            .and_then(|plan| plan.channel.as_deref())
+            .filter(|channel| *channel != "stable")
+            .map(|channel| format!(" ({channel} channel)"))
+            .unwrap_or_default();
+        let message = if visual.mandatory {
+            format!(
+                "Update required — {}. Run `hex update`, then restart.{channel_note}",
+                visual.line
+            )
+        } else {
+            format!(
+                "Update available — {}. Run `hex update` to apply.{channel_note}",
+                visual.line
+            )
+        };
+        let notes = self
+            .cloud_update
+            .as_ref()
+            .and_then(|plan| plan.updates.as_ref())
+            .map(|updates| {
+                updates
+                    .iter()
+                    .filter_map(|item| item.release_notes.as_deref())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .filter(|notes| !notes.is_empty());
+        let mut pill = div()
+            .id("update_banner_pill")
+            .rounded(px(8.0))
+            .bg(bg)
+            .px_3()
+            .py(px(6.0))
+            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .text_color(fg)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(SharedString::from(message)),
+            )
+            .child(
+                div()
+                    .id("update_banner_recheck")
+                    .debug_selector(|| "update_banner_recheck".to_string())
+                    .cursor_pointer()
+                    .underline()
+                    .hover(|style| style.text_color(theme.mockup_text_bright))
+                    .tooltip(text_tooltip("Check the release channel again"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_cloud_update(cx);
+                        cx.notify();
+                    }))
+                    .child("Check again"),
+            );
+        if let Some(notes) = notes {
+            pill = pill.tooltip(text_tooltip(notes));
+        }
         Some(
             div()
                 .mx(px(crate::ui::shell::HEADER_PADDING_X))
                 .mt(px(6.0 + rise))
                 .opacity(alpha)
-                .child(
-                    div()
-                        .rounded(px(8.0))
-                        .bg(bg)
-                        .px_3()
-                        .py(px(6.0))
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
-                        .text_color(fg)
-                        .child(SharedString::from(if visual.mandatory {
-                            format!(
-                                "Update required — {}. Run `hex update`, then restart.",
-                                visual.line
-                            )
-                        } else {
-                            format!(
-                                "Update available — {}. Run `hex update` to apply.",
-                                visual.line
-                            )
-                        })),
-                )
+                .child(pill)
                 .into_any_element(),
         )
     }
@@ -18331,6 +18483,16 @@ mod tests {
         assert_eq!(row.id, "proc-1");
         assert_eq!(row.command, "sleep 45; tail -c 2000 log");
         assert_eq!(row.status, RightProcessStatus::Running);
+    }
+
+    #[test]
+    fn platform_tag_names_the_release_target() {
+        let tag = platform_tag();
+        assert!(tag.contains('-'), "expected os-arch tag, got {tag}");
+        assert!(tag.starts_with(match std::env::consts::OS {
+            "macos" => "darwin",
+            other => other,
+        }));
     }
 
     fn modal_test_view<'a>(

@@ -191,7 +191,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 52] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -402,6 +402,20 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
     ),
     SettingDescriptor {
         section: SettingsSection::Notifications,
+        key: "desktop.updates.channel",
+        label: "Update channel",
+        description: "Check the stable, beta, or nightly signed release channel.",
+        kind: SettingKind::Choice {
+            fallback: &["stable", "beta", "nightly"],
+        },
+    },
+    notification_setting(
+        "desktop.privacy.telemetry",
+        "Share anonymous usage metrics",
+        "Opt in to operational telemetry (cold starts, tool failures, latency). Prompts, code, and paths are never sent.",
+    ),
+    SettingDescriptor {
+        section: SettingsSection::Notifications,
         key: "notifications.approvals",
         label: "Approval webhooks",
         description: "Send approval requests and decisions to configured Telegram or Discord channels.",
@@ -584,6 +598,11 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
         .collect();
     let sidebar_options = vec!["expanded".to_string(), "collapsed".to_string()];
     let notification_options = vec!["enabled".to_string(), "disabled".to_string()];
+    let update_channel_options = vec![
+        "stable".to_string(),
+        "beta".to_string(),
+        "nightly".to_string(),
+    ];
     let warning_options = vec!["60".to_string(), "70".to_string(), "80".to_string()];
     let critical_options = vec!["80".to_string(), "90".to_string(), "95".to_string()];
     let context_limit_options = vec![
@@ -632,9 +651,11 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
                 "desktop.context.warning" => warning_options.clone(),
                 "desktop.context.critical" => critical_options.clone(),
                 "desktop.context.limit" => context_limit_options.clone(),
+                "desktop.updates.channel" => update_channel_options.clone(),
                 "desktop.notifications.approval_badges"
                 | "desktop.notifications.update_badges"
-                | "desktop.notifications.update_banners" => notification_options.clone(),
+                | "desktop.notifications.update_banners"
+                | "desktop.privacy.telemetry" => notification_options.clone(),
                 _ => unreachable!("unknown desktop setting"),
             },
             value: Some(match descriptor.key {
@@ -675,6 +696,14 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
                         "disabled".to_string()
                     }
                 }
+                "desktop.privacy.telemetry" => {
+                    if preferences.telemetry_opt_in {
+                        "enabled".to_string()
+                    } else {
+                        "disabled".to_string()
+                    }
+                }
+                "desktop.updates.channel" => preferences.update_channel.clone(),
                 _ => unreachable!("unknown desktop setting"),
             }),
         });
@@ -3352,6 +3381,17 @@ impl SettingsModal {
                     ("desktop.notifications.update_banners", Some("disabled")) => {
                         preferences.update_banners = false
                     }
+                    ("desktop.privacy.telemetry", Some("enabled")) => {
+                        preferences.telemetry_opt_in = true
+                    }
+                    ("desktop.privacy.telemetry", Some("disabled")) => {
+                        preferences.telemetry_opt_in = false
+                    }
+                    ("desktop.updates.channel", Some(channel))
+                        if matches!(channel, "stable" | "beta" | "nightly") =>
+                    {
+                        preferences.update_channel = channel.to_string();
+                    }
                     _ => {}
                 },
                 SettingField::Keybind {
@@ -4378,7 +4418,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 38 + keyboard_count);
+        assert_eq!(modal.fields.len(), 40 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 15);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -4392,6 +4432,17 @@ mod tests {
         assert_eq!(modal.fields[21].key(), "desktop.context.warning");
         assert_eq!(modal.fields[22].key(), "desktop.context.critical");
         assert_eq!(modal.fields[23].key(), "desktop.context.limit");
+        let channel = modal
+            .fields
+            .iter()
+            .position(|field| field.key() == "desktop.updates.channel")
+            .unwrap();
+        let telemetry = modal
+            .fields
+            .iter()
+            .position(|field| field.key() == "desktop.privacy.telemetry")
+            .unwrap();
+        assert_eq!(telemetry, channel + 1);
         assert_eq!(modal.fields[24].key(), "desktop.keybind.command_palette");
         assert_eq!(modal.dirty_count(), 0);
 
@@ -5400,6 +5451,36 @@ mod tests {
     }
 
     #[test]
+    fn test_update_channel_and_telemetry_preferences_save_locally() {
+        let mut modal = SettingsModal::loading();
+        modal.apply_view(&sample_view());
+
+        let channel = modal
+            .fields
+            .iter()
+            .position(|field| field.key() == "desktop.updates.channel")
+            .unwrap();
+        assert_eq!(modal.fields[channel].display(), "stable");
+        modal.select_row(channel);
+        assert_eq!(modal.fields[channel].display(), "beta");
+
+        let telemetry = modal
+            .fields
+            .iter()
+            .position(|field| field.key() == "desktop.privacy.telemetry")
+            .unwrap();
+        assert_eq!(modal.fields[telemetry].display(), "disabled");
+        modal.select_row(telemetry);
+        assert_eq!(modal.fields[telemetry].display(), "enabled");
+
+        assert_eq!(modal.desktop_dirty_count(), 2);
+        assert!(modal.dirty_updates().as_object().unwrap().is_empty());
+        let preferences = modal.changed_desktop_preferences().unwrap();
+        assert_eq!(preferences.update_channel, "beta");
+        assert!(preferences.telemetry_opt_in);
+    }
+
+    #[test]
     fn test_context_budget_preferences_save_locally() {
         let mut modal = SettingsModal::loading();
         modal.apply_view(&sample_view());
@@ -5537,7 +5618,7 @@ mod tests {
         modal.apply_view(&sample_view());
 
         assert_eq!(modal.active_section, SettingsSection::Model);
-        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 36]);
+        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 38]);
         modal.handle_key("down");
         assert_eq!(modal.selected, 1);
 
@@ -5556,9 +5637,13 @@ mod tests {
         modal.handle_key("pageup");
         assert_eq!(modal.active_section, SettingsSection::Keyboard);
         assert_eq!(modal.section_indices().first(), Some(&24));
+        let keyboard_count = ShortcutId::ALL
+            .into_iter()
+            .filter(|id| id.available())
+            .count();
         assert_eq!(
             modal.section_indices().last(),
-            Some(&(modal.fields.len() - 15))
+            Some(&(24 + keyboard_count - 1))
         );
         assert_eq!(modal.selected, 24);
 
