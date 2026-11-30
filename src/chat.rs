@@ -53,8 +53,7 @@ use crate::preferences::DesktopPreferences;
 use crate::prompt_queue::PromptQueue;
 use crate::shortcuts::{
     self, init_shortcuts, About, CloseWindow, CycleSessionMode, Hide, Quit, Redo, Undo,
-};
-use crate::theme::{HermesTheme, MockupTypeScale};
+};use crate::theme::{HermesTheme, MockupTypeScale};
 use crate::ui::composer::{
     context_bar, glow_card_with_bloom, matching_slash_commands, parse_slash_dispatch,
     SlashDispatch, COMPOSER_COLUMN_GAP, SESSION_PLACEHOLDER,
@@ -714,6 +713,12 @@ enum NavTarget {
     Extensions,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeTransitionDir {
+    ToChat,
+    ToHome,
+}
+
 /// The interactive desktop root: sidebar + feed + composer wired to ACP.
 pub struct ChatView {
     pub shell: AppShell,
@@ -936,6 +941,20 @@ pub struct ChatView {
     /// Feed row handlers depend only on `(entity, assistant id)`, so each id is
     /// built once and reused instead of allocating nine closures per repaint.
     action_bar_handlers: Rc<std::cell::RefCell<HashMap<String, ActionBarHandlers>>>,
+    /// Active Home <-> Chat transition direction when animating between views.
+    home_transition_dir: Option<HomeTransitionDir>,
+    /// Whether the pending Home <-> Chat transition still needs its spring targets started.
+    home_transition_needs_start: bool,
+    /// Latest painted bounds of the main workspace pane for Home <-> Chat interpolation.
+    home_workspace_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Latest painted bounds of the Home composer card.
+    home_composer_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Latest painted bounds of the Session docked composer card.
+    session_composer_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Live painted height of the Session composer slot during a ToChat transition.
+    transition_session_height: Rc<std::cell::Cell<Option<f32>>>,
+    /// True when the user explicitly opened the right sidebar even without session activity.
+    right_sidebar_force_open: bool,
 }
 
 impl Focusable for ChatView {
@@ -1187,6 +1206,13 @@ impl ChatView {
             feed_scrolled_up,
             feed_scroll_anim: None,
             action_bar_handlers: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            home_transition_dir: None,
+            home_transition_needs_start: false,
+            home_workspace_bounds: Rc::new(std::cell::Cell::new(None)),
+            home_composer_bounds: Rc::new(std::cell::Cell::new(None)),
+            session_composer_bounds: Rc::new(std::cell::Cell::new(None)),
+            transition_session_height: Rc::new(std::cell::Cell::new(None)),
+            right_sidebar_force_open: false,
         };
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
@@ -1298,8 +1324,20 @@ impl ChatView {
         cx.notify();
     }
 
+    fn is_right_sidebar_visible(&self) -> bool {
+        !self.shell.right_sidebar_collapsed
+            && (self.right_sidebar_data.has_activity() || self.right_sidebar_force_open)
+    }
+
     fn toggle_right_sidebar_and_save(&mut self, cx: &mut Context<Self>) {
-        self.shell.toggle_right_sidebar();
+        let currently_visible = self.is_right_sidebar_visible();
+        if currently_visible {
+            self.shell.set_right_sidebar_collapsed(true);
+            self.right_sidebar_force_open = false;
+        } else {
+            self.shell.set_right_sidebar_collapsed(false);
+            self.right_sidebar_force_open = true;
+        }
         self.preferences.right_sidebar_collapsed = self.shell.right_sidebar_collapsed;
         if let Err(error) = self.save_desktop_preferences() {
             log::warn!("failed to save desktop preferences: {error}");
@@ -3862,8 +3900,12 @@ impl ChatView {
         self.reset_editor(cx);
         self.attachments.clear();
         self.outgoing_attachments.clear();
+        let was_chat = !self.show_home;
         self.pending_home_prompt = None;
         self.show_home = true;
+        if was_chat {
+            self.trigger_chat_to_home_transition();
+        }
         self.show_notebooks = false;
         self.shell.sidebar.notebooks_active = false;
         self.show_teams = false;
@@ -5011,6 +5053,72 @@ impl ChatView {
         }
     }
 
+    fn home_glide_key(cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity_id(), "home_chat_glide")
+    }
+
+    fn home_chrome_key(cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity_id(), "home_chat_chrome")
+    }
+
+    fn trigger_home_to_chat_transition(&mut self) {
+        self.home_transition_dir = Some(HomeTransitionDir::ToChat);
+        self.home_transition_needs_start = true;
+        self.transition_session_height.set(None);
+    }
+
+    fn trigger_chat_to_home_transition(&mut self) {
+        self.home_transition_dir = Some(HomeTransitionDir::ToHome);
+        self.home_transition_needs_start = true;
+    }
+
+    fn sync_home_transition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let glide = Self::home_glide_key(cx);
+        let chrome = Self::home_chrome_key(cx);
+        if self.home_transition_needs_start {
+            self.home_transition_needs_start = false;
+            match self.home_transition_dir {
+                Some(HomeTransitionDir::ToChat) => {
+                    if !motion::MotionSystem::has(&*cx, glide) {
+                        motion::MotionSystem::snap(window, cx, glide, 0.0, motion::SMOOTH);
+                    }
+                    motion::MotionSystem::snap(window, cx, chrome, 0.0, motion::SNAPPY);
+                    motion::MotionSystem::set_target(window, cx, glide, 1.0, motion::SMOOTH);
+                    motion::MotionSystem::set_opacity_target(
+                        window,
+                        cx,
+                        chrome,
+                        1.0,
+                        motion::SNAPPY,
+                    );
+                }
+                Some(HomeTransitionDir::ToHome) => {
+                    if !motion::MotionSystem::has(&*cx, glide) {
+                        motion::MotionSystem::snap(window, cx, glide, 1.0, motion::SMOOTH);
+                    }
+                    motion::MotionSystem::snap(window, cx, chrome, 0.0, motion::SNAPPY);
+                    motion::MotionSystem::set_target(window, cx, glide, 0.0, motion::SMOOTH);
+                    motion::MotionSystem::set_opacity_target(
+                        window,
+                        cx,
+                        chrome,
+                        1.0,
+                        motion::SNAPPY,
+                    );
+                }
+                None => {}
+            }
+        }
+        if self.home_transition_dir.is_some()
+            && motion::MotionSystem::is_settled(&*cx, glide)
+            && motion::MotionSystem::is_settled(&*cx, chrome)
+        {
+            motion::MotionSystem::remove(cx, glide);
+            motion::MotionSystem::remove(cx, chrome);
+            self.home_transition_dir = None;
+        }
+    }
+
     fn force_feed_resync(&mut self) {
         self.feed_synced_count = usize::MAX;
         self.feed_scrolled_up
@@ -5094,12 +5202,19 @@ impl ChatView {
         let home_mode = self.pending_home_prompt.as_ref().map(|_| self.session_mode);
         self.session_mode = home_mode.unwrap_or_else(|| resp.mode.unwrap_or(SessionMode::Agent));
         self.home_connection_error = None;
+        let was_home = self.show_home;
         let home_prompt = self.pending_home_prompt.take();
         if let Some(text) = home_prompt {
             self.show_home = false;
+            if was_home {
+                self.trigger_home_to_chat_transition();
+            }
             self.submit_text(text, cx);
         } else if opens_view {
             self.show_home = false;
+            if was_home {
+                self.trigger_home_to_chat_transition();
+            }
         }
         self.sync_transport_state();
         cx.notify();
@@ -5254,6 +5369,9 @@ impl ChatView {
             planning,
         }) = self.sessions.pop(&id)
         {
+            if was_home {
+                self.trigger_home_to_chat_transition();
+            }
             self.pending_session_transition = Some(transition);
             self.save_active_session();
             self.clear_attachment_motion(cx);
@@ -5290,6 +5408,9 @@ impl ChatView {
             self.shell.feed.add_system_notice(message);
             cx.notify();
             return;
+        }
+        if was_home {
+            self.trigger_home_to_chat_transition();
         }
         self.deferred_session_transition = Some(transition);
         let bridge = self.bridge.clone();
@@ -5337,6 +5458,34 @@ impl ChatView {
         theme: &HermesTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) -> Div {
+        let workspace_bounds = Rc::clone(&self.home_workspace_bounds);
+        let content = self.render_home_inner(theme, window, cx, true, 1.0, 0.0, 1.0, 0.0, 1.0);
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .on_children_prepainted(move |children, _window, _cx| {
+                if let Some(&bounds) = children.first() {
+                    workspace_bounds.set(Some(bounds));
+                }
+            })
+            .child(content)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_home_inner(
+        &mut self,
+        theme: &HermesTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        include_composer: bool,
+        logo_opacity: f32,
+        logo_offset_y: f32,
+        continue_opacity: f32,
+        continue_offset_y: f32,
+        dock_opacity: f32,
     ) -> Div {
         let reduced = motion::MotionSystem::is_reduced(cx);
         // Continue list: up to 3 most recent real sessions by default (with a
@@ -5572,10 +5721,18 @@ impl ChatView {
                                     .flex()
                                     .flex_col()
                                     .items_center()
+                                    .opacity(logo_opacity.clamp(0.0, 1.0))
+                                    .mt(px(logo_offset_y))
                                     .child(crate::ui::home::render_logo(theme, reduced)),
                             ),
                     )
-                    .child(
+                    .child({
+                        let composer_bounds = Rc::clone(&self.home_composer_bounds);
+                        let placeholder_h = self
+                            .home_composer_bounds
+                            .get()
+                            .map(|b| b.size.height.into())
+                            .unwrap_or(116.0_f32);
                         div()
                             .debug_selector(|| "home_composer_slot".to_string())
                             .w_full()
@@ -5588,16 +5745,31 @@ impl ChatView {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .child(
+                            .child(if include_composer {
                                 div()
                                     .relative()
                                     .w_full()
                                     .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                     .min_w_0()
-                                    .child(home_dock)
-                                    .child(self.render_home_composer(theme, window, cx)),
-                            ),
-                    )
+                                    .on_children_prepainted(move |children, _window, _cx| {
+                                        if let Some(&bounds) = children.get(1) {
+                                            composer_bounds.set(Some(bounds));
+                                        }
+                                    })
+                                    .child(home_dock.opacity(dock_opacity.clamp(0.0, 1.0)))
+                                    .child(self.render_home_composer(theme, window, cx))
+                            } else {
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
+                                    .h(px(placeholder_h))
+                                    .min_w_0()
+                                    .when(dock_opacity > 0.01, |d| {
+                                        d.child(home_dock.opacity(dock_opacity.clamp(0.0, 1.0)))
+                                    })
+                            })
+                    })
                     .child(
                         div()
                             .w(px(home::CONTINUE_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
@@ -5636,7 +5808,8 @@ impl ChatView {
                                     .flex_col()
                                     .gap(px(2.0))
                                     .px(px(crate::ui::feed::FEED_GUTTER))
-                                    .mt(px(home::CONTINUE_MARGIN_TOP + 32.0))
+                                    .mt(px(home::CONTINUE_MARGIN_TOP + 32.0 + continue_offset_y))
+                                    .opacity(continue_opacity.clamp(0.0, 1.0))
                                     .when(!rows.is_empty(), |c| {
                                         c.child(
                                             div()
@@ -5719,8 +5892,12 @@ impl ChatView {
         self.reset_editor(cx);
         self.attachments.clear();
         self.outgoing_attachments.clear();
+        let was_chat = !self.show_home;
         self.pending_home_prompt = None;
         self.show_home = true;
+        if was_chat {
+            self.trigger_chat_to_home_transition();
+        }
         self.session_mode = SessionMode::Agent;
         self.planning = PlanningState::default();
         self.todos_expanded = true;
@@ -11146,12 +11323,18 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let pane = self.render_main_pane_inner(theme, window, cx);
+        let workspace_bounds = Rc::clone(&self.home_workspace_bounds);
+        let pane = self.render_main_pane_inner(theme, window, cx, true);
         let mut frame = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .on_children_prepainted(move |children, _window, _cx| {
+                if let Some(&bounds) = children.first() {
+                    workspace_bounds.set(Some(bounds));
+                }
+            })
             .child(pane);
         if self.find.is_open() {
             let weak = cx.entity().downgrade();
@@ -11169,6 +11352,7 @@ impl ChatView {
         theme: &HermesTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
+        include_composer: bool,
     ) -> Div {
         // Structural changes remeasure the list. While a turn appends, streams, or finishes
         // within the same session, splice only the affected tail range so prior row heights stay cached.
@@ -11394,14 +11578,256 @@ impl ChatView {
             .children(self.render_team_session_header(theme, cx))
             .children(self.render_update_banner(theme, cx))
             .child(feed)
-            .child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .child(self.render_composer(theme, window, cx, ComposerVariant::Session)),
+            .child({
+                let session_bounds = Rc::clone(&self.session_composer_bounds);
+                let placeholder_h: f32 = self
+                    .transition_session_height
+                    .get()
+                    .or_else(|| {
+                        self.session_composer_bounds
+                            .get()
+                            .map(|b| b.size.height.into())
+                    })
+                    .or_else(|| {
+                        self.home_composer_bounds
+                            .get()
+                            .map(|b| f32::from(b.size.height) + 46.0)
+                    })
+                    .unwrap_or(162.0);
+                if include_composer {
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .on_children_prepainted(move |children, _window, _cx| {
+                            if let Some(&bounds) = children.first() {
+                                session_bounds.set(Some(bounds));
+                            }
+                        })
+                        .child(self.render_composer(theme, window, cx, ComposerVariant::Session))
+                } else {
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .h(px(placeholder_h))
+                }
+            })
+    }
+
+    fn render_home_transition_stage(
+        &mut self,
+        dir: HomeTransitionDir,
+        theme: &HermesTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let reduced = motion::MotionSystem::is_reduced(cx);
+        let glide_p = motion::MotionSystem::value_or(
+            &*cx,
+            Self::home_glide_key(cx),
+            if dir == HomeTransitionDir::ToChat { 1.0 } else { 0.0 },
+        )
+        .clamp(0.0, 1.0);
+        let chrome_p =
+            motion::MotionSystem::value_or(&*cx, Self::home_chrome_key(cx), 1.0).clamp(0.0, 1.0);
+
+        let ws_origin_y: f32 = self
+            .home_workspace_bounds
+            .get()
+            .map(|b| b.origin.y.into())
+            .unwrap_or(0.0);
+        let ws_h: f32 = self
+            .home_workspace_bounds
+            .get()
+            .map(|b| b.size.height.into())
+            .unwrap_or(720.0);
+        let home_glow_h: f32 = self
+            .home_composer_bounds
+            .get()
+            .map(|b| b.size.height.into())
+            .unwrap_or(116.0);
+        let session_comp_h: f32 = if dir == HomeTransitionDir::ToChat {
+            self.transition_session_height
+                .get()
+                .unwrap_or(home_glow_h + 46.0)
+        } else {
+            self.session_composer_bounds
+                .get()
+                .map(|b| b.size.height.into())
+                .unwrap_or(home_glow_h + 46.0)
+        };
+        let home_y: f32 = self
+            .home_composer_bounds
+            .get()
+            .map(|b| f32::from(b.origin.y) - ws_origin_y)
+            .unwrap_or(((ws_h - home_glow_h) * 0.44).max(0.0));
+        let dock_y: f32 = if dir == HomeTransitionDir::ToChat {
+            (ws_h - session_comp_h).max(0.0)
+        } else {
+            self.session_composer_bounds
+                .get()
+                .map(|b| f32::from(b.origin.y) - ws_origin_y)
+                .unwrap_or((ws_h - session_comp_h).max(0.0))
+        };
+
+        let (start_y, end_y) = if dir == HomeTransitionDir::ToChat {
+            // Session variant includes `pt(20.0)` above the composer card, so start 20px higher
+            // at `glide_p = 0.0` to align the card top with `home_y`.
+            (home_y - 20.0, dock_y)
+        } else {
+            // Home variant renders the card directly without `pt(20.0)`, so start at
+            // `dock_y + 20.0` when leaving Session.
+            (home_y, dock_y + 20.0)
+        };
+        let composer_y = if reduced {
+            if dir == HomeTransitionDir::ToChat {
+                end_y
+            } else {
+                start_y
+            }
+        } else {
+            start_y + (end_y - start_y) * glide_p
+        };
+
+        let (
+            home_logo_opacity,
+            home_logo_offset_y,
+            home_continue_opacity,
+            home_continue_offset_y,
+            dock_opacity,
+            feed_opacity,
+            feed_offset_y,
+        ) = match dir {
+            HomeTransitionDir::ToChat => {
+                let feed_t = if reduced {
+                    chrome_p
+                } else {
+                    ((glide_p - 0.35) / 0.65).clamp(0.0, 1.0)
+                };
+                (
+                    1.0 - chrome_p,
+                    if reduced { 0.0 } else { -14.0 * chrome_p },
+                    1.0 - chrome_p,
+                    if reduced { 0.0 } else { 10.0 * chrome_p },
+                    (1.0 - chrome_p * 1.4).clamp(0.0, 1.0),
+                    feed_t,
+                    if reduced { 0.0 } else { (1.0 - feed_t) * 14.0 },
+                )
+            }
+            HomeTransitionDir::ToHome => {
+                let home_t = if reduced {
+                    chrome_p
+                } else {
+                    ((1.0 - glide_p - 0.35) / 0.65).clamp(0.0, 1.0)
+                };
+                (
+                    home_t,
+                    if reduced { 0.0 } else { (1.0 - home_t) * 8.0 },
+                    home_t,
+                    if reduced { 0.0 } else { (1.0 - home_t) * 6.0 },
+                    home_t,
+                    (1.0 - chrome_p).clamp(0.0, 1.0),
+                    0.0,
+                )
+            }
+        };
+
+        let home_layer = self
+            .render_home_inner(
+                theme,
+                window,
+                cx,
+                false,
+                home_logo_opacity,
+                home_logo_offset_y,
+                home_continue_opacity,
+                home_continue_offset_y,
+                dock_opacity,
             )
+            .bg(gpui::transparent_black());
+        let feed_layer = self
+            .render_main_pane_inner(theme, window, cx, false)
+            .bg(gpui::transparent_black());
+
+        let variant = if dir == HomeTransitionDir::ToChat {
+            ComposerVariant::Session
+        } else {
+            ComposerVariant::Home
+        };
+        let shared_composer = self.render_composer(theme, window, cx, variant);
+        let shared_composer_slot = if variant == ComposerVariant::Home {
+            div()
+                .w_full()
+                .max_w(px(
+                    crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER,
+                ))
+                .min_w_0()
+                .px(px(crate::ui::feed::FEED_GUTTER))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
+                        .min_w_0()
+                        .child(shared_composer),
+                )
+        } else {
+            let transition_h = Rc::clone(&self.transition_session_height);
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .on_children_prepainted(move |children, _window, _cx| {
+                    if let Some(&bounds) = children.first() {
+                        transition_h.set(Some(bounds.size.height.into()));
+                    }
+                })
+                .child(shared_composer)
+        };
+
+        let mut stage = div()
+            .debug_selector(|| "home_transition_stage".to_string())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .bg(theme.mockup_canvas);
+
+        if home_logo_opacity > 0.01 || home_continue_opacity > 0.01 {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .child(home_layer),
+            );
+        }
+        if feed_opacity > 0.01 {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(feed_offset_y))
+                    .opacity(feed_opacity)
+                    .flex()
+                    .flex_col()
+                    .child(feed_layer),
+            );
+        }
+        stage.child(
+            div()
+                .absolute()
+                .top(px(composer_y))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(shared_composer_slot),
+        )
     }
 
     fn render_nav_cluster(
@@ -11773,10 +12199,10 @@ impl ChatView {
                             .id("header_right_sidebar_toggle")
                             .debug_selector(|| "header_right_sidebar_toggle".to_string())
                             .cursor_pointer()
-                            .tooltip(text_tooltip(if self.shell.right_sidebar_collapsed {
-                                "Show context sidebar (\u{21e7}\u{2318}B)"
-                            } else {
+                            .tooltip(text_tooltip(if self.is_right_sidebar_visible() {
                                 "Hide context sidebar (\u{21e7}\u{2318}B)"
+                            } else {
+                                "Show context sidebar (\u{21e7}\u{2318}B)"
                             }))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_right_sidebar_and_save(cx);
@@ -11785,9 +12211,7 @@ impl ChatView {
                                 theme,
                                 "sidebar-right",
                                 crate::ui::shell::HEADER_ICON,
-                                if !self.shell.right_sidebar_collapsed
-                                    && self.right_sidebar_data.has_activity()
-                                {
+                                if self.is_right_sidebar_visible() {
                                     theme.mockup_text
                                 } else {
                                     theme.mockup_text_muted
@@ -14485,8 +14909,7 @@ impl ChatView {
             && !self.show_extensions
             && !self.show_teams
             && !self.show_notebooks
-            && !self.shell.right_sidebar_collapsed
-            && self.right_sidebar_data.has_activity();
+            && self.is_right_sidebar_visible();
         let target = f32::from(visible);
         if !motion::MotionSystem::has(&*cx, width) {
             motion::MotionSystem::snap(window, cx, width, target, motion::SMOOTH);
@@ -14512,8 +14935,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_home
-            && self.right_sidebar_data.has_activity()
-            && (!self.shell.right_sidebar_collapsed
+            && (self.is_right_sidebar_visible()
                 || right_progress > 0.0
                 || right_alpha > 0.0);
         if !show_right_rail {
@@ -14534,7 +14956,7 @@ impl ChatView {
                 right_sidebar_width,
             ));
 
-        let handle = if !self.shell.right_sidebar_collapsed && right_progress > 0.9 {
+        let handle = if self.is_right_sidebar_visible() && right_progress > 0.9 {
             let dragging = self.right_sidebar_resize_drag.is_some();
             let active_divider = theme.mockup_accent_border;
             Some(
@@ -14685,6 +15107,7 @@ impl Render for ChatView {
         self.sync_mode_text_motion(window, cx);
         self.sync_todo_stack_motion(window, cx);
         self.sync_feed_scroll_motion(cx);
+        self.sync_home_transition(window, cx);
         if self.show_home {
             self.pending_session_transition = None;
         } else {
@@ -14934,6 +15357,9 @@ impl Render for ChatView {
             workspace_row = workspace_row.child(self.render_teams(&theme, cx));
         } else if self.show_notebooks {
             workspace_row = workspace_row.child(self.render_notebooks(&theme, window, cx));
+        } else if let Some(dir) = self.home_transition_dir {
+            workspace_row =
+                workspace_row.child(self.render_home_transition_stage(dir, &theme, window, cx));
         } else if self.show_home {
             workspace_row = workspace_row.child(self.render_home(&theme, window, cx));
         } else {
