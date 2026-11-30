@@ -8,6 +8,7 @@ pub mod home;
 pub mod composer;
 pub mod diff_view;
 pub mod feed;
+pub mod find;
 pub mod interaction;
 pub mod markdown;
 pub mod message;

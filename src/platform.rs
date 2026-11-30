@@ -58,6 +58,90 @@ pub fn set_app_icon() {
     }
 }
 
+/// Updates the macOS Dock tile badge; `None` clears it. No-op off macOS.
+pub fn set_dock_badge(label: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::NSString;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let label = label.map(NSString::from_str);
+        NSApplication::sharedApplication(mtm)
+            .dockTile()
+            .setBadgeLabel(label.as_deref());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = label;
+    }
+}
+
+/// Bounces the Dock icon to request attention. No-op off macOS.
+pub fn request_attention() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        NSApplication::sharedApplication(mtm)
+            .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+    }
+}
+
+/// Posts a local user notification on macOS. Unbundled `cargo run` binaries
+/// have no bundle identifier and `UNUserNotificationCenter` cannot post for
+/// them, so the call is a silent no-op there; the Dock badge still applies.
+pub fn post_notification(identifier: &str, title: &str, body: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::Once;
+        use objc2::MainThreadMarker;
+        use objc2_foundation::{NSBundle, NSError, NSString};
+        use objc2_user_notifications::{
+            UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
+            UNUserNotificationCenter,
+        };
+
+        static AUTHORIZATION: Once = Once::new();
+
+        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+            return;
+        }
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        AUTHORIZATION.call_once(|| {
+            let completion: block2::RcBlock<dyn Fn(objc2::runtime::Bool, *mut NSError)> =
+                block2::RcBlock::new(|_granted, _error| {});
+            center.requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                &completion,
+            );
+        });
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(identifier),
+            &content,
+            None,
+        );
+        center.addNotificationRequest_withCompletionHandler(&request, None);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (identifier, title, body);
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn begin_window_drag() {
     use objc2::MainThreadMarker;

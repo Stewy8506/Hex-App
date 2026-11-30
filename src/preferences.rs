@@ -198,24 +198,30 @@ impl DesktopPreferences {
 }
 
 fn default_path() -> Option<PathBuf> {
+    default_config_dir().map(|dir| dir.join("preferences.json"))
+}
+
+/// OS-specific `hex-desktop` configuration directory shared by preferences,
+/// drafts, and other local desktop state files.
+pub(crate) fn default_config_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         env::var_os("HOME")
             .map(PathBuf::from)
-            .map(|home| home.join("Library/Application Support/hex-desktop/preferences.json"))
+            .map(|home| home.join("Library/Application Support/hex-desktop"))
     }
     #[cfg(windows)]
     {
         env::var_os("APPDATA")
             .map(PathBuf::from)
-            .map(|root| root.join("hex-desktop/preferences.json"))
+            .map(|root| root.join("hex-desktop"))
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .map(|root| root.join("hex-desktop/preferences.json"))
+            .map(|root| root.join("hex-desktop"))
     }
 }
 

@@ -43,6 +43,7 @@ use hex_protocol::models::{
 };
 
 use crate::acp_bridge::{AcpBridge, AcpEvent};
+use crate::drafts::DraftStore;
 use crate::fonts;
 use crate::menu::init_menus;
 use crate::platform;
@@ -56,6 +57,7 @@ use crate::ui::composer::{
     SlashDispatch, COMPOSER_COLUMN_GAP, SESSION_PLACEHOLDER,
 };
 use crate::ui::feed::{ApprovalCard, ApprovalCardState, ApprovalVisual, MessageFeed, MessageItem};
+use crate::ui::find::{ConversationFind, FindAction, FindHandler};
 use crate::ui::message::{ActionBarHandlers, AssistantMessageView};
 use crate::ui::modals::account::{AccountAction, AccountHandler};
 use crate::ui::modals::approval::{
@@ -802,6 +804,18 @@ pub struct ChatView {
     feed_synced_streaming_row: Option<usize>,
     /// Row index whose disclosure just toggled so only that row remeasures without resetting scroll.
     feed_pending_splice_row: Option<usize>,
+    /// Durable per-session composer drafts persisted beside preferences.
+    drafts: DraftStore,
+    /// True while a debounced draft flush is scheduled.
+    draft_flush_pending: bool,
+    /// Last observed window activation state, driving badge and notification decisions.
+    window_is_active: bool,
+    /// Turns that finished while the window was inactive (Dock badge count).
+    unread_completions: usize,
+    /// Dock badge count last applied to the platform, to skip redundant writes.
+    dock_badge_count: usize,
+    /// In-conversation find bar state (Cmd+F).
+    find: ConversationFind,
     /// Outgoing feed captured by the latest completed session swap.
     pending_session_transition: Option<SessionTransition>,
     /// Outgoing feed captured while an uncached session is still loading.
@@ -966,6 +980,12 @@ impl ChatView {
             last_line_height: px(20.0),
             last_scroll_y: px(0.0),
             is_selecting: false,
+            drafts: DraftStore::load(),
+            draft_flush_pending: false,
+            window_is_active: true,
+            unread_completions: 0,
+            dock_badge_count: 0,
+            find: ConversationFind::default(),
             composer_undo: Vec::new(),
             composer_redo: Vec::new(),
             composer_edit_group: None,
@@ -1773,6 +1793,70 @@ impl ChatView {
                 .iter()
                 .filter(|m| matches!(m, ActiveModal::Approval(_)))
                 .count()
+    }
+
+    /// Tracks window activation; clearing unread completions when the user
+    /// returns keeps the Dock badge and header counts consistent.
+    fn update_window_activation(&mut self, active: bool) {
+        self.window_is_active = active;
+        if active {
+            self.unread_completions = 0;
+        }
+        self.sync_dock_badge();
+    }
+
+    /// Mirrors pending approvals plus unseen finished turns onto the Dock tile.
+    fn sync_dock_badge(&mut self) {
+        let total = self.unread_completions + self.pending_approval_count();
+        if total == self.dock_badge_count {
+            return;
+        }
+        if total == 0 {
+            platform::set_dock_badge(None);
+        } else {
+            platform::set_dock_badge(Some(&total.min(99).to_string()));
+        }
+        self.dock_badge_count = total;
+    }
+
+    /// Background-completion signal: badge, Dock bounce, and a local
+    /// notification when the window is not frontmost.
+    fn notify_turn_finished(&mut self, session_id: &str) {
+        if self.window_is_active {
+            return;
+        }
+        self.unread_completions += 1;
+        self.sync_dock_badge();
+        platform::request_attention();
+        let title = self
+            .shell
+            .sidebar
+            .session_list
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "HEX Desktop".to_string());
+        platform::post_notification("hex-turn-finished", "Turn finished", &title);
+    }
+
+    fn notify_approval_needed(&mut self, tool_name: &str, command: &str, description: Option<&str>) {
+        if self.window_is_active {
+            return;
+        }
+        self.sync_dock_badge();
+        platform::request_attention();
+        let detail = if command.trim().is_empty() {
+            description.unwrap_or_default()
+        } else {
+            command
+        };
+        platform::post_notification(
+            "hex-approval-needed",
+            &format!("Approval needed: {tool_name}"),
+            &detail.chars().take(180).collect::<String>(),
+        );
     }
 
     /// Aggregate notification count driving the header bell badge.
@@ -3129,6 +3213,7 @@ impl ChatView {
                 modal = modal.with_description(desc);
             }
             self.shell.open_approval(modal);
+            self.notify_approval_needed(&tool_name, &command, description.as_deref());
 
             let summary_source = if command.trim().is_empty() {
                 description.as_deref().unwrap_or_default()
@@ -3698,6 +3783,7 @@ impl ChatView {
         opens_view: bool,
         cx: &mut Context<Self>,
     ) {
+        self.find.reset();
         self.begin_session_navigation();
         self.deferred_session_transition = None;
         self.pending_session_transition = Some(self.capture_session_transition(!self.show_home));
@@ -3736,6 +3822,7 @@ impl ChatView {
         feed: MessageFeed,
         cx: &mut Context<Self>,
     ) {
+        self.find.reset();
         self.begin_session_navigation();
         let transition = self
             .deferred_session_transition
@@ -3792,6 +3879,7 @@ impl ChatView {
         item.message_count = item.message_count.max(load.page.history_count);
         self.shell.sidebar.add_session(item);
         self.shell.select_session(id.clone());
+        self.restore_draft(&id, cx);
         if needs_inferred_title {
             if let Some(inferred_title) = prompted_title {
                 self.pending_inferred_session_titles
@@ -3814,6 +3902,7 @@ impl ChatView {
         if self.creating_session {
             return;
         }
+        self.find.reset();
         if self.shell.active_session_id.as_deref() == Some(id.as_str()) {
             if self.show_teams {
                 self.close_teams(cx);
@@ -3891,7 +3980,8 @@ impl ChatView {
                 self.current_model.clone(),
                 self.current_provider.clone(),
             );
-            self.shell.select_session(id);
+            self.shell.select_session(id.clone());
+            self.restore_draft(&id, cx);
             self.sync_transport_state();
             self.request_model_identity(cx);
             cx.notify();
@@ -4807,6 +4897,7 @@ impl ChatView {
                 }
                 self.set_session_mode(SessionMode::Plan, cx);
                 self.set_editor_content(format!("Refine the plan at {}: ", card.plan.path), cx);
+                self.sync_draft(false, cx);
                 self.focus_handle.focus(window);
             }
         }
@@ -4841,6 +4932,9 @@ impl ChatView {
         }
         self.outgoing_attachments.clear();
         self.reset_editor(cx);
+        if self.drafts.remove(&session_id) {
+            self.flush_drafts();
+        }
         self.shell
             .feed
             .add_user_message_with_attachments(text.clone(), attachments.clone());
@@ -4904,6 +4998,7 @@ impl ChatView {
             session_id,
             "Turn ended before the clarification was answered.".to_string(),
         );
+        self.notify_turn_finished(session_id);
         let is_active = self.shell.active_session_id.as_deref() == Some(session_id);
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
@@ -6549,6 +6644,7 @@ impl ChatView {
     // ------------------------------------------------------------------
 
     fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+        self.flush_drafts();
         window.remove_window();
     }
 
@@ -6640,6 +6736,95 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.open_settings_modal(cx);
+    }
+
+    fn on_find_in_conversation(
+        &mut self,
+        _: &shortcuts::FindInConversation,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_home
+            || self.show_teams
+            || self.show_notebooks
+            || self.show_extensions
+            || self.shell.active_modal.is_open()
+        {
+            return;
+        }
+        self.find.open();
+        self.refresh_find(cx);
+    }
+
+    fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        self.find.recompute(&self.shell.feed.messages);
+        if let Some(index) = self.find.current() {
+            self.feed_list.scroll_to_reveal_item(index);
+        }
+        cx.notify();
+    }
+
+    fn handle_find_action(&mut self, action: FindAction, cx: &mut Context<Self>) {
+        match action {
+            FindAction::Close => self.find.reset(),
+            FindAction::Next | FindAction::Previous => {
+                let delta = if matches!(action, FindAction::Next) { 1 } else { -1 };
+                if let Some(index) = self.find.step(delta) {
+                    self.feed_list.scroll_to_reveal_item(index);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Routes printable keys into the find query while the bar is open.
+    /// Returns false for modifier chords so global shortcuts still dispatch.
+    fn handle_find_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform || keystroke.modifiers.control {
+            return false;
+        }
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.find.reset();
+                cx.notify();
+                true
+            }
+            "up" | "arrowup" | "down" | "arrowdown" | "enter" => {
+                let forward = keystroke.key == "enter" && !keystroke.modifiers.shift
+                    || keystroke.key == "down"
+                    || keystroke.key == "arrowdown";
+                if let Some(index) = self.find.step(if forward { 1 } else { -1 }) {
+                    self.feed_list.scroll_to_reveal_item(index);
+                }
+                cx.notify();
+                true
+            }
+            "backspace" => {
+                if self.find.pop_char() {
+                    self.refresh_find(cx);
+                }
+                true
+            }
+            "delete" => true,
+            _ => {
+                let Some(text) = keystroke.key_char.as_deref() else {
+                    return false;
+                };
+                let mut changed = false;
+                for ch in text.chars() {
+                    if self.find.push_char(ch) {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.refresh_find(cx);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     fn on_cancel_or_dismiss(
@@ -6948,6 +7133,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.set_editor_content(format!("{command} "), cx);
+        self.sync_draft(false, cx);
         self.focus_handle.focus(window);
     }
 
@@ -7051,6 +7237,18 @@ impl ChatView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_open()
+            && !self.show_home
+            && !self.show_teams
+            && !self.show_notebooks
+            && !self.show_extensions
+            && !self.shell.active_modal.is_open()
+        {
+            if self.handle_find_key(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.show_teams && !self.shell.active_modal.is_open() {
             let key = event.keystroke.key.as_str();
             let text = event.keystroke.key_char.clone();
@@ -7264,6 +7462,61 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Mirrors the composer into the durable draft store. `allow_clear` is only
+    /// true for real user edits so navigation resets cannot wipe another
+    /// session's stored draft before the new session is selected.
+    fn sync_draft(&mut self, allow_clear: bool, cx: &mut Context<Self>) {
+        if !self.persist_preferences {
+            return;
+        }
+        let Some(session_id) = self.shell.active_session_id.clone() else {
+            return;
+        };
+        if !allow_clear && self.content.trim().is_empty() {
+            return;
+        }
+        if !self.drafts.set(&session_id, &self.content) {
+            return;
+        }
+        if !self.persist_preferences || self.draft_flush_pending {
+            return;
+        }
+        self.draft_flush_pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1200))
+                .await;
+            this.update(cx, |view, _cx| {
+                view.draft_flush_pending = false;
+                if let Err(error) = view.drafts.flush() {
+                    log::warn!("failed to persist drafts: {error}");
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn flush_drafts(&mut self) {
+        if !self.persist_preferences {
+            return;
+        }
+        if let Err(error) = self.drafts.flush() {
+            log::warn!("failed to persist drafts: {error}");
+        }
+    }
+
+    /// Restores a persisted draft when the composer is blank for `session_id`.
+    fn restore_draft(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if !self.content.trim().is_empty() {
+            return;
+        }
+        let Some(text) = self.drafts.get(session_id).map(str::to_owned) else {
+            return;
+        };
+        self.set_editor_content(text, cx);
+    }
+
     fn reset_editor(&mut self, cx: &mut Context<Self>) {
         self.set_editor_content(String::new(), cx);
         self.clear_attachment_motion(cx);
@@ -7402,6 +7655,7 @@ impl ChatView {
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = snapshot.selection_reversed;
         self.marked_range = snapshot.marked_range;
+        self.sync_draft(true, cx);
         cx.notify();
     }
 
@@ -8799,6 +9053,30 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let pane = self.render_main_pane_inner(theme, window, cx);
+        let mut frame = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(pane);
+        if self.find.is_open() {
+            let weak = cx.entity().downgrade();
+            let on_find_action: FindHandler = Rc::new(move |action, _, _, cx| {
+                weak.update(cx, |this, cx| this.handle_find_action(action, cx))
+                    .ok();
+            });
+            frame = frame.child(self.find.render_bar(theme, on_find_action));
+        }
+        frame
+    }
+
+    fn render_main_pane_inner(
+        &mut self,
+        theme: &HermesTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         // Structural changes remeasure the list. While a turn appends, streams, or finishes
         // within the same session, splice only the affected tail range so prior row heights stay cached.
         let item_count = self.shell.feed.len();
@@ -8897,6 +9175,7 @@ impl ChatView {
                 starter_weak
                     .update(cx, |this, cx| {
                         this.set_editor_content(prompt, cx);
+                        this.sync_draft(false, cx);
                         this.focus_handle.focus(window);
                         cx.notify();
                     })
@@ -11300,6 +11579,9 @@ impl ChatView {
     fn apply_session_delete(&mut self, session_id: &str, cx: &mut Context<Self>) {
         let was_active = self.shell.active_session_id.as_deref() == Some(session_id);
         self.forget_session_state(session_id);
+        if self.drafts.remove(session_id) {
+            self.flush_drafts();
+        }
         self.sessions.pop(session_id);
         self.shell.sidebar.session_list.delete_session(session_id);
         if was_active {
@@ -12280,6 +12562,7 @@ fn compute_git_diff_stats(ws: &std::path::Path) -> (usize, usize) {
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_nav_history();
+        self.update_window_activation(window.is_window_active());
         // Phase 3: badge + bell reflect the live approval queue every frame
         // (active modal + queued approval modals).
         {
@@ -12421,6 +12704,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_right_sidebar))
             .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_find_in_conversation))
             .on_action(cx.listener(Self::on_cancel_or_dismiss))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
@@ -13411,6 +13695,7 @@ impl EntityInputHandler for ChatView {
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.slash_selected = 0;
         self.marked_range.take();
+        self.sync_draft(true, cx);
         cx.notify();
     }
 
@@ -13505,6 +13790,7 @@ impl EntityInputHandler for ChatView {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .map(|new_range| new_range.start + range.start..new_range.end + range.end)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        self.sync_draft(true, cx);
         cx.notify();
     }
 

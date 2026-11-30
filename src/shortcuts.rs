@@ -65,6 +65,8 @@ declare_actions!(
     ToggleRightSidebar,
     /// Open Settings and configuration dialog (Cmd+,).
     OpenSettings,
+    /// Find text within the active conversation (Cmd+F).
+    FindInConversation,
     /// Dismiss active modal or cancel active generation (Esc).
     CancelOrDismiss,
     /// Standard macOS Edit actions
@@ -421,6 +423,7 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-c", Copy, None),
         KeyBinding::new("secondary-v", Paste, None),
         KeyBinding::new("secondary-a", SelectAll, None),
+        KeyBinding::new("secondary-f", FindInConversation, None),
     ];
     #[cfg(target_os = "windows")]
     {
