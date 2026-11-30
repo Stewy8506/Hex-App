@@ -926,6 +926,29 @@ impl AcpBridge {
         client.mcp_server_remove(id).await
     }
 
+    pub async fn cloud_tasks_list(
+        &self,
+    ) -> Result<hex_protocol::models::CloudTasksResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.cloud_tasks_list().await
+    }
+
+    pub async fn cloud_task_submit(
+        &self,
+        params: hex_protocol::models::CloudTaskSubmitParams,
+    ) -> Result<hex_protocol::models::CloudTaskResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.cloud_task_submit(params).await
+    }
+
+    pub async fn cloud_task_cancel(
+        &self,
+        task_id: &str,
+    ) -> Result<hex_protocol::models::CloudTaskResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.cloud_task_cancel(task_id).await
+    }
+
     pub async fn get_config(&self) -> Result<hex_protocol::models::ConfigGetResponse, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {

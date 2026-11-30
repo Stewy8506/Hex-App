@@ -119,6 +119,9 @@ use crate::ui::sidebar::{ProviderState, SidebarHandlers, SidebarProject, SIDEBAR
 use crate::ui::teams::{
     SetupField, TeamAction, TeamActionHandler, TeamCommandResult, TeamFieldHandler, TeamWorkspace,
 };
+use crate::ui::tasks::{
+    CloudTasksView, TaskAction, TaskActionHandler, TaskField, TaskFieldHandler,
+};
 use crate::ui::token_gauge::{format_token_number, GaugeThreshold};
 use crate::ui::tool_card::ToolCallCard;
 use crate::window::WindowConfig;
@@ -726,6 +729,7 @@ enum NavTarget {
     Notebooks,
     Teams,
     Extensions,
+    Tasks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -913,6 +917,10 @@ pub struct ChatView {
     show_extensions: bool,
     extensions_page: ExtensionsModal,
     extensions_search_request: u64,
+    /// Full-page Cloud Tasks destination below Extensions in the sidebar.
+    show_tasks: bool,
+    cloud_tasks: CloudTasksView,
+    cloud_tasks_generation: u64,
     composer_bloom_gen: u64,
     /// Latest verified update plan from `cloud/update/check` (signed in only).
     cloud_update: Option<CloudUpdatePlan>,
@@ -1259,6 +1267,9 @@ impl ChatView {
             show_extensions: false,
             extensions_page: ExtensionsModal::new(),
             extensions_search_request: 0,
+            show_tasks: false,
+            cloud_tasks: CloudTasksView::new(),
+            cloud_tasks_generation: 0,
             composer_bloom_gen: 0,
             cloud_update: None,
             update_banner_visual: None,
@@ -1826,6 +1837,10 @@ impl ChatView {
             self.show_extensions = false;
             self.shell.sidebar.extensions_active = false;
         }
+        if self.show_tasks {
+            self.show_tasks = false;
+            self.shell.sidebar.tasks_active = false;
+        }
         self.show_teams = true;
         self.show_home = false;
         self.shell.sidebar.team_active = true;
@@ -1856,6 +1871,10 @@ impl ChatView {
             self.persist_team_selection();
             self.show_teams = false;
             self.shell.sidebar.team_active = false;
+        }
+        if self.show_tasks {
+            self.show_tasks = false;
+            self.shell.sidebar.tasks_active = false;
         }
         self.shell.dismiss_modal();
         self.clear_modal_history();
@@ -1892,13 +1911,256 @@ impl ChatView {
         self.show_extensions
     }
 
+    pub fn open_tasks(&mut self, cx: &mut Context<Self>) {
+        if self.show_notebooks {
+            self.persist_active_notebook();
+            self.show_notebooks = false;
+            self.shell.sidebar.notebooks_active = false;
+        }
+        if self.show_teams {
+            self.persist_team_selection();
+            self.show_teams = false;
+            self.shell.sidebar.team_active = false;
+        }
+        if self.show_extensions {
+            self.close_extensions(cx);
+        }
+        self.shell.dismiss_modal();
+        self.clear_modal_history();
+        self.show_home = false;
+        self.show_tasks = true;
+        self.shell.sidebar.tasks_active = true;
+        self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        let signed_in = self
+            .cloud_status
+            .as_ref()
+            .is_some_and(|status| status.logged_in);
+        self.cloud_tasks.set_signed_in(signed_in);
+        if !signed_in {
+            self.cloud_tasks.clear_feedback();
+        } else if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to inspect cloud tasks.".to_string(),
+            );
+        } else {
+            self.cloud_tasks.clear_feedback();
+            self.refresh_cloud_tasks(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_tasks(&mut self, cx: &mut Context<Self>) {
+        self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        self.show_tasks = false;
+        self.shell.sidebar.tasks_active = false;
+        self.show_home = self.shell.active_session_id.is_none();
+        cx.notify();
+    }
+
+    #[doc(hidden)]
+    pub fn show_tasks_for_test(&self) -> bool {
+        self.show_tasks
+    }
+
+    #[doc(hidden)]
+    pub fn cloud_tasks_for_test(&self) -> &CloudTasksView {
+        &self.cloud_tasks
+    }
+
+    #[doc(hidden)]
+    pub fn cloud_tasks_for_test_mut(&mut self) -> &mut CloudTasksView {
+        &mut self.cloud_tasks
+    }
+
+    #[doc(hidden)]
+    pub fn set_tasks_signed_in_for_test(&mut self, signed_in: bool) {
+        self.cloud_tasks.set_signed_in(signed_in);
+    }
+
+    #[doc(hidden)]
+    pub fn refresh_tasks_for_test(&mut self, cx: &mut Context<Self>) {
+        self.refresh_cloud_tasks(cx);
+    }
+
+    #[doc(hidden)]
+    pub fn type_into_tasks_for_test(&mut self, text: &str) {
+        self.cloud_tasks.insert_text(text);
+    }
+
+    fn refresh_cloud_tasks(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to inspect cloud tasks.".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        let generation = self.cloud_tasks_generation.wrapping_add(1);
+        self.cloud_tasks_generation = generation;
+        self.cloud_tasks.begin_load();
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_tasks_list().await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => view.cloud_tasks.finish_load(response.tasks),
+                    Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
+                    Err(error) => {
+                        view.cloud_tasks.fail(format!("Cloud task fetch aborted: {error}"))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn submit_cloud_task(&mut self, cx: &mut Context<Self>) {
+        if !self.show_tasks || self.shell.active_modal.is_open() {
+            return;
+        }
+        let params = match self.cloud_tasks.draft_params() {
+            Ok(params) => params,
+            Err(message) => {
+                self.cloud_tasks.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to queue cloud tasks.".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        if !self.cloud_tasks.begin_submit() {
+            return;
+        }
+        let generation = self.cloud_tasks_generation;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_task_submit(params).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => view.cloud_tasks.finish_submit(response.task),
+                    Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
+                    Err(error) => view
+                        .cloud_tasks
+                        .fail(format!("Cloud task submit aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn cancel_cloud_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if !self.show_tasks || self.shell.active_modal.is_open() || self.cloud_tasks.busy {
+            return;
+        }
+        if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to cancel cloud tasks.".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        self.cloud_tasks.confirm_cancel = None;
+        self.cloud_tasks.begin_cancel(&task_id);
+        let generation = self.cloud_tasks_generation;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_task_cancel(&task_id).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => view.cloud_tasks.finish_cancel(response.task),
+                    Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
+                    Err(error) => view
+                        .cloud_tasks
+                        .fail(format!("Cloud task cancel aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn execute_task_action(&mut self, action: TaskAction, cx: &mut Context<Self>) {
+        match action {
+            TaskAction::Refresh => self.refresh_cloud_tasks(cx),
+            TaskAction::OpenAccount => self.open_account_modal(cx),
+            TaskAction::BeginSubmit => {
+                self.cloud_tasks.open_draft();
+                cx.notify();
+            }
+            TaskAction::CancelDraft => {
+                self.cloud_tasks.close_draft();
+                cx.notify();
+            }
+            TaskAction::Submit => self.submit_cloud_task(cx),
+            TaskAction::SetPriority(priority) => {
+                self.cloud_tasks.set_priority(&priority);
+                cx.notify();
+            }
+            TaskAction::SetWall(seconds) => {
+                self.cloud_tasks.set_wall(seconds);
+                cx.notify();
+            }
+            TaskAction::SetTokens(tokens) => {
+                self.cloud_tasks.set_tokens(tokens);
+                cx.notify();
+            }
+            TaskAction::ToggleNetwork => {
+                self.cloud_tasks.toggle_network();
+                cx.notify();
+            }
+            TaskAction::CancelTask(task_id) => {
+                self.cloud_tasks.request_cancel(task_id);
+                cx.notify();
+            }
+            TaskAction::ConfirmCancel => {
+                if let Some(task_id) = self.cloud_tasks.confirm_cancel.clone() {
+                    self.cancel_cloud_task(task_id, cx);
+                }
+            }
+            TaskAction::DismissCancel => {
+                self.cloud_tasks.dismiss_confirm();
+                cx.notify();
+            }
+        }
+    }
+
     #[doc(hidden)]
     pub fn extensions_marketplace_len_for_test(&self) -> usize {
         self.extensions_page.marketplace.len()
     }
 
     fn current_nav_target(&self) -> NavTarget {
-        if self.show_extensions {
+        if self.show_tasks {
+            NavTarget::Tasks
+        } else if self.show_extensions {
             NavTarget::Extensions
         } else if self.show_teams {
             NavTarget::Teams
@@ -1954,6 +2216,8 @@ impl ChatView {
                 self.shell.sidebar.notebooks_active = false;
                 self.show_extensions = false;
                 self.shell.sidebar.extensions_active = false;
+                self.show_tasks = false;
+                self.shell.sidebar.tasks_active = false;
                 self.request_new_chat(cx);
                 self.navigating_history = false;
             }
@@ -1969,6 +2233,10 @@ impl ChatView {
                 self.open_extensions(cx);
                 self.navigating_history = false;
             }
+            NavTarget::Tasks => {
+                self.open_tasks(cx);
+                self.navigating_history = false;
+            }
             NavTarget::Session(id) => {
                 self.show_teams = false;
                 self.shell.sidebar.team_active = false;
@@ -1976,6 +2244,8 @@ impl ChatView {
                 self.shell.sidebar.notebooks_active = false;
                 self.show_extensions = false;
                 self.shell.sidebar.extensions_active = false;
+                self.show_tasks = false;
+                self.shell.sidebar.tasks_active = false;
                 self.switch_session(id, cx);
                 if matches!(self.current_nav_target(), NavTarget::Session(_))
                     && self.nav_history.get(self.nav_index) == Some(&self.current_nav_target())
@@ -4184,6 +4454,8 @@ impl ChatView {
         self.shell.sidebar.team_active = false;
         self.show_extensions = false;
         self.shell.sidebar.extensions_active = false;
+        self.show_tasks = false;
+        self.shell.sidebar.tasks_active = false;
     }
 
     fn switch_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {
@@ -5218,6 +5490,8 @@ impl ChatView {
         self.shell.sidebar.notebooks_active = false;
         self.show_extensions = false;
         self.shell.sidebar.extensions_active = false;
+        self.show_tasks = false;
+        self.shell.sidebar.tasks_active = false;
         self.session_load_generation = self.session_load_generation.wrapping_add(1);
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
@@ -5599,6 +5873,9 @@ impl ChatView {
             }
             if self.show_extensions {
                 self.close_extensions(cx);
+            }
+            if self.show_tasks {
+                self.close_tasks(cx);
             }
             return;
         }
@@ -9147,6 +9424,10 @@ impl ChatView {
             self.run_team_action("start", cx);
             return;
         }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            self.submit_cloud_task(cx);
+            return;
+        }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             self.handle_notebook_enter(cx);
             return;
@@ -9179,6 +9460,7 @@ impl ChatView {
             || self.show_teams
             || self.show_notebooks
             || self.show_extensions
+            || self.show_tasks
         {
             return;
         }
@@ -9331,6 +9613,7 @@ impl ChatView {
             || self.show_teams
             || self.show_notebooks
             || self.show_extensions
+            || self.show_tasks
         {
             return;
         }
@@ -9403,6 +9686,14 @@ impl ChatView {
             self.close_teams(cx);
             return;
         }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if !self.cloud_tasks.dismiss_confirm() && !self.cloud_tasks.close_draft() {
+                self.close_tasks(cx);
+            } else {
+                cx.notify();
+            }
+            return;
+        }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             self.handle_notebook_escape(cx);
             return;
@@ -9439,6 +9730,16 @@ impl ChatView {
         if self.handle_modal_key("cmd-c", cx) {
             return;
         }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if let Some(draft) = &self.cloud_tasks.draft {
+                if !draft.payload_ref.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        draft.payload_ref.clone(),
+                    ));
+                }
+            }
+            return;
+        }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             let selected = self.notebooks_workspace.selected_text();
             if !selected.is_empty() {
@@ -9472,6 +9773,9 @@ impl ChatView {
         if self.handle_modal_key("cmd-x", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.show_tasks {
+            return;
+        }
         if self.show_notebooks {
             let cut = self.notebooks_workspace.cut_selected_text();
             if !cut.is_empty() {
@@ -9500,6 +9804,13 @@ impl ChatView {
 
     fn on_paste(&mut self, _: &shortcuts::Paste, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("cmd-v", cx) {
+            return;
+        }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.cloud_tasks.insert_text(&text);
+                cx.notify();
+            }
             return;
         }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
@@ -9535,6 +9846,9 @@ impl ChatView {
 
     fn on_select_all(&mut self, _: &shortcuts::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("cmd-a", cx) {
+            return;
+        }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
             return;
         }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
@@ -9818,6 +10132,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_extensions
+            && !self.show_tasks
             && !self.shell.active_modal.is_open()
         {
             if self.handle_find_key(event, cx) {
@@ -9829,6 +10144,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_extensions
+            && !self.show_tasks
             && !self.shell.active_modal.is_open()
             && self.mention_popover_open()
         {
@@ -9846,6 +10162,23 @@ impl ChatView {
                 let action = self.team_workspace.enter_action();
                 self.run_team_command(action, cx);
             } else if self.team_workspace.handle_key(key, text.as_deref()) {
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            let key = event.keystroke.key.as_str();
+            let text = event.keystroke.key_char.clone();
+            if key == "escape" {
+                if !self.cloud_tasks.dismiss_confirm() && !self.cloud_tasks.close_draft() {
+                    self.close_tasks(cx);
+                } else {
+                    cx.notify();
+                }
+            } else if key == "enter" {
+                self.submit_cloud_task(cx);
+            } else if self.cloud_tasks.handle_key(key, text.as_deref()) {
                 cx.notify();
             }
             cx.stop_propagation();
@@ -16002,6 +16335,7 @@ impl ChatView {
             && !self.show_extensions
             && !self.show_teams
             && !self.show_notebooks
+            && !self.show_tasks
             && self.is_right_sidebar_visible();
         let target = f32::from(visible);
         if !motion::MotionSystem::has(&*cx, width) {
@@ -16027,6 +16361,7 @@ impl ChatView {
         let show_right_rail = !self.show_extensions
             && !self.show_teams
             && !self.show_notebooks
+            && !self.show_tasks
             && !self.show_home
             && (self.is_right_sidebar_visible()
                 || right_progress > 0.0
@@ -16251,6 +16586,8 @@ impl Render for ChatView {
             Rc::new(cx.listener(|this, _, _, cx| this.open_teams(cx)));
         let on_extensions: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_extensions(cx)));
+        let on_tasks: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| this.open_tasks(cx)));
         let on_search: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_session_search(cx)));
         let on_settings: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
@@ -16316,6 +16653,7 @@ impl Render for ChatView {
             on_notebooks: Some(on_notebooks),
             on_teams: Some(on_teams),
             on_extensions: Some(on_extensions),
+            on_tasks: Some(on_tasks),
             on_search: Some(on_search),
             on_settings: Some(on_settings),
             on_toggle_project: Some(on_toggle_project),
@@ -16472,6 +16810,15 @@ impl Render for ChatView {
 
         if self.show_extensions {
             workspace_row = workspace_row.child(self.render_extensions(&theme, window, cx));
+        } else if self.show_tasks {
+            workspace_row = workspace_row.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .h_full()
+                    .track_focus(&self.focus_handle)
+                    .child(self.render_tasks(&theme, cx)),
+            );
         } else if self.show_teams {
             workspace_row = workspace_row.child(self.render_teams(&theme, cx));
         } else if self.show_notebooks {
@@ -16625,6 +16972,27 @@ impl ChatView {
         );
         self.extensions_page
             .render_workspace(theme, viewport_width.max(480.0), on_action)
+    }
+
+    fn render_tasks(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let weak = cx.entity().downgrade();
+        let on_action: TaskActionHandler = Rc::new(
+            move |action: TaskAction, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| this.execute_task_action(action, cx))
+                    .ok();
+            },
+        );
+        let weak = cx.entity().downgrade();
+        let on_field: TaskFieldHandler = Rc::new(
+            move |_field: TaskField, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| {
+                    this.cloud_tasks.focus();
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
+        self.cloud_tasks.render(theme, on_action, on_field)
     }
 
     fn modal_spring_keys(
@@ -17394,6 +17762,13 @@ impl EntityInputHandler for ChatView {
         if self.show_extensions && !self.shell.active_modal.is_open() {
             if self.extensions_page.accepts_text_edit() {
                 self.extensions_page.push_char(new_text);
+                cx.notify();
+            }
+            return;
+        }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if !new_text.is_empty() {
+                self.cloud_tasks.insert_text(new_text);
                 cx.notify();
             }
             return;

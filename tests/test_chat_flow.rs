@@ -106,6 +106,10 @@ struct MockState {
     mcp_list_requests: AtomicUsize,
     mcp_saves: StdMutex<Vec<Value>>,
     mcp_removes: StdMutex<Vec<String>>,
+    cloud_tasks: StdMutex<Vec<Value>>,
+    cloud_task_lists: AtomicUsize,
+    cloud_task_submits: StdMutex<Vec<Value>>,
+    cloud_task_cancels: StdMutex<Vec<String>>,
 }
 
 async fn send_line(writer: &Arc<AsyncMutex<DuplexStream>>, value: Value) {
@@ -123,6 +127,25 @@ fn mock_mcp_servers_result(state: &MockState, revision: &str) -> Value {
         "configPath": "/home/mock/.hex/config.yaml",
         "projectConfigPath": "",
         "workspace": "/workspace"
+    })
+}
+
+fn mock_cloud_task(id: &str, status: &str, updated_at: u64) -> Value {
+    json!({
+        "taskId": id,
+        "status": status,
+        "priority": "standard",
+        "attempts": 1,
+        "tokensUsed": 1024,
+        "createdAt": 1_700_000_000u64,
+        "updatedAt": updated_at,
+        "cancelRequested": false,
+        "encryptedPayloadRef": "r2://hex/queued.bin",
+        "encryptedResultRef": null,
+        "errorCode": null,
+        "maxWallSeconds": 900,
+        "maxTokens": 200_000,
+        "allowNetwork": false
     })
 }
 
@@ -534,6 +557,70 @@ async fn handle_request(
                     "id": id,
                     "result": mock_mcp_servers_result(&state, "sha256:mock-mcp-3")
                 }),
+            )
+            .await;
+        }
+        "cloud/tasks/list" => {
+            state.cloud_task_lists.fetch_add(1, Ordering::SeqCst);
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tasks": state.cloud_tasks.lock().unwrap().clone() }
+                }),
+            )
+            .await;
+        }
+        "cloud/tasks/submit" => {
+            state.cloud_task_submits.lock().unwrap().push(params.clone());
+            let task_id = {
+                let submits = state.cloud_task_submits.lock().unwrap();
+                format!("tsk_mock_{}", submits.len())
+            };
+            let row = json!({
+                "taskId": task_id,
+                "status": "QUEUED",
+                "priority": params.get("priority").cloned().unwrap_or(json!("standard")),
+                "attempts": 0,
+                "tokensUsed": 0,
+                "createdAt": 1_700_000_100u64,
+                "updatedAt": 1_700_000_100u64,
+                "cancelRequested": false,
+                "encryptedPayloadRef": params.get("encryptedPayloadRef").cloned().unwrap_or(json!("")),
+                "maxWallSeconds": params.get("maxWallSeconds").cloned().unwrap_or(json!(900)),
+                "maxTokens": params.get("maxTokens").cloned().unwrap_or(json!(200_000)),
+                "allowNetwork": params.get("allowNetwork").cloned().unwrap_or(json!(false))
+            });
+            state.cloud_tasks.lock().unwrap().insert(0, row.clone());
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"task": row}}),
+            )
+            .await;
+        }
+        "cloud/tasks/cancel" => {
+            let task_id = params
+                .get("taskId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            state.cloud_task_cancels.lock().unwrap().push(task_id.clone());
+            let row = {
+                let mut tasks = state.cloud_tasks.lock().unwrap();
+                match tasks.iter_mut().find(|task| {
+                    task.get("taskId").and_then(Value::as_str) == Some(task_id.as_str())
+                }) {
+                    Some(task) => {
+                        task["cancelRequested"] = json!(true);
+                        task.clone()
+                    }
+                    None => mock_cloud_task(&task_id, "CANCELLED", 1_700_000_200),
+                }
+            };
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"task": row}}),
             )
             .await;
         }
@@ -5617,6 +5704,150 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| !v.show_extensions_for_test()));
     assert!(snap(vc, &view, |v| !v.shell.sidebar.extensions_active));
+}
+
+#[gpui::test]
+async fn test_cloud_tasks_page_submits_and_cancels(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.start_backend(cx);
+        });
+    });
+    pump_until(vc, &view, "backend connected", |_| {
+        state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+    finish_motion(vc, &view);
+
+    // 1. Tasks row sits below Extensions in the sidebar.
+    let ext_btn = vc.debug_bounds("feature_extensions").expect("Extensions row");
+    let tasks_btn = vc.debug_bounds("feature_tasks").expect("Tasks row");
+    assert!(
+        ext_btn.bottom() <= tasks_btn.top() + px(0.5),
+        "Tasks ({tasks_btn:?}) must sit below Extensions ({ext_btn:?})"
+    );
+
+    // 2. Signed-out page shows the account gate and never fetches the queue.
+    *state.cloud_tasks.lock().unwrap() =
+        vec![mock_cloud_task("tsk_running1", "RUNNING", 1_700_000_000u64)];
+    click_debug_element(vc, "feature_tasks");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| v.show_tasks_for_test()));
+    assert!(snap(vc, &view, |v| v.shell.sidebar.tasks_active));
+    assert!(vc.debug_bounds("modal_button_open_account").is_some());
+    assert_eq!(state.cloud_task_lists.load(Ordering::SeqCst), 0);
+
+    // 3. A signed-in refresh loads the queue and exposes cancel controls.
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.set_tasks_signed_in_for_test(true);
+            view.refresh_tasks_for_test(cx);
+        });
+    });
+    pump_until(vc, &view, "cloud tasks loaded", |v| {
+        v.cloud_tasks_for_test().loaded
+    });
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("task_row_tsk_running1").is_some());
+    assert!(vc.debug_bounds("task_cancel_tsk_running1").is_some());
+
+    // 4. Plain payload URLs are rejected before anything reaches the queue.
+    click_debug_element(vc, "modal_button_new_task");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("modal_field_payload_reference").is_some());
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.type_into_tasks_for_test("https://example.com/plain");
+            cx.notify();
+        });
+    });
+    let payload = snap(vc, &view, |v| {
+        v.cloud_tasks_for_test()
+            .draft
+            .as_ref()
+            .map(|draft| draft.payload_ref.clone())
+    });
+    assert_eq!(payload.as_deref(), Some("https://example.com/plain"));
+    vc.simulate_keystrokes("enter");
+    vc.run_until_parked();
+    assert_eq!(
+        state.cloud_task_submits.lock().unwrap().len(),
+        0,
+        "plain URLs must not reach the queue"
+    );
+    let feedback = snap(vc, &view, |v| {
+        let view = v.cloud_tasks_for_test();
+        (view.error.clone(), view.status.clone())
+    });
+    assert!(
+        feedback.0.is_some(),
+        "expected validation feedback, got {feedback:?}"
+    );
+
+    // 5. An encrypted reference plus presets submits through the ACP bridge.
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            if let Some(draft) = view.cloud_tasks_for_test_mut().draft.as_mut() {
+                draft.payload_ref.clear();
+                draft.cursor = 0;
+            }
+            view.type_into_tasks_for_test("r2://hex/quest.bin");
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+    click_debug_element(vc, "tasks_priority_batch");
+    click_debug_element(vc, "tasks_wall_1800");
+    click_debug_element(vc, "tasks_tokens_500000");
+    click_debug_element(vc, "tasks_network_toggle");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| {
+        let view = v.cloud_tasks_for_test();
+        view.draft.as_ref().is_some_and(|draft| {
+            draft.priority == "batch"
+                && draft.wall_seconds == 1800
+                && draft.max_tokens == 500_000
+                && draft.allow_network
+        })
+    }));
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "cloud task submitted", |_| {
+        !state.cloud_task_submits.lock().unwrap().is_empty()
+    });
+    finish_motion(vc, &view);
+    let submitted = state.cloud_task_submits.lock().unwrap().clone();
+    assert_eq!(submitted[0]["encryptedPayloadRef"], json!("r2://hex/quest.bin"));
+    assert_eq!(submitted[0]["priority"], json!("batch"));
+    assert_eq!(submitted[0]["maxWallSeconds"], json!(1800));
+    assert_eq!(submitted[0]["maxTokens"], json!(500_000));
+    assert_eq!(submitted[0]["allowNetwork"], json!(true));
+    assert!(snap(vc, &view, |v| v.cloud_tasks_for_test().draft.is_none()));
+    assert!(vc.debug_bounds("task_row_tsk_mock_1").is_some());
+
+    // 6. Cancelling asks for confirmation, then requests cancellation.
+    click_debug_element(vc, "task_cancel_tsk_mock_1");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("task_confirm_cancel_tsk_mock_1").is_some());
+    click_debug_element(vc, "task_confirm_cancel_tsk_mock_1");
+    pump_until(vc, &view, "cloud task cancellation", |_| {
+        !state.cloud_task_cancels.lock().unwrap().is_empty()
+    });
+    finish_motion(vc, &view);
+    assert_eq!(state.cloud_task_cancels.lock().unwrap()[0], "tsk_mock_1");
+    assert!(snap(vc, &view, |v| {
+        v.cloud_tasks_for_test()
+            .tasks
+            .iter()
+            .find(|task| task.task_id == "tsk_mock_1")
+            .is_some_and(|task| task.cancel_requested)
+    }));
+
+    // 7. Escape closes the page and clears the sidebar state.
+    vc.simulate_keystrokes("escape");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| !v.show_tasks_for_test()));
+    assert!(snap(vc, &view, |v| !v.shell.sidebar.tasks_active));
 }
 
 #[gpui::test]

@@ -25,6 +25,7 @@ pub mod selectable_text;
 pub mod session_list;
 pub mod shell;
 pub mod sidebar;
+pub mod tasks;
 pub mod teams;
 pub mod token_gauge;
 pub mod tool_card;
