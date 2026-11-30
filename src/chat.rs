@@ -78,6 +78,9 @@ use crate::ui::modals::model_picker::{
     REASONING_EFFORT_OPTIONS,
 };
 use crate::ui::modals::palette::PaletteActionHandler;
+use crate::ui::modals::quick_ask::{
+    QuickAskAnswer, QuickAskInteraction, QuickAskKey, QuickAskModal,
+};
 use crate::ui::modals::session_actions::{
     SessionActionHandler, SessionActionModal, SessionActionMode,
     SessionActionOutcome, SessionSearchModal,
@@ -372,8 +375,24 @@ pub fn open_chat_window(
     let bounds = cx
         .primary_display()
         .map(|display| config.centered_on_display(display.bounds()));
+    let handle = spawn_chat_window(cx, bridge, rt, workspace, preferences, bounds)?;
+    cx.activate(true);
+    Ok(handle)
+}
+
+/// Opens an additional independent cockpit window over the shared runtime
+/// bridge, so every window sees the same sessions and connection.
+fn spawn_chat_window(
+    cx: &mut App,
+    bridge: AcpBridge,
+    rt: Handle,
+    workspace: PathBuf,
+    preferences: DesktopPreferences,
+    bounds: Option<Bounds<Pixels>>,
+) -> anyhow::Result<WindowHandle<ChatView>> {
+    let config = WindowConfig::default();
     let options = config.window_options(bounds);
-    let handle = cx.open_window(options, move |window, cx| {
+    cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| {
             ChatView::with_preferences(
                 bridge.clone(),
@@ -386,9 +405,7 @@ pub fn open_chat_window(
         view.update(cx, |view, cx| view.start_backend(cx));
         window.activate_window();
         view
-    })?;
-    cx.activate(true);
-    Ok(handle)
+    })
 }
 
 /// Armed edit-and-resend: the kept transcript and source session await submit.
@@ -739,6 +756,8 @@ pub struct ChatView {
     settings_generation: u64,
     extensions_generation: u64,
     extensions_request: u64,
+    /// Guards late quick-ask session creation against a closed/reopened overlay.
+    quick_ask_generation: u64,
     extension_presentation: ExtensionPresentation,
     applied_extension_theme: Option<(String, String)>,
     session_title_revisions: HashMap<String, u64>,
@@ -1072,6 +1091,7 @@ impl ChatView {
             settings_generation: 0,
             extensions_generation: 0,
             extensions_request: 0,
+            quick_ask_generation: 0,
             extension_presentation: ExtensionPresentation::default(),
             applied_extension_theme: None,
             session_title_revisions: HashMap::new(),
@@ -2349,6 +2369,316 @@ impl ChatView {
         self.apply_session_rename(&id, &title, cx);
         self.sync_transport_state();
         cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Quick ask overlay
+    // ------------------------------------------------------------------
+
+    fn open_quick_ask_modal(&mut self, cx: &mut Context<Self>) {
+        if self.shell.active_modal.is_open() {
+            return;
+        }
+        self.quick_ask_generation = self.quick_ask_generation.wrapping_add(1);
+        self.shell.open_quick_ask(QuickAskModal::new());
+        cx.notify();
+    }
+
+    fn on_open_quick_ask(
+        &mut self,
+        _: &shortcuts::QuickAsk,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.shell.active_modal, ActiveModal::QuickAsk(_)) {
+            self.dismiss_quick_ask(cx);
+            return;
+        }
+        self.open_quick_ask_modal(cx);
+    }
+
+    fn on_new_window(
+        &mut self,
+        _: &shortcuts::NewWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = window.bounds();
+        let bounds = Bounds {
+            origin: current.origin + point(px(28.0), px(28.0)),
+            size: current.size,
+        };
+        if let Err(err) = spawn_chat_window(
+            cx,
+            self.bridge.clone(),
+            self.rt.clone(),
+            self.workspace.clone(),
+            self.preferences.clone(),
+            Some(bounds),
+        ) {
+            self.shell
+                .feed
+                .add_system_notice(format!("Could not open a new window: {err}"));
+            cx.notify();
+        }
+    }
+
+    /// Resolve what the overlay should display for its live session: the newest
+    /// non-empty assistant answer, or a terminal notice when the turn yielded
+    /// none (failure, cancel).
+    fn quick_ask_answer(&self, modal: &QuickAskModal) -> (String, bool, Option<String>) {
+        let Some(session_id) = modal.session_id.as_deref() else {
+            return (String::new(), false, None);
+        };
+        let streaming = self.running_turns.contains(session_id);
+        let Some(state) = self.sessions.peek(session_id) else {
+            return (String::new(), streaming, None);
+        };
+        let answer = state
+            .feed
+            .messages
+            .iter()
+            .rev()
+            .find_map(|item| match item.as_ref() {
+                MessageItem::Assistant(view) if !view.content.trim().is_empty() => {
+                    Some(view.content.clone())
+                }
+                _ => None,
+            });
+        if let Some(text) = answer {
+            return (text, streaming, None);
+        }
+        let notice = if streaming {
+            None
+        } else {
+            state
+                .feed
+                .messages
+                .iter()
+                .rev()
+                .find_map(|item| match item.as_ref() {
+                    MessageItem::SystemNotice(notice) => Some(notice.clone()),
+                    _ => None,
+                })
+        };
+        (String::new(), streaming, notice)
+    }
+
+    fn quick_ask_revision(&self) -> u64 {
+        match &self.shell.active_modal {
+            ActiveModal::QuickAsk(modal) => modal
+                .session_id
+                .as_deref()
+                .and_then(|id| self.sessions.peek(id))
+                .map(|state| state.feed.revision())
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn ask_quick_ask(&mut self, cx: &mut Context<Self>) {
+        let (prompt, can_submit) = match &self.shell.active_modal {
+            ActiveModal::QuickAsk(modal) => (modal.input.trim().to_string(), modal.can_submit()),
+            _ => return,
+        };
+        if !can_submit {
+            return;
+        }
+        if !self.bridge.is_connected() {
+            if let ActiveModal::QuickAsk(modal) = &mut self.shell.active_modal {
+                modal.set_failed("Not connected to the HEX runtime — cannot ask right now.");
+            }
+            cx.notify();
+            return;
+        }
+        if let ActiveModal::QuickAsk(modal) = &mut self.shell.active_modal {
+            modal.set_ask_started();
+        }
+        cx.notify();
+        let generation = self.quick_ask_generation;
+        let cwd = self.workspace.to_string_lossy().to_string();
+        let model = self.model_id.clone();
+        let mode = self.session_mode;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move { bridge.new_session_full(Some(&cwd), model.as_deref()).await })
+                .await;
+            this.update(cx, |view, cx| {
+                let still_asked = matches!(view.shell.active_modal, ActiveModal::QuickAsk(_))
+                    && view.quick_ask_generation == generation;
+                if !still_asked {
+                    // The overlay was dismissed (or replaced) while the
+                    // session was starting; drop the orphaned runtime session.
+                    if let Ok(Ok(resp)) = res {
+                        view.discard_runtime_session(resp.session_id, false, cx);
+                    }
+                    return;
+                }
+                let resp = match res {
+                    Ok(Ok(resp)) => resp,
+                    Ok(Err(err)) => {
+                        if let ActiveModal::QuickAsk(modal) = &mut view.shell.active_modal {
+                            modal.set_failed(format!("Could not start the quick session: {err}"));
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    Err(err) => {
+                        if let ActiveModal::QuickAsk(modal) = &mut view.shell.active_modal {
+                            modal.set_failed(format!("Quick ask task aborted: {err}"));
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
+                let session_id = resp.session_id.clone();
+                let session_mode = resp.mode.unwrap_or(mode);
+                let provider =
+                    view.provider_for_model(&resp.model, resp.provider.clone().unwrap_or_default());
+                let mut feed = MessageFeed::new();
+                feed.add_user_message(prompt.clone());
+                let assistant_id = feed.start_assistant_streaming();
+                view.sessions.put(
+                    session_id.clone(),
+                    SessionState {
+                        feed,
+                        draft: String::new(),
+                        attachments: Vec::new(),
+                        model_id: Some(resp.model.clone()),
+                        current_model: resp.model.clone(),
+                        current_provider: provider,
+                        mode: session_mode,
+                        planning: PlanningState::default(),
+                    },
+                );
+                view.turn_assistants.insert(session_id.clone(), assistant_id);
+                view.running_turns.insert(session_id.clone());
+                if let ActiveModal::QuickAsk(modal) = &mut view.shell.active_modal {
+                    modal.set_live(session_id.clone());
+                }
+                let params = view
+                    .prompt_params(&session_id, &prompt, Vec::new())
+                    .with_mode(session_mode);
+                let bridge = view.bridge.clone();
+                let rt = view.rt.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = rt
+                        .spawn(async move { bridge.send_prompt_params(params).await })
+                        .await;
+                    this.update(cx, |view, cx| view.finish_turn(&session_id, result, cx))
+                        .ok();
+                })
+                .detach();
+                view.sync_transport_state();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Promote the quick exchange into the main chat view. If the answer is
+    /// still streaming it keeps streaming there under the same runtime session.
+    fn open_quick_ask_in_chat(&mut self, cx: &mut Context<Self>) {
+        let session_id = match &self.shell.active_modal {
+            ActiveModal::QuickAsk(modal) => modal.session_id.clone(),
+            _ => return,
+        };
+        let Some(session_id) = session_id else {
+            return;
+        };
+        let Some(state) = self.sessions.pop(&session_id) else {
+            self.shell.dismiss_modal();
+            cx.notify();
+            return;
+        };
+        let title = state
+            .feed
+            .messages
+            .iter()
+            .find_map(|item| match item.as_ref() {
+                MessageItem::User(card) => Some(session_title_from_prompt(&card.content)),
+                _ => None,
+            })
+            .unwrap_or_else(|| "Quick ask".to_string());
+        let model = if state.current_model.trim().is_empty() {
+            self.current_model.clone()
+        } else {
+            state.current_model.clone()
+        };
+        self.quick_ask_generation = self.quick_ask_generation.wrapping_add(1);
+        self.shell.dismiss_modal();
+        self.find.reset();
+        let was_home = self.show_home;
+        self.pending_session_transition = Some(self.capture_session_transition(!was_home));
+        self.begin_session_navigation();
+        self.deferred_session_transition = None;
+        self.save_active_session();
+        self.shell.feed = state.feed;
+        self.force_feed_resync();
+        self.adopt_planning_updates(&session_id);
+        self.reset_editor(cx);
+        self.shell
+            .sidebar
+            .add_session(SessionItem::new(session_id.clone(), title).with_model(model.clone()));
+        self.shell.select_session(session_id.clone());
+        self.update_model_identity(model, state.current_provider.clone());
+        self.session_mode = state.mode;
+        self.home_connection_error = None;
+        self.show_home = false;
+        self.sync_transport_state();
+        cx.notify();
+    }
+
+    /// Close the overlay and discard its throwaway session: cancel a running
+    /// turn, then delete the runtime session so it never shows in history.
+    fn dismiss_quick_ask(&mut self, cx: &mut Context<Self>) {
+        let session_id = match &self.shell.active_modal {
+            ActiveModal::QuickAsk(modal) => modal.session_id.clone(),
+            _ => return,
+        };
+        self.quick_ask_generation = self.quick_ask_generation.wrapping_add(1);
+        self.shell.dismiss_modal();
+        if let Some(id) = session_id {
+            let was_running = self.running_turns.remove(&id);
+            self.sessions.pop(&id);
+            self.turn_assistants.remove(&id);
+            self.discard_runtime_session(id, was_running, cx);
+        }
+        cx.notify();
+    }
+
+    fn discard_runtime_session(&mut self, session_id: String, cancel: bool, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |_this, _cx| {
+            rt.spawn(async move {
+                if cancel {
+                    let _ = bridge.cancel_session(&session_id).await;
+                }
+                let _ = bridge.delete_session(&session_id).await;
+            })
+            .await
+            .ok();
+        })
+        .detach();
+    }
+
+    fn execute_quick_ask_interaction(
+        &mut self,
+        interaction: QuickAskInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        match interaction {
+            QuickAskInteraction::Ask => self.ask_quick_ask(cx),
+            QuickAskInteraction::OpenInChat => self.open_quick_ask_in_chat(cx),
+            QuickAskInteraction::Close => self.dismiss_quick_ask(cx),
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3682,6 +4012,7 @@ impl ChatView {
             std::mem::discriminant(&self.shell.active_modal),
             self.shell.modal_queue.len(),
             self.supervisor_active,
+            self.quick_ask_revision(),
         );
         let provider_updated = events.iter().any(|event| {
             matches!(
@@ -3704,6 +4035,7 @@ impl ChatView {
             std::mem::discriminant(&self.shell.active_modal),
             self.shell.modal_queue.len(),
             self.supervisor_active,
+            self.quick_ask_revision(),
         );
         if provider_updated || before != after {
             cx.notify();
@@ -6283,6 +6615,7 @@ impl ChatView {
             PaletteAction::OpenExtensions => self.open_extensions(cx),
             PaletteAction::ReviewChanges => self.open_changes_modal(cx),
             PaletteAction::OpenCheckpoints => self.open_checkpoints_modal(cx),
+            PaletteAction::OpenQuickAsk => self.open_quick_ask_modal(cx),
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
             PaletteAction::ExportTranscript => self.export_transcript(cx),
             PaletteAction::Custom(label) => {
@@ -7094,6 +7427,14 @@ impl ChatView {
                 "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
+            ActiveModal::QuickAsk(modal) => match plain_key {
+                "backspace" => modal.backspace(),
+                "delete" => modal.delete(),
+                "left" | "arrowleft" => modal.move_cursor(-1, selecting),
+                "right" | "arrowright" => modal.move_cursor(1, selecting),
+                "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
             ActiveModal::Settings(modal) => match plain_key {
                 "backspace" => modal.backspace(),
                 "delete" => modal.delete(),
@@ -7508,6 +7849,34 @@ impl ChatView {
                         true
                     }
                     _ => false,
+                }
+            }
+            ActiveModal::QuickAsk(modal) => {
+                match modal.handle_key(key) {
+                    QuickAskKey::Dismiss => {
+                        self.dismiss_quick_ask(cx);
+                        true
+                    }
+                    QuickAskKey::Ask => {
+                        self.ask_quick_ask(cx);
+                        true
+                    }
+                    QuickAskKey::OpenInChat => {
+                        self.open_quick_ask_in_chat(cx);
+                        true
+                    }
+                    QuickAskKey::Ignored => {
+                        // Keep navigation out of the composer underneath.
+                        if matches!(
+                            key,
+                            "up" | "arrowup" | "down" | "arrowdown" | "enter" | "backspace"
+                        ) {
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 }
             }
             ActiveModal::About => {
@@ -8783,6 +9152,7 @@ impl ChatView {
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
             ActiveModal::Extensions(modal) => modal.accepts_text_edit(),
             ActiveModal::Settings(modal) => modal.accepts_text_edit(),
+            ActiveModal::QuickAsk(modal) => modal.accepts_text_edit(),
             _ => false,
         }
     }
@@ -8798,6 +9168,7 @@ impl ChatView {
             ActiveModal::SessionAction(modal) => modal.selected_text(),
             ActiveModal::Extensions(modal) => modal.selected_text(),
             ActiveModal::Settings(modal) => modal.selected_text(),
+            ActiveModal::QuickAsk(modal) => Some(modal.selected_text()),
             _ => None,
         }
     }
@@ -8856,6 +9227,9 @@ impl ChatView {
             ActiveModal::Settings(modal) => modal
                 .text_selection()
                 .map(|(value, cursor, anchor)| (value.into(), cursor, anchor)),
+            ActiveModal::QuickAsk(modal) => {
+                Some((modal.input.clone().into(), modal.cursor, modal.anchor))
+            }
             _ => None,
         }
     }
@@ -8908,6 +9282,14 @@ impl ChatView {
             ActiveModal::Settings(modal) => {
                 modal.replace_text_range(start..end, text);
             }
+            ActiveModal::QuickAsk(modal) => {
+                if !modal.accepts_text_edit() {
+                    return false;
+                }
+                modal.move_cursor_to(start, false);
+                modal.move_cursor_to(end, true);
+                modal.push_char(text);
+            }
             _ => return false,
         }
         true
@@ -8941,6 +9323,10 @@ impl ChatView {
             }
             ActiveModal::Extensions(modal) => modal.select_text_range(range),
             ActiveModal::Settings(modal) => modal.select_text_range(range),
+            ActiveModal::QuickAsk(modal) => {
+                modal.move_cursor_to(range.start, false);
+                modal.move_cursor_to(range.end, true);
+            }
             _ => {}
         }
     }
@@ -8955,6 +9341,7 @@ impl ChatView {
             ActiveModal::SessionAction(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Extensions(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Settings(modal) => modal.move_cursor_to(offset, selecting),
+            ActiveModal::QuickAsk(modal) => modal.move_cursor_to(offset, selecting),
             _ => {}
         }
     }
@@ -9049,6 +9436,7 @@ impl ChatView {
             ActiveModal::SessionAction(modal) => modal.push_char(text),
             ActiveModal::Extensions(modal) => modal.push_char(text),
             ActiveModal::Settings(modal) => modal.push_char(text),
+            ActiveModal::QuickAsk(modal) => modal.push_char(text),
             _ => {}
         }
         cx.notify();
@@ -9067,6 +9455,7 @@ impl ChatView {
             ActiveModal::SessionAction(modal) => modal.select_all_text(),
             ActiveModal::Extensions(modal) => modal.select_all_text(),
             ActiveModal::Settings(modal) => modal.select_all_text(),
+            ActiveModal::QuickAsk(modal) => modal.select_all_text(),
             _ => return,
         }
         cx.notify();
@@ -14052,6 +14441,8 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_cycle_session_mode))
             .on_action(cx.listener(Self::on_new_chat))
+            .on_action(cx.listener(Self::on_open_quick_ask))
+            .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::on_about))
             .on_action(cx.listener(Self::on_undo))
@@ -14790,6 +15181,29 @@ impl ChatView {
                         .ok();
                     });
                 modal.render(theme, motion, on_action)
+            }
+            ActiveModal::QuickAsk(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: crate::ui::modals::QuickAskHandler =
+                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::QuickAsk(_)) {
+                                this.execute_quick_ask_interaction(interaction, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                let (text, streaming, notice) = self.quick_ask_answer(modal);
+                modal.render(
+                    theme,
+                    motion,
+                    QuickAskAnswer {
+                        text: &text,
+                        streaming,
+                        notice: notice.as_deref(),
+                    },
+                    on_action,
+                )
             }
             ActiveModal::About => {
                 let ws = (!self.workspace.as_os_str().is_empty())

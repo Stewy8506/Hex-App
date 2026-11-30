@@ -55,6 +55,10 @@ declare_actions!(
     ToggleCommandPalette,
     /// Start a fresh conversation session (Cmd+N).
     NewChat,
+    /// Open another independent cockpit window (Cmd+Shift+N).
+    NewWindow,
+    /// Open the spotlight-style quick ask overlay (Cmd+Shift+K).
+    QuickAsk,
     /// Submit current composer prompt to the agent (Cmd+Enter).
     SubmitPrompt,
     /// Cycle Plan, Agent, and Code modes from the composer (Tab / Shift+Tab).
@@ -433,6 +437,8 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-shift-q", QuoteSelection, None),
         KeyBinding::new("secondary-shift-g", ReviewChanges, None),
         KeyBinding::new("secondary-shift-h", OpenCheckpoints, None),
+        KeyBinding::new("secondary-shift-k", QuickAsk, None),
+        KeyBinding::new("secondary-shift-n", NewWindow, None),
     ];
     #[cfg(target_os = "windows")]
     {

@@ -53,6 +53,7 @@ pub enum PaletteAction {
     OpenExtensions,
     ReviewChanges,
     OpenCheckpoints,
+    OpenQuickAsk,
     OpenSetting(String),
     ToggleSidebar,
     SelectSession(String),
@@ -230,6 +231,11 @@ impl CommandPaletteModal {
             PaletteItem::new("act_open_checkpoints", "Checkpoints...", PaletteCategory::Actions, "refresh", PaletteAction::OpenCheckpoints)
                 .with_subtitle("Browse workspace snapshots and restore one")
                 .with_shortcut("\u{2318}\u{21e7}H"),
+        );
+        items.push(
+            PaletteItem::new("act_quick_ask", "Quick Ask...", PaletteCategory::Actions, "sparkles", PaletteAction::OpenQuickAsk)
+                .with_subtitle("Ask the agent without leaving the current view")
+                .with_shortcut("\u{2318}\u{21e7}K"),
         );
 
         // Navigation

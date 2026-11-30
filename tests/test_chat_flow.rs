@@ -18,7 +18,9 @@ use std::rc::Rc;
 use gpui::{EntityInputHandler, *};
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, ChatView};
-use hex_desktop::shortcuts::{About, OpenCheckpoints, Redo, ReviewChanges, ShortcutId, Undo};
+use hex_desktop::shortcuts::{
+    About, NewWindow, OpenCheckpoints, QuickAsk, Redo, ReviewChanges, ShortcutId, Undo,
+};
 use hex_desktop::theme::{HermesTheme, InterfaceDensity, ThemePreset};
 use hex_desktop::ui::composer::{GlowCardPaint, GlowCardProbe};
 use hex_desktop::ui::feed::{ApprovalCard, FeedPaintProbe, MessageItem};
@@ -31,7 +33,7 @@ use hex_desktop::ui::modals::settings::{
     InventoryState, ProvidersState, SettingField, SettingsModal, SettingsSection,
     SKILLS_SESSION_REQUIRED,
 };
-use hex_desktop::ui::modals::{ActiveModal, ModelEntry};
+use hex_desktop::ui::modals::{ActiveModal, ModelEntry, QuickAskPhase};
 use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::reasoning::ThinkingDisclosure;
 use hex_desktop::ui::session_list::SessionItem;
@@ -1978,6 +1980,110 @@ async fn test_about_action_opens_and_dismisses(cx: &mut TestAppContext) {
     snap(vc, &view, |view| {
         assert_eq!(view.shell.active_modal, ActiveModal::None);
     });
+}
+
+#[gpui::test]
+async fn test_quick_ask_streams_outside_history_and_promotes_to_chat(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.dispatch_action(QuickAsk);
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        assert!(matches!(view.shell.active_modal, ActiveModal::QuickAsk(_)));
+    });
+
+    vc.simulate_input("summarize the plan");
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "quick prompt sent", |_view| {
+        state.prompts.lock().unwrap().len() == 1
+    });
+    // The throwaway session never enters the sidebar or the active view.
+    snap(vc, &view, |view| {
+        assert!(matches!(
+            &view.shell.active_modal,
+            ActiveModal::QuickAsk(modal)
+                if modal.phase == QuickAskPhase::Live && modal.session_id.is_some()
+        ));
+        assert!(view.shell.active_session_id.is_none());
+        assert!(view.shell.sidebar.session_list.sessions.is_empty());
+    });
+
+    vc.simulate_keystrokes("escape");
+    vc.update(|_, app| {
+        view.update(app, |_, cx| cx.notify());
+    });
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        assert_eq!(view.shell.active_modal, ActiveModal::None);
+        assert!(view.shell.active_session_id.is_none());
+        assert!(view.shell.sidebar.session_list.sessions.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn test_quick_ask_promotes_the_exchange_into_chat(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.dispatch_action(QuickAsk);
+    vc.run_until_parked();
+    vc.simulate_input("summarize the plan");
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "quick session live", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::QuickAsk(modal) if modal.phase == QuickAskPhase::Live
+        )
+    });
+
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "promoted into chat", |view| {
+        view.shell.active_modal == ActiveModal::None
+            && view.shell.active_session_id.is_some()
+            && view
+                .shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .any(|session| Some(&session.id) == view.shell.active_session_id.as_ref())
+    });
+    pump_until(vc, &view, "promoted answer", |view| {
+        last_assistant(view).is_some_and(|answer| {
+            answer.content.contains("Hello world") && !answer.is_streaming
+        })
+    });
+    let quick_session = state.prompts.lock().unwrap()[0].0.clone();
+    snap(vc, &view, |view| {
+        assert_eq!(view.shell.active_session_id.as_deref(), Some(quick_session.as_str()));
+        assert_eq!(view.shell.sidebar.session_list.sessions.len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn test_new_window_action_opens_an_independent_cockpit(cx: &mut TestAppContext) {
+    let (_rt, _view, vc) = launch_connected_chat(cx);
+    assert_eq!(vc.update(|_, app| app.windows().len()), 1);
+    vc.dispatch_action(NewWindow);
+    vc.run_until_parked();
+    assert_eq!(
+        vc.update(|_, app| app.windows().len()),
+        2,
+        "Cmd+Shift+N should open a second window"
+    );
 }
 
 #[gpui::test]

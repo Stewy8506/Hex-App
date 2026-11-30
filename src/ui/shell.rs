@@ -133,6 +133,13 @@ impl AppShell {
         self.push_modal(ActiveModal::Checkpoints(modal));
     }
 
+    /// Open the quick ask overlay, replacing any earlier one.
+    pub fn open_quick_ask(&mut self, modal: crate::ui::modals::QuickAskModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::QuickAsk(_)));
+        self.push_modal(ActiveModal::QuickAsk(modal));
+    }
+
     /// Open Model Picker over the live backend catalog (B32).
     pub fn open_model_picker(&mut self, models: Vec<crate::ui::modals::ModelEntry>) {
         let current_model = self.composer.model_pill.model_name.clone();

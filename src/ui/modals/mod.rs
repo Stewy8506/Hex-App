@@ -19,6 +19,7 @@ pub mod checkpoints;
 pub mod extensions;
 pub mod model_picker;
 pub mod palette;
+pub mod quick_ask;
 pub mod session_actions;
 pub mod settings;
 pub mod text_input;
@@ -38,6 +39,9 @@ pub use model_picker::{
     ModelEntry, ModelPickerActions, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
 };
 pub use palette::{CommandPaletteModal, PaletteAction, PaletteItem};
+pub use quick_ask::{
+    QuickAskAnswer, QuickAskHandler, QuickAskInteraction, QuickAskKey, QuickAskModal, QuickAskPhase,
+};
 pub use session_actions::{
     SessionActionHandler, SessionActionInteraction, SessionActionModal, SessionActionOutcome,
     SessionSearchModal,
@@ -65,6 +69,8 @@ pub enum ActiveModal {
     BranchPicker(BranchPickerModal),
     /// Working-tree review and in-app commit surface.
     Changes(ChangesModal),
+    /// Spotlight-style quick ask overlay answered by a throwaway session.
+    QuickAsk(QuickAskModal),
     /// Workspace checkpoint browser and restore surface.
     Checkpoints(CheckpointsModal),
     /// Model selector dialog.
