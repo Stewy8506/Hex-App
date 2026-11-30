@@ -77,6 +77,8 @@ declare_actions!(
     ReviewChanges,
     /// Open the workspace checkpoint browser (Cmd+Shift+H).
     OpenCheckpoints,
+    /// Open the background process supervisor (Cmd+Shift+J).
+    OpenProcesses,
     /// Dismiss active modal or cancel active generation (Esc).
     CancelOrDismiss,
     /// Standard macOS Edit actions
@@ -437,6 +439,7 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-shift-q", QuoteSelection, None),
         KeyBinding::new("secondary-shift-g", ReviewChanges, None),
         KeyBinding::new("secondary-shift-h", OpenCheckpoints, None),
+        KeyBinding::new("secondary-shift-j", OpenProcesses, None),
         KeyBinding::new("secondary-shift-k", QuickAsk, None),
         KeyBinding::new("secondary-shift-n", NewWindow, None),
     ];

@@ -78,6 +78,10 @@ use crate::ui::modals::model_picker::{
     REASONING_EFFORT_OPTIONS,
 };
 use crate::ui::modals::palette::PaletteActionHandler;
+use crate::ui::modals::processes::{
+    gateway_error_text, parse_process_list, parse_terminal_output, parse_tool_ack,
+    ProcessesInteraction, ProcessesKey, ProcessesModal, PROCESS_OUTPUT_TAIL_CHARS,
+};
 use crate::ui::modals::quick_ask::{
     QuickAskAnswer, QuickAskInteraction, QuickAskKey, QuickAskModal,
 };
@@ -758,6 +762,8 @@ pub struct ChatView {
     extensions_request: u64,
     /// Guards late quick-ask session creation against a closed/reopened overlay.
     quick_ask_generation: u64,
+    /// Guards process panel results against a closed/reopened supervisor.
+    processes_generation: u64,
     extension_presentation: ExtensionPresentation,
     applied_extension_theme: Option<(String, String)>,
     session_title_revisions: HashMap<String, u64>,
@@ -1092,6 +1098,7 @@ impl ChatView {
             extensions_generation: 0,
             extensions_request: 0,
             quick_ask_generation: 0,
+            processes_generation: 0,
             extension_presentation: ExtensionPresentation::default(),
             applied_extension_theme: None,
             session_title_revisions: HashMap::new(),
@@ -2678,6 +2685,313 @@ impl ChatView {
             QuickAskInteraction::Ask => self.ask_quick_ask(cx),
             QuickAskInteraction::OpenInChat => self.open_quick_ask_in_chat(cx),
             QuickAskInteraction::Close => self.dismiss_quick_ask(cx),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Background processes
+    // ------------------------------------------------------------------
+
+    fn open_processes_modal(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.shell.feed.add_system_notice(
+                "Connect to the HEX runtime before inspecting background processes.",
+            );
+            cx.notify();
+            return;
+        }
+        self.processes_generation = self.processes_generation.wrapping_add(1);
+        self.shell.open_processes(ProcessesModal::new());
+        self.reload_processes(cx);
+        self.start_process_poll(cx);
+    }
+
+    fn on_open_processes(
+        &mut self,
+        _: &shortcuts::OpenProcesses,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.shell.active_modal, ActiveModal::Processes(_)) {
+            self.dismiss_processes_modal(cx);
+            return;
+        }
+        if self.shell.active_modal.is_open() {
+            return;
+        }
+        self.open_processes_modal(cx);
+    }
+
+    fn dismiss_processes_modal(&mut self, cx: &mut Context<Self>) {
+        self.processes_generation = self.processes_generation.wrapping_add(1);
+        self.shell.dismiss_modal();
+        cx.notify();
+    }
+
+    /// Converts a `tools/call` response into gateway JSON text, folding policy
+    /// and approval denials into an error message for the panel banner.
+    fn gateway_tool_text(
+        res: Result<
+            Result<hex_protocol::models::ToolCallResponse, hex_protocol::error::AcpError>,
+            tokio::task::JoinError,
+        >,
+    ) -> Result<String, String> {
+        match res {
+            Ok(Ok(response)) => {
+                let text = response.output_text();
+                if response.is_error.unwrap_or(false) {
+                    Err(gateway_error_text(&text))
+                } else {
+                    Ok(text)
+                }
+            }
+            Ok(Err(err)) => Err(format!("Runtime request failed: {err}")),
+            Err(err) => Err(format!("Runtime task aborted: {err}")),
+        }
+    }
+
+    fn reload_processes(&mut self, cx: &mut Context<Self>) {
+        let generation = self.processes_generation;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    bridge
+                        .tools_call("list_processes", serde_json::json!({}))
+                        .await
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.processes_generation != generation {
+                    return;
+                }
+                if !matches!(view.shell.active_modal, ActiveModal::Processes(_)) {
+                    return;
+                }
+                view.apply_process_list(res, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_process_list(
+        &mut self,
+        res: Result<
+            Result<hex_protocol::models::ToolCallResponse, hex_protocol::error::AcpError>,
+            tokio::task::JoinError,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        let reload_output = {
+            let ActiveModal::Processes(modal) = &mut self.shell.active_modal else {
+                return;
+            };
+            let previous = modal.selected_process().map(|entry| entry.id.clone());
+            match Self::gateway_tool_text(res).and_then(|text| parse_process_list(&text)) {
+                Ok(processes) => modal.set_processes(processes),
+                Err(err) => {
+                    modal.set_error(err);
+                    cx.notify();
+                    return;
+                }
+            }
+            let selected = modal.selected_process();
+            if modal.busy || modal.output_loading {
+                None
+            } else {
+                let changed = selected.map(|entry| entry.id.clone()) != previous;
+                let running = selected.is_some_and(|entry| entry.state.running());
+                if changed || running {
+                    selected.map(|entry| entry.id.clone())
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(id) = reload_output {
+            self.load_process_output(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn load_process_output(&mut self, id: String, cx: &mut Context<Self>) {
+        let generation = self.processes_generation;
+        let offset = {
+            let ActiveModal::Processes(modal) = &mut self.shell.active_modal else {
+                return;
+            };
+            let Some(entry) = modal.processes.iter().find(|entry| entry.id == id) else {
+                return;
+            };
+            let output_chars = entry.output_chars;
+            if modal.output_for.as_deref() != Some(id.as_str()) {
+                modal.begin_output_load();
+            }
+            output_chars.saturating_sub(PROCESS_OUTPUT_TAIL_CHARS)
+        };
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let request_id = id.clone();
+            let res = rt
+                .spawn(async move {
+                    bridge
+                        .tools_call(
+                            "read_terminal",
+                            serde_json::json!({
+                                "process_id": request_id,
+                                "offset": offset,
+                                "limit": PROCESS_OUTPUT_TAIL_CHARS,
+                            }),
+                        )
+                        .await
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.processes_generation != generation {
+                    return;
+                }
+                let outcome = Self::gateway_tool_text(res)
+                    .and_then(|text| parse_terminal_output(&text));
+                if let ActiveModal::Processes(modal) = &mut view.shell.active_modal {
+                    match outcome {
+                        Ok(output) => modal.set_output(&id, output),
+                        Err(err) => modal.set_output_error(&id, err),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn kill_background_process(&mut self, id: String, cx: &mut Context<Self>) {
+        let generation = self.processes_generation;
+        let ActiveModal::Processes(modal) = &mut self.shell.active_modal else {
+            return;
+        };
+        if modal.busy {
+            return;
+        }
+        modal.set_busy(true);
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let request_id = id.clone();
+            let res = rt
+                .spawn(async move {
+                    bridge
+                        .tools_call(
+                            "kill_process",
+                            serde_json::json!({ "process_id": request_id, "force": false }),
+                        )
+                        .await
+                })
+                .await;
+            let outcome = Self::gateway_tool_text(res).and_then(|text| parse_tool_ack(&text));
+            this.update(cx, |view, cx| {
+                if view.processes_generation != generation {
+                    return;
+                }
+                let mut refresh = false;
+                if let ActiveModal::Processes(modal) = &mut view.shell.active_modal {
+                    match outcome {
+                        Ok(()) => {
+                            modal.set_busy(false);
+                            refresh = true;
+                        }
+                        Err(err) => modal.set_error(err),
+                    }
+                }
+                if refresh {
+                    view.reload_processes(cx);
+                    view.load_process_output(id.clone(), cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Refreshes the open supervisor every few seconds so running processes
+    /// settle to a terminal state and their output tail stays current.
+    fn start_process_poll(&mut self, cx: &mut Context<Self>) {
+        let generation = self.processes_generation;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            let keep_polling = this
+                .update(cx, |view, cx| {
+                    let open = view.processes_generation == generation
+                        && matches!(view.shell.active_modal, ActiveModal::Processes(_));
+                    let busy = matches!(
+                        &view.shell.active_modal,
+                        ActiveModal::Processes(modal) if modal.busy
+                    );
+                    if open && !busy {
+                        view.reload_processes(cx);
+                    }
+                    open
+                })
+                .unwrap_or(false);
+            if !keep_polling {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn execute_processes_interaction(
+        &mut self,
+        interaction: ProcessesInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        match interaction {
+            ProcessesInteraction::Select(index) => {
+                let mut kill = None;
+                let mut selected = None;
+                if let ActiveModal::Processes(modal) = &mut self.shell.active_modal {
+                    if modal.selected == index {
+                        kill = modal.activate_kill();
+                    } else {
+                        modal.select(index);
+                        selected = modal.selected_process().map(|entry| entry.id.clone());
+                    }
+                }
+                if let Some(id) = kill {
+                    self.kill_background_process(id, cx);
+                } else if let Some(id) = selected {
+                    self.load_process_output(id, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            ProcessesInteraction::Refresh => {
+                if let ActiveModal::Processes(modal) = &mut self.shell.active_modal {
+                    if modal.busy {
+                        return;
+                    }
+                    modal.clear_error();
+                }
+                self.reload_processes(cx);
+                cx.notify();
+            }
+            ProcessesInteraction::Kill(id) => self.kill_background_process(id, cx),
+            ProcessesInteraction::Close => {
+                if let ActiveModal::Processes(modal) = &self.shell.active_modal {
+                    if modal.busy {
+                        return;
+                    }
+                }
+                self.dismiss_processes_modal(cx);
+            }
         }
     }
 
@@ -6616,6 +6930,7 @@ impl ChatView {
             PaletteAction::ReviewChanges => self.open_changes_modal(cx),
             PaletteAction::OpenCheckpoints => self.open_checkpoints_modal(cx),
             PaletteAction::OpenQuickAsk => self.open_quick_ask_modal(cx),
+            PaletteAction::OpenProcesses => self.open_processes_modal(cx),
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
             PaletteAction::ExportTranscript => self.export_transcript(cx),
             PaletteAction::Custom(label) => {
@@ -7877,6 +8192,50 @@ impl ChatView {
                             false
                         }
                     }
+                }
+            }
+            ActiveModal::Processes(modal) => {
+                let busy = modal.busy;
+                match modal.handle_key(key) {
+                    ProcessesKey::Dismiss => {
+                        if !busy {
+                            self.dismiss_processes_modal(cx);
+                        }
+                        true
+                    }
+                    ProcessesKey::Refresh => {
+                        if !busy {
+                            self.reload_processes(cx);
+                            cx.notify();
+                        }
+                        true
+                    }
+                    ProcessesKey::Activate => {
+                        let id = match &mut self.shell.active_modal {
+                            ActiveModal::Processes(modal) => modal.activate_kill(),
+                            _ => None,
+                        };
+                        match id {
+                            Some(id) => self.kill_background_process(id, cx),
+                            None => cx.notify(),
+                        }
+                        true
+                    }
+                    ProcessesKey::SelectionChanged => {
+                        let selected = match &self.shell.active_modal {
+                            ActiveModal::Processes(modal) => {
+                                modal.selected_process().map(|entry| entry.id.clone())
+                            }
+                            _ => None,
+                        };
+                        if let Some(id) = selected {
+                            self.load_process_output(id, cx);
+                        } else {
+                            cx.notify();
+                        }
+                        true
+                    }
+                    ProcessesKey::Ignored => false,
                 }
             }
             ActiveModal::About => {
@@ -14455,6 +14814,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_quote_selection))
             .on_action(cx.listener(Self::on_review_changes))
             .on_action(cx.listener(Self::on_open_checkpoints))
+            .on_action(cx.listener(Self::on_open_processes))
             .on_action(cx.listener(Self::on_cancel_or_dismiss))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
@@ -15204,6 +15564,19 @@ impl ChatView {
                     },
                     on_action,
                 )
+            }
+            ActiveModal::Processes(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: crate::ui::modals::ProcessesHandler =
+                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::Processes(_)) {
+                                this.execute_processes_interaction(interaction, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                modal.render(theme, motion, on_action)
             }
             ActiveModal::About => {
                 let ws = (!self.workspace.as_os_str().is_empty())

@@ -54,6 +54,7 @@ pub enum PaletteAction {
     ReviewChanges,
     OpenCheckpoints,
     OpenQuickAsk,
+    OpenProcesses,
     OpenSetting(String),
     ToggleSidebar,
     SelectSession(String),
@@ -236,6 +237,11 @@ impl CommandPaletteModal {
             PaletteItem::new("act_quick_ask", "Quick Ask...", PaletteCategory::Actions, "sparkles", PaletteAction::OpenQuickAsk)
                 .with_subtitle("Ask the agent without leaving the current view")
                 .with_shortcut("\u{2318}\u{21e7}K"),
+        );
+        items.push(
+            PaletteItem::new("act_open_processes", "Background Processes...", PaletteCategory::Actions, "terminal", PaletteAction::OpenProcesses)
+                .with_subtitle("Inspect and stop runtime PTY sessions")
+                .with_shortcut("\u{2318}\u{21e7}J"),
         );
 
         // Navigation

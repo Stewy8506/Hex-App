@@ -140,6 +140,13 @@ impl AppShell {
         self.push_modal(ActiveModal::QuickAsk(modal));
     }
 
+    /// Open (or refresh) the runtime background process supervisor.
+    pub fn open_processes(&mut self, modal: crate::ui::modals::ProcessesModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Processes(_)));
+        self.push_modal(ActiveModal::Processes(modal));
+    }
+
     /// Open Model Picker over the live backend catalog (B32).
     pub fn open_model_picker(&mut self, models: Vec<crate::ui::modals::ModelEntry>) {
         let current_model = self.composer.model_pill.model_name.clone();

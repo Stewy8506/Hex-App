@@ -9,8 +9,8 @@
 use gpui::*;
 
 use crate::shortcuts::{
-    About, CloseWindow, Copy, Cut, Hide, NewChat, NewWindow, OpenSettings, Paste, Quit, QuickAsk,
-    Redo, SelectAll, ToggleCommandPalette, ToggleSidebar, Undo,
+    About, CloseWindow, Copy, Cut, Hide, NewChat, NewWindow, OpenProcesses, OpenSettings, Paste,
+    Quit, QuickAsk, Redo, SelectAll, ToggleCommandPalette, ToggleSidebar, Undo,
 };
 
 /// Constructs the full macOS application menu hierarchy.
@@ -52,6 +52,7 @@ pub fn application_menus() -> Vec<Menu> {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Quick Ask...", QuickAsk),
+                MenuItem::action("Background Processes...", OpenProcesses),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Command Palette...", ToggleCommandPalette),
@@ -80,9 +81,9 @@ mod tests {
         assert_eq!(menus[2].name.as_ref(), "Edit");
         assert_eq!(menus[3].name.as_ref(), "View");
 
-        // View menu pairs Quick Ask with the navigation actions.
+        // View menu pairs Quick Ask and process supervision with navigation.
         let view_items = &menus[3].items;
-        assert_eq!(view_items.len(), 4);
+        assert_eq!(view_items.len(), 5);
         assert_eq!(
             view_items.iter().filter(|item| matches!(item, MenuItem::Separator)).count(),
             1

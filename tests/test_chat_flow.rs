@@ -19,7 +19,8 @@ use gpui::{EntityInputHandler, *};
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, ChatView};
 use hex_desktop::shortcuts::{
-    About, NewWindow, OpenCheckpoints, QuickAsk, Redo, ReviewChanges, ShortcutId, Undo,
+    About, NewWindow, OpenCheckpoints, OpenProcesses, QuickAsk, Redo, ReviewChanges, ShortcutId,
+    Undo,
 };
 use hex_desktop::theme::{HermesTheme, InterfaceDensity, ThemePreset};
 use hex_desktop::ui::composer::{GlowCardPaint, GlowCardProbe};
@@ -33,7 +34,7 @@ use hex_desktop::ui::modals::settings::{
     InventoryState, ProvidersState, SettingField, SettingsModal, SettingsSection,
     SKILLS_SESSION_REQUIRED,
 };
-use hex_desktop::ui::modals::{ActiveModal, ModelEntry, QuickAskPhase};
+use hex_desktop::ui::modals::{ActiveModal, ModelEntry, ProcessState, QuickAskPhase};
 use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::reasoning::ThinkingDisclosure;
 use hex_desktop::ui::session_list::SessionItem;
@@ -98,6 +99,9 @@ struct MockState {
     provider_sets: StdMutex<Vec<Value>>,
     provider_endpoint_sets: StdMutex<Vec<Value>>,
     provider_deletes: StdMutex<Vec<Value>>,
+    processes: StdMutex<Vec<Value>>,
+    killed_processes: StdMutex<Vec<Value>>,
+    terminal_reads: AtomicUsize,
 }
 
 async fn send_line(writer: &Arc<AsyncMutex<DuplexStream>>, value: Value) {
@@ -205,6 +209,22 @@ fn current_tool_policy_revision(state: &MockState) -> String {
     } else {
         stored.clone()
     }
+}
+
+fn mock_processes() -> Vec<Value> {
+    vec![json!({
+        "id": "proc_1",
+        "command": "npm run dev",
+        "cwd": "/workspace",
+        "pid": 4821,
+        "status": "running",
+        "started_at": 1.0,
+        "finished_at": null,
+        "uptime": 12.0,
+        "exit_code": null,
+        "pty_enabled": true,
+        "total_output_chars": 64
+    })]
 }
 
 fn mock_providers() -> Vec<Value> {
@@ -603,6 +623,75 @@ async fn handle_request(
                 json!({
                     "jsonrpc": "2.0", "id": id,
                     "result": {"tools": tools, "revision": revision, "changed": changed}
+                }),
+            )
+            .await;
+        }
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or_default();
+            let args = &params["arguments"];
+            let result = match name {
+                "list_processes" => {
+                    let mut processes = state.processes.lock().unwrap();
+                    if processes.is_empty() {
+                        *processes = mock_processes();
+                    }
+                    json!({
+                        "ok": true,
+                        "processes": processes.clone(),
+                        "count": processes.len()
+                    })
+                }
+                "read_terminal" => {
+                    state.terminal_reads.fetch_add(1, Ordering::SeqCst);
+                    let process_id = args["process_id"].as_str().unwrap_or("proc_1");
+                    let status = state
+                        .processes
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|process| process["id"].as_str() == Some(process_id))
+                        .and_then(|process| process["status"].as_str())
+                        .unwrap_or("running")
+                        .to_string();
+                    json!({
+                        "ok": true,
+                        "process_id": process_id,
+                        "status": status,
+                        "output": "compiled successfully\nwatching for changes\n",
+                        "offset": args["offset"].as_u64().unwrap_or(0),
+                        "limit": args["limit"].as_u64().unwrap_or(4000),
+                        "total_chars": 64,
+                        "has_more": false,
+                        "exit_code": null
+                    })
+                }
+                "kill_process" => {
+                    state.killed_processes.lock().unwrap().push(args.clone());
+                    let process_id = args["process_id"].as_str().unwrap_or_default();
+                    let mut processes = state.processes.lock().unwrap();
+                    let mut found = false;
+                    for process in processes.iter_mut() {
+                        if process["id"].as_str() == Some(process_id) {
+                            process["status"] = json!("killed");
+                            process["exit_code"] = json!(143);
+                            process["finished_at"] = json!(99.0);
+                            found = true;
+                        }
+                    }
+                    if found {
+                        json!({"ok": true, "process_id": process_id, "status": "killed"})
+                    } else {
+                        json!({"ok": false, "error": format!("Process not found: {process_id}")})
+                    }
+                }
+                other => json!({"ok": false, "error": format!("Unknown tool: {other}")}),
+            };
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {"content": [{"type": "text", "text": result.to_string()}]}
                 }),
             )
             .await;
@@ -2070,6 +2159,71 @@ async fn test_quick_ask_promotes_the_exchange_into_chat(cx: &mut TestAppContext)
     snap(vc, &view, |view| {
         assert_eq!(view.shell.active_session_id.as_deref(), Some(quick_session.as_str()));
         assert_eq!(view.shell.sidebar.session_list.sessions.len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn test_processes_panel_lists_output_and_stops_a_session(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.dispatch_action(OpenProcesses);
+    pump_until(vc, &view, "process list loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Processes(modal) if !modal.loading && modal.processes.len() == 1
+        )
+    });
+    pump_until(vc, &view, "output tail loaded", |_| {
+        state.terminal_reads.load(Ordering::SeqCst) >= 1
+    });
+    snap(vc, &view, |view| {
+        let ActiveModal::Processes(modal) = &view.shell.active_modal else {
+            panic!("expected the processes modal");
+        };
+        assert_eq!(modal.processes[0].id, "proc_1");
+        assert_eq!(modal.processes[0].state, ProcessState::Running);
+        assert_eq!(
+            modal.output.as_deref(),
+            Some("compiled successfully\nwatching for changes\n")
+        );
+    });
+
+    // First activation arms the stop; moving selection would disarm it.
+    vc.simulate_keystrokes("enter");
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        let ActiveModal::Processes(modal) = &view.shell.active_modal else {
+            panic!("expected the processes modal");
+        };
+        assert_eq!(modal.confirm.as_deref(), Some("proc_1"));
+    });
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "kill issued", |_| {
+        !state.killed_processes.lock().unwrap().is_empty()
+    });
+    pump_until(vc, &view, "process stopped", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Processes(modal)
+                if modal.processes.iter().any(|process| {
+                    process.id == "proc_1" && process.state == ProcessState::Killed
+                })
+        )
+    });
+    let killed = state.killed_processes.lock().unwrap().clone();
+    assert_eq!(killed[0]["process_id"].as_str(), Some("proc_1"));
+
+    vc.simulate_keystrokes("escape");
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        assert_eq!(view.shell.active_modal, ActiveModal::None);
     });
 }
 

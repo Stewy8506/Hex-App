@@ -19,6 +19,7 @@ pub mod checkpoints;
 pub mod extensions;
 pub mod model_picker;
 pub mod palette;
+pub mod processes;
 pub mod quick_ask;
 pub mod session_actions;
 pub mod settings;
@@ -39,6 +40,10 @@ pub use model_picker::{
     ModelEntry, ModelPickerActions, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
 };
 pub use palette::{CommandPaletteModal, PaletteAction, PaletteItem};
+pub use processes::{
+    ProcessEntry, ProcessState, ProcessesHandler, ProcessesInteraction, ProcessesKey,
+    ProcessesModal,
+};
 pub use quick_ask::{
     QuickAskAnswer, QuickAskHandler, QuickAskInteraction, QuickAskKey, QuickAskModal, QuickAskPhase,
 };
@@ -71,6 +76,8 @@ pub enum ActiveModal {
     Changes(ChangesModal),
     /// Spotlight-style quick ask overlay answered by a throwaway session.
     QuickAsk(QuickAskModal),
+    /// Background process supervisor: list, tail, and stop runtime PTY sessions.
+    Processes(ProcessesModal),
     /// Workspace checkpoint browser and restore surface.
     Checkpoints(CheckpointsModal),
     /// Model selector dialog.
