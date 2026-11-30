@@ -48,6 +48,7 @@ use crate::fonts;
 use crate::menu::init_menus;
 use crate::platform;
 use crate::preferences::DesktopPreferences;
+use crate::prompt_queue::PromptQueue;
 use crate::shortcuts::{
     self, init_shortcuts, About, CloseWindow, CycleSessionMode, Hide, Quit, Redo, Undo,
 };
@@ -816,6 +817,8 @@ pub struct ChatView {
     dock_badge_count: usize,
     /// In-conversation find bar state (Cmd+F).
     find: ConversationFind,
+    /// Prompts queued per session while a turn is running.
+    queued_prompts: HashMap<String, PromptQueue>,
     /// Outgoing feed captured by the latest completed session swap.
     pending_session_transition: Option<SessionTransition>,
     /// Outgoing feed captured while an uncached session is still loading.
@@ -986,6 +989,7 @@ impl ChatView {
             unread_completions: 0,
             dock_badge_count: 0,
             find: ConversationFind::default(),
+            queued_prompts: HashMap::new(),
             composer_undo: Vec::new(),
             composer_redo: Vec::new(),
             composer_edit_group: None,
@@ -3982,6 +3986,7 @@ impl ChatView {
             );
             self.shell.select_session(id.clone());
             self.restore_draft(&id, cx);
+            self.drain_prompt_queue(&id, cx);
             self.sync_transport_state();
             self.request_model_identity(cx);
             cx.notify();
@@ -4909,6 +4914,7 @@ impl ChatView {
             return;
         }
         if self.active_turn_running() {
+            self.queue_prompt(text, cx);
             return;
         }
         if self.route_slash_command(&text, cx) {
@@ -4926,15 +4932,140 @@ impl ChatView {
             return;
         };
 
+        let attachments = self.take_composer_input(&session_id, cx);
+        self.start_turn(session_id, text, attachments, cx);
+    }
+
+    /// Clears the composer once its contents head for a turn or the queue.
+    fn take_composer_input(&mut self, session_id: &str, cx: &mut Context<Self>) -> Vec<String> {
         let attachments = std::mem::take(&mut self.attachments);
         for path in &attachments {
             self.attachment_reveal(cx, path).remove(cx);
         }
         self.outgoing_attachments.clear();
         self.reset_editor(cx);
-        if self.drafts.remove(&session_id) {
+        if self.drafts.remove(session_id) {
             self.flush_drafts();
         }
+        attachments
+    }
+
+    /// Holds a prompt while the active turn runs; the next one starts
+    /// automatically when the turn finishes. Slash commands keep their
+    /// existing no-op treatment mid-turn.
+    fn queue_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim_start().starts_with('/') {
+            return;
+        }
+        if text.trim().is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        let Some(session_id) = self.shell.active_session_id.clone() else {
+            return;
+        };
+        let text_chars = text.chars().count();
+        if !self
+            .queued_prompts
+            .get(&session_id)
+            .is_none_or(|queue| queue.can_push(text_chars))
+        {
+            self.shell.feed.add_system_notice(format!(
+                "Prompt queue is full ({} prompts); send this one after the turn finishes.",
+                crate::prompt_queue::MAX_QUEUED_PROMPTS
+            ));
+            cx.notify();
+            return;
+        }
+        let attachments = self.take_composer_input(&session_id, cx);
+        self.queued_prompts
+            .entry(session_id)
+            .or_default()
+            .push(text, attachments);
+        cx.notify();
+    }
+
+    /// Runs the next queued prompt after a turn ends or its session becomes
+    /// active again. Background sessions keep their queue until selected.
+    fn drain_prompt_queue(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if self.shell.active_session_id.as_deref() != Some(session_id) {
+            return;
+        }
+        if self.active_turn_running() || self.planning.clarification.is_some() {
+            return;
+        }
+        let next = self
+            .queued_prompts
+            .get_mut(session_id)
+            .and_then(PromptQueue::take_front);
+        let Some(next) = next else {
+            self.queued_prompts.remove(session_id);
+            return;
+        };
+        if self
+            .queued_prompts
+            .get(session_id)
+            .is_some_and(PromptQueue::is_empty)
+        {
+            self.queued_prompts.remove(session_id);
+        }
+        self.trigger_composer_bloom();
+        self.start_turn(session_id.to_string(), next.text, next.attachments, cx);
+    }
+
+    /// Sends a queued prompt now: stops the running turn, then the promoted
+    /// entry starts as soon as the turn unwinds.
+    fn steer_queued_prompt(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(session_id) = self.shell.active_session_id.clone() else {
+            return;
+        };
+        let Some(queue) = self.queued_prompts.get_mut(&session_id) else {
+            return;
+        };
+        if !queue.promote(id) {
+            return;
+        }
+        if self.active_turn_running() {
+            self.cancel_turn(cx);
+        } else {
+            self.drain_prompt_queue(&session_id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Drops a queued prompt, returning its text to the composer when blank.
+    fn remove_queued_prompt(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(session_id) = self.shell.active_session_id.clone() else {
+            return;
+        };
+        let removed = self
+            .queued_prompts
+            .get_mut(&session_id)
+            .and_then(|queue| queue.remove(id));
+        let Some(entry) = removed else {
+            return;
+        };
+        if self.content.trim().is_empty() && self.attachments.is_empty() {
+            self.attachments = entry.attachments;
+            self.set_editor_content(entry.text, cx);
+            self.sync_draft(false, cx);
+        }
+        if self
+            .queued_prompts
+            .get(&session_id)
+            .is_some_and(PromptQueue::is_empty)
+        {
+            self.queued_prompts.remove(&session_id);
+        }
+        cx.notify();
+    }
+
+    fn start_turn(
+        &mut self,
+        session_id: String,
+        text: String,
+        attachments: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.shell
             .feed
             .add_user_message_with_attachments(text.clone(), attachments.clone());
@@ -5007,6 +5138,7 @@ impl ChatView {
                 Some(state) => &mut state.feed,
                 None => {
                     self.sync_transport_state();
+                    self.drain_prompt_queue(session_id, cx);
                     cx.notify();
                     return;
                 }
@@ -5079,6 +5211,7 @@ impl ChatView {
             }
         }
         self.sync_transport_state();
+        self.drain_prompt_queue(session_id, cx);
         cx.notify();
     }
 
@@ -8641,6 +8774,110 @@ impl ChatView {
             || !self.outgoing_attachments.is_empty())
         .then_some(chips_row);
 
+        let queued_strip = self
+            .shell
+            .active_session_id
+            .as_ref()
+            .and_then(|id| self.queued_prompts.get(id))
+            .filter(|queue| !queue.is_empty())
+            .map(|queue| {
+                let entries: Vec<(u64, String)> = queue
+                    .iter()
+                    .map(|entry| {
+                        let first_line = entry.text.lines().next().unwrap_or_default().trim();
+                        let mut preview: String = first_line.chars().take(72).collect();
+                        if first_line.chars().count() > 72 {
+                            preview.push('…');
+                        }
+                        if preview.is_empty() && !entry.attachments.is_empty() {
+                            preview = format!("{} attachment(s)", entry.attachments.len());
+                        }
+                        (entry.id, preview)
+                    })
+                    .collect();
+                let count = entries.len();
+                let mut strip = div()
+                    .debug_selector(|| "prompt_queue_strip".to_string())
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .pb(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_color(theme.mockup_text_dim)
+                            .child(if count == 1 {
+                                "1 prompt queued".to_string()
+                            } else {
+                                format!("{count} prompts queued")
+                            }),
+                    );
+                for (id, preview) in entries {
+                    let row_id = SharedString::from(format!("queued_row_{id}"));
+                    let steer_id = SharedString::from(format!("queued_steer_{id}"));
+                    let remove_id = SharedString::from(format!("queued_remove_{id}"));
+                    strip = strip.child(
+                        div()
+                            .id(row_id)
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .py(px(1.0))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child("↳"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                                    .text_color(theme.mockup_text_muted)
+                                    .child(preview),
+                            )
+                            .child(
+                                div()
+                                    .id(steer_id.clone())
+                                    .debug_selector(move || steer_id.to_string())
+                                    .tooltip(text_tooltip(
+                                        "Send next — stops the current turn to run this",
+                                    ))
+                                    .cursor_pointer()
+                                    .p(px(2.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.steer_queued_prompt(id, cx);
+                                    }))
+                                    .child(
+                                        crate::ui::icon_svg("arrow-up", 11.0)
+                                            .text_color(theme.mockup_text_dim),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(remove_id.clone())
+                                    .debug_selector(move || remove_id.to_string())
+                                    .tooltip(text_tooltip("Remove from queue"))
+                                    .cursor_pointer()
+                                    .p(px(2.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_queued_prompt(id, cx);
+                                    }))
+                                    .child(
+                                        crate::ui::icon_svg("x", 10.0)
+                                            .text_color(theme.mockup_text_dim),
+                                    ),
+                            ),
+                    );
+                }
+                strip
+            });
+
         // Input row: 16/20 text, the focus target and editor action surface.
         let input_row = div()
             .w_full()
@@ -8883,13 +9120,15 @@ impl ChatView {
         }
         input_area = input_area.child(input_row);
 
-        let column = div()
+        let mut column = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(theme.space(COMPOSER_COLUMN_GAP))
-            .child(input_area)
-            .child(toolbar);
+            .gap(theme.space(COMPOSER_COLUMN_GAP));
+        if let Some(strip) = queued_strip {
+            column = column.child(strip);
+        }
+        let column = column.child(input_area).child(toolbar);
 
         let accent = self.current_mode_glow_accent(theme, cx);
         let glow = glow_card_with_bloom(
@@ -11574,6 +11813,7 @@ impl ChatView {
         self.explicitly_renamed_sessions.remove(session_id);
         self.llm_titled_sessions.remove(session_id);
         self.session_subagents.remove(session_id);
+        self.queued_prompts.remove(session_id);
     }
 
     fn apply_session_delete(&mut self, session_id: &str, cx: &mut Context<Self>) {
@@ -16678,6 +16918,39 @@ mod tests {
                 assert!(chat.feed_scroll_anim.is_none());
             });
             window.refresh();
+        });
+    }
+
+    #[gpui::test]
+    fn running_turns_queue_prompts_and_drain_after_completion(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.show_home = false;
+                view.shell.select_session("ses_queue".to_string());
+                view.running_turns.insert("ses_queue".to_string());
+                view.set_editor_content("second thought".to_string(), cx);
+                view.submit_text("second thought".to_string(), cx);
+                assert!(view.content.is_empty());
+                assert_eq!(view.queued_prompts.get("ses_queue").unwrap().len(), 1);
+
+                view.submit_text("/clear".to_string(), cx);
+                assert_eq!(
+                    view.queued_prompts.get("ses_queue").unwrap().len(),
+                    1,
+                    "slash commands keep their mid-turn no-op treatment"
+                );
+
+                view.running_turns.remove("ses_queue");
+                view.drain_prompt_queue("ses_queue", cx);
+                assert!(!view.queued_prompts.contains_key("ses_queue"));
+                assert!(view.running_turns.contains("ses_queue"));
+                assert!(view.shell.feed.messages.iter().any(|message| matches!(
+                    message.as_ref(),
+                    MessageItem::User(user) if user.content == "second thought"
+                )));
+            });
         });
     }
 }

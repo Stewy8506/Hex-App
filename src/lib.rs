@@ -16,6 +16,7 @@ pub mod fonts;
 pub mod menu;
 pub mod platform;
 pub mod preferences;
+pub mod prompt_queue;
 pub mod shortcuts;
 pub mod theme;
 pub mod ui;
