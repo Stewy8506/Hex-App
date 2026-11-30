@@ -1235,6 +1235,24 @@ impl UserMessageCard {
             .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
             .text_color(theme.mockup_text);
         if !self.attachments.is_empty() {
+            let mut previews = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
+            let mut has_preview = false;
+            for name in &self.attachments {
+                if !is_image_attachment(name) || !std::path::Path::new(name).is_file() {
+                    continue;
+                }
+                has_preview = true;
+                previews = previews.child(
+                    img(ImageSource::from(std::path::PathBuf::from(name)))
+                        .max_w(px(240.0))
+                        .max_h(px(180.0))
+                        .rounded(px(8.0))
+                        .object_fit(ObjectFit::Contain),
+                );
+            }
+            if has_preview {
+                bubble = bubble.child(previews);
+            }
             let mut chips = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
             for name in &self.attachments {
                 chips = chips.child(
@@ -1291,6 +1309,18 @@ fn file_display_name(path: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(path)
         .to_string()
+}
+
+fn is_image_attachment(path: &str) -> bool {
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tif" | "tiff"
+    )
 }
 
 /// Chronological item inside an assistant turn's collapsible Working timeline.

@@ -819,6 +819,16 @@ pub struct ChatView {
     find: ConversationFind,
     /// Prompts queued per session while a turn is running.
     queued_prompts: HashMap<String, PromptQueue>,
+    /// Workspace files indexed for composer `@`-mentions.
+    mention_files: Vec<String>,
+    /// Workspace the mention index was built for.
+    mention_scan_workspace: Option<PathBuf>,
+    /// True while a workspace scan is running.
+    mention_scan_started: bool,
+    /// Highlighted row in the mention popover.
+    mention_selected: usize,
+    /// Query dismissed with Escape, kept hidden until the token changes.
+    mention_dismissed: Option<String>,
     /// Outgoing feed captured by the latest completed session swap.
     pending_session_transition: Option<SessionTransition>,
     /// Outgoing feed captured while an uncached session is still loading.
@@ -990,6 +1000,11 @@ impl ChatView {
             dock_badge_count: 0,
             find: ConversationFind::default(),
             queued_prompts: HashMap::new(),
+            mention_files: Vec::new(),
+            mention_scan_workspace: None,
+            mention_scan_started: false,
+            mention_selected: 0,
+            mention_dismissed: None,
             composer_undo: Vec::new(),
             composer_redo: Vec::new(),
             composer_edit_group: None,
@@ -5059,6 +5074,138 @@ impl ChatView {
         cx.notify();
     }
 
+    // ------------------------------------------------------------------
+    // Workspace @-mentions
+    // ------------------------------------------------------------------
+
+    fn mention_query(&self) -> Option<(usize, String)> {
+        crate::workspace_files::mention_token(&self.content, self.cursor_offset())
+    }
+
+    fn mention_matches(&self) -> Vec<String> {
+        let Some((_, query)) = self.mention_query() else {
+            return Vec::new();
+        };
+        if self.mention_dismissed.as_deref() == Some(query.as_str()) {
+            return Vec::new();
+        }
+        crate::workspace_files::rank(
+            &self.mention_files,
+            &query,
+            crate::workspace_files::MAX_MATCHES,
+        )
+    }
+
+    fn mention_popover_open(&self) -> bool {
+        self.mention_query().is_some() && !self.mention_matches().is_empty()
+    }
+
+    /// Indexes the workspace on first use and re-indexes after a workspace
+    /// switch.
+    fn ensure_mention_files(&mut self, cx: &mut Context<Self>) {
+        if self.mention_scan_started
+            || self.mention_scan_workspace.as_deref() == Some(self.workspace.as_path())
+        {
+            return;
+        }
+        self.mention_scan_started = true;
+        self.mention_scan_workspace = Some(self.workspace.clone());
+        self.mention_files.clear();
+        self.mention_selected = 0;
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_executor()
+                .spawn(async move { crate::workspace_files::scan(&workspace) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.mention_scan_started = false;
+                view.mention_files = files;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn move_mention_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.mention_matches().len();
+        if count == 0 {
+            return;
+        }
+        self.mention_selected =
+            (self.mention_selected as isize + delta).rem_euclid(count as isize) as usize;
+        cx.notify();
+    }
+
+    /// Replaces the active `@token` with the highlighted path and stages the
+    /// file as a prompt attachment.
+    fn accept_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((start, _)) = self.mention_query() else {
+            return false;
+        };
+        let matches = self.mention_matches();
+        let Some(relative) = matches
+            .get(self.mention_selected.min(matches.len().saturating_sub(1)))
+            .cloned()
+        else {
+            return false;
+        };
+        let cursor = self.cursor_offset();
+        let insert = format!("@{relative} ");
+        let mut content = String::with_capacity(self.content.len() + insert.len());
+        content.push_str(&self.content[..start]);
+        content.push_str(&insert);
+        content.push_str(&self.content[cursor..]);
+        self.content = content;
+        let position = start + insert.len();
+        self.selected_range = position..position;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.mention_selected = 0;
+        self.mention_dismissed = None;
+        self.composer_undo_break = true;
+        let path = self
+            .workspace
+            .join(&relative)
+            .to_string_lossy()
+            .to_string();
+        self.stage_attachment(path, window, cx);
+        self.sync_draft(true, cx);
+        cx.notify();
+        true
+    }
+
+    fn handle_mention_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt
+        {
+            return false;
+        }
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.mention_dismissed = self.mention_query().map(|(_, query)| query);
+                cx.notify();
+                true
+            }
+            "up" | "arrowup" => {
+                self.move_mention_selection(-1, cx);
+                true
+            }
+            "down" | "arrowdown" => {
+                self.move_mention_selection(1, cx);
+                true
+            }
+            "enter" | "tab" => self.accept_mention(window, cx),
+            _ => false,
+        }
+    }
+
     fn start_turn(
         &mut self,
         session_id: String,
@@ -6960,6 +7107,56 @@ impl ChatView {
         }
     }
 
+    /// Inserts the feed's current selection into the composer as a quote so the
+    /// next prompt carries the referenced passage.
+    fn on_quote_selection(
+        &mut self,
+        _: &shortcuts::QuoteSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shell.active_modal.is_open()
+            || self.show_teams
+            || self.show_notebooks
+            || self.show_extensions
+        {
+            return;
+        }
+        let Some(selected) = cx
+            .try_global::<crate::ui::TextSelectionGlobal>()
+            .and_then(|global| global.selected_text())
+            .filter(|text| !text.trim().is_empty())
+        else {
+            return;
+        };
+        let quoted = selected
+            .lines()
+            .map(|line| {
+                if line.trim().is_empty() {
+                    ">".to_string()
+                } else {
+                    format!("> {line}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let insert_at = self.cursor_offset();
+        let separator = if insert_at > 0 && !self.content[..insert_at].ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let insertion = format!("{separator}{quoted}\n\n");
+        self.content.insert_str(insert_at, &insertion);
+        let position = insert_at + insertion.len();
+        self.selected_range = position..position;
+        self.selection_reversed = false;
+        self.composer_undo_break = true;
+        self.sync_draft(true, cx);
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
     fn on_cancel_or_dismiss(
         &mut self,
         _: &shortcuts::CancelOrDismiss,
@@ -7085,8 +7282,18 @@ impl ChatView {
             }
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text, window, cx);
+        if let Some(item) = cx.read_from_clipboard() {
+            if let Some(text) = item.text() {
+                self.replace_text_in_range(None, &text, window, cx);
+                return;
+            }
+            let image = item.entries().iter().find_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some((image.bytes.clone(), image.format)),
+                ClipboardEntry::String(_) => None,
+            });
+            if let Some((bytes, format)) = image {
+                self.attach_pasted_image(bytes, format, window, cx);
+            }
         }
     }
 
@@ -7369,7 +7576,7 @@ impl ChatView {
         self.apply_editor_delete(TextUnit::Line, false, window, cx);
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_open()
             && !self.show_home
             && !self.show_teams
@@ -7378,6 +7585,18 @@ impl ChatView {
             && !self.shell.active_modal.is_open()
         {
             if self.handle_find_key(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.focus_handle.is_focused(window)
+            && !self.show_teams
+            && !self.show_notebooks
+            && !self.show_extensions
+            && !self.shell.active_modal.is_open()
+            && self.mention_popover_open()
+        {
+            if self.handle_mention_key(event, window, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -8210,6 +8429,47 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Saves a pasted clipboard image beside the app config and stages it as an
+    /// attachment, since the runtime reads attachment paths rather than bitmap
+    /// payloads.
+    fn attach_pasted_image(
+        &mut self,
+        bytes: Vec<u8>,
+        format: gpui::ImageFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let extension = match format {
+            gpui::ImageFormat::Png => "png",
+            gpui::ImageFormat::Jpeg => "jpg",
+            gpui::ImageFormat::Webp => "webp",
+            gpui::ImageFormat::Gif => "gif",
+            gpui::ImageFormat::Svg => "svg",
+            gpui::ImageFormat::Bmp => "bmp",
+            gpui::ImageFormat::Tiff => "tiff",
+        };
+        let dir = crate::preferences::default_config_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("attachments");
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.shell.feed.add_system_notice(format!(
+                "Could not create the pasted-image folder: {error}"
+            ));
+            cx.notify();
+            return;
+        }
+        let stamp = chrono::Utc::now().timestamp_millis();
+        let path = dir.join(format!("pasted-{stamp}.{extension}"));
+        if let Err(error) = std::fs::write(&path, bytes) {
+            self.shell.feed.add_system_notice(format!(
+                "Could not save the pasted image: {error}"
+            ));
+            cx.notify();
+            return;
+        }
+        self.stage_attachment(path.to_string_lossy().to_string(), window, cx);
+    }
+
     fn remove_attachment(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self
             .attachments
@@ -8679,6 +8939,10 @@ impl ChatView {
         variant: ComposerVariant,
     ) -> Div {
         self.prune_outgoing_attachments(cx);
+
+        if self.mention_query().is_some() {
+            self.ensure_mention_files(cx);
+        }
 
         let running = self.active_turn_running();
         let clarification = self.planning.clarification.clone();
@@ -9206,6 +9470,81 @@ impl ChatView {
             popover
         });
 
+        let mention_matches = self.mention_matches();
+        let mention_popover = (!mention_matches.is_empty() && !running && !clarifying).then(|| {
+            let selected = self.mention_selected.min(mention_matches.len() - 1);
+            let mut popover = div()
+                .absolute()
+                .left_0()
+                .bottom(px(150.0))
+                .w(px(420.0))
+                .max_w_full()
+                .max_h(px(300.0))
+                .p_1()
+                .rounded(px(12.0))
+                .bg(theme.mockup_surface_raised)
+                .border_1()
+                .border_color(theme.mockup_accent_border)
+                .shadow(vec![BoxShadow {
+                    color: gpui::rgba(0x00000066).into(),
+                    offset: point(px(0.0), px(8.0)),
+                    blur_radius: px(24.0),
+                    spread_radius: px(0.0),
+                }])
+                .debug_selector(|| "composer_mention_files".into());
+            for (index, relative) in mention_matches.into_iter().enumerate() {
+                let is_selected = index == selected;
+                let (parent, name) = match relative.rsplit_once('/') {
+                    Some((parent, name)) => (format!("{parent}/"), name.to_string()),
+                    None => (String::new(), relative.clone()),
+                };
+                let row_id = SharedString::from(format!("mention_{index}"));
+                popover = popover.child(
+                    div()
+                        .id(row_id)
+                        .debug_selector(move || format!("mention_row_{index}"))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(if is_selected {
+                            theme.mockup_accent_chip_bg
+                        } else {
+                            gpui::rgba(0x00000000)
+                        })
+                        .hover(|this| this.bg(theme.mockup_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.mention_selected = index;
+                            this.accept_mention(window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(theme.font_mono()[0].clone())
+                                .text_size(px(12.5))
+                                .text_color(theme.mockup_text)
+                                .child(name),
+                        )
+                        .when(!parent.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(parent),
+                            )
+                        }),
+                );
+            }
+            popover
+        });
+
         // The context bar only appears once the runtime has reported real
         // usage for this session; before the first turn it would show a
         // fabricated "0% full".
@@ -9281,6 +9620,9 @@ impl ChatView {
         };
         composer = composer.relative();
         if let Some(popover) = slash_popover {
+            composer = composer.child(popover);
+        }
+        if let Some(popover) = mention_popover {
             composer = composer.child(popover);
         }
         composer
@@ -12945,6 +13287,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_toggle_right_sidebar))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_find_in_conversation))
+            .on_action(cx.listener(Self::on_quote_selection))
             .on_action(cx.listener(Self::on_cancel_or_dismiss))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
@@ -16918,6 +17261,41 @@ mod tests {
                 assert!(chat.feed_scroll_anim.is_none());
             });
             window.refresh();
+        });
+    }
+
+    #[gpui::test]
+    fn mention_accept_inserts_path_and_stages_attachment(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.mention_files =
+                    vec!["src/chat.rs".to_string(), "docs/notes.md".to_string()];
+                view.set_editor_content("see @ch".to_string(), cx);
+                view.selected_range = view.content.len()..view.content.len();
+                assert!(view.accept_mention(window, cx));
+                assert_eq!(view.content, "see @src/chat.rs ");
+                assert_eq!(view.attachments.len(), 1);
+                assert!(view.attachments[0].ends_with("src/chat.rs"));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn quote_selection_inserts_blockquote_into_composer(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            let mut selection = crate::ui::TextSelectionGlobal::default();
+            selection.begin_drag("sel_quote".to_string(), "one\ntwo".to_string(), 0);
+            selection.set_range("sel_quote".to_string(), "one\ntwo".to_string(), 0..7);
+            app.set_global(selection);
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.set_editor_content("Explain: ".to_string(), cx);
+                view.on_quote_selection(&shortcuts::QuoteSelection, window, cx);
+                assert!(view.content.starts_with("Explain: \n> one\n> two\n\n"), "{}", view.content);
+            });
         });
     }
 

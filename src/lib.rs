@@ -21,6 +21,7 @@ pub mod shortcuts;
 pub mod theme;
 pub mod ui;
 pub mod window;
+pub mod workspace_files;
 
 pub use acp_bridge::{AcpBridge, AcpEvent};
 pub use chat::{init_app, open_chat_window, ChatView};
