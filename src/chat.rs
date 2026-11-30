@@ -823,6 +823,9 @@ pub struct ChatView {
     extensions_request: u64,
     /// Guards late quick-ask session creation against a closed/reopened overlay.
     quick_ask_generation: u64,
+    /// Quick-ask sessions whose runtime records could not be deleted because
+    /// the bridge was offline; flushed on the next reconnect.
+    pending_session_discards: Vec<String>,
     /// Guards process panel results against a closed/reopened supervisor.
     processes_generation: u64,
     /// Latest process list mirrored into the right rail (survives modal close).
@@ -1237,6 +1240,7 @@ impl ChatView {
             extensions_generation: 0,
             extensions_request: 0,
             quick_ask_generation: 0,
+            pending_session_discards: Vec::new(),
             processes_generation: 0,
             sidebar_processes: Vec::new(),
             sidebar_processes_rev: 0,
@@ -3268,6 +3272,7 @@ impl ChatView {
 
     fn discard_runtime_session(&mut self, session_id: String, cancel: bool, cx: &mut Context<Self>) {
         if !self.bridge.is_connected() {
+            self.pending_session_discards.push(session_id);
             return;
         }
         let bridge = self.bridge.clone();
@@ -3430,6 +3435,7 @@ impl ChatView {
             self.sidebar_processes = rail;
             self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
         }
+        self.ensure_sidebar_process_poll(cx);
 
         if !matches!(self.shell.active_modal, ActiveModal::Processes(_)) {
             self.pending_process_selection = None;
@@ -3591,7 +3597,8 @@ impl ChatView {
                 .await;
             let keep_polling = this
                 .update(cx, |view, cx| {
-                    let open = view.processes_generation == generation
+                    let open = view.bridge.is_connected()
+                        && view.processes_generation == generation
                         && matches!(view.shell.active_modal, ActiveModal::Processes(_));
                     let busy = matches!(
                         &view.shell.active_modal,
@@ -3683,13 +3690,20 @@ impl ChatView {
                 self.reload_processes(cx);
                 cx.notify();
             }
-            ProcessesInteraction::Kill(id) => self.kill_background_process(id, cx),
-            ProcessesInteraction::Close => {
-                if let ActiveModal::Processes(modal) = &self.shell.active_modal {
-                    if modal.busy {
-                        return;
+            ProcessesInteraction::Arm(id) => {
+                if let ActiveModal::Processes(modal) = &mut self.shell.active_modal {
+                    if !modal.busy
+                        && modal
+                            .selected_process()
+                            .is_some_and(|entry| entry.id == id && entry.state.running())
+                    {
+                        modal.confirm = Some(id);
                     }
                 }
+                cx.notify();
+            }
+            ProcessesInteraction::Kill(id) => self.kill_background_process(id, cx),
+            ProcessesInteraction::Close => {
                 self.dismiss_processes_modal(cx);
             }
         }
@@ -5167,11 +5181,23 @@ impl ChatView {
                 if !self.extensions_page.discovery_loaded {
                     self.search_extensions(false, cx);
                 }
+                // Sessions discarded while offline could not be deleted at the
+                // runtime; clean them up now that the bridge is back.
+                let pending_discards = std::mem::take(&mut self.pending_session_discards);
+                for session_id in pending_discards {
+                    self.discard_runtime_session(session_id, false, cx);
+                }
+                // Processes created before this window opened (or while it was
+                // disconnected) must reach the rail without a running turn.
+                self.reload_processes(cx);
+                self.ensure_sidebar_process_poll(cx);
             }
             if let AcpEvent::Disconnected { reason } = &event {
                 self.shell.feed.add_system_notice(format!(
                     "Connection to the HEX runtime was lost ({reason}); reconnecting…"
                 ));
+                self.sidebar_processes.clear();
+                self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
                 self.shell.handle_acp_event(event);
                 self.begin_supervision(cx);
                 return;
@@ -5191,9 +5217,10 @@ impl ChatView {
             return;
         };
 
-        // Approvals surface as a modal regardless of which session is active,
-        // and mirror into that session's feed so the stream shows what was
-        // asked and how it resolved.
+        // Approvals belong to the window that owns their session. The bridge
+        // broadcasts every event to every window, so other windows must not
+        // surface a modal (or notification) for a session they never hosted;
+        // those windows just keep streaming normally.
         if let AcpEvent::ApprovalRequest {
             approval_id,
             session_id,
@@ -5204,6 +5231,14 @@ impl ChatView {
             ..
         } = event
         {
+            let owns_request = self.shell.active_session_id.as_deref() == Some(session_id.as_str())
+                || self.sessions.peek(&session_id).is_some();
+            if !owns_request {
+                // Forwarding would let the shell open its own approval modal;
+                // the owning window handles this request instead.
+                self.sync_transport_state();
+                return;
+            }
             let mut modal = ToolApprovalModal::new(
                 approval_id.clone(),
                 tool_name.clone(),
@@ -5235,8 +5270,9 @@ impl ChatView {
                     match self.sessions.get_mut(&session_id) {
                         Some(state) => &mut state.feed,
                         None => {
-                            // The modal still carries the request even when no
-                            // feed exists yet for this session.
+                            // Defensive: an owned request always has a feed
+                            // (the active feed or a saved session), so this
+                            // arm should not be reachable.
                             self.sync_transport_state();
                             return;
                         }
@@ -9430,9 +9466,9 @@ impl ChatView {
                 let busy = modal.busy;
                 match modal.handle_key(key) {
                     ProcessesKey::Dismiss => {
-                        if !busy {
-                            self.dismiss_processes_modal(cx);
-                        }
+                        // A stop request keeps running in the background; the
+                        // modal can close while it is in flight.
+                        self.dismiss_processes_modal(cx);
                         true
                     }
                     ProcessesKey::Refresh => {
@@ -17959,6 +17995,25 @@ impl ChatView {
                     Some(on_dismiss),
                 ));
             } else {
+                // Quick ask is a throwaway overlay: clicking the scrim dismisses
+                // it (same as Esc), discarding the runtime session. Destructive
+                // or form-heavy modals keep the scrim inert.
+                let on_dismiss = if matches!(active, ActiveModal::QuickAsk(_)) {
+                    let dismiss_view = cx.entity().downgrade();
+                    Some(std::rc::Rc::new(
+                        move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                            dismiss_view
+                                .update(cx, |this, cx| {
+                                    if matches!(this.shell.active_modal, ActiveModal::QuickAsk(_)) {
+                                        this.dismiss_quick_ask(cx);
+                                    }
+                                })
+                                .ok();
+                        },
+                    ) as std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>)
+                } else {
+                    None
+                };
                 stack = stack.child(render_modal_container(
                     content,
                     theme,
@@ -17966,6 +18021,7 @@ impl ChatView {
                     scrim_progress,
                     window.viewport_size().height,
                     instance,
+                    on_dismiss,
                 ));
             }
         }

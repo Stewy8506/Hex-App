@@ -307,6 +307,13 @@ const FIXED_KEYBINDINGS: &[(&str, &str)] = &[
     ("secondary-v", "Paste"),
     ("secondary-z", "Undo"),
     ("secondary-shift-z", "Redo"),
+    ("secondary-f", "Find in conversation"),
+    ("secondary-shift-q", "Quote selection"),
+    ("secondary-shift-g", "Review changes"),
+    ("secondary-shift-h", "Checkpoints"),
+    ("secondary-shift-j", "Background processes"),
+    ("secondary-shift-k", "Quick ask"),
+    ("secondary-shift-n", "New window"),
 ];
 
 /// Returns the conflicting action label if `source` collides with fixed editing keys or another shortcut.

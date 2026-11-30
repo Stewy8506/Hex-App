@@ -373,14 +373,14 @@ impl QuickAskModal {
                     .text_size(px(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(if answer.streaming {
-                        "Streaming… Esc closes the overlay."
+                        "Streaming… Enter opens this exchange in chat · Esc closes the overlay."
                     } else if live {
                         "Enter opens this exchange in chat."
                     } else {
                         "Enter asks · Esc dismisses"
                     }),
             )
-            .when(live && !answer.streaming, |footer| {
+            .when(live, |footer| {
                 let open = on_action;
                 footer.child(modal_press(
                     div()

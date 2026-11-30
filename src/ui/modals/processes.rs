@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::{modal_press, ModalMotion};
-use crate::ui::payload::{preview_text, ScrollablePayload};
+use crate::ui::payload::{tail_text, ScrollablePayload};
 
 const ROW_HEIGHT: f32 = 46.0;
 const LIST_MAX_HEIGHT: f32 = 300.0;
@@ -193,6 +193,8 @@ pub fn parse_tool_ack(text: &str) -> Result<(), String> {
 pub enum ProcessesInteraction {
     Select(usize),
     Refresh,
+    /// Arms the two-step stop confirmation for the given running process.
+    Arm(String),
     /// Stops the process with the given runtime id.
     Kill(String),
     Close,
@@ -570,7 +572,7 @@ impl ProcessesModal {
                         .text_color(theme.mockup_text_dim)
                         .child("No output yet.")
                 } else {
-                    let (tail, truncated) = preview_text(output, 400);
+                    let (tail, truncated) = tail_text(output, 400);
                     div()
                         .w_full()
                         .child(
@@ -591,7 +593,7 @@ impl ProcessesModal {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(theme.mockup_text_dim)
-                                    .child("Showing the first 400 lines of this slice."),
+                                    .child("Showing the last 400 lines of this slice."),
                             )
                         })
                 }
@@ -701,7 +703,18 @@ impl ProcessesModal {
                     .when(enabled, |button| button.cursor_pointer())
                     .on_click(move |event, window, cx| {
                         if let Some(id) = kill_id.as_deref() {
-                            kill(ProcessesInteraction::Kill(id.to_string()), event, window, cx);
+                            // Mirror the keyboard flow: the first click arms
+                            // the two-step confirmation, the second stops.
+                            if armed {
+                                kill(ProcessesInteraction::Kill(id.to_string()), event, window, cx);
+                            } else {
+                                kill(
+                                    ProcessesInteraction::Arm(id.to_string()),
+                                    event,
+                                    window,
+                                    cx,
+                                );
+                            }
                         }
                     })
                     .child(icon_svg("trash", 13.0).text_color(if armed {
@@ -741,7 +754,7 @@ impl ProcessesModal {
                     .child(if selected_running {
                         "Enter stops the highlighted process · r refreshes"
                     } else {
-                        "Enter and r are inert for finished processes · r refreshes"
+                        "Enter is inert for finished processes · r refreshes"
                     }),
             )
             .child(refresh_button)

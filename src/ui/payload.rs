@@ -78,6 +78,30 @@ pub fn preview_text(text: &str, max_lines: usize) -> (String, bool) {
     (preview, truncated)
 }
 
+/// Returns the last `max_lines` lines of `text`, keeping the newest content
+/// when the byte budget forces further truncation. Terminal output grows at
+/// the end, so the tail is the interesting part.
+pub fn tail_text(text: &str, max_lines: usize) -> (String, bool) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut truncated = lines.len() > max_lines;
+    let kept = if truncated {
+        &lines[lines.len() - max_lines..]
+    } else {
+        &lines[..]
+    };
+    let mut preview = kept.join("\n");
+    while preview.len() > PAYLOAD_MAX_CHARS {
+        match preview.find('\n') {
+            Some(newline) => {
+                truncated = true;
+                preview = preview[newline + 1..].to_string();
+            }
+            None => break,
+        }
+    }
+    (preview, truncated)
+}
+
 /// LRU list bounded by entry count and by the source bytes each entry was
 /// built from, so a long session cannot grow a render cache without limit.
 ///
@@ -252,6 +276,27 @@ mod tests {
             preview_text("short\ntext", 400),
             ("short\ntext".into(), false)
         );
+    }
+
+    #[test]
+    fn tails_keep_the_newest_lines_under_both_budgets() {
+        let text = (0..500)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (preview, truncated) = tail_text(&text, 400);
+        assert!(truncated);
+        assert_eq!(preview.lines().count(), 400);
+        assert!(preview.contains("line 499"));
+        assert!(!preview.contains("line 99\n"));
+
+        let unicode = "👩\u{200d}💻 line ".to_string()
+            + &"filler\n".repeat(500);
+        let (preview, truncated) = tail_text(&unicode, 400);
+        assert!(truncated);
+        assert!(preview.len() <= PAYLOAD_MAX_CHARS);
+        assert!(preview.is_char_boundary(0));
+        assert!(preview.contains("filler"));
     }
 
     #[test]
