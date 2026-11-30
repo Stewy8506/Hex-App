@@ -119,6 +119,13 @@ impl AppShell {
         self.push_modal(ActiveModal::BranchPicker(modal));
     }
 
+    /// Open (or refresh) the working-tree review modal.
+    pub fn open_changes(&mut self, modal: crate::ui::modals::ChangesModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Changes(_)));
+        self.push_modal(ActiveModal::Changes(modal));
+    }
+
     /// Open Model Picker over the live backend catalog (B32).
     pub fn open_model_picker(&mut self, models: Vec<crate::ui::modals::ModelEntry>) {
         let current_model = self.composer.model_pill.model_name.clone();

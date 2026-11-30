@@ -69,6 +69,8 @@ declare_actions!(
     FindInConversation,
     /// Quote the selected conversation text into the composer (Cmd+Shift+Q).
     QuoteSelection,
+    /// Open the working-tree review and commit surface (Cmd+Shift+G).
+    ReviewChanges,
     /// Dismiss active modal or cancel active generation (Esc).
     CancelOrDismiss,
     /// Standard macOS Edit actions
@@ -427,6 +429,7 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-a", SelectAll, None),
         KeyBinding::new("secondary-f", FindInConversation, None),
         KeyBinding::new("secondary-shift-q", QuoteSelection, None),
+        KeyBinding::new("secondary-shift-g", ReviewChanges, None),
     ];
     #[cfg(target_os = "windows")]
     {

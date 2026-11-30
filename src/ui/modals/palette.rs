@@ -51,6 +51,7 @@ pub enum PaletteAction {
     SwitchMode(SessionMode),
     OpenSettings,
     OpenExtensions,
+    ReviewChanges,
     OpenSetting(String),
     ToggleSidebar,
     SelectSession(String),
@@ -218,6 +219,11 @@ impl CommandPaletteModal {
         items.push(
             PaletteItem::new("act_add_project", "Add Project...", PaletteCategory::Actions, "folder", PaletteAction::AddProject)
                 .with_subtitle("Open or register a HEX project workspace"),
+        );
+        items.push(
+            PaletteItem::new("act_review_changes", "Review Changes", PaletteCategory::Actions, "git-branch", PaletteAction::ReviewChanges)
+                .with_subtitle("Inspect the working tree and commit selected files")
+                .with_shortcut("\u{2318}\u{21e7}G"),
         );
 
         // Navigation

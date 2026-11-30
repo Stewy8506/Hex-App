@@ -1,0 +1,317 @@
+//! Read-only git inspection plus commit helpers backing the desktop
+//! "Review changes" modal: parse `git status`, render per-file unified diffs,
+//! and stage/commit an explicit set of paths.
+//!
+//! Every command runs with `current_dir(root)` and passes user-supplied paths
+//! after a `--` separator so nothing can be read as a git option; commit
+//! messages travel as a single `-m` argument, never through a shell.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+/// Diffs larger than this are truncated before reaching the renderer.
+pub const MAX_DIFF_BYTES: usize = 400_000;
+/// Upper bound on a commit message typed in the app.
+pub const MAX_COMMIT_MESSAGE_CHARS: usize = 4_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflict,
+}
+
+impl ChangeKind {
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Modified => "M",
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+            Self::Untracked => "U",
+            Self::Conflict => "!",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modified => "modified",
+            Self::Added => "added",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Untracked => "untracked",
+            Self::Conflict => "conflicted",
+        }
+    }
+
+    fn from_status(letter: char) -> Option<Self> {
+        match letter {
+            'M' | 'T' => Some(Self::Modified),
+            'A' => Some(Self::Added),
+            'D' => Some(Self::Deleted),
+            'R' | 'C' => Some(Self::Renamed),
+            '?' => Some(Self::Untracked),
+            'U' => Some(Self::Conflict),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    /// Workspace-relative path, exactly as git reports it.
+    pub path: String,
+    pub kind: ChangeKind,
+    /// True when the change is already in the index (staged).
+    pub staged: bool,
+}
+
+/// Parses `git status --porcelain=v1 -z` output. Records are NUL-separated;
+/// rename/copy entries carry the original path as the following record.
+pub fn parse_porcelain(output: &str) -> Vec<FileChange> {
+    let mut changes = Vec::new();
+    let mut records = output.split('\0').filter(|record| !record.is_empty());
+    while let Some(record) = records.next() {
+        let mut statuses = record.chars();
+        let (Some(index_status), Some(worktree_status)) = (statuses.next(), statuses.next())
+        else {
+            continue;
+        };
+        let Some(path) = record.get(3..).filter(|path| !path.is_empty()) else {
+            continue;
+        };
+        if matches!(index_status, 'R' | 'C') || matches!(worktree_status, 'R' | 'C') {
+            // Original path of a rename/copy; not shown in the picker.
+            records.next();
+        }
+        let letter = if index_status == ' ' || index_status == '?' {
+            worktree_status
+        } else {
+            index_status
+        };
+        let Some(kind) = ChangeKind::from_status(letter) else {
+            continue;
+        };
+        changes.push(FileChange {
+            path: path.to_string(),
+            kind,
+            staged: index_status != ' ' && index_status != '?',
+        });
+    }
+    changes
+}
+
+/// Lists every changed path in the repository at `root`.
+pub fn load_changes(root: &Path) -> Result<Vec<FileChange>, String> {
+    let output = git(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    if !output.status.success() {
+        return Err(failure(&output, "Could not read git status."));
+    }
+    Ok(parse_porcelain(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Unified diff for one change. Untracked files are diffed against
+/// `/dev/null` so the reviewer still sees their full contents.
+pub fn file_diff(root: &Path, change: &FileChange) -> Result<String, String> {
+    let base: &[&str] = if change.staged {
+        &["diff", "--no-color", "--cached", "--"]
+    } else {
+        &["diff", "--no-color", "--"]
+    };
+    let mut args = base.to_vec();
+    args.push(change.path.as_str());
+    let output = git(root, &args)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if !text.trim().is_empty() {
+        return Ok(truncate_diff(text.into_owned()));
+    }
+    if !output.status.success() && output.status.code() != Some(1) {
+        return Err(failure(&output, "Could not read the file diff."));
+    }
+    if !change.staged && change.kind == ChangeKind::Untracked {
+        let output = git(
+            root,
+            &[
+                "diff",
+                "--no-color",
+                "--no-index",
+                "--",
+                "/dev/null",
+                change.path.as_str(),
+            ],
+        )?;
+        return Ok(truncate_diff(
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        ));
+    }
+    Ok(String::new())
+}
+
+/// Stages the given paths and commits exactly those paths, leaving any other
+/// staged work in the index untouched. Returns the short commit hash.
+pub fn commit(root: &Path, message: &str, paths: &[String]) -> Result<String, String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("Write a commit message first.".to_string());
+    }
+    if message.chars().count() > MAX_COMMIT_MESSAGE_CHARS {
+        return Err(format!(
+            "Commit message is longer than {MAX_COMMIT_MESSAGE_CHARS} characters."
+        ));
+    }
+    if paths.is_empty() {
+        return Err("Select at least one changed file.".to_string());
+    }
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    let output = git(root, &add)?;
+    if !output.status.success() {
+        return Err(failure(&output, "git add failed."));
+    }
+    let mut args = vec!["commit", "-m", message, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let output = git(root, &args)?;
+    if !output.status.success() {
+        return Err(failure(&output, "git commit failed."));
+    }
+    let output = git(root, &["rev-parse", "--short", "HEAD"])?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<Output, String> {
+    Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|err| format!("Could not run git: {err}"))
+}
+
+fn failure(output: &Output, fallback: &str) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        fallback.to_string()
+    } else {
+        stderr.to_string()
+    }
+}
+
+fn truncate_diff(mut diff: String) -> String {
+    if diff.len() <= MAX_DIFF_BYTES {
+        return diff;
+    }
+    let mut cut = MAX_DIFF_BYTES;
+    while cut > 0 && !diff.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    diff.truncate(cut);
+    diff.push_str("\n… diff truncated …\n");
+    diff
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn parses_porcelain_records_with_renames_and_statuses() {
+        let output = " M src/a.rs\0?? notes.md\0R  new name.rs\0old name.rs\0MM src/b.rs\0";
+        let changes = parse_porcelain(output);
+        assert_eq!(
+            changes,
+            vec![
+                FileChange {
+                    path: "src/a.rs".into(),
+                    kind: ChangeKind::Modified,
+                    staged: false,
+                },
+                FileChange {
+                    path: "notes.md".into(),
+                    kind: ChangeKind::Untracked,
+                    staged: false,
+                },
+                FileChange {
+                    path: "new name.rs".into(),
+                    kind: ChangeKind::Renamed,
+                    staged: true,
+                },
+                FileChange {
+                    path: "src/b.rs".into(),
+                    kind: ChangeKind::Modified,
+                    staged: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_empty_commit_inputs_before_touching_git() {
+        let root = Path::new("/nonexistent");
+        assert_eq!(
+            commit(root, "  ", &["a".into()]).unwrap_err(),
+            "Write a commit message first."
+        );
+        assert_eq!(
+            commit(root, "message", &[]).unwrap_err(),
+            "Select at least one changed file."
+        );
+    }
+
+    fn git_available() -> bool {
+        Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    fn init_repo(root: &Path) {
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Hex Test"]);
+        run(&["config", "user.email", "hex@test.local"]);
+    }
+
+    #[test]
+    fn reviews_and_commits_only_the_selected_files() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        std::fs::write(root.join("b.txt"), "other\n").unwrap();
+
+        let changes = load_changes(root).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().all(|change| change.kind == ChangeKind::Untracked));
+
+        let diff = file_diff(root, &changes[0]).unwrap();
+        assert!(diff.contains("+hello"), "diff was: {diff}");
+
+        let hash = commit(root, "first", &["a.txt".into()]).unwrap();
+        assert!(!hash.is_empty());
+
+        let remaining = load_changes(root).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].path, "b.txt");
+
+        let log = Command::new("git")
+            .args(["log", "--format=%s"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "first");
+    }
+}

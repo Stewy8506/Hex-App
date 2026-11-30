@@ -18,7 +18,7 @@ use std::rc::Rc;
 use gpui::{EntityInputHandler, *};
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, ChatView};
-use hex_desktop::shortcuts::{About, Redo, ShortcutId, Undo};
+use hex_desktop::shortcuts::{About, Redo, ReviewChanges, ShortcutId, Undo};
 use hex_desktop::theme::{HermesTheme, InterfaceDensity, ThemePreset};
 use hex_desktop::ui::composer::{GlowCardPaint, GlowCardProbe};
 use hex_desktop::ui::feed::{ApprovalCard, FeedPaintProbe, MessageItem};
@@ -5276,4 +5276,69 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| !v.show_extensions_for_test()));
     assert!(snap(vc, &view, |v| !v.shell.sidebar.extensions_active));
+}
+
+#[gpui::test]
+async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        output
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Hex Test"]);
+    git(&["config", "user.email", "hex@test.local"]);
+    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
+
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+
+    vc.dispatch_action(ReviewChanges);
+    pump_until(vc, &view, "changes modal loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Changes(modal)
+                if !modal.loading
+                    && modal.entries.len() == 1
+                    && modal.entries[0].path == "notes.txt"
+                    && modal.diff.as_deref().is_some_and(|diff| diff.contains("hello world"))
+        )
+    });
+    assert!(snap(vc, &view, |view| match &view.shell.active_modal {
+        ActiveModal::Changes(modal) => modal.included_paths() == vec!["notes.txt".to_string()],
+        _ => false,
+    }));
+
+    finish_motion(vc, &view);
+    vc.simulate_input("add notes file");
+    finish_motion(vc, &view);
+    click_debug_element(vc, "changes_commit");
+    pump_until(vc, &view, "commit lands", |view| {
+        matches!(view.shell.active_modal, ActiveModal::None)
+            && has_notice(view, "Committed ")
+    });
+
+    let log = git(&["log", "--format=%s"]);
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout).trim(),
+        "add notes file"
+    );
+    let status = git(&["status", "--porcelain"]);
+    assert!(status.stdout.is_empty(), "working tree should be clean");
 }

@@ -14,6 +14,7 @@
 pub mod account;
 pub mod approval;
 pub mod branch_picker;
+pub mod changes;
 pub mod extensions;
 pub mod model_picker;
 pub mod palette;
@@ -24,6 +25,7 @@ pub mod text_input;
 pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModal, AccountMode};
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
 pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
+pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
 pub use extensions::{
     ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ExtensionsTab,
     EXTENSIONS_CARD_WIDTH,
@@ -57,6 +59,8 @@ pub enum ActiveModal {
     Palette(CommandPaletteModal),
     /// Git branch switcher & creator opened from the Home dock.
     BranchPicker(BranchPickerModal),
+    /// Working-tree review and in-app commit surface.
+    Changes(ChangesModal),
     /// Model selector dialog.
     ModelPicker(ModelPickerModal),
     /// Native extension discovery and lifecycle manager.

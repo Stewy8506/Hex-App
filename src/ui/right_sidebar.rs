@@ -589,6 +589,8 @@ pub struct RightSidebarHandlers {
     pub on_open_path: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     pub on_toggle_section: Option<Rc<dyn Fn(RightSidebarSection, &mut Window, &mut App)>>,
     pub on_select_subagent: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    /// Opens the working-tree review / commit modal.
+    pub on_review_changes: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -650,9 +652,9 @@ impl RightSidebarView {
             .flex_col()
             .gap(px(18.0));
 
-        // 1. Environment (no Commit or push)
+        // 1. Environment (branch, diff stats, review entry point)
         if let Some(env) = &data.environment {
-            scroll = scroll.child(render_environment_section(theme, env));
+            scroll = scroll.child(render_environment_section(theme, env, handlers));
         }
 
         // 2. Subagents (hidden if empty)
@@ -821,7 +823,11 @@ fn show_more_row(
     )
 }
 
-fn render_environment_section(theme: &HermesTheme, env: &RightEnvironmentInfo) -> Div {
+fn render_environment_section(
+    theme: &HermesTheme,
+    env: &RightEnvironmentInfo,
+    handlers: &RightSidebarHandlers,
+) -> Div {
     let mut section = div()
         .debug_selector(|| "right_sidebar_environment".to_string())
         .w_full()
@@ -831,11 +837,15 @@ fn render_environment_section(theme: &HermesTheme, env: &RightEnvironmentInfo) -
         .child(section_header(theme, "Environment"));
 
     if let Some((additions, deletions)) = env.diff_stats {
-        let mut row = compact_row(theme).child(icon_badge(
-            theme,
-            "git-branch",
-            theme.mockup_text_muted,
-        ));
+        let mut row = compact_row(theme)
+            .id("right_sidebar_review")
+            .debug_selector(|| "right_sidebar_review".to_string())
+            .cursor_pointer()
+            .child(icon_badge(
+                theme,
+                "git-branch",
+                theme.mockup_text_muted,
+            ));
         if additions == 0 && deletions == 0 {
             row = row.child(
                 div()
@@ -868,6 +878,17 @@ fn render_environment_section(theme: &HermesTheme, env: &RightEnvironmentInfo) -
                             .child(format!("-{deletions}")),
                     ),
             );
+        }
+        row = row.child(
+            div()
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(theme.mockup_text_dim)
+                .child("Review"),
+        );
+        if let Some(review) = &handlers.on_review_changes {
+            let review = review.clone();
+            row = row.on_click(move |_, window, cx| review(window, cx));
         }
         section = section.child(row);
     }

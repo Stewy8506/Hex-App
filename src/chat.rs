@@ -45,6 +45,7 @@ use hex_protocol::models::{
 use crate::acp_bridge::{AcpBridge, AcpEvent};
 use crate::drafts::DraftStore;
 use crate::fonts;
+use crate::git_review;
 use crate::menu::init_menus;
 use crate::platform;
 use crate::preferences::DesktopPreferences;
@@ -64,6 +65,7 @@ use crate::ui::modals::account::{AccountAction, AccountHandler};
 use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
 };
+use crate::ui::modals::changes::{ChangesInteraction, ChangesKey, ChangesModal};
 use crate::ui::modals::model_picker::{
     model_display_name, ModelEffortDragStartHandler, ModelEffortHoverHandler, ModelPickerActions,
     ModelPickerModal, ModelPickerStage, ModelRetryHandler, ModelSelectHandler,
@@ -2112,6 +2114,191 @@ impl ChatView {
             this.update(cx, |view, cx| {
                 view.shell.sidebar.set_workspace(name, branch);
                 view.git_diff_stats = diff_stats;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------
+    // Working-tree review (Changes modal)
+    // ------------------------------------------------------------------
+
+    fn open_changes_modal(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+            self.shell
+                .feed
+                .add_system_notice("Open a project before reviewing changes.");
+            cx.notify();
+            return;
+        }
+        let branch = self.shell.sidebar.git_branch.clone();
+        let branch = if branch == "no git" { String::new() } else { branch };
+        self.shell.open_changes(ChangesModal::loading(branch));
+        self.reload_changes(cx);
+    }
+
+    fn reload_changes(&mut self, cx: &mut Context<Self>) {
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || git_review::load_changes(&ws))
+                .await;
+            this.update(cx, |view, cx| {
+                if !matches!(view.shell.active_modal, ActiveModal::Changes(_)) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(entries)) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.set_entries(entries);
+                        }
+                        view.load_selected_change_diff(cx);
+                    }
+                    Ok(Err(err)) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(err));
+                        }
+                    }
+                    Err(err) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(format!("git task aborted: {err}")));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_selected_change_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = (match &self.shell.active_modal {
+            ActiveModal::Changes(modal) => modal.selected_entry().cloned(),
+            _ => None,
+        }) else {
+            return;
+        };
+        let path = entry.path.clone();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || git_review::file_diff(&ws, &entry))
+                .await;
+            this.update(cx, |view, cx| {
+                if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                    match res {
+                        Ok(Ok(diff)) => modal.set_diff(path, diff),
+                        Ok(Err(err)) => {
+                            modal.diff_loading = false;
+                            modal.error = Some(err);
+                        }
+                        Err(err) => {
+                            modal.diff_loading = false;
+                            modal.error = Some(format!("git task aborted: {err}"));
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn execute_changes_interaction(
+        &mut self,
+        interaction: ChangesInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        match interaction {
+            ChangesInteraction::Select(index) => {
+                let reload = match &mut self.shell.active_modal {
+                    ActiveModal::Changes(modal) => modal.activate(index),
+                    _ => return,
+                };
+                if reload {
+                    self.load_selected_change_diff(cx);
+                }
+                cx.notify();
+            }
+            ChangesInteraction::Commit => self.commit_changes(cx),
+            ChangesInteraction::Close => {
+                if let ActiveModal::Changes(modal) = &self.shell.active_modal {
+                    if modal.busy {
+                        return;
+                    }
+                }
+                self.shell.dismiss_modal();
+                cx.notify();
+            }
+        }
+    }
+
+    fn commit_changes(&mut self, cx: &mut Context<Self>) {
+        let (message, paths) = match &self.shell.active_modal {
+            ActiveModal::Changes(modal) => (modal.message.trim().to_string(), modal.included_paths()),
+            _ => return,
+        };
+        let validation = if message.is_empty() {
+            Some("Write a commit message first.".to_string())
+        } else if paths.is_empty() {
+            Some("Select at least one changed file.".to_string())
+        } else {
+            None
+        };
+        if let Some(error) = validation {
+            if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+                modal.error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
+        if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+            if modal.busy {
+                return;
+            }
+            modal.busy = true;
+            modal.error = None;
+        }
+        cx.notify();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        let subject = message.lines().next().unwrap_or_default().to_string();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || git_review::commit(&ws, &message, &paths))
+                .await;
+            this.update(cx, |view, cx| {
+                if !matches!(view.shell.active_modal, ActiveModal::Changes(_)) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(hash)) => {
+                        view.shell.dismiss_modal();
+                        view.shell.feed.add_system_notice(format!(
+                            "Committed {hash}{}{subject}",
+                            if subject.is_empty() { "" } else { ": " },
+                        ));
+                        view.start_git_branch_lookup(cx);
+                    }
+                    Ok(Err(err)) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = Some(err);
+                        }
+                    }
+                    Err(err) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = Some(format!("git task aborted: {err}"));
+                        }
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -5631,6 +5818,7 @@ impl ChatView {
             }
             PaletteAction::OpenSettings => self.open_settings_modal(cx),
             PaletteAction::OpenExtensions => self.open_extensions(cx),
+            PaletteAction::ReviewChanges => self.open_changes_modal(cx),
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
             PaletteAction::ExportTranscript => self.export_transcript(cx),
             PaletteAction::Custom(label) => {
@@ -6426,6 +6614,14 @@ impl ChatView {
                 "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
+            ActiveModal::Changes(modal) => match plain_key {
+                "backspace" => modal.backspace(),
+                "delete" => modal.delete(),
+                "left" | "arrowleft" => modal.move_cursor(-1, selecting),
+                "right" | "arrowright" => modal.move_cursor(1, selecting),
+                "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
             ActiveModal::Extensions(modal) => match plain_key {
                 "backspace" => modal.backspace(),
                 "delete" => modal.delete(),
@@ -6611,6 +6807,29 @@ impl ChatView {
                         true
                     }
                     _ => false,
+                }
+            }
+            ActiveModal::Changes(modal) => {
+                let busy = modal.busy;
+                let outcome = modal.handle_key(key);
+                match outcome {
+                    ChangesKey::Dismiss => {
+                        if !busy {
+                            self.shell.dismiss_modal();
+                        }
+                        cx.notify();
+                        true
+                    }
+                    ChangesKey::Commit => {
+                        self.commit_changes(cx);
+                        true
+                    }
+                    ChangesKey::SelectionChanged => {
+                        self.load_selected_change_diff(cx);
+                        cx.notify();
+                        true
+                    }
+                    ChangesKey::Ignored => false,
                 }
             }
             ActiveModal::Palette(palette) => {
@@ -7155,6 +7374,18 @@ impl ChatView {
         self.sync_draft(true, cx);
         self.focus_handle.focus(window);
         cx.notify();
+    }
+
+    fn on_review_changes(
+        &mut self,
+        _: &shortcuts::ReviewChanges,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shell.active_modal.is_open() {
+            return;
+        }
+        self.open_changes_modal(cx);
     }
 
     fn on_cancel_or_dismiss(
@@ -8038,6 +8269,7 @@ impl ChatView {
             ActiveModal::Palette(_) | ActiveModal::BranchPicker(_) | ActiveModal::SessionSearch(_) => {
                 true
             }
+            ActiveModal::Changes(_) => true,
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
             ActiveModal::Extensions(modal) => modal.accepts_text_edit(),
@@ -8052,6 +8284,7 @@ impl ChatView {
             ActiveModal::BranchPicker(modal) => Some(modal.selected_text()),
             ActiveModal::ModelPicker(modal) => Some(modal.selected_search_text()),
             ActiveModal::SessionSearch(modal) => Some(modal.selected_text()),
+            ActiveModal::Changes(modal) => Some(modal.selected_text()),
             ActiveModal::Account(modal) => modal.selected_text(),
             ActiveModal::SessionAction(modal) => modal.selected_text(),
             ActiveModal::Extensions(modal) => modal.selected_text(),
@@ -8095,6 +8328,9 @@ impl ChatView {
                 modal.search_anchor,
             )),
             ActiveModal::SessionSearch(modal) => Some((modal.query.clone().into(), modal.cursor, modal.anchor)),
+            ActiveModal::Changes(modal) => {
+                Some((modal.message.clone().into(), modal.cursor, modal.anchor))
+            }
             ActiveModal::Account(modal) => {
                 if modal.focus_password() {
                     Some((modal.password.clone().into(), modal.password_cursor, modal.password_anchor))
@@ -8142,6 +8378,11 @@ impl ChatView {
                 modal.move_cursor_to(end, true);
                 modal.push_char(text);
             }
+            ActiveModal::Changes(modal) => {
+                modal.move_cursor_to(start, false);
+                modal.move_cursor_to(end, true);
+                modal.push_char(text);
+            }
             ActiveModal::Account(modal) => {
                 modal.move_cursor_to(start, false);
                 modal.move_cursor_to(end, true);
@@ -8177,6 +8418,10 @@ impl ChatView {
                 modal.move_cursor_to(range.start, false);
                 modal.move_cursor_to(range.end, true);
             }
+            ActiveModal::Changes(modal) => {
+                modal.move_cursor_to(range.start, false);
+                modal.move_cursor_to(range.end, true);
+            }
             ActiveModal::Account(modal) => {
                 modal.move_cursor_to(range.start, false);
                 modal.move_cursor_to(range.end, true);
@@ -8196,6 +8441,7 @@ impl ChatView {
             ActiveModal::Palette(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::ModelPicker(modal) => modal.move_search_cursor_to(offset, selecting),
             ActiveModal::SessionSearch(modal) => modal.move_cursor_to(offset, selecting),
+            ActiveModal::Changes(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Account(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::SessionAction(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Extensions(modal) => modal.move_cursor_to(offset, selecting),
@@ -8289,6 +8535,7 @@ impl ChatView {
             ActiveModal::BranchPicker(modal) => modal.push_char(text),
             ActiveModal::ModelPicker(modal) => modal.push_search_char(text),
             ActiveModal::SessionSearch(modal) => modal.push_char(text),
+            ActiveModal::Changes(modal) => modal.push_char(text),
             ActiveModal::Account(modal) => modal.push_char(text),
             ActiveModal::SessionAction(modal) => modal.push_char(text),
             ActiveModal::Extensions(modal) => modal.push_char(text),
@@ -8306,6 +8553,7 @@ impl ChatView {
             ActiveModal::BranchPicker(modal) => modal.select_all_text(),
             ActiveModal::ModelPicker(modal) => modal.select_all_search(),
             ActiveModal::SessionSearch(modal) => modal.select_all_text(),
+            ActiveModal::Changes(modal) => modal.select_all_text(),
             ActiveModal::Account(modal) => modal.select_all_text(),
             ActiveModal::SessionAction(modal) => modal.select_all_text(),
             ActiveModal::Extensions(modal) => modal.select_all_text(),
@@ -13097,6 +13345,14 @@ impl ChatView {
             on_select_subagent: Some(Rc::new(move |_id, _window, _cx| {
                 // Reserved for future jump-to-delegate-card action.
             })),
+            on_review_changes: {
+                let weak_review = weak.clone();
+                Some(Rc::new(move |_window, cx| {
+                    weak_review
+                        .update(cx, |this, cx| this.open_changes_modal(cx))
+                        .ok();
+                }))
+            },
         }
     }
 }
@@ -13288,6 +13544,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_find_in_conversation))
             .on_action(cx.listener(Self::on_quote_selection))
+            .on_action(cx.listener(Self::on_review_changes))
             .on_action(cx.listener(Self::on_cancel_or_dismiss))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
@@ -13984,6 +14241,19 @@ impl ChatView {
                                 }
                             }
                             cx.notify();
+                        })
+                        .ok();
+                    });
+                modal.render(theme, motion, on_action)
+            }
+            ActiveModal::Changes(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: crate::ui::modals::ChangesHandler =
+                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::Changes(_)) {
+                                this.execute_changes_interaction(interaction, cx);
+                            }
                         })
                         .ok();
                     });
