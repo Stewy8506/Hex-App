@@ -361,6 +361,18 @@ impl McpDraft {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err("Server URLs must start with http:// or https://.".to_string());
             }
+            let scheme_len = if url.starts_with("https://") {
+                "https://".len()
+            } else {
+                "http://".len()
+            };
+            let rest = &url[scheme_len..];
+            let authority_end = rest
+                .find(|ch| ch == '/' || ch == '?' || ch == '#')
+                .map_or(rest.len(), |index| scheme_len + index);
+            if url[scheme_len..authority_end].contains('@') {
+                return Err("URL userinfo is rejected; pass auth through headers.".to_string());
+            }
             params.url = url.to_string();
         }
         params.env = parse_env_pairs(&self.env)?;
@@ -5648,6 +5660,23 @@ mod tests {
         assert!(!debug.contains("hunter2"));
         modal.handle_key("escape");
         assert!(!modal.editing_mcp_server());
+    }
+
+    #[test]
+    fn mcp_http_draft_rejects_url_userinfo_and_path_at_signs() {
+        let mut draft = McpDraft::default();
+        draft.transport = "http".to_string();
+        draft.name = "remote-docs".to_string();
+        draft.url = "https://user:pass@example.com/mcp".to_string();
+        let error = draft.validate().expect_err("userinfo must be rejected");
+        assert!(error.contains("userinfo"), "{error}");
+
+        // An @ in the path is fine; only the authority is checked.
+        draft.url = "https://example.com/@user/mcp".to_string();
+        assert!(draft.validate().is_ok());
+
+        draft.url = "https://user@example.com".to_string();
+        assert!(draft.validate().is_err());
     }
 
     #[test]

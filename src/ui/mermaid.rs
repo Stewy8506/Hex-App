@@ -56,6 +56,11 @@ pub struct FlowRow {
     pub via: Option<usize>,
 }
 
+/// Beyond this many nodes (or edges) the chart falls back to a code block:
+/// the row layout is O(V·E) per render and unbounded graphs stall the feed.
+const MERMAID_NODE_CAP: usize = 64;
+const MERMAID_EDGE_CAP: usize = 160;
+
 pub fn parse_flowchart(source: &str) -> Option<Flowchart> {
     let mut lines = source
         .lines()
@@ -100,7 +105,10 @@ pub fn parse_flowchart(source: &str) -> Option<Flowchart> {
         }
     }
 
-    if chart.nodes.is_empty() {
+    if chart.nodes.is_empty() || chart.nodes.len() > MERMAID_NODE_CAP {
+        return None;
+    }
+    if chart.edges.len() > MERMAID_EDGE_CAP {
         return None;
     }
     Some(chart)
@@ -424,6 +432,30 @@ mod tests {
         assert!(parse_flowchart("graph TD\nA --> ").is_none());
         assert!(parse_flowchart("graph TD\nsubgraph one\nA\nend").is_none());
         assert!(parse_flowchart("graph TD\nA <--> B").is_none());
+    }
+
+    #[test]
+    fn oversized_graphs_fall_back_to_the_code_block() {
+        let mut nodes = String::from("graph TD\n");
+        for index in 0..70 {
+            nodes.push_str(&format!("N{index}[Node {index}]\n"));
+        }
+        assert!(parse_flowchart(&nodes).is_none());
+
+        let mut edges = String::from("graph TD\nA --> B\n");
+        for index in 0..200 {
+            edges.push_str(&format!("A --> X{index}\n"));
+        }
+        assert!(parse_flowchart(&edges).is_none());
+
+        // Exactly at the caps still renders as a diagram.
+        let mut at_cap = String::from("graph TD\n");
+        for index in 0..32 {
+            at_cap.push_str(&format!("N{index} --> M{index}\n"));
+        }
+        let chart = parse_flowchart(&at_cap).expect("64 nodes/32 edges parse");
+        assert_eq!(chart.nodes.len(), 64);
+        assert_eq!(chart.edges.len(), 32);
     }
 
     #[test]

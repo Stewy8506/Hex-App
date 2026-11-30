@@ -1489,6 +1489,20 @@ fn assert_px_close(actual: Pixels, expected: Pixels) {
     );
 }
 
+/// Session content column: the 760px design width clamped by the main pane's
+/// inner width (the composer wrapper carries 24px gutters on each side).
+fn session_column_width(main_width: f32) -> Pixels {
+    px(
+        hex_desktop::ui::feed::FEED_COLUMN_WIDTH
+            .min((main_width - 2.0 * hex_desktop::ui::feed::FEED_GUTTER).max(0.0)),
+    )
+}
+
+/// Home content column: the 760px design width clamped by the home pane.
+fn home_column_width(content_width: f32) -> Pixels {
+    px(hex_desktop::ui::feed::FEED_COLUMN_WIDTH.min(content_width.max(0.0)))
+}
+
 fn click_debug_element(vc: &mut VisualTestContext, selector: &'static str) {
     let bounds = vc
         .debug_bounds(selector)
@@ -1578,13 +1592,20 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         assert!(v.shell.sidebar.session_list.sessions.is_empty());
     });
 
-    // 1b. Home and Session share the same bounded 560px content column.
-    // The halo overhangs the composer card by the mockup's 2px inset.
+    // 1b. Home and Session share the bounded 760px content column (shrinks
+    // fluidly below the design width). The halo overhangs the composer card
+    // by the mockup's 2px inset.
     clear_glow_probe(vc);
     let paints = glow_paints(vc, &view);
     assert_eq!(paints.len(), 1, "Home must render exactly one glow card: {paints:?}");
-    assert_px_close(paints[0].card.size.width, px(560.0));
-    assert_px_close(paints[0].halo.size.width, px(564.0));
+    assert_px_close(
+        paints[0].card.size.width,
+        home_column_width(1440.0),
+    );
+    assert_px_close(
+        paints[0].halo.size.width,
+        home_column_width(1440.0) + px(4.0),
+    );
     assert_px_close(paints[0].halo.size.height, paints[0].card.size.height + px(4.0));
 
     // 2. Type through the real input system and submit with Enter.
@@ -1634,6 +1655,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
 
     // 2a. Nonfunctional pane navigation segments remain hidden.
     vc.run_until_parked();
+    finish_motion(vc, &view);
     for selector in [
         "segment_chat",
         "segment_files",
@@ -1647,12 +1669,17 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     }
 
     // 2b. Composer parity: the Session screen also renders exactly one glow
-    // card, now at the mockup's 560px session width (fixes D4's missing
-    // session glow).
+    // card, at the shared 760px column (fixes D4's missing session glow).
     clear_glow_probe(vc);
     let paints = glow_paints(vc, &view);
     assert_eq!(paints.len(), 1, "Session must render exactly one glow card");
-    assert_px_close(paints[0].card.size.width, px(560.0));
+    let session_main_default = vc
+        .debug_bounds("session_main_pane")
+        .expect("session main pane geometry");
+    assert_px_close(
+        paints[0].card.size.width,
+        session_column_width(session_main_default.size.width.into()),
+    );
 
     // 2c. Feed parity: the session feed paints the mockup's 28px canvas fade
     // across its top edge, spanning the whole feed area (D7's missing fade).
@@ -1681,7 +1708,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
     assert_px_close(fades[0].size.height, px(28.0));
     assert!(
-        fades[0].size.width >= px(560.0),
+        fades[0].size.width >= px(hex_desktop::ui::feed::FEED_COLUMN_WIDTH),
         "fade must span the feed area, got {:?}",
         fades[0].size.width
     );
@@ -1692,7 +1719,12 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         .debug_bounds("animated_sidebar")
         .expect("sidebar geometry");
     let viewport = vc.update(|window, _| window.viewport_size());
-    assert_px_close(main_bounds.size.width, viewport.width - sidebar_bounds.size.width);
+    assert_px_close(
+        main_bounds.size.width,
+        viewport.width
+            - sidebar_bounds.size.width
+            - px(hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+    );
     assert_px_close(
         paints[0].card.origin.x,
         main_bounds.origin.x + (main_bounds.size.width - paints[0].card.size.width) / 2.0,
@@ -1714,17 +1746,23 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     clear_glow_probe(vc);
     let narrow = glow_paints(vc, &view);
     assert_eq!(narrow.len(), 1);
-    assert_px_close(narrow[0].card.size.width, px(560.0));
     let narrow_main = vc.debug_bounds("session_main_pane").unwrap();
     let narrow_sidebar = vc.debug_bounds("animated_sidebar").unwrap();
     assert_px_close(narrow_sidebar.size.width, px(260.0));
-    assert_px_close(narrow_main.size.width, px(640.0));
+    assert_px_close(
+        narrow_main.size.width,
+        px(900.0 - 260.0 - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+    );
+    assert_px_close(
+        narrow[0].card.size.width,
+        session_column_width(narrow_main.size.width.into()),
+    );
     assert_px_close(
         narrow[0].card.origin.x,
-        narrow_main.origin.x + (narrow_main.size.width - px(560.0)) / 2.0,
+        narrow_main.origin.x + (narrow_main.size.width - narrow[0].card.size.width) / 2.0,
     );
     let feed = vc.debug_bounds("feed_column").unwrap();
-    assert_px_close(feed.size.width, px(560.0));
+    assert_px_close(feed.size.width, narrow[0].card.size.width);
     assert!(feed.left() >= px(16.0));
     assert!(feed.right() <= px(884.0));
 
@@ -1742,7 +1780,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     assert!(vc.debug_bounds("header_toggle").unwrap().left() >= px(80.0));
     assert_px_close(
         vc.debug_bounds("session_main_pane").unwrap().size.width,
-        px(900.0),
+        px(900.0 - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
     );
     click_debug_element(vc, "header_toggle");
     finish_motion(vc, &view);
@@ -1752,15 +1790,16 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
     assert!(vc.debug_bounds("sidebar_new_chat").unwrap().top() >= px(60.0));
 
-    // Home keeps the shared 560px composer at the minimum width, leaves room
-    // for the window controls, and provides a vertical scroll viewport.
+    // Home keeps the shared column at the minimum width (clamped by the
+    // expanded left sidebar), leaves room for the window controls, and
+    // provides a vertical scroll viewport.
     vc.simulate_keystrokes("cmd-n");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("home_center_scroll").is_some());
     clear_glow_probe(vc);
     let home = glow_paints(vc, &view);
     assert_eq!(home.len(), 1);
-    assert_px_close(home[0].card.size.width, px(560.0));
+    assert_px_close(home[0].card.size.width, home_column_width(900.0 - 260.0));
     assert!(vc.debug_bounds("home_sidebar_toggle").unwrap().left() >= px(80.0));
     click_debug_element(vc, "continue_ses_test_1");
     pump_until(vc, &view, "return from Home to first session", |v| {
@@ -4510,12 +4549,20 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         clear_glow_probe(vc);
         let home = glow_paints(vc, &view);
         assert_eq!(home.len(), 1, "one Home composer at {width}x{height}");
-        assert_px_close(home[0].card.size.width, px(560.0));
-        assert_px_close(home[0].halo.size.width, px(564.0));
+        assert_px_close(
+            home[0].card.size.width,
+            home_column_width(width - sidebar_width),
+        );
+        assert_px_close(
+            home[0].halo.size.width,
+            home[0].card.size.width + px(4.0),
+        );
         assert!(home[0].card.left() >= px(0.0));
         assert!(home[0].card.right() <= px(width));
         assert!(home[0].halo.left() >= px(0.0));
-        assert!(home[0].halo.right() <= px(width));
+        // At fluid-shrink widths the card fills the pane exactly, so the
+        // halo's 2px inset clips past the window edge; tolerate the clip.
+        assert!(home[0].halo.right() <= px(width) + px(2.0));
         for selector in unfinished {
             assert!(
                 vc.debug_bounds(selector).is_none(),
@@ -4576,9 +4623,12 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
 
         let main = vc.debug_bounds("session_main_pane").unwrap();
         let feed = vc.debug_bounds("feed_column").unwrap();
-        assert_px_close(main.size.width, px(width - sidebar_width));
+        assert_px_close(
+            main.size.width,
+            px(width - sidebar_width - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+        );
         assert_px_close(main.left(), px(sidebar_width));
-        assert_px_close(feed.size.width, px(560.0));
+        assert_px_close(feed.size.width, session_column_width(main.size.width.into()));
         assert!(feed.left() >= main.left() + px(16.0));
         assert!(feed.right() <= main.right() - px(16.0));
         if sidebar_width > 0.0 {
@@ -4589,14 +4639,15 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         let controls = [
             vc.debug_bounds("header_toggle").unwrap(),
             vc.debug_bounds("header_bell").unwrap(),
-            vc.debug_bounds("header_device").unwrap(),
             vc.debug_bounds("header_more").unwrap(),
         ];
         assert!(controls[0].left() >= px(80.0));
         for pair in controls.windows(2) {
             assert!(pair[0].right() <= pair[1].left());
         }
-        assert!(controls.last().unwrap().right() <= main.right() - px(20.0));
+        // The header spans the window (over the right sidebar region), so the
+        // right-edge bound is the window, not the session main pane.
+        assert!(controls.last().unwrap().right() <= px(width) - px(20.0));
 
         let attach = vc.debug_bounds("composer_attach").unwrap();
         let send = vc.debug_bounds("composer_send").unwrap();
@@ -4605,7 +4656,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         clear_glow_probe(vc);
         let paints = glow_paints(vc, &view);
         assert_eq!(paints.len(), 1, "one Session composer at {width}x{height}");
-        assert_px_close(paints[0].card.size.width, px(560.0));
+        assert_px_close(paints[0].card.size.width, feed.size.width);
         assert!(paints[0].card.left() >= main.left());
         assert!(paints[0].card.right() <= main.right());
         assert!(paints[0].card.top() >= px(0.0));
@@ -5406,14 +5457,21 @@ async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut
     finish_motion(&mut vc, &view);
 
     // Tucked-behind context dock overlaps cleanly below the composer bottom edge,
-    // inset past CARD_RADIUS (24px), with project left and branch right.
+    // inset past CARD_RADIUS (24px), spans the composer card, with project left
+    // and branch right.
     let composer = vc.debug_bounds("home_composer_slot").unwrap();
     let dock = vc.debug_bounds("home_context_dock").unwrap();
     let project = vc.debug_bounds("home_project_dock_button").unwrap();
     let branch = vc.debug_bounds("home_branch_dock_button").unwrap();
     assert!(dock.bottom() > composer.bottom());
     assert!(dock.top() < composer.bottom());
-    assert!(dock.size.width <= px(512.0));
+    clear_glow_probe(vc);
+    let dock_cards = glow_paints(vc, &view);
+    assert_eq!(dock_cards.len(), 1, "one Home composer behind the dock");
+    assert_px_close(
+        dock.size.width,
+        dock_cards[0].card.size.width - px(48.0),
+    );
     assert!(branch.left() > project.right());
     assert_px_close(project.center().y, branch.center().y);
     assert!(vc.debug_bounds("home_dock_ab_selector").is_none());

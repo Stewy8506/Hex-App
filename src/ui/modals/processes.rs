@@ -754,7 +754,7 @@ impl ProcessesModal {
                     .child(if selected_running {
                         "Enter stops the highlighted process · r refreshes"
                     } else {
-                        "Enter is inert for finished processes · r refreshes"
+                        "Enter only stops running processes · r refreshes"
                     }),
             )
             .child(refresh_button)

@@ -172,13 +172,15 @@ impl DesktopPreferences {
         (warning, critical)
     }
 
-    /// Context-window denominator used when the runtime reports none.
+    /// Context-window denominator used when the runtime reports none. Values
+    /// outside the settings UI's 8k–1m range fall back to the default, so a
+    /// hand-edited `preferences.json` cannot shrink or balloon the gauge.
     pub fn context_limit(&self) -> usize {
         let tokens = usize::try_from(self.context_limit_tokens).unwrap_or(0);
         if tokens < 8_000 {
             DEFAULT_CONTEXT_LIMIT_TOKENS as usize
         } else {
-            tokens
+            tokens.min(1_000_000)
         }
     }
 
@@ -380,6 +382,12 @@ mod tests {
         };
         assert_eq!(preferences.context_thresholds(), (80, 95));
         assert_eq!(preferences.context_limit(), 200_000);
+
+        let preferences = DesktopPreferences {
+            context_limit_tokens: 999_999_999,
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(preferences.context_limit(), 1_000_000);
     }
 
     #[test]

@@ -296,6 +296,9 @@ const ACTION_BAR_HANDLER_CACHE_CAP: usize = 256;
 /// locally. Entries drain when their session is adopted; once a turn ends the
 /// snapshot is dead weight unless the user opens that session again.
 const PENDING_PLANNING_CAP: usize = 32;
+/// How long the `@`-mention file index stays fresh before the next popover
+/// use triggers a background rescan.
+const MENTION_RESCAN_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct KeybindCaptureTarget(Option<WeakEntity<ChatView>>);
@@ -947,6 +950,9 @@ pub struct ChatView {
     telemetry_cold_start_sent: bool,
     /// Per-session turn start instants feeding the client-health metric.
     turn_started: HashMap<String, Instant>,
+    /// Set once an oversize draft is reported so the notice does not repeat
+    /// on every keystroke while the draft stays over the persist limit.
+    draft_oversize_warned: bool,
     /// Scroll state of the bottom-anchored message list; owned here because
     /// `AppShell` derives Debug/Clone/PartialEq and `ListState` cannot.
     feed_list: ListState,
@@ -989,6 +995,8 @@ pub struct ChatView {
     mention_scan_workspace: Option<PathBuf>,
     /// True while a workspace scan is running.
     mention_scan_started: bool,
+    /// When the last workspace scan completed; the index rescan after a TTL.
+    mention_scanned_at: Option<Instant>,
     /// Highlighted row in the mention popover.
     mention_selected: usize,
     /// Scroll handle for the mention popover so keyboard selection stays visible.
@@ -1206,6 +1214,7 @@ impl ChatView {
             mention_scope: None,
             mention_scan_workspace: None,
             mention_scan_started: false,
+            mention_scanned_at: None,
             mention_selected: 0,
             mention_scroll: gpui::ScrollHandle::new(),
             mention_child_indices: Vec::new(),
@@ -1318,6 +1327,7 @@ impl ChatView {
             started_at: Instant::now(),
             telemetry_cold_start_sent: false,
             turn_started: HashMap::new(),
+            draft_oversize_warned: false,
             feed_list,
             outgoing_feed_list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             feed_synced_count: 0,
@@ -2577,8 +2587,14 @@ impl ChatView {
     }
 
     /// Mirrors pending approvals plus unseen finished turns onto the Dock tile.
+    /// Honors the approval-badge preference, matching the bell badge.
     fn sync_dock_badge(&mut self) {
-        let total = self.unread_completions + self.pending_approval_count();
+        let approvals = if self.preferences.approval_badges {
+            self.pending_approval_count()
+        } else {
+            0
+        };
+        let total = self.unread_completions + approvals;
         if total == self.dock_badge_count {
             return;
         }
@@ -7660,20 +7676,31 @@ impl ChatView {
             && (self.mention_scope.is_some() || !self.mention_entries().is_empty())
     }
 
-    /// Indexes the workspace on first use and re-indexes after a workspace
-    /// switch.
+    /// Indexes the workspace on first use, re-indexes after a workspace
+    /// switch, and rescans in the background once the index goes stale so
+    /// files created mid-session appear in `@`-mentions.
     fn ensure_mention_files(&mut self, cx: &mut Context<Self>) {
-        if self.mention_scan_started
-            || self.mention_scan_workspace.as_deref() == Some(self.workspace.as_path())
+        if self.mention_scan_started {
+            return;
+        }
+        let same_workspace = self.mention_scan_workspace.as_deref() == Some(self.workspace.as_path());
+        if same_workspace
+            && self
+                .mention_scanned_at
+                .is_some_and(|scanned| scanned.elapsed() < MENTION_RESCAN_TTL)
         {
             return;
         }
         self.mention_scan_started = true;
         self.mention_scan_workspace = Some(self.workspace.clone());
-        self.mention_files.clear();
-        self.mention_folders.clear();
-        self.mention_selected = 0;
+        if !same_workspace {
+            self.mention_files.clear();
+            self.mention_folders.clear();
+            self.mention_selected = 0;
+            self.mention_scanned_at = None;
+        }
         let workspace = self.workspace.clone();
+        let scanned = workspace.clone();
         cx.spawn(async move |this, cx| {
             let (files, folders) = cx
                 .background_executor()
@@ -7685,8 +7712,13 @@ impl ChatView {
                 .await;
             this.update(cx, |view, cx| {
                 view.mention_scan_started = false;
-                view.mention_files = files;
-                view.mention_folders = folders;
+                // A workspace switch may have started a different scan; only
+                // the scan for the current workspace may update the index.
+                if view.mention_scan_workspace.as_deref() == Some(scanned.as_path()) {
+                    view.mention_files = files;
+                    view.mention_folders = folders;
+                    view.mention_scanned_at = Some(Instant::now());
+                }
                 cx.notify();
             })
             .ok();
@@ -9966,6 +9998,10 @@ impl ChatView {
             .and_then(|global| global.selected_text())
             .filter(|text| !text.trim().is_empty())
         else {
+            self.shell.feed.add_system_notice(
+                "Nothing is selected — highlight text in the conversation, then quote it.",
+            );
+            cx.notify();
             return;
         };
         let quoted = selected
@@ -10806,26 +10842,37 @@ impl ChatView {
         if !allow_clear && self.content.trim().is_empty() {
             return;
         }
+        let oversize = self.content.len() > crate::drafts::persist_limit();
         if !self.drafts.set(&session_id, &self.content) {
-            return;
+            if oversize && !self.draft_oversize_warned {
+                self.draft_oversize_warned = true;
+                self.shell.feed.add_system_notice(format!(
+                    "This draft is larger than the {} that can be saved across restarts — it will be lost if the app closes. Copy it somewhere safe if you need it.",
+                    crate::drafts::persist_limit_display()
+                ));
+                cx.notify();
+            }
+        } else {
+            self.draft_oversize_warned = false;
         }
-        if !self.persist_preferences || self.draft_flush_pending {
-            return;
-        }
-        self.draft_flush_pending = true;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1200))
-                .await;
-            this.update(cx, |view, _cx| {
-                view.draft_flush_pending = false;
-                if let Err(error) = view.drafts.flush() {
-                    log::warn!("failed to persist drafts: {error}");
-                }
+        // An oversize draft removes any previously persisted entry; the flush
+        // must still run so that removal reaches disk.
+        if self.drafts.is_dirty() && !self.draft_flush_pending {
+            self.draft_flush_pending = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+                this.update(cx, |view, _cx| {
+                    view.draft_flush_pending = false;
+                    if let Err(error) = view.drafts.flush() {
+                        log::warn!("failed to persist drafts: {error}");
+                    }
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
 
     fn flush_drafts(&mut self) {
@@ -12089,12 +12136,19 @@ impl ChatView {
         };
 
         let mut chips_row = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(8.0));
+        // A path can land in both lists while an exit animation is still
+        // running (fork/edit-restore re-assigns `attachments`); render it once
+        // and keep the duplicate element id out of the same row.
+        let mut staged_paths = std::collections::HashSet::new();
         for path in self
             .attachments
             .iter()
             .chain(self.outgoing_attachments.iter())
         {
             let path = path.clone();
+            if !staged_paths.insert(path.clone()) {
+                continue;
+            }
             let outgoing = self.outgoing_attachments.contains(&path);
             let reveal = self.attachment_reveal(cx, &path);
             if !outgoing {
@@ -17142,6 +17196,7 @@ impl Render for ChatView {
             self.shell
                 .sidebar
                 .set_pending_approvals(pending, self.preferences.approval_badges);
+            self.sync_dock_badge();
         }
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
@@ -19716,6 +19771,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn attachment_chips_render_once_when_staging_overlaps_an_exit(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.stage_attachment("/tmp/dup.txt".to_string(), window, cx);
+            });
+            view.update(app, |view, cx| {
+                view.remove_attachment("/tmp/dup.txt", window, cx);
+            });
+            // Fork/edit-restore assigns `attachments` wholesale while the
+            // exit animation is still running; the duplicate must not render
+            // twice under one element id.
+            view.update(app, |view, cx| {
+                view.attachments = vec!["/tmp/dup.txt".to_string()];
+                cx.notify();
+            });
+        });
+        vc.run_until_parked();
+        let selector: &'static str = Box::leak(
+            format!(
+                "attach_chip_{}",
+                motion::slot("attachment_reveal:/tmp/dup.txt")
+            )
+            .into_boxed_str(),
+        );
+        assert!(
+            vc.debug_bounds(selector).is_some(),
+            "re-staged chip must render exactly once: {selector}"
+        );
+    }
+
+    #[gpui::test]
     fn approval_retarget_samples_the_current_color(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, false);
         vc.update(|window, app| {
@@ -20064,6 +20151,11 @@ mod tests {
                 view.preferences.approval_badges = false;
                 assert_eq!(view.pending_approval_count(), 1);
                 assert_eq!(view.notification_count(), 1);
+                view.sync_dock_badge();
+                assert_eq!(
+                    view.dock_badge_count, 0,
+                    "Dock badge must honor the approval-badge preference"
+                );
 
                 view.preferences.update_badges = true;
                 view.preferences.update_banners = false;
@@ -20079,6 +20171,10 @@ mod tests {
 
                 view.cloud_update.as_mut().unwrap().apply_allowed = Some(false);
                 assert_eq!(view.update_banner_line().unwrap().1, true);
+
+                view.preferences.approval_badges = true;
+                view.sync_dock_badge();
+                assert_eq!(view.dock_badge_count, 1);
             });
         });
     }
@@ -21616,6 +21712,23 @@ mod tests {
                 view.set_editor_content("Explain: ".to_string(), cx);
                 view.on_quote_selection(&shortcuts::QuoteSelection, window, cx);
                 assert!(view.content.starts_with("Explain: \n> one\n> two\n\n"), "{}", view.content);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn quote_selection_without_a_selection_notices_the_user(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            app.set_global(crate::ui::TextSelectionGlobal::default());
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.on_quote_selection(&shortcuts::QuoteSelection, window, cx);
+                assert!(view.content.is_empty());
+                assert!(view.shell.feed.messages.iter().any(|message| matches!(
+                    message.as_ref(),
+                    MessageItem::SystemNotice(notice) if notice.contains("Nothing is selected"),
+                )));
             });
         });
     }

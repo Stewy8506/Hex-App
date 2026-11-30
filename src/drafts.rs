@@ -18,6 +18,21 @@ const DRAFT_ENTRY_RETAIN: usize = 128;
 /// so an accidental paste of a huge log cannot bloat `drafts.json`.
 const DRAFT_PERSIST_LIMIT: usize = 256 * 1024;
 
+/// Human-facing size of [`DRAFT_PERSIST_LIMIT`] for UI notices.
+pub fn persist_limit_display() -> String {
+    if DRAFT_PERSIST_LIMIT % 1024 == 0 {
+        format!("{} KB", DRAFT_PERSIST_LIMIT / 1024)
+    } else {
+        format!("{} bytes", DRAFT_PERSIST_LIMIT)
+    }
+}
+
+/// The persist limit in bytes, for callers that need to distinguish the
+/// oversize case from other `set()` failures.
+pub fn persist_limit() -> usize {
+    DRAFT_PERSIST_LIMIT
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DraftEntry {
     content: String,

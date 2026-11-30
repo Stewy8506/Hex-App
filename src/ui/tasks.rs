@@ -75,8 +75,21 @@ impl Default for CloudTaskDraft {
 impl CloudTaskDraft {
     fn payload_valid(&self) -> bool {
         let reference = self.payload_ref.trim();
-        (reference.starts_with("r2://") || reference.starts_with("s3://"))
-            && reference.len() > 5
+        let Some(body) = reference
+            .strip_prefix("r2://")
+            .or_else(|| reference.strip_prefix("s3://"))
+        else {
+            return false;
+        };
+        // Require a bucket/object shape: `r2://bucket/key` with no whitespace
+        // in either segment.
+        let (bucket, object) = match body.split_once('/') {
+            Some(parts) => parts,
+            None => return false,
+        };
+        !bucket.is_empty()
+            && !object.is_empty()
+            && !reference.chars().any(char::is_whitespace)
     }
 }
 
@@ -355,7 +368,7 @@ impl CloudTasksView {
             return Err("Payload reference must be an r2:// or s3:// object reference.".into());
         }
         if !draft.payload_valid() {
-            return Err("Payload reference must start with r2:// or s3://.".into());
+            return Err("Payload reference must be r2://bucket/object or s3://bucket/object.".into());
         }
         if reference.contains('\0') {
             return Err("Payload reference cannot contain NUL characters.".into());
@@ -1063,6 +1076,22 @@ mod tests {
         assert_eq!(params.max_wall_seconds, 900);
         assert_eq!(params.max_tokens, 200_000);
         assert!(!params.allow_network);
+    }
+
+    #[test]
+    fn payload_references_require_a_bucket_and_object() {
+        let mut view = CloudTasksView::new();
+        view.set_signed_in(true);
+        view.open_draft();
+        for reference in ["r2://hex", "s3://", "r2://hex/ object.bin", "r2://hex/a b.bin"] {
+            view.close_draft();
+            view.open_draft();
+            view.insert_text(reference);
+            let error = view
+                .draft_params()
+                .expect_err("bare bucket or spaced object must be rejected");
+            assert!(error.contains("bucket/object"), "{error}");
+        }
     }
 
     #[test]

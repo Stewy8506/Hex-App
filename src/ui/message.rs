@@ -1162,8 +1162,11 @@ fn render_mermaid_block(
     let rows = crate::ui::mermaid::layout(chart);
     let mut tree_edges = std::collections::BTreeSet::new();
     let mut body = div()
+        .id(SharedString::from(format!("mermaid_body_{id}")))
         .w_full()
         .min_w_0()
+        .max_h(px(420.0))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(px(5.0))
@@ -1497,17 +1500,29 @@ impl UserMessageCard {
         if !self.attachments.is_empty() {
             let mut previews = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
             let mut has_preview = false;
-            for name in &self.attachments {
+            for (index, name) in self.attachments.iter().enumerate() {
                 if !is_image_attachment(name) || !std::path::Path::new(name).is_file() {
                     continue;
                 }
                 has_preview = true;
+                let path = name.clone();
+                let selector = SharedString::from(format!("attachment_image_{}_{index}", self.id));
                 previews = previews.child(
                     img(ImageSource::from(std::path::PathBuf::from(name)))
                         .max_w(px(240.0))
                         .max_h(px(180.0))
                         .rounded(px(8.0))
-                        .object_fit(ObjectFit::Contain),
+                        .object_fit(ObjectFit::Contain)
+                        .cursor_pointer()
+                        .hover(|this| this.opacity(0.85))
+                        .id(selector)
+                        .on_click(move |_, _, _| {
+                            if let Err(error) =
+                                crate::platform::open_path(std::path::Path::new(&path))
+                            {
+                                log::warn!("failed to open attachment: {error}");
+                            }
+                        }),
                 );
             }
             if has_preview {
@@ -1734,20 +1749,66 @@ fn sanitize_snippet_id(id: &str) -> String {
 }
 
 /// Writes a code block to a temp file and hands it to the OS default handler.
+///
+/// Each snippet lands in its own uniquely-suffixed directory (pid +
+/// nanosecond timestamp): predictable shared temp paths are a symlink/clobber
+/// risk in a multi-user `/tmp`, and unix files are created 0600 inside a 0700
+/// directory.
 fn open_code_snippet(code: &str, filename: &str) {
-    let dir = std::env::temp_dir().join("hex-snippets");
-    if let Err(error) = std::fs::create_dir_all(&dir) {
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    );
+    let dir = std::env::temp_dir().join("hex-snippets").join(&unique);
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir_all(&dir);
+    if let Err(error) = created {
         log::warn!("failed to create snippet directory: {error}");
         return;
     }
     let path = dir.join(filename);
-    if let Err(error) = std::fs::write(&path, code) {
+    let written = write_snippet_file(&path, code);
+    if let Err(error) = written {
         log::warn!("failed to write snippet: {error}");
         return;
     }
     if let Err(error) = crate::platform::open_path(&path) {
         log::warn!("failed to open snippet: {error}");
     }
+}
+
+#[cfg(unix)]
+fn write_snippet_file(path: &std::path::Path, code: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(code.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_snippet_file(path: &std::path::Path, code: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(code.as_bytes())
 }
 /// Chronological item inside an assistant turn's collapsible Working timeline.
 #[derive(Debug, Clone, PartialEq)]
