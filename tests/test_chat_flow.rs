@@ -2125,7 +2125,7 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         });
     });
     finish_motion(vc, &view);
-    click_debug_element(vc, "session_menu_3");
+    click_debug_element(vc, "session_menu_4");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
@@ -2139,9 +2139,9 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
             panic!("canceling delete should return to the menu");
         };
-        assert_eq!(modal.mode, SessionActionMode::Menu { selected: 3 });
+        assert_eq!(modal.mode, SessionActionMode::Menu { selected: 4 });
     });
-    click_debug_element(vc, "session_menu_3");
+    click_debug_element(vc, "session_menu_4");
     finish_motion(vc, &view);
     click_debug_element(vc, "modal_button_delete_forever");
     pump_until(vc, &view, "pointer session delete", |view| {

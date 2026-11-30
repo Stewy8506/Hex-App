@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -424,8 +425,19 @@ impl MessageFeed {
         self.messages.is_empty()
     }
 
+    /// Monotonic suffix so messages created in the same millisecond never
+    /// share an id; per-message actions (edit, copy) locate cards by id.
+    fn next_message_id() -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        format!(
+            "msg_{}_{}",
+            chrono::Utc::now().timestamp_millis(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
     pub fn add_user_message(&mut self, content: impl Into<String>) -> String {
-        let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
+        let id = Self::next_message_id();
         let card = UserMessageCard::new(id.clone(), content);
         self.messages.push(Rc::new(MessageItem::User(card)));
         self.mark_entrance();
@@ -439,7 +451,7 @@ impl MessageFeed {
         content: impl Into<String>,
         attachments: Vec<String>,
     ) -> String {
-        let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
+        let id = Self::next_message_id();
         let card = UserMessageCard::new(id.clone(), content).with_attachments(attachments);
         self.messages.push(Rc::new(MessageItem::User(card)));
         self.mark_entrance();
@@ -448,7 +460,7 @@ impl MessageFeed {
     }
 
     pub fn add_assistant_message(&mut self, content: impl Into<String>) -> String {
-        let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
+        let id = Self::next_message_id();
         let view = AssistantMessageView::new(id.clone(), content);
         self.messages.push(Rc::new(MessageItem::Assistant(view)));
         self.mark_entrance();
@@ -462,7 +474,7 @@ impl MessageFeed {
     }
 
     pub fn start_assistant_streaming(&mut self) -> String {
-        let id = format!("msg_{}", chrono::Utc::now().timestamp_millis());
+        let id = Self::next_message_id();
         let view = AssistantMessageView::new(id.clone(), "").with_streaming(true);
         self.messages.push(Rc::new(MessageItem::Assistant(view)));
         self.mark_entrance();
@@ -492,11 +504,8 @@ impl MessageFeed {
             assistant.push_tool_call(tool);
             self.mark_changed();
         } else {
-            let mut view = AssistantMessageView::new(
-                format!("msg_{}", chrono::Utc::now().timestamp_millis()),
-                "",
-            )
-            .with_streaming(true)
+            let mut view = AssistantMessageView::new(Self::next_message_id(), "")
+                .with_streaming(true)
             .with_tool_call(tool);
             view.work_expanded = true;
             self.messages.push(Rc::new(MessageItem::Assistant(view)));
@@ -817,7 +826,11 @@ impl MessageFeed {
                 let item: Div = match current {
                     Some(MessageItem::User(card)) => {
                         let handlers = handlers_for(&card.id, cx);
-                        card.render_with_copy(&theme, handlers.copy_payload.as_ref())
+                        card.render_with_actions(
+                            &theme,
+                            handlers.copy_payload.as_ref(),
+                            handlers.edit_prompt.as_ref(),
+                        )
                     }
                     Some(MessageItem::Assistant(view)) => {
                         let handlers = handlers_for(&view.id, cx);

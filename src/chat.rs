@@ -59,6 +59,7 @@ use crate::ui::composer::{
     context_bar, glow_card_with_bloom, matching_slash_commands, parse_slash_dispatch,
     SlashDispatch, COMPOSER_COLUMN_GAP, SESSION_PLACEHOLDER,
 };
+use crate::session_fork::{self, ForkTurn};
 use crate::ui::feed::{ApprovalCard, ApprovalCardState, ApprovalVisual, MessageFeed, MessageItem};
 use crate::ui::find::{ConversationFind, FindAction, FindHandler};
 use crate::ui::message::{ActionBarHandlers, AssistantMessageView};
@@ -390,6 +391,15 @@ pub fn open_chat_window(
     Ok(handle)
 }
 
+/// Armed edit-and-resend: the kept transcript and source session await submit.
+#[derive(Debug, Clone)]
+struct PendingEditResend {
+    session_id: String,
+    items: Vec<Rc<MessageItem>>,
+    turns: Vec<ForkTurn>,
+    title: String,
+}
+
 /// Saved state for an inactive session.
 #[derive(Debug, Clone, Default)]
 struct SessionState {
@@ -464,6 +474,24 @@ fn session_title_from_prompt(text: &str) -> String {
     } else {
         title
     }
+}
+
+/// Flattens a feed slice into the user/assistant turns a fork recap carries.
+fn collect_fork_turns<'a>(
+    items: impl IntoIterator<Item = &'a Rc<MessageItem>>,
+) -> Vec<ForkTurn> {
+    items
+        .into_iter()
+        .filter_map(|item| match item.as_ref() {
+            MessageItem::User(card) => Some(ForkTurn::user(card.content.clone())),
+            MessageItem::Assistant(view) => {
+                let text = view.content.trim();
+                (!text.is_empty() && !view.is_streaming)
+                    .then(|| ForkTurn::assistant(text.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_placeholder_session_title(title: &str) -> bool {
@@ -835,6 +863,10 @@ pub struct ChatView {
     mention_selected: usize,
     /// Query dismissed with Escape, kept hidden until the token changes.
     mention_dismissed: Option<String>,
+    /// Transcript recap to prefix onto the next prompt of a forked session.
+    fork_context: HashMap<String, String>,
+    /// Armed edit-and-resend awaiting composer submit.
+    pending_edit_resend: Option<PendingEditResend>,
     /// Outgoing feed captured by the latest completed session swap.
     pending_session_transition: Option<SessionTransition>,
     /// Outgoing feed captured while an uncached session is still loading.
@@ -1011,6 +1043,8 @@ impl ChatView {
             mention_scan_started: false,
             mention_selected: 0,
             mention_dismissed: None,
+            fork_context: HashMap::new(),
+            pending_edit_resend: None,
             composer_undo: Vec::new(),
             composer_redo: Vec::new(),
             composer_edit_group: None,
@@ -2123,6 +2157,198 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    // ------------------------------------------------------------------
+    // Session fork / edit-and-resend
+    // ------------------------------------------------------------------
+
+    fn fork_title_for(&self, session_id: &str, fallback: &str) -> String {
+        let base = self
+            .shell
+            .sidebar
+            .session_list
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.title.clone())
+            .filter(|title| !title.trim().is_empty() && !is_placeholder_session_title(title))
+            .unwrap_or_else(|| fallback.to_string());
+        format!("{base} (fork)").chars().take(64).collect()
+    }
+
+    fn session_fork_items(&mut self, session_id: &str) -> Vec<Rc<MessageItem>> {
+        if self.shell.active_session_id.as_deref() == Some(session_id) {
+            self.shell.feed.messages.clone()
+        } else {
+            self.sessions
+                .get(session_id)
+                .map(|state| state.feed.messages.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    /// Forks the whole conversation into a fresh runtime session.
+    fn fork_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        if self.running_turns.contains(&session_id) {
+            self.shell
+                .feed
+                .add_system_notice("Wait for the running turn to finish before forking the chat.");
+            cx.notify();
+            return;
+        }
+        let items = self.session_fork_items(&session_id);
+        let turns = collect_fork_turns(items.iter());
+        if turns.is_empty() {
+            self.shell
+                .feed
+                .add_system_notice("Nothing to fork yet — send a prompt first.");
+            cx.notify();
+            return;
+        }
+        let title = self.fork_title_for(&session_id, "New Chat");
+        self.create_fork(items, turns, None, title, cx);
+    }
+
+    /// Arms edit-and-resend: loads the prompt back into the composer; the next
+    /// submit forks the chat from just before that message.
+    fn begin_edit_resend(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let Some(session_id) = self.shell.active_session_id.clone() else {
+            return;
+        };
+        if self.running_turns.contains(&session_id) {
+            self.shell
+                .feed
+                .add_system_notice("Wait for the current turn to finish before editing a prompt.");
+            cx.notify();
+            return;
+        }
+        let Some(index) = self.shell.feed.messages.iter().position(|item| {
+            matches!(item.as_ref(), MessageItem::User(card) if card.id == message_id)
+        }) else {
+            return;
+        };
+        let content = match self.shell.feed.messages[index].as_ref() {
+            MessageItem::User(card) => card.content.clone(),
+            _ => return,
+        };
+        let items: Vec<Rc<MessageItem>> = self.shell.feed.messages[..index].to_vec();
+        let turns = collect_fork_turns(items.iter());
+        let title = self.fork_title_for(&session_id, "New Chat");
+        self.pending_edit_resend = Some(PendingEditResend {
+            session_id,
+            items,
+            turns,
+            title,
+        });
+        self.set_editor_content(content, cx);
+        self.shell.feed.add_system_notice(
+            "Editing an earlier prompt — sending forks this chat from here.",
+        );
+        cx.notify();
+    }
+
+    fn create_fork(
+        &mut self,
+        items: Vec<Rc<MessageItem>>,
+        turns: Vec<ForkTurn>,
+        prompt: Option<(String, Vec<String>)>,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.creating_session {
+            return;
+        }
+        if !self.bridge.is_connected() {
+            self.shell
+                .feed
+                .add_system_notice("Not connected to the HEX runtime — cannot fork the chat.");
+            cx.notify();
+            return;
+        }
+        let seed = session_fork::build_seed(&turns, session_fork::SEED_BODY_LIMIT);
+        self.creating_session = true;
+        let generation = self.begin_session_navigation();
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let cwd = self.workspace.to_string_lossy().to_string();
+        let model = self.model_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move { bridge.new_session_full(Some(&cwd), model.as_deref()).await })
+                .await;
+            this.update(cx, |view, cx| {
+                view.creating_session = false;
+                if view.session_load_generation != generation {
+                    return;
+                }
+                match res {
+                    Ok(Ok(resp)) => {
+                        view.adopt_forked_session(resp, items, seed, prompt, title, cx)
+                    }
+                    Ok(Err(err)) => {
+                        view.shell
+                            .feed
+                            .add_system_notice(format!("Could not fork the chat: {err}"));
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        view.shell
+                            .feed
+                            .add_system_notice(format!("Fork task aborted: {err}"));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn adopt_forked_session(
+        &mut self,
+        resp: SessionNewResponse,
+        items: Vec<Rc<MessageItem>>,
+        seed: Option<String>,
+        prompt: Option<(String, Vec<String>)>,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.find.reset();
+        let was_home = self.show_home;
+        self.pending_session_transition = Some(self.capture_session_transition(!was_home));
+        self.begin_session_navigation();
+        self.deferred_session_transition = None;
+        self.save_active_session();
+        let id = resp.session_id.clone();
+        let mut feed = MessageFeed::new();
+        feed.messages = items;
+        feed.auto_scroll_bottom = true;
+        self.shell.feed = feed;
+        self.force_feed_resync();
+        self.adopt_planning_updates(&id);
+        self.reset_editor(cx);
+        self.pending_edit_resend = None;
+        self.shell
+            .sidebar
+            .add_session(SessionItem::new(id.clone(), title.clone()).with_model(resp.model.clone()));
+        self.shell.select_session(id.clone());
+        let provider =
+            self.provider_for_model(&resp.model, resp.provider.clone().unwrap_or_default());
+        self.update_model_identity(resp.model.clone(), provider);
+        self.session_mode = resp.mode.unwrap_or(SessionMode::Agent);
+        if let Some(seed) = seed {
+            self.fork_context.insert(id.clone(), seed);
+        }
+        self.home_connection_error = None;
+        self.show_home = false;
+        if let Some((text, attachments)) = prompt {
+            self.start_turn(id.clone(), text, attachments, cx);
+        }
+        // Keep the runtime's session title in step with the sidebar.
+        self.apply_session_rename(&id, &title, cx);
+        self.sync_transport_state();
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -4320,6 +4546,7 @@ impl ChatView {
         if self.creating_session {
             return;
         }
+        self.pending_edit_resend = None;
         self.find.reset();
         if self.shell.active_session_id.as_deref() == Some(id.as_str()) {
             if self.show_teams {
@@ -4838,6 +5065,7 @@ impl ChatView {
         self.begin_session_navigation();
         self.clear_session_transition(cx);
         self.save_active_session();
+        self.pending_edit_resend = None;
         self.shell.active_session_id = None;
         self.shell.sidebar.session_list.selected_session_id = None;
         self.shell.feed = MessageFeed::new();
@@ -5331,6 +5559,22 @@ impl ChatView {
             self.queue_prompt(text, cx);
             return;
         }
+        if let Some(plan) = self.pending_edit_resend.clone() {
+            if self.shell.active_session_id.as_deref() == Some(plan.session_id.as_str()) {
+                if !self.bridge.is_connected() {
+                    self.shell.feed.add_system_notice(
+                        "Not connected to the HEX runtime — cannot fork the chat.",
+                    );
+                    cx.notify();
+                    return;
+                }
+                self.pending_edit_resend = None;
+                let attachments = self.take_composer_input(&plan.session_id, cx);
+                self.create_fork(plan.items, plan.turns, Some((text, attachments)), plan.title, cx);
+                return;
+            }
+            self.pending_edit_resend = None;
+        }
         if self.route_slash_command(&text, cx) {
             return;
         }
@@ -5654,7 +5898,13 @@ impl ChatView {
 
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
-        let params = self.prompt_params(&session_id, &text, attachments);
+        // A forked session carries the source transcript as a prompt prefix on
+        // its first turn only; the bubble keeps the operator's own text.
+        let prompt_text = match self.fork_context.remove(&session_id) {
+            Some(seed) => format!("{seed}\n\n{text}"),
+            None => text.clone(),
+        };
+        let params = self.prompt_params(&session_id, &prompt_text, attachments);
         cx.spawn(async move |this, cx| {
             let result = rt
                 .spawn(async move { bridge.send_prompt_params(params).await })
@@ -7198,7 +7448,7 @@ impl ChatView {
                     && !modal.busy
                     && matches!(modal.mode, SessionActionMode::DeleteConfirm)
                 {
-                    modal.mode = SessionActionMode::Menu { selected: 3 };
+                    modal.mode = SessionActionMode::Menu { selected: 4 };
                     cx.notify();
                     return true;
                 }
@@ -9364,6 +9614,7 @@ impl ChatView {
         let weak_work_step = weak.clone();
         let weak_reasoning = weak.clone();
         let weak_tool_input = weak.clone();
+        let weak_edit = weak.clone();
         let weak_tool_output = weak;
         let copy_id = assistant_id.to_string();
         let retry_id = assistant_id.to_string();
@@ -9373,6 +9624,7 @@ impl ChatView {
         let reasoning_id = assistant_id.to_string();
         let tool_input_id = assistant_id.to_string();
         let tool_output_id = assistant_id.to_string();
+        let edit_id = assistant_id.to_string();
         ActionBarHandlers {
             copy: Some(Rc::new(move |_, _, cx| {
                 let _ = weak_copy.update(cx, |this, cx| {
@@ -9433,6 +9685,11 @@ impl ChatView {
                     .update(cx, |this, cx| {
                         this.toggle_tool_output(&tool_output_id, call_id, window, cx)
                     })
+                    .ok();
+            })),
+            edit_prompt: Some(Rc::new(move |_, _, cx| {
+                weak_edit
+                    .update(cx, |this, cx| this.begin_edit_resend(&edit_id, cx))
                     .ok();
             })),
         }
@@ -12571,6 +12828,7 @@ impl ChatView {
             SessionActionOutcome::Rename(title) => {
                 self.apply_session_rename(&session_id, &title, cx)
             }
+            SessionActionOutcome::Fork => self.fork_session(session_id, cx),
             SessionActionOutcome::Delete => self.apply_session_delete(&session_id, cx),
             SessionActionOutcome::TogglePin(pinned) => {
                 self.apply_session_pin(&session_id, pinned, cx)
@@ -12663,6 +12921,7 @@ impl ChatView {
         self.llm_titled_sessions.remove(session_id);
         self.session_subagents.remove(session_id);
         self.queued_prompts.remove(session_id);
+        self.fork_context.remove(session_id);
     }
 
     fn apply_session_delete(&mut self, session_id: &str, cx: &mut Context<Self>) {
@@ -15508,6 +15767,40 @@ mod tests {
             view.update(app, |view, _| {
                 assert!(view.show_teams);
                 assert!(view.shell.sidebar.team_active);
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn edit_resend_arms_from_the_prompt_and_requires_a_runtime(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.shell.active_session_id = Some("sess_edit".into());
+                view.show_home = false;
+                view.shell.feed.add_user_message("first question");
+                view.shell.feed.add_assistant_message("first answer");
+                let target = view.shell.feed.add_user_message("second question");
+                view.shell.feed.add_user_message("third question");
+
+                view.begin_edit_resend(&target, cx);
+                assert_eq!(view.content, "second question");
+                let plan = view.pending_edit_resend.as_ref().expect("edit is armed");
+                assert_eq!(plan.turns.len(), 2);
+                assert_eq!(plan.items.len(), 2);
+                assert!(view.shell.feed.iter_items().any(|item| matches!(
+                    item,
+                    MessageItem::SystemNotice(text) if text.contains("forks this chat")
+                )));
+
+                // Without a runtime the fork cannot start; the plan survives so
+                // the operator can retry once connected.
+                view.submit_text("second question, revised".into(), cx);
+                assert!(view.pending_edit_resend.is_some());
+                assert!(view.shell.feed.iter_items().any(|item| matches!(
+                    item,
+                    MessageItem::SystemNotice(text) if text.contains("Not connected")
+                )));
             })
         });
     }

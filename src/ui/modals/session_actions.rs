@@ -22,6 +22,7 @@ use crate::ui::session_list::SessionItem;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMenuAction {
     Rename,
+    Fork,
     TogglePin,
     ToggleArchive,
     Delete,
@@ -41,15 +42,17 @@ pub type SessionActionHandler = std::rc::Rc<
     dyn Fn(SessionActionInteraction, &ClickEvent, &mut Window, &mut App),
 >;
 
-const MENU: [SessionMenuAction; 4] = [
+const MENU: [SessionMenuAction; 5] = [
     SessionMenuAction::Rename,
+    SessionMenuAction::Fork,
     SessionMenuAction::TogglePin,
     SessionMenuAction::ToggleArchive,
     SessionMenuAction::Delete,
 ];
 
-const MENU_PRESS_KEYS: [&str; 4] = [
+const MENU_PRESS_KEYS: [&str; 5] = [
     "session_action_rename_press",
+    "session_action_fork_press",
     "session_action_pin_press",
     "session_action_archive_press",
     "session_action_delete_press",
@@ -59,6 +62,7 @@ const MENU_PRESS_KEYS: [&str; 4] = [
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionActionOutcome {
     Rename(String),
+    Fork,
     Delete,
     TogglePin(bool),
     ToggleArchive(bool),
@@ -233,7 +237,7 @@ impl SessionActionModal {
                 }
                 SessionActionMode::DeleteConfirm => {
                     if !self.confirm_focused {
-                        self.mode = SessionActionMode::Menu { selected: 3 };
+                        self.mode = SessionActionMode::Menu { selected: 4 };
                         return None;
                     }
                     self.busy = true;
@@ -283,7 +287,7 @@ impl SessionActionModal {
             SessionActionInteraction::CancelDelete
                 if matches!(self.mode, SessionActionMode::DeleteConfirm) =>
             {
-                self.mode = SessionActionMode::Menu { selected: 3 };
+                self.mode = SessionActionMode::Menu { selected: 4 };
                 None
             }
             _ => None,
@@ -301,6 +305,10 @@ impl SessionActionModal {
                 self.draft_cursor = self.draft.len();
                 self.draft_anchor = self.draft_cursor;
                 None
+            }
+            SessionMenuAction::Fork => {
+                self.busy = true;
+                Some(SessionActionOutcome::Fork)
             }
             SessionMenuAction::TogglePin => {
                 let target = !self.is_pinned;
@@ -331,6 +339,7 @@ impl SessionActionModal {
     fn menu_label(&self, action: SessionMenuAction) -> String {
         match action {
             SessionMenuAction::Rename => "Rename chat".to_string(),
+            SessionMenuAction::Fork => "Fork chat".to_string(),
             SessionMenuAction::TogglePin => {
                 if self.is_pinned {
                     "Unpin chat".to_string()
@@ -832,8 +841,15 @@ mod tests {
         assert!(matches!(modal.mode, SessionActionMode::Rename));
         assert_eq!(modal.draft, "My chat");
 
-        // Toggle pin from a fresh menu (menu order: Rename, Pin, Archive, Delete).
+        // Fork entry from a fresh menu (menu order: Rename, Fork, Pin,
+        // Archive, Delete).
         let mut modal = menu_modal();
+        modal.handle_key("down");
+        assert_eq!(modal.handle_key("enter"), Some(SessionActionOutcome::Fork));
+
+        // Toggle pin from a fresh menu.
+        let mut modal = menu_modal();
+        modal.handle_key("down");
         modal.handle_key("down");
         assert_eq!(
             modal.handle_key("enter"),
@@ -844,6 +860,7 @@ mod tests {
         let mut modal = menu_modal();
         modal.handle_key("down");
         modal.handle_key("down");
+        modal.handle_key("down");
         assert_eq!(
             modal.handle_key("enter"),
             Some(SessionActionOutcome::ToggleArchive(true))
@@ -851,7 +868,7 @@ mod tests {
 
         // Delete entry arms the confirm stage, Enter confirms.
         let mut modal = menu_modal();
-        for _ in 0..3 {
+        for _ in 0..4 {
             modal.handle_key("down");
         }
         modal.handle_key("enter");

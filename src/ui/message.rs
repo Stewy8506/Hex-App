@@ -41,6 +41,9 @@ pub type WorkStepClickHandler = Rc<dyn Fn(usize, &ClickEvent, &mut Window, &mut 
 /// Optional handler invoked when a Markdown link (e.g. `hex-cite://n`) is clicked.
 pub type LinkClickHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
+/// Optional handler invoked when a user bubble's Edit affordance is clicked.
+pub type EditPromptHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// Per-assistant action handlers wired by `ChatView`. A `None` field renders
 /// the corresponding button without a click action (legacy static path).
 #[derive(Clone, Default)]
@@ -54,6 +57,7 @@ pub struct ActionBarHandlers {
     pub tool_input: Option<ToolFoldClickHandler>,
     pub tool_output: Option<ToolFoldClickHandler>,
     pub copy_payload: Option<TextCopyHandler>,
+    pub edit_prompt: Option<EditPromptHandler>,
 }
 
 /// Gap between action-bar buttons (mockup `gap:18px`).
@@ -1224,6 +1228,17 @@ impl UserMessageCard {
     /// Renders the classic borderless `#1e1e1e` rounded-18 user pill, optionally
     /// revealing a subtle copy icon on the left when hovered.
     pub fn render_with_copy(&self, theme: &HermesTheme, on_copy: Option<&TextCopyHandler>) -> Div {
+        self.render_with_actions(theme, on_copy, None)
+    }
+
+    /// Like [`Self::render_with_copy`], plus an optional Edit affordance that
+    /// reopens this prompt in the composer for edit-and-resend.
+    pub fn render_with_actions(
+        &self,
+        theme: &HermesTheme,
+        on_copy: Option<&TextCopyHandler>,
+        on_edit: Option<&EditPromptHandler>,
+    ) -> Div {
         let group_name = SharedString::from(format!("user_turn_{}", self.id));
         let mut bubble = div()
             .max_w(px(USER_BUBBLE_MAX_WIDTH))
@@ -1284,6 +1299,36 @@ impl UserMessageCard {
             .items_center()
             .justify_end()
             .gap(px(8.0));
+        if on_edit.is_some() {
+            let handler = on_edit.cloned().unwrap();
+            let row_group = group_name.clone();
+            let selector = format!("user_edit_{}", self.id);
+            row = row.child(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_color(theme.mockup_text_dim)
+                    .cursor_pointer()
+                    .opacity(0.0)
+                    .group_hover(row_group, |style| style.opacity(1.0))
+                    .hover(|style| style.bg(theme.mockup_hover).text_color(theme.mockup_text))
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    })
+                    .child(crate::ui::icon_svg("pencil", 12.0).text_color(theme.mockup_text_dim))
+                    .child("Edit"),
+            );
+        }
         if on_copy.is_some() {
             row = row.child(
                 div()
