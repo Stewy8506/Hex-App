@@ -946,9 +946,17 @@ fn preset_chip(
         .flex_none()
         .px(px(9.0))
         .py(px(5.0))
-        .rounded(px(6.0))
-        .bg(if active { theme.accent_blue } else { theme.mockup_chip })
-        .text_color(if active { rgb(0x0a101d) } else { theme.mockup_text_muted })
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
+        .bg(if active {
+            theme.mockup_accent_chip_bg
+        } else {
+            theme.mockup_chip
+        })
+        .text_color(if active {
+            theme.accent_blue()
+        } else {
+            theme.mockup_text_muted
+        })
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
         .opacity(if enabled { 1.0 } else { 0.55 })
@@ -973,7 +981,7 @@ fn cancellable(status: &str) -> bool {
 
 fn status_color(status: &str, theme: &HermesTheme) -> Rgba {
     match status {
-        "COMPLETED" => rgb(0x5bc98a),
+        "COMPLETED" => theme.sage_fg(),
         "FAILED" | "QUARANTINED" => theme.rose_fg(),
         "CANCELLED" => theme.mockup_text_dim,
         "QUEUED" => theme.mockup_text_muted,
@@ -1010,7 +1018,6 @@ mod tests {
     use super::{
         cancellable, relative_age, safe_id, status_color, CloudTaskDraft, CloudTasksView,
     };
-    use gpui::rgb;
     use hex_protocol::models::CloudTaskSummary;
 
     fn task(id: &str, status: &str) -> CloudTaskSummary {
@@ -1126,7 +1133,7 @@ mod tests {
     #[test]
     fn status_colors_and_ids_are_stable() {
         let theme = crate::theme::HermesTheme::default();
-        assert_eq!(status_color("COMPLETED", &theme), rgb(0x5bc98a));
+        assert_eq!(status_color("COMPLETED", &theme), theme.sage_fg());
         assert_eq!(status_color("FAILED", &theme), theme.rose_fg());
         assert_eq!(status_color("RUNNING", &theme), theme.accent_blue);
         assert_eq!(safe_id("tsk/1 beta"), "tsk_1_beta");

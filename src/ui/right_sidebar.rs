@@ -917,7 +917,7 @@ fn render_context_usage_section(theme: &HermesTheme, info: &RightContextInfo) ->
         RightContextStatus::Critical => theme.rose_fg(),
     };
     let fill = match info.status {
-        RightContextStatus::Normal => rgb(0xcfcfcf),
+        RightContextStatus::Normal => theme.mockup_text_muted,
         RightContextStatus::Warning => theme.warning_amber(),
         RightContextStatus::Critical => theme.rose_fg(),
     };

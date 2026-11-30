@@ -645,7 +645,7 @@ impl ProcessesModal {
                     .gap(px(6.0))
                     .h(px(34.0))
                     .px(px(12.0))
-                    .rounded(px(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
@@ -681,7 +681,7 @@ impl ProcessesModal {
                     .gap(px(6.0))
                     .h(px(34.0))
                     .px(px(12.0))
-                    .rounded(px(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(if armed {
                         theme.rose_bg
                     } else if enabled {

@@ -1168,7 +1168,7 @@ fn render_mermaid_block(
                         .flex_none()
                         .px(px(5.0))
                         .py(px(1.0))
-                        .rounded(px(4.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_inline_code_bg)
                         .text_size(px(MockupTypeScale::CHIP_SIZE))
                         .text_color(theme.mockup_text_dim)
