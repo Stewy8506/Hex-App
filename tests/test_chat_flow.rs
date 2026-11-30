@@ -18,7 +18,10 @@ use std::rc::Rc;
 use gpui::{EntityInputHandler, *};
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, ChatView};
-use hex_desktop::shortcuts::{About, Redo, ShortcutId, Undo};
+use hex_desktop::shortcuts::{
+    About, NewWindow, OpenCheckpoints, OpenProcesses, QuickAsk, Redo, ReviewChanges, ShortcutId,
+    Undo,
+};
 use hex_desktop::theme::{HermesTheme, InterfaceDensity, ThemePreset};
 use hex_desktop::ui::composer::{GlowCardPaint, GlowCardProbe};
 use hex_desktop::ui::feed::{ApprovalCard, FeedPaintProbe, MessageItem};
@@ -31,7 +34,7 @@ use hex_desktop::ui::modals::settings::{
     InventoryState, ProvidersState, SettingField, SettingsModal, SettingsSection,
     SKILLS_SESSION_REQUIRED,
 };
-use hex_desktop::ui::modals::{ActiveModal, ModelEntry};
+use hex_desktop::ui::modals::{ActiveModal, ModelEntry, ProcessState, QuickAskPhase};
 use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::reasoning::ThinkingDisclosure;
 use hex_desktop::ui::session_list::SessionItem;
@@ -96,6 +99,9 @@ struct MockState {
     provider_sets: StdMutex<Vec<Value>>,
     provider_endpoint_sets: StdMutex<Vec<Value>>,
     provider_deletes: StdMutex<Vec<Value>>,
+    processes: StdMutex<Vec<Value>>,
+    killed_processes: StdMutex<Vec<Value>>,
+    terminal_reads: AtomicUsize,
 }
 
 async fn send_line(writer: &Arc<AsyncMutex<DuplexStream>>, value: Value) {
@@ -203,6 +209,22 @@ fn current_tool_policy_revision(state: &MockState) -> String {
     } else {
         stored.clone()
     }
+}
+
+fn mock_processes() -> Vec<Value> {
+    vec![json!({
+        "id": "proc_1",
+        "command": "npm run dev",
+        "cwd": "/workspace",
+        "pid": 4821,
+        "status": "running",
+        "started_at": 1.0,
+        "finished_at": null,
+        "uptime": 12.0,
+        "exit_code": null,
+        "pty_enabled": true,
+        "total_output_chars": 64
+    })]
 }
 
 fn mock_providers() -> Vec<Value> {
@@ -601,6 +623,75 @@ async fn handle_request(
                 json!({
                     "jsonrpc": "2.0", "id": id,
                     "result": {"tools": tools, "revision": revision, "changed": changed}
+                }),
+            )
+            .await;
+        }
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or_default();
+            let args = &params["arguments"];
+            let result = match name {
+                "list_processes" => {
+                    let mut processes = state.processes.lock().unwrap();
+                    if processes.is_empty() {
+                        *processes = mock_processes();
+                    }
+                    json!({
+                        "ok": true,
+                        "processes": processes.clone(),
+                        "count": processes.len()
+                    })
+                }
+                "read_terminal" => {
+                    state.terminal_reads.fetch_add(1, Ordering::SeqCst);
+                    let process_id = args["process_id"].as_str().unwrap_or("proc_1");
+                    let status = state
+                        .processes
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|process| process["id"].as_str() == Some(process_id))
+                        .and_then(|process| process["status"].as_str())
+                        .unwrap_or("running")
+                        .to_string();
+                    json!({
+                        "ok": true,
+                        "process_id": process_id,
+                        "status": status,
+                        "output": "compiled successfully\nwatching for changes\n",
+                        "offset": args["offset"].as_u64().unwrap_or(0),
+                        "limit": args["limit"].as_u64().unwrap_or(4000),
+                        "total_chars": 64,
+                        "has_more": false,
+                        "exit_code": null
+                    })
+                }
+                "kill_process" => {
+                    state.killed_processes.lock().unwrap().push(args.clone());
+                    let process_id = args["process_id"].as_str().unwrap_or_default();
+                    let mut processes = state.processes.lock().unwrap();
+                    let mut found = false;
+                    for process in processes.iter_mut() {
+                        if process["id"].as_str() == Some(process_id) {
+                            process["status"] = json!("killed");
+                            process["exit_code"] = json!(143);
+                            process["finished_at"] = json!(99.0);
+                            found = true;
+                        }
+                    }
+                    if found {
+                        json!({"ok": true, "process_id": process_id, "status": "killed"})
+                    } else {
+                        json!({"ok": false, "error": format!("Process not found: {process_id}")})
+                    }
+                }
+                other => json!({"ok": false, "error": format!("Unknown tool: {other}")}),
+            };
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {"content": [{"type": "text", "text": result.to_string()}]}
                 }),
             )
             .await;
@@ -1981,6 +2072,175 @@ async fn test_about_action_opens_and_dismisses(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_quick_ask_streams_outside_history_and_promotes_to_chat(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.dispatch_action(QuickAsk);
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        assert!(matches!(view.shell.active_modal, ActiveModal::QuickAsk(_)));
+    });
+
+    vc.simulate_input("summarize the plan");
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "quick prompt sent", |_view| {
+        state.prompts.lock().unwrap().len() == 1
+    });
+    // The throwaway session never enters the sidebar or the active view.
+    snap(vc, &view, |view| {
+        assert!(matches!(
+            &view.shell.active_modal,
+            ActiveModal::QuickAsk(modal)
+                if modal.phase == QuickAskPhase::Live && modal.session_id.is_some()
+        ));
+        assert!(view.shell.active_session_id.is_none());
+        assert!(view.shell.sidebar.session_list.sessions.is_empty());
+    });
+
+    vc.simulate_keystrokes("escape");
+    vc.update(|_, app| {
+        view.update(app, |_, cx| cx.notify());
+    });
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        assert_eq!(view.shell.active_modal, ActiveModal::None);
+        assert!(view.shell.active_session_id.is_none());
+        assert!(view.shell.sidebar.session_list.sessions.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn test_quick_ask_promotes_the_exchange_into_chat(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.dispatch_action(QuickAsk);
+    vc.run_until_parked();
+    vc.simulate_input("summarize the plan");
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "quick session live", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::QuickAsk(modal) if modal.phase == QuickAskPhase::Live
+        )
+    });
+
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "promoted into chat", |view| {
+        view.shell.active_modal == ActiveModal::None
+            && view.shell.active_session_id.is_some()
+            && view
+                .shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .any(|session| Some(&session.id) == view.shell.active_session_id.as_ref())
+    });
+    pump_until(vc, &view, "promoted answer", |view| {
+        last_assistant(view).is_some_and(|answer| {
+            answer.content.contains("Hello world") && !answer.is_streaming
+        })
+    });
+    let quick_session = state.prompts.lock().unwrap()[0].0.clone();
+    snap(vc, &view, |view| {
+        assert_eq!(view.shell.active_session_id.as_deref(), Some(quick_session.as_str()));
+        assert_eq!(view.shell.sidebar.session_list.sessions.len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn test_processes_panel_lists_output_and_stops_a_session(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.update(|_, cx| {
+        view.update(cx, |view, cx| view.start_backend(cx));
+    });
+    pump_until(vc, &view, "session list refresh", |view| {
+        view.shell.active_session_id.is_none()
+            && state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+
+    vc.dispatch_action(OpenProcesses);
+    pump_until(vc, &view, "process list loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Processes(modal) if !modal.loading && modal.processes.len() == 1
+        )
+    });
+    pump_until(vc, &view, "output tail loaded", |_| {
+        state.terminal_reads.load(Ordering::SeqCst) >= 1
+    });
+    snap(vc, &view, |view| {
+        let ActiveModal::Processes(modal) = &view.shell.active_modal else {
+            panic!("expected the processes modal");
+        };
+        assert_eq!(modal.processes[0].id, "proc_1");
+        assert_eq!(modal.processes[0].state, ProcessState::Running);
+        assert_eq!(
+            modal.output.as_deref(),
+            Some("compiled successfully\nwatching for changes\n")
+        );
+    });
+
+    // First activation arms the stop; moving selection would disarm it.
+    vc.simulate_keystrokes("enter");
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        let ActiveModal::Processes(modal) = &view.shell.active_modal else {
+            panic!("expected the processes modal");
+        };
+        assert_eq!(modal.confirm.as_deref(), Some("proc_1"));
+    });
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "kill issued", |_| {
+        !state.killed_processes.lock().unwrap().is_empty()
+    });
+    pump_until(vc, &view, "process stopped", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Processes(modal)
+                if modal.processes.iter().any(|process| {
+                    process.id == "proc_1" && process.state == ProcessState::Killed
+                })
+        )
+    });
+    let killed = state.killed_processes.lock().unwrap().clone();
+    assert_eq!(killed[0]["process_id"].as_str(), Some("proc_1"));
+
+    vc.simulate_keystrokes("escape");
+    vc.run_until_parked();
+    snap(vc, &view, |view| {
+        assert_eq!(view.shell.active_modal, ActiveModal::None);
+    });
+}
+
+#[gpui::test]
+async fn test_new_window_action_opens_an_independent_cockpit(cx: &mut TestAppContext) {
+    let (_rt, _view, vc) = launch_connected_chat(cx);
+    assert_eq!(vc.update(|_, app| app.windows().len()), 1);
+    vc.dispatch_action(NewWindow);
+    vc.run_until_parked();
+    assert_eq!(
+        vc.update(|_, app| app.windows().len()),
+        2,
+        "Cmd+Shift+N should open a second window"
+    );
+}
+
+#[gpui::test]
 fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
     cx.update(|cx| {
         init_app(cx);
@@ -2125,7 +2385,7 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         });
     });
     finish_motion(vc, &view);
-    click_debug_element(vc, "session_menu_3");
+    click_debug_element(vc, "session_menu_4");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
@@ -2139,9 +2399,9 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
             panic!("canceling delete should return to the menu");
         };
-        assert_eq!(modal.mode, SessionActionMode::Menu { selected: 3 });
+        assert_eq!(modal.mode, SessionActionMode::Menu { selected: 4 });
     });
-    click_debug_element(vc, "session_menu_3");
+    click_debug_element(vc, "session_menu_4");
     finish_motion(vc, &view);
     click_debug_element(vc, "modal_button_delete_forever");
     pump_until(vc, &view, "pointer session delete", |view| {
@@ -2275,7 +2535,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 18 + keyboard_count);
+        assert_eq!(modal.fields.len(), 19 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -2375,7 +2635,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert_eq!(modal.desktop_dirty_count(), 1);
         assert!(modal.validation_error().is_none());
         assert!(matches!(
-            &modal.fields[4],
+            &modal.fields[5],
             SettingField::Keybind { value: Some(value), .. }
                 if value == &hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
         ));
@@ -5276,4 +5536,137 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| !v.show_extensions_for_test()));
     assert!(snap(vc, &view, |v| !v.shell.sidebar.extensions_active));
+}
+
+#[gpui::test]
+async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        output
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Hex Test"]);
+    git(&["config", "user.email", "hex@test.local"]);
+    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
+
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+
+    vc.dispatch_action(ReviewChanges);
+    pump_until(vc, &view, "changes modal loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Changes(modal)
+                if !modal.loading
+                    && modal.entries.len() == 1
+                    && modal.entries[0].path == "notes.txt"
+                    && modal.diff.as_deref().is_some_and(|diff| diff.contains("hello world"))
+        )
+    });
+    assert!(snap(vc, &view, |view| match &view.shell.active_modal {
+        ActiveModal::Changes(modal) => modal.included_paths() == vec!["notes.txt".to_string()],
+        _ => false,
+    }));
+
+    finish_motion(vc, &view);
+    vc.simulate_input("add notes file");
+    finish_motion(vc, &view);
+    click_debug_element(vc, "changes_commit");
+    pump_until(vc, &view, "commit lands", |view| {
+        matches!(view.shell.active_modal, ActiveModal::None)
+            && has_notice(view, "Committed ")
+    });
+
+    let log = git(&["log", "--format=%s"]);
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout).trim(),
+        "add notes file"
+    );
+    let status = git(&["status", "--porcelain"]);
+    assert!(status.stdout.is_empty(), "working tree should be clean");
+}
+
+#[gpui::test]
+async fn test_checkpoints_capture_and_restore_working_tree(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        output
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Hex Test"]);
+    git(&["config", "user.email", "hex@test.local"]);
+    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
+
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+
+    vc.dispatch_action(OpenCheckpoints);
+    pump_until(vc, &view, "checkpoints modal loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Checkpoints(modal) if !modal.loading && modal.checkpoints.is_empty()
+        )
+    });
+
+    finish_motion(vc, &view);
+    click_debug_element(vc, "checkpoints_capture");
+    pump_until(vc, &view, "checkpoint captured", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Checkpoints(modal)
+                if !modal.busy && modal.checkpoints.len() == 1
+        )
+    });
+
+    std::fs::write(repo.path().join("notes.txt"), "drifted\n").unwrap();
+    std::fs::write(repo.path().join("scratch.txt"), "keep me\n").unwrap();
+
+    finish_motion(vc, &view);
+    click_debug_element(vc, "checkpoint_row_0");
+    finish_motion(vc, &view);
+    click_debug_element(vc, "checkpoint_row_0");
+    pump_until(vc, &view, "restore lands", |view| has_notice(view, "Restored workspace"));
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+        "hello world\n"
+    );
+    assert!(
+        repo.path().join("scratch.txt").exists(),
+        "untracked files survive a restore"
+    );
 }

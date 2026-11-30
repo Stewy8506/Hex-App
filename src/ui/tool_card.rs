@@ -156,6 +156,24 @@ pub fn tool_action_label(name: &str, running: bool, failed: bool) -> String {
     }
 }
 
+/// Formats millisecond execution durations concisely for compact timeline rows.
+pub fn format_duration(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        let total_secs = ms / 1000;
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        if secs == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {secs}s")
+        }
+    }
+}
+
 /// Extracts a clean single-line argument summary (`cmd`, `query`, `url`, `path`, …)
 /// for compact timeline rows.
 pub fn tool_summary_preview(arguments_json: &str) -> String {
@@ -337,6 +355,34 @@ impl ToolCallCard {
         &self.summary_preview
     }
 
+    /// Concise single-line result/outcome preview for compact timeline rows:
+    /// prefers diff stats (`+A -D`) when edits exist, first error line on failure,
+    /// then argument summary.
+    pub fn compact_result_summary(&self) -> String {
+        if let Some(diff) = &self.diff {
+            let adds = diff.total_additions();
+            let dels = diff.total_deletions();
+            if self.summary_preview.is_empty() {
+                return format!("+{adds} \u{2212}{dels}");
+            }
+            return format!("{} (+{adds} \u{2212}{dels})", self.summary_preview);
+        }
+        if self.status == ToolStatus::Failed {
+            if let Some(err_line) = self
+                .output_text
+                .as_deref()
+                .and_then(|out| out.lines().map(str::trim).find(|l| !l.is_empty()))
+            {
+                let truncated: String = err_line.chars().take(72).collect();
+                if err_line.chars().count() > 72 {
+                    return format!("{truncated}…");
+                }
+                return truncated;
+            }
+        }
+        self.summary_preview.clone()
+    }
+
     pub fn with_presentation(mut self, presentation: ExtensionStructuredCard) -> Self {
         self.set_presentation(Some(presentation));
         self
@@ -445,7 +491,7 @@ impl ToolCallCard {
         let icon = tool_icon(&self.tool_name);
         let duration_str = self
             .duration_ms
-            .map(|ms| format!("{}ms", ms))
+            .map(format_duration)
             .unwrap_or_default();
 
         div()
@@ -800,7 +846,7 @@ impl ToolCallCard {
             .rounded(px(8.0))
             .border_1()
             .border_color(theme.mockup_border)
-            .bg(theme.mockup_surface)
+            .bg(theme.mockup_surface_raised)
             .overflow_hidden()
             .child(self.render_input_fold(
                 theme,

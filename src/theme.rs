@@ -60,6 +60,7 @@ impl ThemePreset {
                 theme.mockup_body = rgb(0x080b12);
                 theme.mockup_sidebar = rgb(0x0d121b);
                 theme.mockup_surface = rgb(0x151c28);
+                theme.mockup_surface_raised = rgb(0x1b2534);
                 theme.mockup_hover = rgb(0x1d2735);
                 theme.mockup_chip = rgb(0x1a2330);
                 theme.mockup_border = rgb(0x273346);
@@ -80,6 +81,7 @@ impl ThemePreset {
                 theme.mockup_inline_code_bg = rgb(0x202b3b);
                 theme.mockup_accent_border = rgba(0x8ab4ff4d);
                 theme.mockup_accent_chip_bg = rgba(0x8ab4ff24);
+                theme.focus_ring = rgba(0x8ab4ff8c);
             }
             Self::Mono => {
                 theme.accent_blue = rgb(0xd4d4d4);
@@ -87,6 +89,7 @@ impl ThemePreset {
                 theme.mockup_body = rgb(0x080808);
                 theme.mockup_sidebar = rgb(0x0d0d0d);
                 theme.mockup_surface = rgb(0x171717);
+                theme.mockup_surface_raised = rgb(0x1d1d1d);
                 theme.mockup_hover = rgb(0x222222);
                 theme.mockup_chip = rgb(0x202020);
                 theme.mockup_border = rgb(0x343434);
@@ -107,7 +110,57 @@ impl ThemePreset {
                 theme.mockup_inline_code_bg = rgb(0x242424);
                 theme.mockup_accent_border = rgba(0xd4d4d44d);
                 theme.mockup_accent_chip_bg = rgba(0xd4d4d424);
+                theme.focus_ring = rgba(0xe5e5e58c);
             }
+        }
+    }
+}
+
+/// Standardized corner radii across HEX Desktop:
+/// `6px` controls, `10px` rows, `14px` panels, `18px` composer.
+pub struct RadiusTokens;
+
+impl RadiusTokens {
+    pub const CONTROL: f32 = 6.0;
+    pub const ROW: f32 = 10.0;
+    pub const PANEL: f32 = 14.0;
+    pub const COMPOSER: f32 = 18.0;
+}
+
+/// Optional interface text scaling for accessibility & larger-type preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceTextSize {
+    #[default]
+    Standard,
+    Large,
+    ExtraLarge,
+}
+
+impl InterfaceTextSize {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Large, Self::ExtraLarge];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Large => "large",
+            Self::ExtraLarge => "extra_large",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Large => "Large",
+            Self::ExtraLarge => "Extra large",
+        }
+    }
+
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Standard => 1.0,
+            Self::Large => 1.125,
+            Self::ExtraLarge => 1.25,
         }
     }
 }
@@ -200,13 +253,13 @@ impl Default for TypographyTokens {
                 "system-ui".into(),
                 "sans-serif".into(),
             ],
-            title_size: px(15.0),
+            title_size: px(16.0),
             title_weight: FontWeight::SEMIBOLD,
-            body_size: px(13.0),
+            body_size: px(14.0),
             body_weight: FontWeight::NORMAL,
             code_size: px(12.0),
             code_weight: FontWeight::NORMAL,
-            caption_size: px(11.0),
+            caption_size: px(12.0),
             caption_weight: FontWeight::NORMAL,
         }
     }
@@ -217,8 +270,11 @@ impl Default for TypographyTokens {
 pub struct HermesTheme {
     pub preset: ThemePreset,
     pub density: InterfaceDensity,
+    pub text_size: InterfaceTextSize,
     /// Electric Blue accent for focus and active indicators (#7aa7ff).
     pub accent_blue: Rgba,
+    /// Keyboard focus ring outline tint across all themes.
+    pub focus_ring: Rgba,
     /// Sage green for diff additions and test passes (#8fbf93).
     pub sage_fg: Rgba,
     /// Sage background tint for addition lines (12% alpha / rgba(0x8fbf931f)).
@@ -240,6 +296,10 @@ pub struct HermesTheme {
     pub mockup_sidebar: Rgba,
     /// Composer / card surface (#171717).
     pub mockup_surface: Rgba,
+    /// Raised, short-lived surfaces such as the composer and command palette.
+    /// Keeping this distinct from the ordinary card surface lets the workspace
+    /// retain depth without drawing a border around every piece of content.
+    pub mockup_surface_raised: Rgba,
     /// Hover surface (#1e1e1e).
     pub mockup_hover: Rgba,
     /// Chip background (#1d1d1d).
@@ -295,7 +355,9 @@ impl Default for HermesTheme {
         Self {
             preset: ThemePreset::Hermes,
             density: InterfaceDensity::Comfortable,
+            text_size: InterfaceTextSize::Standard,
             accent_blue: rgb(0x7aa7ff),
+            focus_ring: rgba(0x7aa7ff8c),
             sage_fg: rgb(0x8fbf93),
             sage_bg: rgba(0x8fbf931f),
             rose_fg: rgb(0xc98b8b),
@@ -305,6 +367,7 @@ impl Default for HermesTheme {
             mockup_body: rgb(0x0a0a0a),
             mockup_sidebar: rgb(0x101010),
             mockup_surface: rgb(0x171717),
+            mockup_surface_raised: rgb(0x1c1c1e),
             mockup_hover: rgb(0x1e1e1e),
             mockup_chip: rgb(0x1d1d1d),
             mockup_border: rgb(0x222222),
@@ -348,9 +411,23 @@ impl HermesTheme {
     }
 
     pub fn configured(preset: ThemePreset, density: InterfaceDensity) -> Self {
+        Self::configured_with_text_scale(preset, density, InterfaceTextSize::Standard)
+    }
+
+    pub fn configured_with_text_scale(
+        preset: ThemePreset,
+        density: InterfaceDensity,
+        text_size: InterfaceTextSize,
+    ) -> Self {
         let mut theme = Self::default();
         theme.preset = preset;
         theme.density = density;
+        theme.text_size = text_size;
+        let s = text_size.scale();
+        theme.typography.title_size = px((16.0 * s).round());
+        theme.typography.body_size = px((14.0 * s).round());
+        theme.typography.code_size = px((12.0 * s).round());
+        theme.typography.caption_size = px((12.0 * s).round());
         preset.apply(&mut theme);
         theme
     }
@@ -385,6 +462,7 @@ impl HermesTheme {
                 0 => self.mockup_canvas = value,
                 1 => {
                     self.mockup_surface = value;
+                    self.mockup_surface_raised = value;
                     self.mockup_inline_code_bg = value;
                 }
                 2 => {
@@ -408,6 +486,23 @@ impl HermesTheme {
 
     pub fn space(&self, base: f32) -> Pixels {
         px(base * self.density.scale())
+    }
+
+    /// Scales a typographic point size using the configured interface text scale.
+    #[inline]
+    pub fn font(&self, base: f32) -> Pixels {
+        px(base * self.text_size.scale())
+    }
+
+    /// Scales a line height proportionally using the configured interface text scale.
+    #[inline]
+    pub fn line_height(&self, base: f32) -> Pixels {
+        px(base * self.text_size.scale())
+    }
+
+    #[inline]
+    pub fn focus_ring(&self) -> Rgba {
+        self.focus_ring
     }
 
     // --- Color Getters ---
@@ -688,12 +783,12 @@ mod tests {
     #[test]
     fn test_typography_hierarchy() {
         let theme = HermesTheme::default();
-        assert_eq!(theme.title_size(), px(15.0));
+        assert_eq!(theme.title_size(), px(16.0));
         assert_eq!(theme.title_weight(), FontWeight::SEMIBOLD);
-        assert_eq!(theme.body_size(), px(13.0));
+        assert_eq!(theme.body_size(), px(14.0));
         assert_eq!(theme.body_weight(), FontWeight::NORMAL);
         assert_eq!(theme.code_size(), px(12.0));
-        assert_eq!(theme.caption_size(), px(11.0));
+        assert_eq!(theme.caption_size(), px(12.0));
 
         assert!(theme
             .font_mono()

@@ -203,6 +203,75 @@ fn test_theme_wcag_contrast_ratios() {
 }
 
 #[test]
+fn test_all_theme_presets_wcag_contrast_and_focus() {
+    for preset in ThemePreset::ALL {
+        let theme = HermesTheme::configured_with_text_scale(
+            preset,
+            InterfaceDensity::Comfortable,
+            InterfaceTextSize::Large,
+        );
+        // Scaled typography must reflect InterfaceTextSize::Large (1.125×).
+        assert_eq!(theme.body_size(), px(16.0));
+        assert_eq!(theme.title_size(), px(18.0));
+
+        // Focus ring must stay opaque enough to discern around controls/rows.
+        assert!(
+            theme.focus_ring().a >= 0.45,
+            "{preset:?} focus ring alpha too weak"
+        );
+
+        for (surface_name, bg) in [
+            ("canvas", theme.mockup_canvas),
+            ("sidebar", theme.mockup_sidebar),
+            ("surface", theme.mockup_surface),
+            ("surface_raised", theme.mockup_surface_raised),
+        ] {
+            let bright = contrast_ratio(theme.mockup_text_bright, bg);
+            assert!(
+                bright >= 9.0,
+                "{preset:?} bright text on {surface_name} failed contrast: {bright:.2}:1"
+            );
+            let body = contrast_ratio(theme.mockup_text_base, bg);
+            assert!(
+                body >= 7.0,
+                "{preset:?} body text on {surface_name} failed AAA contrast: {body:.2}:1"
+            );
+            let muted = contrast_ratio(theme.mockup_text_muted, bg);
+            assert!(
+                muted >= 4.5,
+                "{preset:?} muted text on {surface_name} failed AA contrast: {muted:.2}:1"
+            );
+            let dim = contrast_ratio(theme.mockup_text_dim, bg);
+            assert!(
+                dim >= 4.2,
+                "{preset:?} dim text on {surface_name} too low contrast: {dim:.2}:1"
+            );
+        }
+
+        // Semantic status & primary action colors stay AA-legible on canvas & surface.
+        for (fg_name, fg) in [
+            ("accent", theme.accent_blue()),
+            ("sage", theme.sage_fg()),
+            ("rose", theme.rose_fg()),
+            ("warning", theme.warning_amber()),
+        ] {
+            let cr = contrast_ratio(fg, theme.mockup_surface);
+            assert!(
+                cr >= 4.5,
+                "{preset:?} {fg_name} on surface failed 4.5:1 AA: {cr:.2}:1"
+            );
+        }
+
+        // Light accent fills (primary buttons) paired with theme.mockup_body text.
+        let btn_cr = contrast_ratio(theme.accent_blue(), theme.mockup_body);
+        assert!(
+            btn_cr >= 7.0,
+            "{preset:?} primary button label contrast on accent fill too low: {btn_cr:.2}:1"
+        );
+    }
+}
+
+#[test]
 fn test_window_config_defaults_and_metal_options() {
     let config = WindowConfig::default();
     assert_eq!(config.width, px(1440.0));
@@ -287,7 +356,7 @@ async fn test_app_shell_state_in_test_context(cx: &mut TestAppContext) {
         let theme = HermesTheme::get(cx);
         assert_eq!((theme.mockup_canvas.r * 255.0).round() as u8, 0x14);
         assert_eq!((theme.mockup_surface.r * 255.0).round() as u8, 0x17);
-        assert_eq!(theme.title_size(), px(15.0));
+        assert_eq!(theme.title_size(), px(16.0));
     });
 
     // P6: the legacy DesktopWindow root view was retired; ChatView owns

@@ -241,7 +241,7 @@ async fn test_full_app_shell_in_gpui_context(cx: &mut TestAppContext) {
 
 #[test]
 fn test_approval_card_lifecycle_in_feed() {
-    assert_eq!(ApprovalCardState::Pending.label(), "Needs you");
+    assert_eq!(ApprovalCardState::Pending.label(), "Needs your decision");
     assert_eq!(ApprovalCardState::Approved.label(), "Approved");
     assert_eq!(ApprovalCardState::Denied.label(), "Denied");
 

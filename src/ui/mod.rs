@@ -8,6 +8,8 @@ pub mod home;
 pub mod composer;
 pub mod diff_view;
 pub mod feed;
+pub mod find;
+pub mod interaction;
 pub mod markdown;
 pub mod message;
 pub mod modals;
@@ -31,11 +33,15 @@ pub use composer::{
     context_bar, context_label, glow_card, PromptComposer, SESSION_PLACEHOLDER,
 };
 pub use diff_view::{line_background, line_foreground, line_prefix, DiffView};
-pub use feed::{ApprovalCard, ApprovalCardState, MessageFeed, MessageItem};
+pub use feed::{
+    ApprovalCard, ApprovalCardState, EmptyStateActions, EmptyStateContext, MessageFeed, MessageItem,
+};
 pub use message::{AssistantMessageView, UserMessageCard, WorkStep};
 pub use modals::{
-    render_modal_container, ActiveModal, CommandPaletteModal, ModelEntry, ModelPickerModal,
-    PaletteAction, PaletteItem, ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult,
+    render_modal_container, ActiveModal, ChangesInteraction, ChangesKey, ChangesModal,
+    CheckpointsInteraction, CheckpointsKey, CheckpointsModal, CommandPaletteModal, ModelEntry,
+    ModelPickerModal, PaletteAction, PaletteItem, ToolApprovalChoice, ToolApprovalModal,
+    ToolApprovalResult,
 };
 pub use model_pill::{provider_dot_color, ModelSelectorPill, SendButton};
 pub use pill::{mockup_icon_button, mockup_pill, mockup_pill_chevron};

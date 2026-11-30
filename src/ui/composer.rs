@@ -32,8 +32,8 @@ pub const GLOW_MAX_ALPHA: f32 = 0.70;
 /// Halo overhang past the card edge (mockup `inset:-2px`).
 pub const HALO_INSET: f32 = 2.0;
 
-/// Halo corner radius (mockup `border-radius:26px`).
-pub const HALO_RADIUS: f32 = 26.0;
+/// Halo corner radius. The calmer composer uses a close-fitting 20px rim.
+pub const HALO_RADIUS: f32 = 20.0;
 
 /// Halo blur emulated by stacked shadows (mockup `filter:blur(16px)`).
 pub const HALO_BLUR: f32 = 16.0;
@@ -48,19 +48,20 @@ pub const GLOW_START_ALPHA: f32 = 0.6;
 /// `.08` dip is approximated away — GPUI gradients have exactly two stops).
 pub const GLOW_END_ALPHA: f32 = 0.4;
 
-/// Static halo opacity at rest (calmer than the original 0.50 resting value).
-pub const HALO_STATIC_OPACITY: f32 = 0.42;
+/// Static halo opacity at rest. Blue is reserved for focus and active work,
+/// rather than making the idle composer read as a permanent primary action.
+pub const HALO_STATIC_OPACITY: f32 = 0.18;
 
-/// Composer card corner radius (mockup `border-radius:24px`).
-pub const CARD_RADIUS: f32 = 24.0;
+/// Composer card corner radius.
+pub const CARD_RADIUS: f32 = 18.0;
 
 /// Composer card padding (mockup `padding:20px 22px 14px 22px`).
 pub const CARD_PADDING_TOP: f32 = 20.0;
 pub const CARD_PADDING_X: f32 = 22.0;
 pub const CARD_PADDING_BOTTOM: f32 = 14.0;
 
-/// Gap between the composer input row and its toolbar (mockup `gap:30px`).
-pub const COMPOSER_COLUMN_GAP: f32 = 30.0;
+/// Gap between the composer input row and its toolbar.
+pub const COMPOSER_COLUMN_GAP: f32 = 22.0;
 
 /// Context bar width (matches `FEED_COLUMN_WIDTH`).
 pub const CONTEXT_BAR_WIDTH: f32 = 760.0;
@@ -286,7 +287,7 @@ pub fn glow_card_with_bloom(
         .relative()
         .w_full()
         .rounded(px(CARD_RADIUS))
-        .bg(theme.mockup_surface)
+        .bg(theme.mockup_surface_raised)
         .border_1()
         .border_color(border_color)
         .pt(theme.space(CARD_PADDING_TOP))
@@ -551,7 +552,11 @@ mod glow_tests {
         for i in 0..=100 {
             let phase = i as f32 / 100.0;
             let next = (i + 1) as f32 / 100.0;
-            assert!(glow_entrance_opacity(phase) <= glow_entrance_opacity(next));
+            if HALO_STATIC_OPACITY >= GLOW_MIN_ALPHA {
+                assert!(glow_entrance_opacity(phase) <= glow_entrance_opacity(next));
+            } else {
+                assert!(glow_entrance_opacity(phase) >= glow_entrance_opacity(next));
+            }
         }
     }
 

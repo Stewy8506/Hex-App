@@ -14,9 +14,13 @@
 pub mod account;
 pub mod approval;
 pub mod branch_picker;
+pub mod changes;
+pub mod checkpoints;
 pub mod extensions;
 pub mod model_picker;
 pub mod palette;
+pub mod processes;
+pub mod quick_ask;
 pub mod session_actions;
 pub mod settings;
 pub mod text_input;
@@ -24,6 +28,10 @@ pub mod text_input;
 pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModal, AccountMode};
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
 pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
+pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
+pub use checkpoints::{
+    CheckpointsHandler, CheckpointsInteraction, CheckpointsKey, CheckpointsModal,
+};
 pub use extensions::{
     ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ExtensionsTab,
     EXTENSIONS_CARD_WIDTH,
@@ -32,6 +40,13 @@ pub use model_picker::{
     ModelEntry, ModelPickerActions, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
 };
 pub use palette::{CommandPaletteModal, PaletteAction, PaletteItem};
+pub use processes::{
+    ProcessEntry, ProcessState, ProcessesHandler, ProcessesInteraction, ProcessesKey,
+    ProcessesModal,
+};
+pub use quick_ask::{
+    QuickAskAnswer, QuickAskHandler, QuickAskInteraction, QuickAskKey, QuickAskModal, QuickAskPhase,
+};
 pub use session_actions::{
     SessionActionHandler, SessionActionInteraction, SessionActionModal, SessionActionOutcome,
     SessionSearchModal,
@@ -57,6 +72,14 @@ pub enum ActiveModal {
     Palette(CommandPaletteModal),
     /// Git branch switcher & creator opened from the Home dock.
     BranchPicker(BranchPickerModal),
+    /// Working-tree review and in-app commit surface.
+    Changes(ChangesModal),
+    /// Spotlight-style quick ask overlay answered by a throwaway session.
+    QuickAsk(QuickAskModal),
+    /// Background process supervisor: list, tail, and stop runtime PTY sessions.
+    Processes(ProcessesModal),
+    /// Workspace checkpoint browser and restore surface.
+    Checkpoints(CheckpointsModal),
     /// Model selector dialog.
     ModelPicker(ModelPickerModal),
     /// Native extension discovery and lifecycle manager.
@@ -97,8 +120,8 @@ impl ActiveModal {
     }
 }
 
-/// Modal card corner radius (derived token language, plan P5: radius 14–24).
-pub const MODAL_CARD_RADIUS: f32 = 16.0;
+/// Modal card corner radius (standardized 14px panel radius).
+pub const MODAL_CARD_RADIUS: f32 = crate::theme::RadiusTokens::PANEL;
 
 /// Width for form modals (account sign-in / device list).
 pub const MODAL_CARD_WIDTH_WIDE: f32 = 440.0;
@@ -379,8 +402,8 @@ mod tests {
 
     #[test]
     fn test_modal_container_tokens() {
-        // Plan P5: modal card radius is derived within the 14–24 band.
-        assert_eq!(MODAL_CARD_RADIUS, 16.0);
+        // Standardized panel radius (14px).
+        assert_eq!(MODAL_CARD_RADIUS, crate::theme::RadiusTokens::PANEL);
         assert!((14.0..=24.0).contains(&MODAL_CARD_RADIUS));
 
         // Scrim: 70% black over the #141414 canvas.

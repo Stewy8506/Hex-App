@@ -11,14 +11,20 @@
 
 pub mod acp_bridge;
 pub mod chat;
+pub mod drafts;
 pub mod fonts;
+pub mod git_checkpoints;
+pub mod git_review;
 pub mod menu;
 pub mod platform;
 pub mod preferences;
+pub mod prompt_queue;
+pub mod session_fork;
 pub mod shortcuts;
 pub mod theme;
 pub mod ui;
 pub mod window;
+pub mod workspace_files;
 
 pub use acp_bridge::{AcpBridge, AcpEvent};
 pub use chat::{init_app, open_chat_window, ChatView};

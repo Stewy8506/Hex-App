@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::theme::{InterfaceDensity, ThemePreset};
+use crate::theme::{InterfaceDensity, InterfaceTextSize, ThemePreset};
 use crate::ui::modals::ModelEntry;
 use crate::ui::motion::MotionPreference;
 
@@ -39,6 +39,8 @@ pub struct DesktopPreferences {
     pub theme: ThemePreset,
     /// Selected spacing scale (`comfortable` or `compact`).
     pub density: InterfaceDensity,
+    /// Selected interface text size (`standard`, `large`, or `extra_large`).
+    pub text_size: InterfaceTextSize,
     /// Per-action shortcut overrides keyed by [`crate::shortcuts::ShortcutId::id`];
     /// an empty string explicitly unbinds the action.
     pub keybindings: BTreeMap<String, String>,
@@ -72,6 +74,7 @@ impl Default for DesktopPreferences {
             motion: MotionPreference::default(),
             theme: ThemePreset::default(),
             density: InterfaceDensity::default(),
+            text_size: InterfaceTextSize::default(),
             keybindings: BTreeMap::new(),
             approval_badges: true,
             update_badges: true,
@@ -195,24 +198,30 @@ impl DesktopPreferences {
 }
 
 fn default_path() -> Option<PathBuf> {
+    default_config_dir().map(|dir| dir.join("preferences.json"))
+}
+
+/// OS-specific `hex-desktop` configuration directory shared by preferences,
+/// drafts, and other local desktop state files.
+pub(crate) fn default_config_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         env::var_os("HOME")
             .map(PathBuf::from)
-            .map(|home| home.join("Library/Application Support/hex-desktop/preferences.json"))
+            .map(|home| home.join("Library/Application Support/hex-desktop"))
     }
     #[cfg(windows)]
     {
         env::var_os("APPDATA")
             .map(PathBuf::from)
-            .map(|root| root.join("hex-desktop/preferences.json"))
+            .map(|root| root.join("hex-desktop"))
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .map(|root| root.join("hex-desktop/preferences.json"))
+            .map(|root| root.join("hex-desktop"))
     }
 }
 

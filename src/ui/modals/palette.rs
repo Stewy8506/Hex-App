@@ -51,6 +51,10 @@ pub enum PaletteAction {
     SwitchMode(SessionMode),
     OpenSettings,
     OpenExtensions,
+    ReviewChanges,
+    OpenCheckpoints,
+    OpenQuickAsk,
+    OpenProcesses,
     OpenSetting(String),
     ToggleSidebar,
     SelectSession(String),
@@ -218,6 +222,26 @@ impl CommandPaletteModal {
         items.push(
             PaletteItem::new("act_add_project", "Add Project...", PaletteCategory::Actions, "folder", PaletteAction::AddProject)
                 .with_subtitle("Open or register a HEX project workspace"),
+        );
+        items.push(
+            PaletteItem::new("act_review_changes", "Review Changes", PaletteCategory::Actions, "git-branch", PaletteAction::ReviewChanges)
+                .with_subtitle("Inspect the working tree and commit selected files")
+                .with_shortcut("\u{2318}\u{21e7}G"),
+        );
+        items.push(
+            PaletteItem::new("act_open_checkpoints", "Checkpoints...", PaletteCategory::Actions, "refresh", PaletteAction::OpenCheckpoints)
+                .with_subtitle("Browse workspace snapshots and restore one")
+                .with_shortcut("\u{2318}\u{21e7}H"),
+        );
+        items.push(
+            PaletteItem::new("act_quick_ask", "Quick Ask...", PaletteCategory::Actions, "sparkles", PaletteAction::OpenQuickAsk)
+                .with_subtitle("Ask the agent without leaving the current view")
+                .with_shortcut("\u{2318}\u{21e7}K"),
+        );
+        items.push(
+            PaletteItem::new("act_open_processes", "Background Processes...", PaletteCategory::Actions, "terminal", PaletteAction::OpenProcesses)
+                .with_subtitle("Inspect and stop runtime PTY sessions")
+                .with_shortcut("\u{2318}\u{21e7}J"),
         );
 
         // Navigation

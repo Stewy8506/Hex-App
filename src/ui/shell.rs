@@ -22,18 +22,19 @@ pub const TRAFFIC_LIGHT_GUTTER: f32 = 80.0;
 pub const HEADER_PADDING_X: f32 = 20.0;
 /// Header icon-button SVG size.
 pub const HEADER_ICON: f32 = 16.0;
-/// Segmented control: container radius 12, padding 3, gap 2; buttons 32×32
-/// radius 8 with 16px icons.
-pub const SEGMENTED_RADIUS: f32 = 12.0;
+/// Segmented control: row container radius 10, padding 3, gap 2; buttons 32×32
+/// control radius 6 with 16px icons.
+pub const SEGMENTED_RADIUS: f32 = crate::theme::RadiusTokens::ROW;
 pub const SEGMENTED_PADDING: f32 = 3.0;
 pub const SEGMENTED_GAP: f32 = 2.0;
 pub const SEGMENT_BUTTON: f32 = 32.0;
-pub const SEGMENT_BUTTON_RADIUS: f32 = 8.0;
+pub const SEGMENT_BUTTON_RADIUS: f32 = crate::theme::RadiusTokens::CONTROL;
 pub const SEGMENT_ICON: f32 = 16.0;
 /// Header view slot: one active segmented button, container padding, and gutter.
 pub const HEADER_VIEW_WIDTH: f32 = SEGMENT_BUTTON + 2.0 * SEGMENTED_PADDING + HEADER_PADDING_X;
-/// Header actions: notifications, local device, settings, and right sidebar toggle.
-pub const HEADER_ACTION_COUNT: f32 = 4.0;
+/// Header actions: notifications, settings, and the contextual work rail.
+/// Account and device management remain available from the sidebar footer.
+pub const HEADER_ACTION_COUNT: f32 = 3.0;
 pub const HEADER_ACTIONS_WIDTH: f32 = HEADER_ACTION_COUNT * SEGMENT_BUTTON + HEADER_PADDING_X;
 
 /// Top-level application shell GPUI component.
@@ -116,6 +117,34 @@ impl AppShell {
     /// Open the git branch picker modal from the Home dock.
     pub fn open_branch_picker(&mut self, modal: crate::ui::modals::BranchPickerModal) {
         self.push_modal(ActiveModal::BranchPicker(modal));
+    }
+
+    /// Open (or refresh) the working-tree review modal.
+    pub fn open_changes(&mut self, modal: crate::ui::modals::ChangesModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Changes(_)));
+        self.push_modal(ActiveModal::Changes(modal));
+    }
+
+    /// Open (or refresh) the workspace checkpoint browser.
+    pub fn open_checkpoints(&mut self, modal: crate::ui::modals::CheckpointsModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Checkpoints(_)));
+        self.push_modal(ActiveModal::Checkpoints(modal));
+    }
+
+    /// Open the quick ask overlay, replacing any earlier one.
+    pub fn open_quick_ask(&mut self, modal: crate::ui::modals::QuickAskModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::QuickAsk(_)));
+        self.push_modal(ActiveModal::QuickAsk(modal));
+    }
+
+    /// Open (or refresh) the runtime background process supervisor.
+    pub fn open_processes(&mut self, modal: crate::ui::modals::ProcessesModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Processes(_)));
+        self.push_modal(ActiveModal::Processes(modal));
     }
 
     /// Open Model Picker over the live backend catalog (B32).
@@ -307,15 +336,15 @@ mod tests {
         assert_eq!(HEADER_HEIGHT, 44.0);
         assert_eq!(HEADER_PADDING_X, 20.0);
         assert_eq!(HEADER_ICON, 16.0);
-        assert_eq!(SEGMENTED_RADIUS, 12.0);
+        assert_eq!(SEGMENTED_RADIUS, crate::theme::RadiusTokens::ROW);
         assert_eq!(SEGMENTED_PADDING, 3.0);
         assert_eq!(SEGMENTED_GAP, 2.0);
         assert_eq!(SEGMENT_BUTTON, 32.0);
-        assert_eq!(SEGMENT_BUTTON_RADIUS, 8.0);
+        assert_eq!(SEGMENT_BUTTON_RADIUS, crate::theme::RadiusTokens::CONTROL);
         assert_eq!(SEGMENT_ICON, 16.0);
         assert_eq!(HEADER_VIEW_WIDTH, 58.0);
-        assert_eq!(HEADER_ACTION_COUNT, 4.0);
-        assert_eq!(HEADER_ACTIONS_WIDTH, 148.0);
+        assert_eq!(HEADER_ACTION_COUNT, 3.0);
+        assert_eq!(HEADER_ACTIONS_WIDTH, 116.0);
         // Segmented container #191919 / border #232323; active button #262626.
         assert_eq!(theme.mockup_dock, rgb(0x191919));
         assert_eq!(theme.mockup_dock_border, rgb(0x232323));

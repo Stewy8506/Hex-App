@@ -9,7 +9,9 @@ use gpui::*;
 
 use crate::preferences::DesktopPreferences;
 use crate::shortcuts::{self, ShortcutId};
-use crate::theme::{HermesTheme, InterfaceDensity, MockupTypeScale, ThemePreset};
+use crate::theme::{
+    HermesTheme, InterfaceDensity, InterfaceTextSize, MockupTypeScale, ThemePreset,
+};
 use crate::ui::modals::text_input::{
     backspace as text_backspace, delete as text_delete, insert_text, move_horizontal,
     move_to as text_move_to, move_to_edge, select_all, selected_text,
@@ -180,7 +182,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 46] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 47] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -309,6 +311,15 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 46] = [
         description: "Spacing used by navigation, messages, and controls.",
         kind: SettingKind::Choice {
             fallback: &["comfortable", "compact"],
+        },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Appearance,
+        key: "desktop.text_size",
+        label: "Text size",
+        description: "Interface text scaling across navigation, chat, and controls.",
+        kind: SettingKind::Choice {
+            fallback: &["standard", "large", "extra_large"],
         },
     },
     SettingDescriptor {
@@ -507,6 +518,10 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
         .iter()
         .map(|density| density.id().to_string())
         .collect();
+    let text_size_options: Vec<String> = InterfaceTextSize::ALL
+        .iter()
+        .map(|size| size.id().to_string())
+        .collect();
     let motion_options: Vec<String> = MotionPreference::ALL
         .iter()
         .map(|motion| motion.id().to_string())
@@ -546,6 +561,7 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
             options: match descriptor.key {
                 "desktop.theme" => theme_options.clone(),
                 "desktop.density" => density_options.clone(),
+                "desktop.text_size" => text_size_options.clone(),
                 "desktop.motion" => motion_options.clone(),
                 "desktop.sidebar" => sidebar_options.clone(),
                 "desktop.notifications.approval_badges"
@@ -556,6 +572,7 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
             value: Some(match descriptor.key {
                 "desktop.theme" => preferences.theme.id().to_string(),
                 "desktop.density" => preferences.density.id().to_string(),
+                "desktop.text_size" => preferences.text_size.id().to_string(),
                 "desktop.motion" => preferences.motion.id().to_string(),
                 "desktop.sidebar" => {
                     if preferences.sidebar_collapsed {
@@ -3213,6 +3230,15 @@ impl SettingsModal {
                     ("desktop.density", Some("compact")) => {
                         preferences.density = InterfaceDensity::Compact
                     }
+                    ("desktop.text_size", Some("standard")) => {
+                        preferences.text_size = InterfaceTextSize::Standard
+                    }
+                    ("desktop.text_size", Some("large")) => {
+                        preferences.text_size = InterfaceTextSize::Large
+                    }
+                    ("desktop.text_size", Some("extra_large")) => {
+                        preferences.text_size = InterfaceTextSize::ExtraLarge
+                    }
                     ("desktop.motion", Some("system")) => {
                         preferences.motion = MotionPreference::System
                     }
@@ -4266,7 +4292,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 34 + keyboard_count);
+        assert_eq!(modal.fields.len(), 35 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 14);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -4274,9 +4300,10 @@ mod tests {
         assert_eq!(modal.fields[13].key(), "retention.autoVacuum");
         assert_eq!(modal.fields[14].key(), "notifications.approvals");
         assert_eq!(modal.fields[15].key(), "notifications.alerts");
-        assert_eq!(modal.fields[18].key(), "desktop.motion");
-        assert_eq!(modal.fields[19].key(), "desktop.sidebar");
-        assert_eq!(modal.fields[20].key(), "desktop.keybind.command_palette");
+        assert_eq!(modal.fields[18].key(), "desktop.text_size");
+        assert_eq!(modal.fields[19].key(), "desktop.motion");
+        assert_eq!(modal.fields[20].key(), "desktop.sidebar");
+        assert_eq!(modal.fields[21].key(), "desktop.keybind.command_palette");
         assert_eq!(modal.dirty_count(), 0);
 
         // Choice cycling from the set value; dirty count follows.
@@ -5395,7 +5422,7 @@ mod tests {
         modal.apply_view(&sample_view());
 
         assert_eq!(modal.active_section, SettingsSection::Model);
-        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 32]);
+        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 33]);
         modal.handle_key("down");
         assert_eq!(modal.selected, 1);
 
@@ -5413,27 +5440,27 @@ mod tests {
 
         modal.handle_key("pageup");
         assert_eq!(modal.active_section, SettingsSection::Keyboard);
-        assert_eq!(modal.section_indices().first(), Some(&20));
+        assert_eq!(modal.section_indices().first(), Some(&21));
         assert_eq!(
             modal.section_indices().last(),
             Some(&(modal.fields.len() - 15))
         );
-        assert_eq!(modal.selected, 20);
+        assert_eq!(modal.selected, 21);
 
         modal.handle_key("pageup");
         assert_eq!(modal.active_section, SettingsSection::MotionDisplay);
-        assert_eq!(modal.section_indices(), vec![18, 19]);
-        assert_eq!(modal.selected, 18);
-        modal.handle_key("down");
+        assert_eq!(modal.section_indices(), vec![19, 20]);
         assert_eq!(modal.selected, 19);
+        modal.handle_key("down");
+        assert_eq!(modal.selected, 20);
         modal.handle_key("down");
         assert_eq!(modal.selected, modal.fields.len());
         modal.handle_key("down");
-        assert_eq!(modal.selected, 18);
+        assert_eq!(modal.selected, 19);
 
         modal.handle_key("pageup");
         assert_eq!(modal.active_section, SettingsSection::Appearance);
-        assert_eq!(modal.section_indices(), vec![16, 17]);
+        assert_eq!(modal.section_indices(), vec![16, 17, 18]);
         assert_eq!(modal.selected, 16);
 
         modal.select_section(SettingsSection::Runtime);
@@ -5585,7 +5612,7 @@ mod tests {
         assert!(!modal.editing);
         assert_eq!(modal.selected, 1);
         assert_eq!(modal.fields[0].display(), "geminix");
-        assert_eq!(modal.fields[1].display(), "gemini-2.5-pro");
+        assert_eq!(modal.fields[1].display(), "gemini-3.8-flash");
 
         let effort_idx = modal
             .fields
@@ -5712,8 +5739,9 @@ mod tests {
         modal.apply_view(&sample_view());
         assert_eq!(modal.fields[16].display(), "mono");
         assert_eq!(modal.fields[17].display(), "comfortable");
-        assert_eq!(modal.fields[18].display(), "full");
-        assert_eq!(modal.fields[19].display(), "expanded");
+        assert_eq!(modal.fields[18].display(), "standard");
+        assert_eq!(modal.fields[19].display(), "full");
+        assert_eq!(modal.fields[20].display(), "expanded");
         assert_eq!(modal.desktop_dirty_count(), 4);
 
         modal.desktop_preferences = changed;

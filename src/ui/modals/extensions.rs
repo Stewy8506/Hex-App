@@ -3588,6 +3588,44 @@ fn infer_logo_slug(id: &str, name: &str, category: &str) -> &'static str {
     let text = format!("{id} {name} {category}").to_ascii_lowercase();
     if text.contains("github") {
         "github"
+    } else if text.contains("claude") {
+        "claude"
+    } else if text.contains("anthropic") {
+        "anthropic"
+    } else if text.contains("codex") || text.contains("openai") || text.contains("chatgpt") {
+        "openai"
+    } else if text.contains("gemini") {
+        "gemini"
+    } else if text.contains("cursor") {
+        "cursor"
+    } else if text.contains("raycast") {
+        "raycast"
+    } else if text.contains("xlsx")
+        || text.contains("excel")
+        || text.contains("spreadsheet")
+        || text.contains("sheets")
+    {
+        "excel"
+    } else if text.contains("pdf") || text.contains("acrobat") {
+        "pdf"
+    } else if text.contains("obsidian") || text.contains("note-taking") {
+        "obsidian"
+    } else if text.contains("drive") || text.contains("gdrive") {
+        "googledrive"
+    } else if text.contains("gmail") || text.contains("email") {
+        "gmail"
+    } else if text.contains("calendar") || text.contains("gcal") {
+        "googlecalendar"
+    } else if text.contains("youtube") {
+        "youtube"
+    } else if text.contains("spotify") {
+        "spotify"
+    } else if text.contains("smart-home") || text.contains("homeassistant") || text.contains("home-assistant") {
+        "homeassistant"
+    } else if text.contains("python") || text.contains("pytest") {
+        "python"
+    } else if text.contains("rust") || text.contains("cargo") {
+        "rust"
     } else if text.contains("gitlab") {
         "gitlab"
     } else if text.contains("linear") {
@@ -3650,12 +3688,18 @@ fn infer_logo_slug(id: &str, name: &str, category: &str) -> &'static str {
         "design"
     } else if text.contains("database") || text.contains("sql") || text.contains("data") {
         "database"
+    } else if text.contains("apple")
+        || text.contains("mac")
+        || text.contains("swift")
+        || text.contains("findmy")
+        || text.contains("airtag")
+        || text.contains("icloud")
+    {
+        "apple"
     } else if text.contains("doc") || text.contains("note") || text.contains("research") {
         "docs"
     } else if text.contains("messag") || text.contains("email") || text.contains("chat") {
         "messaging"
-    } else if text.contains("apple") || text.contains("mac") || text.contains("swift") {
-        "apple"
     } else if text.contains("media") || text.contains("creative") || text.contains("video") {
         "media"
     } else if text.contains("security") || text.contains("audit") {
@@ -3683,7 +3727,7 @@ fn fallback_icon_for_slug(slug: &str) -> &'static str {
     }
 }
 
-fn render_logo_badge(
+pub(crate) fn render_logo_badge(
     theme: &HermesTheme,
     icon_path: Option<&str>,
     icon_slug: Option<&str>,

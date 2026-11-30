@@ -8,7 +8,8 @@
 
 pub use gpui::*;
 
-use crate::theme::HermesTheme;
+use crate::theme::{HermesTheme, RadiusTokens};
+use crate::ui::interaction::{resolve_style, ControlClass, ControlState};
 
 /// Minimal themed tooltip view for icon buttons and header pills.
 struct TextTooltip {
@@ -57,8 +58,8 @@ pub const PILL_GAP: f32 = 6.0;
 pub const PILL_CHEVRON_SIZE: f32 = 12.0;
 /// Icon-button (`.ib`) square size.
 pub const ICON_BUTTON_SIZE: f32 = 32.0;
-/// Icon-button corner radius.
-pub const ICON_BUTTON_RADIUS: f32 = 8.0;
+/// Icon-button corner radius (standardized 6px control radius).
+pub const ICON_BUTTON_RADIUS: f32 = RadiusTokens::CONTROL;
 
 /// Mockup pill text tone (`#cfcfcf`).
 pub const PILL_TEXT_HEX: u32 = 0xcfcfcf;
@@ -68,7 +69,8 @@ pub const PILL_CHEVRON_HEX: u32 = 0x858585;
 /// Mockup `.pill` base: bg `#1f1f1f`, radius 99, padding 5px 14px, 14/20
 /// `#cfcfcf`, hover `#272727`.
 pub fn mockup_pill(theme: &HermesTheme) -> Div {
-    mockup_pill_base(theme).hover(|s| s.bg(theme.mockup_pill_hover))
+    let hover = resolve_style(theme, ControlClass::Control, ControlState::Hover);
+    mockup_pill_base(theme).hover(move |s| s.bg(theme.mockup_pill_hover).text_color(hover.fg))
 }
 
 pub fn mockup_pill_base(theme: &HermesTheme) -> Div {
@@ -81,8 +83,8 @@ pub fn mockup_pill_base(theme: &HermesTheme) -> Div {
         .bg(theme.mockup_pill)
         .px(px(PILL_PADDING_X))
         .py(px(PILL_PADDING_Y))
-        .text_size(px(PILL_TEXT_SIZE))
-        .line_height(px(PILL_LINE_HEIGHT))
+        .text_size(theme.font(PILL_TEXT_SIZE))
+        .line_height(theme.line_height(PILL_LINE_HEIGHT))
         .text_color(rgb(PILL_TEXT_HEX))
         .min_w_0()
         .cursor_pointer()
@@ -184,7 +186,7 @@ mod tests {
     #[test]
     fn test_icon_button_geometry_constants_match_mockup() {
         assert_eq!(ICON_BUTTON_SIZE, 32.0);
-        assert_eq!(ICON_BUTTON_RADIUS, 8.0);
+        assert_eq!(ICON_BUTTON_RADIUS, RadiusTokens::CONTROL);
     }
 
     #[test]

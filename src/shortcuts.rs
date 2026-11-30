@@ -55,6 +55,10 @@ declare_actions!(
     ToggleCommandPalette,
     /// Start a fresh conversation session (Cmd+N).
     NewChat,
+    /// Open another independent cockpit window (Cmd+Shift+N).
+    NewWindow,
+    /// Open the spotlight-style quick ask overlay (Cmd+Shift+K).
+    QuickAsk,
     /// Submit current composer prompt to the agent (Cmd+Enter).
     SubmitPrompt,
     /// Cycle Plan, Agent, and Code modes from the composer (Tab / Shift+Tab).
@@ -65,6 +69,16 @@ declare_actions!(
     ToggleRightSidebar,
     /// Open Settings and configuration dialog (Cmd+,).
     OpenSettings,
+    /// Find text within the active conversation (Cmd+F).
+    FindInConversation,
+    /// Quote the selected conversation text into the composer (Cmd+Shift+Q).
+    QuoteSelection,
+    /// Open the working-tree review and commit surface (Cmd+Shift+G).
+    ReviewChanges,
+    /// Open the workspace checkpoint browser (Cmd+Shift+H).
+    OpenCheckpoints,
+    /// Open the background process supervisor (Cmd+Shift+J).
+    OpenProcesses,
     /// Dismiss active modal or cancel active generation (Esc).
     CancelOrDismiss,
     /// Standard macOS Edit actions
@@ -421,6 +435,13 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-c", Copy, None),
         KeyBinding::new("secondary-v", Paste, None),
         KeyBinding::new("secondary-a", SelectAll, None),
+        KeyBinding::new("secondary-f", FindInConversation, None),
+        KeyBinding::new("secondary-shift-q", QuoteSelection, None),
+        KeyBinding::new("secondary-shift-g", ReviewChanges, None),
+        KeyBinding::new("secondary-shift-h", OpenCheckpoints, None),
+        KeyBinding::new("secondary-shift-j", OpenProcesses, None),
+        KeyBinding::new("secondary-shift-k", QuickAsk, None),
+        KeyBinding::new("secondary-shift-n", NewWindow, None),
     ];
     #[cfg(target_os = "windows")]
     {

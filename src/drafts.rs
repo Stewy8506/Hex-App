@@ -1,0 +1,239 @@
+//! Durable per-session composer drafts persisted to `drafts.json`.
+//!
+//! Drafts are disposable local state: corrupt files fall back to empty, empty
+//! drafts are never stored, and writes go through a temporary sibling file so
+//! a crash mid-flush cannot truncate the previous revision.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// Maximum number of sessions with a stored draft; oldest entries are evicted
+/// in a batch once the cap is exceeded.
+const DRAFT_ENTRY_CAP: usize = 200;
+const DRAFT_ENTRY_RETAIN: usize = 128;
+/// Drafts larger than this are kept for the running session but not persisted,
+/// so an accidental paste of a huge log cannot bloat `drafts.json`.
+const DRAFT_PERSIST_LIMIT: usize = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DraftEntry {
+    content: String,
+    updated_at: i64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct DraftFile {
+    drafts: BTreeMap<String, DraftEntry>,
+}
+
+/// In-memory draft table backed by `drafts.json` in the desktop config dir.
+pub struct DraftStore {
+    path: Option<PathBuf>,
+    entries: BTreeMap<String, DraftEntry>,
+    dirty: bool,
+}
+
+impl DraftStore {
+    pub fn load() -> Self {
+        let path = crate::preferences::default_config_dir().map(|dir| dir.join("drafts.json"));
+        Self::load_from(path)
+    }
+
+    fn load_from(path: Option<PathBuf>) -> Self {
+        let entries = path
+            .as_deref()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<DraftFile>(&bytes).ok())
+            .map(|file| file.drafts)
+            .unwrap_or_default();
+        Self {
+            path,
+            entries,
+            dirty: false,
+        }
+    }
+
+    pub fn get(&self, session_id: &str) -> Option<&str> {
+        self.entries
+            .get(session_id)
+            .map(|entry| entry.content.as_str())
+            .filter(|content| !content.trim().is_empty())
+    }
+
+    /// Records `content` as the draft for `session_id`, removing the entry when
+    /// the draft becomes blank. Returns true when the stored value changed.
+    pub fn set(&mut self, session_id: &str, content: &str) -> bool {
+        if content.trim().is_empty() {
+            return self.remove(session_id);
+        }
+        if content.len() > DRAFT_PERSIST_LIMIT {
+            self.remove(session_id);
+            return false;
+        }
+        let updated_at = chrono::Utc::now().timestamp();
+        let unchanged = self
+            .entries
+            .get(session_id)
+            .is_some_and(|entry| entry.content == content);
+        if unchanged {
+            return false;
+        }
+        self.entries.insert(
+            session_id.to_string(),
+            DraftEntry {
+                content: content.to_string(),
+                updated_at,
+            },
+        );
+        self.trim_to_cap();
+        self.dirty = true;
+        true
+    }
+
+    pub fn remove(&mut self, session_id: &str) -> bool {
+        if self.entries.remove(session_id).is_some() {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let Some(path) = self.path.clone() else {
+            self.dirty = false;
+            return Ok(());
+        };
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("drafts path has no parent: {}", path.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        let file = DraftFile {
+            drafts: self.entries.clone(),
+        };
+        let bytes = serde_json::to_vec(&file)
+            .map_err(|error| format!("could not serialize drafts: {error}"))?;
+        let temporary = path.with_extension("json.tmp");
+        fs::write(&temporary, bytes)
+            .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
+        if let Err(error) = fs::rename(&temporary, &path) {
+            #[cfg(windows)]
+            if path.exists() {
+                fs::remove_file(&path)
+                    .and_then(|_| fs::rename(&temporary, &path))
+                    .map_err(|replace| {
+                        format!(
+                            "could not replace {} after {error}: {replace}",
+                            path.display()
+                        )
+                    })?;
+                self.dirty = false;
+                return Ok(());
+            }
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("could not replace {}: {error}", path.display()));
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn trim_to_cap(&mut self) {
+        if self.entries.len() <= DRAFT_ENTRY_CAP {
+            return;
+        }
+        let mut order: Vec<(String, i64)> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.updated_at))
+            .collect();
+        order.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        for (id, _) in order {
+            if self.entries.len() <= DRAFT_ENTRY_RETAIN {
+                break;
+            }
+            self.entries.remove(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn store_in(directory: &tempfile::TempDir) -> DraftStore {
+        DraftStore::load_from(Some(directory.path().join("drafts.json")))
+    }
+
+    #[test]
+    fn drafts_round_trip_and_empty_drafts_are_dropped() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let mut store = store_in(&directory);
+        assert!(store.set("session-a", "unfinished prompt"));
+        assert!(!store.set("session-b", "   "));
+        store.flush().expect("flush");
+
+        let reloaded = store_in(&directory);
+        assert_eq!(reloaded.get("session-a"), Some("unfinished prompt"));
+        assert_eq!(reloaded.get("session-b"), None);
+
+        let mut store = reloaded;
+        assert!(store.set("session-a", ""));
+        store.flush().expect("flush");
+        assert_eq!(store_in(&directory).get("session-a"), None);
+    }
+
+    #[test]
+    fn unchanged_sets_do_not_mark_the_store_dirty() {
+        let mut store = DraftStore::load_from(None);
+        assert!(store.set("session-a", "draft"));
+        assert!(!store.set("session-a", "draft"));
+        let _ = store.flush();
+        assert!(!store.is_dirty());
+    }
+
+    #[test]
+    fn corrupt_files_fall_back_to_an_empty_store() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("drafts.json");
+        fs::write(&path, b"not json").expect("write corrupt drafts");
+        let mut store = DraftStore::load_from(Some(path));
+        assert_eq!(store.get("session-a"), None);
+        assert!(store.set("session-a", "recovered"));
+        store.flush().expect("flush over corrupt file");
+        assert_eq!(
+            store_in(&directory).get("session-a"),
+            Some("recovered")
+        );
+    }
+
+    #[test]
+    fn oversized_drafts_are_not_persisted() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let mut store = store_in(&directory);
+        let huge = "x".repeat(DRAFT_PERSIST_LIMIT + 1);
+        assert!(!store.set("session-a", &huge));
+        assert_eq!(store.get("session-a"), None);
+    }
+
+    #[test]
+    fn entry_cap_evicts_the_oldest_drafts() {
+        let mut store = DraftStore::load_from(None);
+        for index in 0..(DRAFT_ENTRY_CAP + 5) {
+            store.set(&format!("session-{index}"), "draft");
+        }
+        assert!(store.entries.len() <= DRAFT_ENTRY_CAP);
+        assert_eq!(store.get(&format!("session-{}", DRAFT_ENTRY_CAP + 4)), Some("draft"));
+    }
+}

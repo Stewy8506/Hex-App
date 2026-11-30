@@ -1,12 +1,13 @@
 //! Collapsible right session-context sidebar for HEX Desktop.
 //!
-//! Renders up to six live, self-hiding sections in vertical order:
+//! Renders up to seven live, self-hiding sections in vertical order:
 //! 1. `Environment` (diff `+N / -M`, `Local` vs `Cloud`, git branch; no commit/push)
-//! 2. `Subagents` (hidden unless at least one subagent was sanctioned in chat)
-//! 3. `Skills & Tools` (skills and tools used during the chat)
-//! 4. `Websites` (all websites visited or returned by web tools)
-//! 5. `Artifacts` (created documents: plans and `write_file` outputs)
-//! 6. `Sources` (user-uploaded attachments: images, documents, files)
+//! 2. `Background processes` (runtime PTYs with live status; opens the tail view)
+//! 3. `Subagents` (hidden unless at least one subagent was sanctioned in chat)
+//! 4. `Skills & Tools` (skills and tools used during the chat)
+//! 5. `Websites` (all websites visited or returned by web tools)
+//! 6. `Artifacts` (created documents: plans and `write_file` outputs)
+//! 7. `Sources` (user-uploaded attachments: images, documents, files)
 //!
 //! Empty sections are never rendered.
 
@@ -32,9 +33,9 @@ const SECTION_PAD_X: f32 = 12.0;
 const SECTION_PAD_Y: f32 = 14.0;
 const ROW_PAD_X: f32 = 8.0;
 const ROW_PAD_Y: f32 = 5.0;
-const ROW_RADIUS: f32 = 8.0;
+const ROW_RADIUS: f32 = crate::theme::RadiusTokens::ROW;
 const BADGE_SIZE: f32 = 22.0;
-const BADGE_RADIUS: f32 = 6.0;
+const BADGE_RADIUS: f32 = crate::theme::RadiusTokens::CONTROL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RightSidebarSection {
@@ -43,6 +44,7 @@ pub enum RightSidebarSection {
     Websites,
     Artifacts,
     Sources,
+    Processes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,21 @@ pub enum RightSubagentStatus {
     Completed,
     Failed,
     Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightProcessStatus {
+    Running,
+    Completed,
+    Failed,
+    Killed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightProcessEntry {
+    pub id: String,
+    pub command: String,
+    pub status: RightProcessStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +128,7 @@ pub struct RightSourceEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RightSidebarData {
     pub environment: Option<RightEnvironmentInfo>,
+    pub processes: Vec<RightProcessEntry>,
     pub subagents: Vec<RightSubagentEntry>,
     pub skills_and_tools: Vec<RightSkillOrToolEntry>,
     pub websites: Vec<RightWebsiteEntry>,
@@ -121,11 +139,23 @@ pub struct RightSidebarData {
 impl RightSidebarData {
     pub fn is_empty(&self) -> bool {
         self.environment.is_none()
+            && self.processes.is_empty()
             && self.subagents.is_empty()
             && self.skills_and_tools.is_empty()
             && self.websites.is_empty()
             && self.artifacts.is_empty()
             && self.sources.is_empty()
+    }
+
+    /// Environment is supporting context. The rail earns permanent screen
+    /// space only after the turn has produced something to inspect.
+    pub fn has_activity(&self) -> bool {
+        !self.processes.is_empty()
+            || !self.subagents.is_empty()
+            || !self.skills_and_tools.is_empty()
+            || !self.websites.is_empty()
+            || !self.artifacts.is_empty()
+            || !self.sources.is_empty()
     }
 
     pub fn extract(
@@ -256,6 +286,7 @@ impl RightSidebarData {
 
         Self {
             environment,
+            processes: Vec::new(),
             subagents,
             skills_and_tools,
             websites,
@@ -579,6 +610,10 @@ pub struct RightSidebarHandlers {
     pub on_open_path: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     pub on_toggle_section: Option<Rc<dyn Fn(RightSidebarSection, &mut Window, &mut App)>>,
     pub on_select_subagent: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    /// Opens the process supervisor with the clicked process selected.
+    pub on_select_process: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    /// Opens the working-tree review / commit modal.
+    pub on_review_changes: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -610,7 +645,21 @@ impl RightSidebarView {
             .h_full()
             .flex_none()
             .flex()
-            .flex_col();
+            .flex_col()
+            .bg(theme.mockup_canvas);
+
+        root = root.child(
+            div()
+                .w_full()
+                .flex_none()
+                .px(px(SECTION_PAD_X + 2.0))
+                .pt(px(15.0))
+                .pb(px(9.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.mockup_text_muted)
+                .child("Context"),
+        );
 
         let mut scroll = div()
             .id("right_sidebar_scroll")
@@ -624,12 +673,25 @@ impl RightSidebarView {
             .flex_col()
             .gap(px(18.0));
 
-        // 1. Environment (no Commit or push)
+        // 1. Environment (branch, diff stats, review entry point)
         if let Some(env) = &data.environment {
-            scroll = scroll.child(render_environment_section(theme, env));
+            scroll = scroll.child(render_environment_section(theme, env, handlers));
         }
 
-        // 2. Subagents (hidden if empty)
+        // 2. Background processes (runtime PTYs; hidden if empty)
+        if !data.processes.is_empty() {
+            let expanded = self
+                .expanded_sections
+                .contains(&RightSidebarSection::Processes);
+            scroll = scroll.child(render_processes_section(
+                theme,
+                &data.processes,
+                expanded,
+                handlers,
+            ));
+        }
+
+        // 3. Subagents (hidden if empty)
         if !data.subagents.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -642,7 +704,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 3. Skills & Tools (hidden if empty)
+        // 4. Skills & Tools (hidden if empty)
         if !data.skills_and_tools.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -655,7 +717,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 4. Websites (hidden if empty)
+        // 5. Websites (hidden if empty)
         if !data.websites.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -668,7 +730,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 5. Artifacts (created documents; hidden if empty)
+        // 6. Artifacts (created documents; hidden if empty)
         if !data.artifacts.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -681,7 +743,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 6. Sources (user uploaded files; hidden if empty)
+        // 7. Sources (user uploaded files; hidden if empty)
         if !data.sources.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -795,7 +857,11 @@ fn show_more_row(
     )
 }
 
-fn render_environment_section(theme: &HermesTheme, env: &RightEnvironmentInfo) -> Div {
+fn render_environment_section(
+    theme: &HermesTheme,
+    env: &RightEnvironmentInfo,
+    handlers: &RightSidebarHandlers,
+) -> Div {
     let mut section = div()
         .debug_selector(|| "right_sidebar_environment".to_string())
         .w_full()
@@ -805,11 +871,15 @@ fn render_environment_section(theme: &HermesTheme, env: &RightEnvironmentInfo) -
         .child(section_header(theme, "Environment"));
 
     if let Some((additions, deletions)) = env.diff_stats {
-        let mut row = compact_row(theme).child(icon_badge(
-            theme,
-            "git-branch",
-            theme.mockup_text_muted,
-        ));
+        let mut row = compact_row(theme)
+            .id("right_sidebar_review")
+            .debug_selector(|| "right_sidebar_review".to_string())
+            .cursor_pointer()
+            .child(icon_badge(
+                theme,
+                "git-branch",
+                theme.mockup_text_muted,
+            ));
         if additions == 0 && deletions == 0 {
             row = row.child(
                 div()
@@ -842,6 +912,17 @@ fn render_environment_section(theme: &HermesTheme, env: &RightEnvironmentInfo) -
                             .child(format!("-{deletions}")),
                     ),
             );
+        }
+        row = row.child(
+            div()
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(theme.mockup_text_dim)
+                .child("Review"),
+        );
+        if let Some(review) = &handlers.on_review_changes {
+            let review = review.clone();
+            row = row.on_click(move |_, window, cx| review(window, cx));
         }
         section = section.child(row);
     }
@@ -892,6 +973,104 @@ fn subagent_orb_color(role: &str) -> Rgba {
         "planner" => rgb(0xf472b6),
         _ => rgb(0x94a3b8),
     }
+}
+
+fn process_status_badge(theme: &HermesTheme, status: RightProcessStatus) -> Div {
+    let ring = match status {
+        RightProcessStatus::Running => theme.warning_amber,
+        RightProcessStatus::Completed => theme.sage_fg(),
+        RightProcessStatus::Failed => theme.rose_fg(),
+        RightProcessStatus::Killed => theme.mockup_text_dim,
+    };
+    let size = if status == RightProcessStatus::Running {
+        14.0
+    } else {
+        15.0
+    };
+    let inner = match status {
+        RightProcessStatus::Running => div()
+            .w(px(5.0))
+            .h(px(5.0))
+            .rounded_full()
+            .bg(theme.warning_amber),
+        RightProcessStatus::Completed => div()
+            .text_color(theme.sage_fg())
+            .child(icon_svg("check", 9.0)),
+        RightProcessStatus::Failed => div().text_color(theme.rose_fg()).child(icon_svg("x", 9.0)),
+        RightProcessStatus::Killed => div()
+            .text_color(theme.mockup_text_dim)
+            .child(icon_svg("x", 9.0)),
+    };
+    div()
+        .w(px(size))
+        .h(px(size))
+        .rounded_full()
+        .border_1()
+        .border_color(ring)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(inner)
+}
+
+fn render_processes_section(
+    theme: &HermesTheme,
+    entries: &[RightProcessEntry],
+    expanded: bool,
+    handlers: &RightSidebarHandlers,
+) -> Div {
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_processes".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Background processes"));
+
+    let visible_count = if expanded {
+        entries.len()
+    } else {
+        entries.len().min(RIGHT_SIDEBAR_FOLD_LIMIT)
+    };
+
+    for (idx, entry) in entries.iter().take(visible_count).enumerate() {
+        let on_select = handlers.on_select_process.clone();
+        let id_owned = entry.id.clone();
+        section = section.child(
+            compact_row(theme)
+                .id(("right_sidebar_process", idx))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(cb) = &on_select {
+                        cb(&id_owned, window, cx);
+                    }
+                })
+                .child(icon_badge(theme, "terminal", theme.mockup_text_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(12.0))
+                        .text_color(theme.mockup_text)
+                        .child(SharedString::from(entry.command.clone())),
+                )
+                .child(process_status_badge(theme, entry.status)),
+        );
+    }
+
+    if let Some(fold) = show_more_row(
+        theme,
+        RightSidebarSection::Processes,
+        entries.len(),
+        expanded,
+        handlers,
+    ) {
+        section = section.child(fold);
+    }
+    section
 }
 
 fn render_subagents_section(
@@ -1367,5 +1546,22 @@ mod tests {
         assert_eq!(data.sources[0].kind, RightFileKind::Image);
         assert_eq!(data.sources[1].label, "spec.pdf");
         assert_eq!(data.sources[1].kind, RightFileKind::Document);
+    }
+
+    #[test]
+    fn background_processes_keep_the_rail_alive() {
+        let mut data = RightSidebarData::default();
+        assert!(data.is_empty());
+        assert!(!data.has_activity());
+
+        data.processes.push(RightProcessEntry {
+            id: "proc-1".to_string(),
+            command: "sleep 45; tail -c 2000 log".to_string(),
+            status: RightProcessStatus::Running,
+        });
+
+        assert!(!data.is_empty());
+        assert!(data.has_activity());
+        assert_eq!(data.processes.len(), 1);
     }
 }
