@@ -200,6 +200,57 @@ pub fn render_model_brand_icon(
     }
 }
 
+/// Renders the real vector brand logo for a coding agent harness (`HEX`, `Claude`,
+/// `Codex`, `Gemini`, etc.) using the bundled SVG brand/icon assets.
+pub fn render_agent_brand_icon(
+    agent_id: &str,
+    agent_name: &str,
+    theme: &HermesTheme,
+    size: f32,
+    muted: bool,
+) -> Svg {
+    let lower_id = agent_id.to_lowercase();
+    let lower_name = agent_name.to_lowercase();
+    let tint = |c: Rgba| {
+        if muted {
+            theme.mockup_text_dim
+        } else {
+            c
+        }
+    };
+
+    if lower_id == "hex" || lower_name == "hex" || lower_name.contains("hex agent") {
+        return icon_svg("hex", size).text_color(tint(theme.mockup_text_bright));
+    }
+    if lower_id.contains("claude") || lower_name.contains("claude") {
+        return brand_icon_svg("anthropic", size).text_color(tint(rgb(0xd97757)));
+    }
+    if lower_id.contains("codex") || lower_name.contains("codex") || lower_name.contains("openai") {
+        return brand_icon_svg("openai", size).text_color(tint(theme.mockup_text_bright));
+    }
+    if lower_id.contains("gemini") || lower_name.contains("gemini") {
+        return brand_icon_svg("gemini", size).text_color(tint(rgb(0x4285f4)));
+    }
+    if lower_id.contains("qwen") || lower_name.contains("qwen") {
+        return brand_icon_svg("qwen", size).text_color(tint(ModelBrand::Qwen.color("qwen", theme)));
+    }
+    if lower_id.contains("deepseek") || lower_name.contains("deepseek") {
+        return brand_icon_svg("deepseek", size)
+            .text_color(tint(ModelBrand::DeepSeek.color("deepseek", theme)));
+    }
+    if lower_id.contains("mistral") || lower_id.contains("vibe") || lower_name.contains("mistral") {
+        return brand_icon_svg("mistral", size)
+            .text_color(tint(ModelBrand::Mistral.color("mistral", theme)));
+    }
+    if lower_id.contains("glm") || lower_name.contains("glm") {
+        return brand_icon_svg("glm", size).text_color(tint(ModelBrand::Glm.color("glm", theme)));
+    }
+    if lower_id.contains("opencode") || lower_id.contains("kiro") {
+        return icon_svg("terminal", size).text_color(tint(theme.mockup_text));
+    }
+    icon_svg("bolt", size).text_color(tint(theme.mockup_text))
+}
+
 /// Structured human-readable model display parts (`name` + extracted badge tags).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelDisplayParts {

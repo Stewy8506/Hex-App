@@ -46,7 +46,7 @@ pub use modals::{
     ModelPickerModal, PaletteAction, PaletteItem, ToolApprovalChoice, ToolApprovalModal,
     ToolApprovalResult,
 };
-pub use model_pill::{provider_dot_color, ModelSelectorPill, SendButton};
+pub use model_pill::{provider_dot_color, render_agent_brand_icon, ModelSelectorPill, SendButton};
 pub use pill::{mockup_icon_button, mockup_pill, mockup_pill_chevron};
 pub use planning::{
     is_planning_tool, render_todo_stack, render_todo_stack_collapsible, ClarificationHandlers,

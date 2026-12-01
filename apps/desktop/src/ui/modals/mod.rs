@@ -313,6 +313,71 @@ pub fn render_popover_container(
         )
 }
 
+/// Top-left popover geometry anchored directly below `anchor_bounds` (sidebar switcher).
+pub fn top_left_popover_geometry(
+    viewport_size: Size<Pixels>,
+    anchor_bounds: Option<Bounds<Pixels>>,
+    card_width: f32,
+) -> (f32, f32, f32) {
+    let gutter = MODAL_VIEWPORT_GUTTER;
+    let vp_w = f32::from(viewport_size.width);
+    let vp_h = f32::from(viewport_size.height);
+
+    let (top_offset, left_offset) = if let Some(anchor) = anchor_bounds {
+        let top = (f32::from(anchor.bottom()) + 6.0).clamp(gutter, (vp_h - 140.0).max(gutter));
+        let max_left = (vp_w - card_width - gutter).max(gutter);
+        let left = f32::from(anchor.left()).clamp(gutter, max_left);
+        (top, left)
+    } else {
+        (96.0, 56.0)
+    };
+    let max_height = (vp_h - top_offset - gutter).max(180.0);
+    (top_offset, left_offset, max_height)
+}
+
+/// Anchored dropdown popover positioned directly beneath a top-left trigger.
+pub fn render_top_popover_container(
+    content: Div,
+    card_progress: f32,
+    scrim_progress: f32,
+    top_offset: f32,
+    left_offset: f32,
+    instance: u64,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+) -> Div {
+    let card_progress = card_progress.clamp(0.0, 1.0);
+    let scrim_progress = scrim_progress.clamp(0.0, 1.0);
+
+    let mut backdrop = div()
+        .id(SharedString::from(format!("top_popover_backdrop_{instance}")))
+        .debug_selector(|| "top_popover_backdrop".to_string())
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+    if let Some(on_dismiss) = on_dismiss {
+        backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
+    }
+
+    div()
+        .absolute()
+        .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(backdrop)
+        .child(
+            div()
+                .id(SharedString::from(format!("top_popover_card_{instance}")))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .absolute()
+                .top(px(top_offset - 6.0 * (1.0 - card_progress)))
+                .left(px(left_offset))
+                .opacity(scrim_progress)
+                .child(content),
+        )
+}
+
 /// Renders the `ActiveModal::About` application version and identity card.
 pub fn render_about(theme: &HermesTheme) -> Div {
     render_about_with_context(theme, None, None)

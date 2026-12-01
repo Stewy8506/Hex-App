@@ -16,7 +16,7 @@ use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::{modal_press, ModalMotion};
 
-pub const AGENT_PICKER_WIDTH: f32 = 468.0;
+pub const AGENT_PICKER_WIDTH: f32 = 288.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentPickerRow {
@@ -46,27 +46,34 @@ impl AgentPickerRow {
         }
     }
 
-    pub fn capability_summary(&self) -> String {
-        let Some(caps) = self.capabilities else {
-            return format!("{} · not installed", self.kind_label);
-        };
-        let mut items = vec![self.kind_label.as_str(), "streaming"];
-        if caps.approvals {
-            items.push("approvals");
+    /// Clean, human-readable title shown in the switcher dropdown.
+    pub fn display_name(&self) -> &str {
+        match self.id.as_str() {
+            "hex" => "HEX",
+            "claude-native" => "Claude Code",
+            "claude-acp" => "Claude Code (ACP)",
+            "codex" => "Codex",
+            "gemini" => "Gemini CLI",
+            _ => self.name.as_str(),
         }
-        if caps.modes {
-            items.push("modes");
+    }
+
+    /// Concise 3–5 word tagline mirroring ChatGPT's switcher rows.
+    pub fn subtitle(&self) -> &'static str {
+        if !self.available {
+            return "Not installed · click for setup";
         }
-        if caps.session_resume {
-            items.push("resume");
+        match self.id.as_str() {
+            "hex" => "Create, code, and coordinate",
+            "claude-native" => "Anthropic agentic coding",
+            "claude-acp" => "ACP fallback via npx",
+            "codex" => "Build, debug, and ship",
+            "gemini" => "Reason and edit with Gemini",
+            "kiro" => "Specs and code with Kiro",
+            "opencode" => "Open terminal coding agent",
+            "uvx-agent" => "Python ACP coding agent",
+            _ => "External coding harness",
         }
-        if caps.session_fork {
-            items.push("fork");
-        }
-        if caps.teams {
-            items.push("teams");
-        }
-        items.join(" · ")
     }
 }
 
@@ -123,7 +130,6 @@ impl AgentPickerModal {
         motion: ModalMotion<'_>,
         on_action: &AgentPickerHandler,
     ) -> Stateful<Div> {
-        let close_handler = on_action.clone();
         let rescan_handler = on_action.clone();
         let settings_handler = on_action.clone();
 
@@ -131,172 +137,28 @@ impl AgentPickerModal {
             .id("agent_picker_modal")
             .debug_selector(|| "agent_picker_modal".to_string())
             .w(px(AGENT_PICKER_WIDTH))
-            .max_w(px(520.0))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
-            .rounded(px(crate::theme::RadiusTokens::PANEL))
+            .rounded(px(16.0))
             .shadow_lg()
             .overflow_hidden()
             .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(px(16.0))
-                    .py(px(12.0))
-                    .border_b_1()
-                    .border_color(theme.mockup_border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(icon_svg("hex", 16.0).text_color(theme.accent_blue))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(theme.font(14.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.mockup_text_bright)
-                                            .child("Switch agent"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(theme.font(11.5))
-                                            .text_color(theme.mockup_text_dim)
-                                            .child("Choose which coding agent new tabs and chats use."),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("agent_picker_close")
-                            .cursor_pointer()
-                            .size(px(24.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(theme.mockup_row_hover))
-                            .on_click(move |event, window, cx| {
-                                close_handler(AgentPickerInteraction::Dismiss, event, window, cx)
-                            })
-                            .child(icon_svg("x", 13.0).text_color(theme.mockup_text_muted)),
-                    ),
-            );
-
-        if let Some(status) = &self.status_banner {
-            card = card.child(
-                div()
-                    .mx(px(12.0))
-                    .mt(px(10.0))
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(theme.mockup_dock)
-                    .border_1()
-                    .border_color(theme.mockup_border_strong)
-                    .text_size(theme.font(12.0))
-                    .text_color(theme.mockup_text)
-                    .child(status.clone()),
-            );
-        }
-
-        if let Some((name, hint)) = &self.install_banner {
-            let copy_hint = hint.clone();
-            let copy_handler = on_action.clone();
-            card = card.child(
-                div()
-                    .mx(px(12.0))
-                    .mt(px(10.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(theme.mockup_dock)
-                    .border_1()
-                    .border_color(theme.mockup_accent_border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(theme.font(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.mockup_text_bright)
-                                    .child(format!("{name} is not installed")),
-                            )
-                            .child(
-                                div()
-                                    .id("agent_picker_copy_hint")
-                                    .cursor_pointer()
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(theme.mockup_pill)
-                                    .hover(|s| s.bg(theme.mockup_pill_hover))
-                                    .text_size(theme.font(11.0))
-                                    .text_color(theme.accent_blue)
-                                    .on_click(move |event, window, cx| {
-                                        copy_handler(
-                                            AgentPickerInteraction::CopyInstallHint(
-                                                copy_hint.clone(),
-                                            ),
-                                            event,
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                    .child("Copy command"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme.font_mono()[0].clone())
-                            .text_size(theme.font(11.5))
-                            .text_color(theme.mockup_text_muted)
-                            .child(hint.clone()),
-                    ),
-            );
-        }
+            .flex_col();
 
         let mut list = div()
             .id("agent_picker_list")
-            .max_h(px(360.0))
+            .max_h(px(340.0))
             .overflow_y_scroll()
-            .p(px(8.0))
+            .p(px(6.0))
             .flex()
             .flex_col()
-            .gap(px(4.0));
+            .gap(px(2.0));
 
         for (index, row) in self.rows.iter().enumerate() {
             let selected = index == self.selected_index;
             let row_id = row.id.clone();
             let select_handler = on_action.clone();
-            let icon_name = match row.id.as_str() {
-                "hex" => "hex",
-                "claude-native" | "claude-acp" => "sparkles",
-                "codex" => "terminal",
-                _ => "chat",
-            };
-            let badge_label = if row.active {
-                "Active"
-            } else if row.available {
-                "Use"
-            } else {
-                "Install"
-            };
 
             let item = div()
                 .id(SharedString::from(format!("agent_row_{}", row.id)))
@@ -307,23 +169,14 @@ impl AgentPickerModal {
                 .w_full()
                 .px(px(10.0))
                 .py(px(8.0))
-                .rounded(px(8.0))
+                .rounded(px(11.0))
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
-                .when(row.active || selected, |d| {
-                    d.bg(if row.active {
-                        theme.mockup_seg_active
-                    } else {
-                        theme.mockup_row_hover
-                    })
-                })
-                .when(!row.active && !selected, |d| {
-                    d.hover(|s| s.bg(theme.mockup_row_hover))
-                })
-                .when(selected, |d| d.border_1().border_color(theme.focus_ring()))
+                .when(selected, |d| d.bg(theme.mockup_row_hover))
+                .when(!selected, |d| d.hover(|s| s.bg(theme.mockup_row_hover)))
                 .on_click(move |event, window, cx| {
                     select_handler(
                         AgentPickerInteraction::Select(row_id.clone()),
@@ -341,21 +194,18 @@ impl AgentPickerModal {
                         .gap(px(10.0))
                         .child(
                             div()
-                                .size(px(28.0))
-                                .rounded(px(7.0))
-                                .bg(theme.mockup_dock)
-                                .border_1()
-                                .border_color(theme.mockup_border)
+                                .flex_none()
+                                .size(px(22.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon_svg(icon_name, 14.0).text_color(if row.active {
-                                    theme.accent_blue
-                                } else if row.available {
-                                    theme.mockup_text
-                                } else {
-                                    theme.mockup_text_dim
-                                })),
+                                .child(crate::ui::render_agent_brand_icon(
+                                    &row.id,
+                                    &row.name,
+                                    theme,
+                                    18.0,
+                                    !row.available,
+                                )),
                         )
                         .child(
                             div()
@@ -375,53 +225,115 @@ impl AgentPickerModal {
                                         })
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .child(row.name.clone()),
+                                        .child(row.display_name().to_string()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(theme.font(11.5))
+                                        .text_size(theme.font(12.0))
                                         .text_color(theme.mockup_text_dim)
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .child(row.capability_summary()),
+                                        .child(row.subtitle()),
                                 ),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(9.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(if row.active {
-                            theme.mockup_accent_chip_bg
-                        } else {
-                            theme.mockup_pill
-                        })
-                        .border_1()
-                        .border_color(if row.active {
-                            theme.mockup_accent_border
-                        } else {
-                            theme.mockup_border_strong
-                        })
-                        .text_size(theme.font(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if row.active {
-                            theme.accent_blue
-                        } else if row.available {
-                            theme.mockup_text
-                        } else {
-                            theme.mockup_text_dim
-                        })
-                        .child(badge_label),
-                );
+                .when(row.active, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .pr(px(2.0))
+                            .child(icon_svg("check", 14.0).text_color(theme.mockup_text_bright)),
+                    )
+                });
             list = list.child(item);
         }
 
-        card = card.child(list).child(
+        card = card.child(list);
+
+        if let Some((name, hint)) = &self.install_banner {
+            let copy_hint = hint.clone();
+            let copy_handler = on_action.clone();
+            card = card.child(
+                div()
+                    .mx(px(8.0))
+                    .mb(px(8.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_accent_border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(theme.font(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.mockup_text_bright)
+                                    .child(format!("{name} not installed")),
+                            )
+                            .child(
+                                div()
+                                    .id("agent_picker_copy_hint")
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.mockup_pill)
+                                    .hover(|s| s.bg(theme.mockup_pill_hover))
+                                    .text_size(theme.font(11.0))
+                                    .text_color(theme.accent_blue)
+                                    .on_click(move |event, window, cx| {
+                                        copy_handler(
+                                            AgentPickerInteraction::CopyInstallHint(
+                                                copy_hint.clone(),
+                                            ),
+                                            event,
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .child("Copy"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme.font_mono()[0].clone())
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child(hint.clone()),
+                    ),
+            );
+        }
+
+        if let Some(status) = &self.status_banner {
+            card = card.child(
+                div()
+                    .mx(px(8.0))
+                    .mb(px(8.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .text_size(theme.font(11.5))
+                    .text_color(theme.mockup_text_muted)
+                    .child(status.clone()),
+            );
+        }
+
+        card.child(
             div()
-                .px(px(14.0))
-                .py(px(10.0))
+                .px(px(12.0))
+                .py(px(8.0))
                 .border_t_1()
                 .border_color(theme.mockup_border)
                 .flex()
@@ -431,21 +343,20 @@ impl AgentPickerModal {
                     div()
                         .id("agent_picker_rescan")
                         .debug_selector(|| "agent_picker_rescan".to_string())
-                        .px(px(10.0))
-                        .py(px(5.0))
+                        .px(px(6.0))
+                        .py(px(3.0))
                         .rounded(px(6.0))
-                        .bg(theme.mockup_pill)
-                        .hover(|s| s.bg(theme.mockup_pill_hover))
+                        .hover(|s| s.bg(theme.mockup_row_hover))
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .text_size(theme.font(12.0))
-                        .text_color(theme.mockup_text)
+                        .gap(px(5.0))
+                        .text_size(theme.font(11.5))
+                        .text_color(theme.mockup_text_muted)
                         .on_click(move |event, window, cx| {
                             rescan_handler(AgentPickerInteraction::Rescan, event, window, cx)
                         })
-                        .child(icon_svg("refresh", 12.0).text_color(theme.mockup_text_muted))
+                        .child(icon_svg("refresh", 11.5).text_color(theme.mockup_text_dim))
                         .child("Rescan"),
                     "agent_picker_rescan_press",
                     motion,
@@ -454,13 +365,12 @@ impl AgentPickerModal {
                     div()
                         .id("agent_picker_settings")
                         .debug_selector(|| "agent_picker_settings".to_string())
-                        .px(px(10.0))
-                        .py(px(5.0))
+                        .px(px(6.0))
+                        .py(px(3.0))
                         .rounded(px(6.0))
-                        .bg(theme.mockup_pill)
-                        .hover(|s| s.bg(theme.mockup_pill_hover))
+                        .hover(|s| s.bg(theme.mockup_row_hover))
                         .cursor_pointer()
-                        .text_size(theme.font(12.0))
+                        .text_size(theme.font(11.5))
                         .text_color(theme.mockup_text_muted)
                         .on_click(move |event, window, cx| {
                             settings_handler(
@@ -474,8 +384,6 @@ impl AgentPickerModal {
                     "agent_picker_settings_press",
                     motion,
                 )),
-        );
-
-        card
+        )
     }
 }

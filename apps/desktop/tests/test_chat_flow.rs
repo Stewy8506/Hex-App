@@ -2718,7 +2718,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 47 + keyboard_count);
+        assert_eq!(modal.fields.len(), 44 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -6286,4 +6286,55 @@ fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mu
             Some(0.0)
         );
     });
+}
+
+#[gpui::test]
+async fn test_sidebar_chatgpt_switcher_bell_search_and_anchored_popover(cx: &mut TestAppContext) {
+    let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
+    finish_motion(vc, &view);
+
+    let switcher = vc
+        .debug_bounds("sidebar_agent_pill")
+        .expect("agent switcher rendered");
+    let bell = vc
+        .debug_bounds("sidebar_notifications")
+        .expect("notification bell beside switcher");
+    let search = vc
+        .debug_bounds("sidebar_search")
+        .expect("search button beside bell");
+    let new_chat = vc
+        .debug_bounds("sidebar_new_chat")
+        .expect("new chat row below switcher row");
+
+    // ChatGPT layout: [HEX v] ... [bell] [search] on one row above [New chat].
+    assert!(switcher.right() <= bell.left());
+    assert!(bell.right() <= search.left());
+    assert!((switcher.center().y - bell.center().y).abs() < px(6.0));
+    assert!((bell.center().y - search.center().y).abs() < px(6.0));
+    assert!(new_chat.top() >= switcher.bottom());
+
+    // Clicking the switcher opens the popover anchored directly beneath it.
+    click_debug_element(vc, "sidebar_agent_pill");
+    finish_motion(vc, &view);
+    let popover = vc
+        .debug_bounds("agent_picker_modal")
+        .expect("agent switcher popover opened");
+    assert!(popover.top() >= switcher.bottom());
+    assert!((popover.left() - switcher.left()).abs() <= px(4.0));
+
+    // Clicking outside the popover (even over the trigger) dismisses it without re-opening.
+    click_debug_element(vc, "sidebar_agent_pill");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| matches!(
+        v.shell.active_modal,
+        ActiveModal::None
+    )));
+
+    // Clicking Search next reaches `sidebar_search` directly (popover backdrop unmounted cleanly).
+    click_debug_element(vc, "sidebar_search");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| matches!(
+        v.shell.active_modal,
+        ActiveModal::SessionSearch(_)
+    )));
 }

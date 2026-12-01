@@ -65,6 +65,17 @@ impl HarnessRegistry {
         bridge: crate::acp_bridge::AcpBridge,
         catalog_path: Option<PathBuf>,
     ) -> Self {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        Self::with_catalog_and_path(bridge, catalog_path, &path)
+    }
+
+    /// Registry seeded against an explicit `PATH`, keeping discovery isolated
+    /// from the ambient host environment when needed.
+    pub fn with_catalog_and_path(
+        bridge: crate::acp_bridge::AcpBridge,
+        catalog_path: Option<PathBuf>,
+        path: &std::ffi::OsStr,
+    ) -> Self {
         let catalog = catalog_path
             .as_deref()
             .map(SessionCatalog::load_or_default)
@@ -81,14 +92,8 @@ impl HarnessRegistry {
             discovery: Vec::new(),
         };
         registry.install(registry.hex.clone());
-        registry.install_discovered();
+        registry.refresh_discovery_with_path(path);
         registry
-    }
-
-    /// Install an adapter for every harness discovered on this machine. Nothing
-    /// is spawned until the operator picks one and connects.
-    fn install_discovered(&mut self) {
-        self.refresh_discovery();
     }
 
     /// Re-scan `PATH` and the cached ACP registry document, installing an
@@ -96,13 +101,18 @@ impl HarnessRegistry {
     /// adapters keep their live connections; the return value counts them.
     pub fn refresh_discovery(&mut self) -> usize {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut candidates = launch::builtin_candidates();
-        candidates.push(launch::claude_candidate(&path));
-        candidates.push(launch::codex_candidate(&path));
+        self.refresh_discovery_with_path(&path)
+    }
+
+    /// Re-scan a caller-supplied `PATH`, installing every available backend.
+    pub fn refresh_discovery_with_path(&mut self, path: &std::ffi::OsStr) -> usize {
+        let mut candidates = launch::builtin_candidates_with_path(path);
+        candidates.push(launch::claude_candidate(path));
+        candidates.push(launch::codex_candidate(path));
         // A cached copy of the published ACP registry document (`acp_registry.json`
         // beside `preferences.json`) widens discovery without a network client.
         if let Some(document) = cached_registry_document() {
-            if let Ok(extra) = launch::candidates_from_registry(&document, &path) {
+            if let Ok(extra) = launch::candidates_from_registry(&document, path) {
                 for candidate in extra {
                     if !candidates.iter().any(|known| known.id == candidate.id) {
                         candidates.push(candidate);
@@ -266,21 +276,94 @@ impl HarnessRegistry {
             .map(|adapter| adapter.instance().clone())
     }
 
-    /// Choose the instance new sessions are created on. Unknown ids are ignored
-    /// so a stale preference cannot strand the composer.
+    /// Mapping from an ACP registry fallback id to its primary first-class
+    /// native instance id (mirroring T3 Code's `acpRegistryAgentIds` table).
+    pub const FIRST_CLASS_ACP_FALLBACKS: &[(&'static str, &'static str)] =
+        &[("claude-acp", "claude-native")];
+
+    /// Primary native id that supersedes `fallback_id`, if any.
+    pub fn primary_for_fallback(fallback_id: &str) -> Option<&'static str> {
+        Self::FIRST_CLASS_ACP_FALLBACKS
+            .iter()
+            .find(|(fallback, _)| *fallback == fallback_id)
+            .map(|(_, primary)| *primary)
+    }
+
+    /// Automatic ACP fallback id for `primary_id`, if any.
+    pub fn fallback_for_primary(primary_id: &str) -> Option<&'static str> {
+        Self::FIRST_CLASS_ACP_FALLBACKS
+            .iter()
+            .find(|(_, primary)| *primary == primary_id)
+            .map(|(fallback, _)| *fallback)
+    }
+
+    /// Resolve a user-requested or saved harness id, preferring native over ACP
+    /// and falling back automatically to ACP when only the fallback exists.
+    pub fn resolve_preferred_instance_id(&self, requested_id: &str) -> HarnessInstanceId {
+        if let Some(primary) = Self::primary_for_fallback(requested_id) {
+            if self.contains(primary) {
+                return HarnessInstanceId::new(primary);
+            }
+        }
+        if self.contains(requested_id) {
+            return HarnessInstanceId::new(requested_id);
+        }
+        if let Some(fallback) = Self::fallback_for_primary(requested_id) {
+            if self.contains(fallback) {
+                return HarnessInstanceId::new(fallback);
+            }
+        }
+        HarnessInstanceId::hex()
+    }
+
+    /// Whether `instance_id` is an ACP fallback that should stay hidden from
+    /// user pickers (shown only when native is absent and the fallback is usable).
+    fn is_hidden_fallback(&self, instance_id: &str) -> bool {
+        let Some(primary) = Self::primary_for_fallback(instance_id) else {
+            return false;
+        };
+        if self.active.as_str() == instance_id {
+            return false;
+        }
+        self.contains(primary) || !self.contains(instance_id)
+    }
+
+    /// Discovered candidates deduplicated for user-facing pickers: hides
+    /// `claude-acp` whenever native Claude is installed or neither exists.
+    pub fn visible_candidates(&self) -> Vec<launch::HarnessCandidate> {
+        self.discovery
+            .iter()
+            .filter(|candidate| !self.is_hidden_fallback(&candidate.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Choose the instance new sessions are created on, falling back
+    /// automatically from `claude-native` to `claude-acp` when only ACP exists.
+    /// Unknown ids are ignored so a stale preference cannot strand the composer.
     pub fn set_active(&mut self, id: &HarnessInstanceId) -> bool {
         if self.instances.contains_key(id) {
             self.active = id.clone();
             true
+        } else if let Some(fallback) = Self::fallback_for_primary(id.as_str()) {
+            let fallback_id = HarnessInstanceId::new(fallback);
+            if self.instances.contains_key(&fallback_id) {
+                self.active = fallback_id;
+                true
+            } else {
+                false
+            }
         } else {
             false
         }
     }
 
-    /// Picker rows: `(instance, capabilities)` for every installed adapter.
+    /// Picker rows: `(instance, capabilities)` for every user-facing installed
+    /// adapter, hiding superseded ACP fallbacks just like T3's first-class set.
     pub fn picker_rows(&self) -> Vec<(HarnessInstance, HarnessCapabilities)> {
         self.instances
             .values()
+            .filter(|adapter| !self.is_hidden_fallback(adapter.instance().id.as_str()))
             .map(|adapter| (adapter.instance().clone(), adapter.capabilities()))
             .collect()
     }
@@ -497,6 +580,99 @@ mod tests {
         assert!(!registry.set_active(&HarnessInstanceId::new("nope")));
         assert_eq!(registry.active_instance_id(), HarnessInstanceId::hex());
         assert!(registry.set_active(&HarnessInstanceId::hex()));
+    }
+
+    fn fake_executable(dir: &tempfile::TempDir, name: &str) {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+    }
+
+    #[test]
+    fn claude_native_is_default_and_supersedes_claude_acp_in_pickers() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = tempfile::tempdir().unwrap();
+        fake_executable(&bin_dir, "claude");
+        fake_executable(&bin_dir, "npx");
+        let path = std::ffi::OsString::from(bin_dir.path());
+
+        let registry = HarnessRegistry::with_catalog_and_path(
+            AcpBridge::new(),
+            Some(dir.path().join("session_catalog.json")),
+            &path,
+        );
+
+        // Both adapters remain installed internally (so legacy claude-acp sessions still route),
+        // while user-facing pickers mirror T3 Code's first-class dedup and show only claude-native.
+        assert!(registry.contains("claude-native"));
+        assert!(registry.contains("claude-acp"));
+        assert_eq!(
+            registry.resolve_preferred_instance_id("claude-acp"),
+            HarnessInstanceId::new("claude-native")
+        );
+        assert!(registry
+            .picker_rows()
+            .iter()
+            .any(|(inst, _)| inst.id.as_str() == "claude-native"));
+        assert!(!registry
+            .picker_rows()
+            .iter()
+            .any(|(inst, _)| inst.id.as_str() == "claude-acp"));
+        assert!(!registry
+            .visible_candidates()
+            .iter()
+            .any(|c| c.id == "claude-acp"));
+    }
+
+    #[test]
+    fn claude_acp_acts_as_automatic_fallback_when_claude_native_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = tempfile::tempdir().unwrap();
+        fake_executable(&bin_dir, "npx");
+        let path = std::ffi::OsString::from(bin_dir.path());
+
+        let mut registry = HarnessRegistry::with_catalog_and_path(
+            AcpBridge::new(),
+            Some(dir.path().join("session_catalog.json")),
+            &path,
+        );
+
+        assert!(!registry.contains("claude-native"));
+        assert!(registry.contains("claude-acp"));
+        assert_eq!(
+            registry.resolve_preferred_instance_id("claude-native"),
+            HarnessInstanceId::new("claude-acp")
+        );
+        assert!(registry.set_active(&HarnessInstanceId::new("claude-native")));
+        assert_eq!(registry.active_id().as_str(), "claude-acp");
+        assert!(registry
+            .picker_rows()
+            .iter()
+            .any(|(inst, _)| inst.id.as_str() == "claude-acp"));
+        assert!(registry
+            .visible_candidates()
+            .iter()
+            .any(|c| c.id == "claude-acp"));
+    }
+
+    #[test]
+    fn hides_duplicate_claude_acp_when_neither_binary_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::with_catalog_and_path(
+            AcpBridge::new(),
+            Some(dir.path().join("session_catalog.json")),
+            std::ffi::OsStr::new(""),
+        );
+
+        let visible = registry.visible_candidates();
+        assert!(visible.iter().any(|c| c.id == "claude-native"));
+        assert!(!visible.iter().any(|c| c.id == "claude-acp"));
     }
 }
 

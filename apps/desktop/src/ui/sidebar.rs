@@ -231,6 +231,8 @@ pub struct SidebarProject {
 #[derive(Default)]
 pub struct SidebarHandlers {
     pub on_open_agent_picker: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Populated on pre-paint with the screen bounds of the agent switcher trigger.
+    pub agent_pill_bounds: Option<Rc<std::cell::Cell<Option<Bounds<Pixels>>>>>,
     pub on_new_chat: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_select_session: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     pub on_needs_you: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -278,9 +280,11 @@ pub struct SidebarView {
     pub has_active_project: bool,
     pub session_list: SessionListView,
     pub provider_status: ProviderStatus,
-    /// Active coding-agent harness displayed on the sidebar Agent pill.
+    /// Active coding-agent harness displayed on the sidebar Agent switcher.
     pub active_agent_name: String,
     pub active_agent_id: String,
+    /// True while the Agent switcher popover is open (keeps the trigger highlighted).
+    pub agent_picker_open: bool,
     /// Number of unresolved approvals waiting for the user.
     pub pending_approvals: usize,
     /// Whether the pending approval count is shown.
@@ -336,6 +340,7 @@ impl SidebarView {
             provider_status: ProviderStatus::default(),
             active_agent_name: "HEX Agent".to_string(),
             active_agent_id: "hex".to_string(),
+            agent_picker_open: false,
             pending_approvals: 0,
             pending_approvals_visible: true,
             running_sessions: HashSet::new(),
@@ -371,6 +376,7 @@ impl SidebarView {
             provider_status: ProviderStatus::default(),
             active_agent_name: "HEX Agent".to_string(),
             active_agent_id: "hex".to_string(),
+            agent_picker_open: false,
             pending_approvals: 0,
             pending_approvals_visible: true,
             running_sessions: HashSet::new(),
@@ -505,74 +511,132 @@ impl SidebarView {
         )
     }
 
-    /// Compact top bar: Agent pill (with Hex logo) above New chat + Search.
+    fn switcher_display_label(&self) -> &str {
+        match self.active_agent_id.as_str() {
+            "hex" => "HEX",
+            "claude-native" | "claude-acp" => "Claude",
+            "codex" => "Codex",
+            "gemini" => "Gemini",
+            "kiro" => "Kiro",
+            "opencode" => "OpenCode",
+            _ => self.active_agent_name.as_str(),
+        }
+    }
+
+    /// ChatGPT-style top header: compact `[Brand Logo + Name ⌄]` switcher on the
+    /// left with Notification bell & Search beside it, above full-width `New chat`.
     fn render_top_header(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Div {
-        let mut agent_pill = div()
+        let mut agent_trigger = div()
             .id("sidebar_agent_pill")
             .debug_selector(|| "sidebar_agent_pill".to_string())
-            .w_full()
-            .h(px(30.0))
+            .h(px(32.0))
+            .max_w(px(164.0))
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .rounded_full()
-            .bg(theme.mockup_pill)
-            .border_1()
-            .border_color(theme.mockup_border_strong)
-            .hover(|s| s.bg(theme.mockup_pill_hover))
+            .gap(px(7.0))
+            .px(px(8.0))
+            .rounded(px(9.0))
+            .when(self.agent_picker_open, |s| s.bg(theme.mockup_row_hover))
+            .hover(|s| s.bg(theme.mockup_row_hover))
             .cursor_pointer()
             .tooltip(crate::ui::pill::text_tooltip("Switch active agent"))
+            .child(crate::ui::render_agent_brand_icon(
+                &self.active_agent_id,
+                &self.active_agent_name,
+                theme,
+                16.5,
+                false,
+            ))
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(Self::tinted_icon("hex", 14.5, theme.accent_blue))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(theme.font(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.mockup_text_bright)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(self.active_agent_name.clone()),
-                    ),
+                    .text_size(theme.font(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.mockup_text_bright)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(self.switcher_display_label().to_string()),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(self.provider_status.state.dot_color(theme)),
-                    )
-                    .child(Self::tinted_icon("chevron-down", 11.5, theme.mockup_text_dim)),
-            );
+            .child(Self::tinted_icon(
+                "chevron-down",
+                12.0,
+                theme.mockup_text_dim,
+            ));
         if let Some(on_open_agent_picker) = &handlers.on_open_agent_picker {
             let on_open_agent_picker = on_open_agent_picker.clone();
-            agent_pill = agent_pill
+            agent_trigger = agent_trigger
                 .on_click(move |event, window, cx| on_open_agent_picker(event, window, cx));
+        }
+
+        let agent_trigger_wrap = if let Some(bounds_cell) = &handlers.agent_pill_bounds {
+            let bounds_cell = Rc::clone(bounds_cell);
+            div()
+                .min_w_0()
+                .on_children_prepainted(move |children, _window, _cx| {
+                    if let Some(&bounds) = children.first() {
+                        bounds_cell.set(Some(bounds));
+                    }
+                })
+                .child(agent_trigger)
+        } else {
+            div().min_w_0().child(agent_trigger)
+        };
+
+        let show_bell_dot = self.pending_approvals_visible && self.pending_approvals > 0;
+        let mut bell_btn = div()
+            .id("sidebar_notifications")
+            .debug_selector(|| "sidebar_notifications".to_string())
+            .relative()
+            .size(px(30.0))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .cursor_pointer()
+            .tooltip(crate::ui::pill::text_tooltip("Pending approvals & notifications"))
+            .child(Self::tinted_icon("bell", 15.5, theme.mockup_text_muted));
+        if show_bell_dot {
+            bell_btn = bell_btn.child(
+                div()
+                    .absolute()
+                    .top(px(5.0))
+                    .right(px(5.0))
+                    .size(px(6.5))
+                    .rounded_full()
+                    .bg(theme.accent_blue),
+            );
+        }
+        if let Some(on_needs_you) = &handlers.on_needs_you {
+            let on_needs_you = on_needs_you.clone();
+            bell_btn = bell_btn.on_click(move |event, window, cx| on_needs_you(event, window, cx));
+        }
+
+        let mut search_btn = div()
+            .id("sidebar_search")
+            .debug_selector(|| "sidebar_search".to_string())
+            .size(px(30.0))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .cursor_pointer()
+            .tooltip(crate::ui::pill::text_tooltip("Search chats (\u{2318}K)"))
+            .child(Self::tinted_icon("search", SEARCH_ICON, theme.mockup_text_muted));
+        if let Some(on_search) = &handlers.on_search {
+            let on_search = on_search.clone();
+            search_btn = search_btn.on_click(move |event, window, cx| on_search(event, window, cx));
         }
 
         let mut new_chat = div()
             .id("sidebar_new_chat")
             .debug_selector(|| "sidebar_new_chat".to_string())
-            .flex_1()
-            .min_w_0()
-            .h(px(30.0))
+            .w_full()
+            .h(px(32.0))
             .flex()
             .flex_row()
             .items_center()
@@ -596,40 +660,33 @@ impl SidebarView {
             new_chat = new_chat.on_click(move |event, window, cx| on_new_chat(event, window, cx));
         }
 
-        let mut search_btn = div()
-            .id("sidebar_search")
-            .debug_selector(|| "sidebar_search".to_string())
-            .size(px(30.0))
-            .rounded(px(ROW_RADIUS))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_none()
-            .hover(|s| s.bg(theme.mockup_row_hover))
-            .cursor_pointer()
-            .child(Self::tinted_icon("search", SEARCH_ICON, theme.mockup_text_muted));
-        if let Some(on_search) = &handlers.on_search {
-            let on_search = on_search.clone();
-            search_btn = search_btn.on_click(move |event, window, cx| on_search(event, window, cx));
-        }
-
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(6.0))
             .mb(theme.space(SEARCH_MARGIN_BOTTOM))
-            .child(agent_pill)
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_row()
                     .items_center()
+                    .justify_between()
                     .gap(px(4.0))
-                    .child(new_chat)
-                    .child(search_btn),
+                    .child(agent_trigger_wrap)
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(bell_btn)
+                            .child(search_btn),
+                    ),
             )
+            .child(new_chat)
     }
 
     /// Projects header: compact muted label + `+` button to add a project directory.

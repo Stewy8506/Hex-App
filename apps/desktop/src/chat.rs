@@ -66,6 +66,7 @@ use crate::ui::message::{ActionBarHandlers, AssistantMessageView};
 use crate::ui::modals::account::{AccountAction, AccountHandler};
 use crate::ui::modals::agent_picker::{
     AgentPickerHandler, AgentPickerInteraction, AgentPickerModal, AgentPickerRow,
+    AGENT_PICKER_WIDTH,
 };
 use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
@@ -100,9 +101,9 @@ use crate::ui::modals::settings::{
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_modal_container, render_popover_container,
-    AccountModal, ActiveModal, BranchAction, BranchActionHandler, BranchPickerModal,
-    ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ModalMotion, ModelEntry, PaletteAction,
-    ToolApprovalModal,
+    render_top_popover_container, top_left_popover_geometry, AccountModal, ActiveModal,
+    BranchAction, BranchActionHandler, BranchPickerModal, ExtensionsHandler, ExtensionsInteraction,
+    ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ToolApprovalModal,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -1072,6 +1073,8 @@ pub struct ChatView {
     server_version: Option<String>,
     /// Latest painted bounds of the composer's `model_pill_button` for anchoring the model popover.
     model_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Latest painted bounds of the sidebar agent switcher for anchoring the top-left popover.
+    agent_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Latest painted bounds of the effort scrubber tray for pointer drag-to-scrub.
     effort_track_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// True while dragging along the reasoning effort scrubber tray.
@@ -1182,9 +1185,8 @@ impl ChatView {
 
         let mut harness = HarnessRegistry::new(bridge.clone());
         if !preferences.harness_instance.is_empty() {
-            harness.set_active(&hex_harness::HarnessInstanceId::new(
-                preferences.harness_instance.clone(),
-            ));
+            let resolved = harness.resolve_preferred_instance_id(&preferences.harness_instance);
+            harness.set_active(&resolved);
         }
         let mut shell = AppShell::new().with_acp_bridge(bridge.clone());
         shell.set_sidebar_collapsed(preferences.sidebar_collapsed);
@@ -1404,6 +1406,7 @@ impl ChatView {
             thought_starts: HashMap::new(),
             server_version: None,
             model_pill_bounds: Rc::new(std::cell::Cell::new(None)),
+            agent_pill_bounds: Rc::new(std::cell::Cell::new(None)),
             effort_track_bounds: Rc::new(std::cell::Cell::new(None)),
             effort_drag_active: false,
             effort_drag_t: None,
@@ -7661,15 +7664,6 @@ impl ChatView {
         matches_modal(&self.shell.active_modal) || self.shell.modal_queue.iter().any(matches_modal)
     }
 
-    fn harness_kind_icon(kind: hex_harness::HarnessKind) -> &'static str {
-        match kind {
-            hex_harness::HarnessKind::Hex => "hex",
-            hex_harness::HarnessKind::Claude => "sparkles",
-            hex_harness::HarnessKind::Codex => "terminal",
-            hex_harness::HarnessKind::Acp => "bolt",
-        }
-    }
-
     fn short_agent_label(name: &str) -> &str {
         if name.len() <= 8 {
             name
@@ -7706,7 +7700,7 @@ impl ChatView {
                 && !self.show_notebooks
                 && !self.show_extensions
                 && !self.show_tasks;
-            let (title, icon_name, agent_tag, running, needs_approval, unread, tooltip_text) =
+            let (title, agent_id, agent_name, agent_tag, running, needs_approval, unread, tooltip_text) =
                 match tab {
                     BrowserTab::Session { session_id } => {
                         let title = self
@@ -7720,13 +7714,13 @@ impl ChatView {
                             .unwrap_or_else(|| "New thread".to_string());
                         let adapter = self.harness.adapter_for_session(session_id);
                         let inst = adapter.instance();
-                        let kind = inst.kind;
-                        let tag = (kind != hex_harness::HarnessKind::Hex)
+                        let tag = (inst.kind != hex_harness::HarnessKind::Hex)
                             .then(|| Self::short_agent_label(&inst.name).to_string());
                         let tip = format!("{} · {}", title, inst.name);
                         (
                             title,
-                            Self::harness_kind_icon(kind),
+                            inst.id.as_str().to_string(),
+                            inst.name.clone(),
                             tag,
                             self.running_turns.contains(session_id),
                             self.session_has_pending_approval(session_id),
@@ -7739,9 +7733,13 @@ impl ChatView {
                             .harness
                             .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
                             .map(|a| a.instance().clone());
-                        let (kind, name) = inst
-                            .map(|i| (i.kind, i.name))
-                            .unwrap_or((hex_harness::HarnessKind::Hex, "HEX Agent".to_string()));
+                        let (kind, id_str, name) = inst
+                            .map(|i| (i.kind, i.id.as_str().to_string(), i.name))
+                            .unwrap_or((
+                                hex_harness::HarnessKind::Hex,
+                                "hex".to_string(),
+                                "HEX Agent".to_string(),
+                            ));
                         let title = if kind == hex_harness::HarnessKind::Hex {
                             "New chat".to_string()
                         } else {
@@ -7749,7 +7747,8 @@ impl ChatView {
                         };
                         (
                             title,
-                            Self::harness_kind_icon(kind),
+                            id_str,
+                            name.clone(),
                             None,
                             false,
                             false,
@@ -7822,11 +7821,13 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::ui::icon_svg(icon_name, 12.0).text_color(if is_active {
-                        theme.accent_blue
-                    } else {
-                        theme.mockup_text_dim
-                    }))
+                    .child(crate::ui::render_agent_brand_icon(
+                        &agent_id,
+                        &agent_name,
+                        theme,
+                        12.5,
+                        !is_active,
+                    ))
                     .into_any_element()
             };
 
@@ -9425,11 +9426,20 @@ impl ChatView {
         let instance_id = adapter.instance().id.clone();
         let instance_name = adapter.instance().name.clone();
         let can_resume = adapter.capabilities().session_resume;
+        let fallback_adapter = HarnessRegistry::fallback_for_primary(instance_id.as_str())
+            .and_then(|fb| {
+                self.harness
+                    .adapter_for_instance(&hex_harness::HarnessInstanceId::new(fb))
+            });
         let workspace = self.workspace.clone();
         let defaults = self
             .preferences
             .harness_defaults
             .get(instance_id.as_str())
+            .or_else(|| {
+                HarnessRegistry::primary_for_fallback(instance_id.as_str())
+                    .and_then(|primary| self.preferences.harness_defaults.get(primary))
+            })
             .cloned()
             .unwrap_or_default();
         let is_hex = adapter.kind() == hex_harness::HarnessKind::Hex;
@@ -9441,21 +9451,69 @@ impl ChatView {
         let mode = if is_hex { None } else { defaults.mode.clone() };
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
+            async fn connect_and_new_session(
+                adapter: &dyn hex_harness::HarnessAdapter,
+                workspace: &std::path::Path,
+                cwd: &str,
+                model: Option<String>,
+                mode: Option<String>,
+            ) -> Result<hex_harness::SessionRef, hex_harness::HarnessError> {
+                if !adapter.is_connected() {
+                    adapter.connect(workspace).await?;
+                }
+                adapter
+                    .new_session(hex_harness::NewSession {
+                        workspace: (!cwd.is_empty()).then(|| cwd.to_string()),
+                        model,
+                        mode,
+                        title: None,
+                    })
+                    .await
+            }
+
             let cwd = workspace.to_string_lossy().to_string();
             let res = rt
                 .spawn(async move {
-                    if !adapter.is_connected() {
-                        adapter.connect(&workspace).await?;
+                    let primary_res = connect_and_new_session(
+                        adapter.as_ref(),
+                        &workspace,
+                        &cwd,
+                        model.clone(),
+                        mode.clone(),
+                    )
+                    .await;
+                    match (primary_res, fallback_adapter) {
+                        (Ok(session), _) => Ok((
+                            session,
+                            instance_id,
+                            instance_name,
+                            can_resume,
+                            None::<String>,
+                            cwd,
+                        )),
+                        (Err(primary_err), Some(fallback)) => {
+                            let fb_id = fallback.instance().id.clone();
+                            let fb_name = fallback.instance().name.clone();
+                            let fb_resume = fallback.capabilities().session_resume;
+                            let fb_session = connect_and_new_session(
+                                fallback.as_ref(),
+                                &workspace,
+                                &cwd,
+                                model,
+                                mode,
+                            )
+                            .await?;
+                            Ok((
+                                fb_session,
+                                fb_id,
+                                fb_name,
+                                fb_resume,
+                                Some(primary_err.detail()),
+                                cwd,
+                            ))
+                        }
+                        (Err(err), None) => Err(err),
                     }
-                    adapter
-                        .new_session(hex_harness::NewSession {
-                            workspace: (!cwd.is_empty()).then(|| cwd.clone()),
-                            model,
-                            mode,
-                            title: None,
-                        })
-                        .await
-                        .map(|session| (session, cwd))
                 })
                 .await;
             this.update(cx, |view, cx| {
@@ -9465,22 +9523,45 @@ impl ChatView {
                     return;
                 }
                 match res {
-                    Ok(Ok((session, cwd))) => {
+                    Ok(Ok((
+                        session,
+                        used_id,
+                        used_name,
+                        used_resume,
+                        fallback_reason,
+                        cwd,
+                    ))) => {
                         let native = session.native_session_id.clone();
                         view.harness
-                            .record_session_on(&instance_id, &native, &native, can_resume);
+                            .record_session_on(&used_id, &native, &native, used_resume);
+                        if fallback_reason.is_some() {
+                            view.harness.set_active(&used_id);
+                            if let Some(BrowserTab::NewTab { harness_id, .. }) =
+                                view.tabs.get_mut(view.active_tab_index)
+                            {
+                                *harness_id = used_id.as_str().to_string();
+                            }
+                            view.sync_sidebar_agent_pill();
+                            view.apply_harness_gating(cx);
+                        }
                         let resp = SessionNewResponse {
                             session_id: native,
                             cwd,
                             model: String::new(),
                             mode: None,
-                            provider: Some(instance_name),
+                            provider: Some(used_name),
                             tools_count: None,
                             skills_count: None,
                             cow_backend: None,
                             splash_text: None,
                         };
                         view.adopt_session(resp, true, cx);
+                        if let Some(reason) = fallback_reason {
+                            view.shell.feed.add_system_notice(format!(
+                                "Claude Code (native) failed ({reason}); switched to Claude Code (ACP) fallback."
+                            ));
+                            cx.notify();
+                        }
                     }
                     Ok(Err(err)) => {
                         view.pending_home_prompt = None;
@@ -9540,8 +9621,7 @@ impl ChatView {
 
     fn build_agent_picker_rows(&self) -> Vec<AgentPickerRow> {
         let active_id = self.harness.active_instance_id();
-        let active_str = active_id.as_str();
-        let discovery = self.harness.discovery();
+        let discovery = self.harness.visible_candidates();
         let mut rows: Vec<AgentPickerRow> = self
             .harness
             .picker_rows()
@@ -9568,15 +9648,21 @@ impl ChatView {
         if let Some(hex_pos) = rows.iter().position(|row| row.id == "hex") {
             rows.swap(0, hex_pos);
         }
+        let active_str = active_id.as_str();
         for candidate in discovery {
             if !rows.iter().any(|row| row.id == candidate.id) {
-                rows.push(AgentPickerRow::from_candidate(candidate, active_str, None));
+                rows.push(AgentPickerRow::from_candidate(&candidate, active_str, None));
             }
         }
         rows
     }
 
     fn open_agent_picker(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.shell.active_modal, ActiveModal::AgentPicker(_)) {
+            self.shell.dismiss_modal();
+            cx.notify();
+            return;
+        }
         let modal = AgentPickerModal::new(self.build_agent_picker_rows());
         self.shell.open_agent_picker(modal);
         cx.notify();
@@ -9589,9 +9675,16 @@ impl ChatView {
     ) {
         match interaction {
             AgentPickerInteraction::Select(id) => {
-                if self.harness.contains(&id) {
+                let target_id = if self.harness.contains(&id) {
+                    Some(id.clone())
+                } else {
+                    HarnessRegistry::fallback_for_primary(&id)
+                        .filter(|fb| self.harness.contains(fb))
+                        .map(str::to_string)
+                };
+                if let Some(resolved_id) = target_id {
                     self.shell.dismiss_modal();
-                    self.set_active_harness(&id, cx);
+                    self.set_active_harness(&resolved_id, cx);
                 } else {
                     let info = self
                         .harness
@@ -17225,10 +17318,9 @@ impl ChatView {
     /// Fill the Agents settings rows with each backend's current state. Called
     /// whenever the modal (re)builds its fields, since `apply_view` resets them.
     fn populate_agent_settings_rows(&mut self) {
-        const AGENT_ROWS: [(&str, &str); 8] = [
+        const AGENT_ROWS: [(&str, &str); 7] = [
             ("desktop.action.agent.hex", "hex"),
             ("desktop.action.agent.claude-native", "claude-native"),
-            ("desktop.action.agent.claude-acp", "claude-acp"),
             ("desktop.action.agent.gemini", "gemini"),
             ("desktop.action.agent.kiro", "kiro"),
             ("desktop.action.agent.opencode", "opencode"),
@@ -17239,10 +17331,15 @@ impl ChatView {
         let rows: Vec<(&'static str, &'static str)> = AGENT_ROWS
             .iter()
             .map(|(key, instance_id)| {
+                let fallback = HarnessRegistry::fallback_for_primary(instance_id);
                 let badge = if active == *instance_id {
                     "Active"
+                } else if fallback.is_some_and(|fb| active == fb) {
+                    "Active (ACP)"
                 } else if self.harness.contains(instance_id) {
                     "Use"
+                } else if fallback.is_some_and(|fb| self.harness.contains(fb)) {
+                    "Use (ACP)"
                 } else {
                     "Install"
                 };
@@ -17277,8 +17374,15 @@ impl ChatView {
             cx.notify();
             return;
         }
-        if self.harness.contains(instance_id) {
-            self.set_active_harness(instance_id, cx);
+        let target_id = if self.harness.contains(instance_id) {
+            Some(instance_id.to_string())
+        } else {
+            HarnessRegistry::fallback_for_primary(instance_id)
+                .filter(|fb| self.harness.contains(fb))
+                .map(str::to_string)
+        };
+        if let Some(resolved_id) = target_id {
+            self.set_active_harness(&resolved_id, cx);
             self.shell.dismiss_modal();
             cx.notify();
             return;
@@ -18965,6 +19069,8 @@ impl ChatView {
         if self.shell.sidebar.review_sessions != review {
             self.shell.sidebar.set_review_sessions(review);
         }
+        self.shell.sidebar.agent_picker_open =
+            matches!(self.shell.active_modal, ActiveModal::AgentPicker(_));
     }
 
     fn clamp_sidebar_width(width: f32, viewport_width: f32) -> f32 {
@@ -19477,6 +19583,7 @@ impl Render for ChatView {
             Rc::new(cx.listener(|this, _, _, cx| this.open_agent_picker(cx)));
         let sidebar_handlers = SidebarHandlers {
             on_open_agent_picker: Some(on_open_agent_picker),
+            agent_pill_bounds: Some(Rc::clone(&self.agent_pill_bounds)),
             on_new_chat: Some(on_new_chat),
             on_select_session: Some(on_select_session),
             on_needs_you: Some(on_needs_you),
@@ -20461,6 +20568,34 @@ impl ChatView {
                     scrim_progress,
                     bottom_offset,
                     right_offset,
+                    instance,
+                    Some(on_dismiss),
+                ));
+            } else if matches!(active, ActiveModal::AgentPicker(_)) {
+                let (top_offset, left_offset, _) = top_left_popover_geometry(
+                    window.viewport_size(),
+                    self.agent_pill_bounds.get(),
+                    AGENT_PICKER_WIDTH,
+                );
+                let dismiss_view = cx.entity().downgrade();
+                let on_dismiss = std::rc::Rc::new(
+                    move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        dismiss_view
+                            .update(cx, |this, cx| {
+                                if matches!(this.shell.active_modal, ActiveModal::AgentPicker(_)) {
+                                    this.shell.dismiss_modal();
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    },
+                );
+                stack = stack.child(render_top_popover_container(
+                    content,
+                    card_progress,
+                    scrim_progress,
+                    top_offset,
+                    left_offset,
                     instance,
                     Some(on_dismiss),
                 ));
@@ -24313,6 +24448,79 @@ mod tests {
                 assert_eq!(view.tabs.len(), 1);
                 assert!(matches!(view.tabs[0], BrowserTab::NewTab { .. }));
                 assert!(view.show_home);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn agent_picker_deduplicates_claude_and_uses_acp_as_fallback(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+
+                let bin_both = tempfile::tempdir().unwrap();
+                for name in ["claude", "npx"] {
+                    let p = bin_both.path().join(name);
+                    std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                        perms.set_mode(0o755);
+                        std::fs::set_permissions(&p, perms).unwrap();
+                    }
+                }
+                view.harness = HarnessRegistry::with_catalog_and_path(
+                    view.bridge.clone(),
+                    None,
+                    std::ffi::OsStr::new(bin_both.path()),
+                );
+
+                // With both claude-native and claude-acp present, picker shows only claude-native.
+                let rows = view.build_agent_picker_rows();
+                assert!(rows.iter().any(|r| r.id == "claude-native"));
+                assert!(!rows.iter().any(|r| r.id == "claude-acp"));
+
+                // With only npx present (no claude CLI), selecting claude-native falls back to claude-acp.
+                let bin_npx = tempfile::tempdir().unwrap();
+                let npx_path = bin_npx.path().join("npx");
+                std::fs::write(&npx_path, "#!/bin/sh\nexit 0\n").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = std::fs::metadata(&npx_path).unwrap().permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&npx_path, perms).unwrap();
+                }
+                view.harness = HarnessRegistry::with_catalog_and_path(
+                    view.bridge.clone(),
+                    None,
+                    std::ffi::OsStr::new(bin_npx.path()),
+                );
+
+                view.open_agent_picker(cx);
+                view.execute_agent_picker_interaction(
+                    AgentPickerInteraction::Select("claude-native".to_string()),
+                    cx,
+                );
+                assert_eq!(view.harness.active_id().as_str(), "claude-acp");
+
+                // Runtime connect failure on claude-native surfaces fallback check cleanly via Settings.
+                view.open_agent_picker(cx);
+                view.execute_agent_picker_interaction(AgentPickerInteraction::OpenSettings, cx);
+                let ActiveModal::Settings(settings) = &view.shell.active_modal else {
+                    panic!("expected Settings modal");
+                };
+                let row = settings
+                    .fields
+                    .iter()
+                    .find(|f| f.key() == "desktop.action.agent.claude-native")
+                    .expect("Claude Code row");
+                let SettingField::Action { value, .. } = row else {
+                    panic!("expected Action field for Claude Code");
+                };
+                assert_eq!(value, "Active (ACP)");
             });
         });
     }

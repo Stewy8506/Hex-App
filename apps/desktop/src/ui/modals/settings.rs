@@ -315,7 +315,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 72] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -653,8 +653,8 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
     SettingDescriptor {
         section: SettingsSection::Agents,
         key: "desktop.action.agent.claude-native",
-        label: "Claude Code (native)",
-        description: "Use Claude Code's native stream-json CLI for new sessions.",
+        label: "Claude Code",
+        description: "Use Claude Code natively for new sessions; falls back to ACP automatically if needed.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
@@ -662,13 +662,6 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         key: "desktop.action.agent.hex",
         label: "HEX Agent",
         description: "Use the built-in HEX Agent for new sessions.",
-        kind: SettingKind::Action,
-    },
-    SettingDescriptor {
-        section: SettingsSection::Agents,
-        key: "desktop.action.agent.claude-acp",
-        label: "Claude Code (ACP)",
-        description: "Use Claude Code through its ACP adapter for new sessions.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
@@ -712,20 +705,6 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         label: "Rescan agent backends",
         description: "Re-scan PATH and the cached ACP registry document for new agent backends.",
         kind: SettingKind::Action,
-    },
-    SettingDescriptor {
-        section: SettingsSection::Agents,
-        key: "desktop.harness.claude-acp.model",
-        label: "Claude Code (ACP) — default model",
-        description: "Model id passed to Claude Code (ACP) for new sessions; empty uses the agent's own default.",
-        kind: SettingKind::Text { required: false },
-    },
-    SettingDescriptor {
-        section: SettingsSection::Agents,
-        key: "desktop.harness.claude-acp.mode",
-        label: "Claude Code (ACP) — default mode",
-        description: "Mode or approval policy passed to Claude Code (ACP) for new sessions; empty uses the agent's own default.",
-        kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::Agents,
@@ -800,14 +779,14 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
     SettingDescriptor {
         section: SettingsSection::Agents,
         key: "desktop.harness.claude-native.model",
-        label: "Claude Code (native) — default model",
+        label: "Claude Code — default model",
         description: "Model id passed to Claude Code for new sessions; empty uses its own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::Agents,
         key: "desktop.harness.claude-native.mode",
-        label: "Claude Code (native) — default mode",
+        label: "Claude Code — default mode",
         description: "Permission mode (default, acceptEdits, plan, dontAsk, bypassPermissions).",
         kind: SettingKind::Text { required: false },
     },
@@ -5914,7 +5893,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 63 + keyboard_count);
+        assert_eq!(modal.fields.len(), 60 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 16);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -7500,5 +7479,9 @@ mod tests {
             .fields
             .iter()
             .any(|field| field.key() == "desktop.action.agent.claude-native"));
+        assert!(!modal
+            .fields
+            .iter()
+            .any(|field| field.key() == "desktop.action.agent.claude-acp"));
     }
 }
