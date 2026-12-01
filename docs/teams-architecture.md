@@ -25,9 +25,9 @@ Turn receipts              E2EE peer transport                ACP bridge
 | `cloud/team_replication.py` | Workspace, ledger, cognition, and proof validation; staged application; retention and doctor |
 | `cloud/key_vault.py` | Provider-key transfer between authenticated peers' OS keychains |
 | `crates/hex-protocol` | Shared Rust request/result/event models for ACP |
-| `src/acp_bridge.rs` | Async typed ACP transport and session-filtered Team event delivery |
-| `src/ui/teams.rs` | Team controls, roster/status, scope/activity, queue, approvals, handoff, conflicts, and vault |
-| `src/chat.rs` | `TeamAction` preparation, command execution, completion handling, and state refresh |
+| `apps/desktop/src/acp_bridge.rs` | Async typed ACP transport and session-filtered Team event delivery |
+| `apps/desktop/src/ui/teams.rs` | Team controls, roster/status, scope/activity, queue, approvals, handoff, conflicts, and vault |
+| `apps/desktop/src/chat.rs` | `TeamAction` preparation, command execution, completion handling, and state refresh |
 
 ## Roles and authorization
 

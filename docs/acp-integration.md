@@ -1,6 +1,6 @@
 # ACP Integration
 
-Hex Desktop communicates with the HEX Agent runtime through `AcpBridge` (`src/acp_bridge.rs`), a GPUI-friendly wrapper around the shared Rust `hex-protocol` client. The wire protocol is JSON-RPC 2.0 over a local child process's stdio.
+Hex Desktop communicates with the HEX Agent runtime through `AcpBridge` (`apps/desktop/src/acp_bridge.rs`), a GPUI-friendly wrapper around the shared Rust `hex-protocol` client. The wire protocol is JSON-RPC 2.0 over a local child process's stdio.
 
 ## 1. Startup and Discovery
 

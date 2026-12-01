@@ -66,18 +66,18 @@ cargo run -p hex-desktop
 
 ### Themes & Design Tokens
 
-- Preserve the three `ThemePreset` definitions in `src/theme.rs` and `InterfaceDensity` scaling
-- Contrast ratios are enforced by `tests/test_theme_and_window.rs` — don't weaken them
+- Preserve the three `ThemePreset` definitions in `apps/desktop/src/theme.rs` and `InterfaceDensity` scaling
+- Contrast ratios are enforced by `apps/desktop/tests/test_theme_and_window.rs` — don't weaken them
 
 ### Fonts
 
-- Embedded TTFs in `assets/fonts/` must retain valid SFNT `OS/2` weight classes for Windows DirectWrite compatibility
-- Validated by `tests/test_fonts.rs`
+- Embedded TTFs in `apps/desktop/assets/fonts/` must retain valid SFNT `OS/2` weight classes for Windows DirectWrite compatibility
+- Validated by `apps/desktop/tests/test_fonts.rs`
 
 ### Icons
 
-- All SVGs in `assets/icons/` must be 16×16 stroke icons with `stroke="currentColor"` and `stroke-width="1.3"`
-- Validated by `tests/test_icons.rs`
+- All SVGs in `apps/desktop/assets/icons/` must be 16×16 stroke icons with `stroke="currentColor"` and `stroke-width="1.3"`
+- Validated by `apps/desktop/tests/test_icons.rs`
 
 ### Motion & Accessibility
 

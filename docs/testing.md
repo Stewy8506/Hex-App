@@ -10,10 +10,10 @@ Run from the `Hex-App` repository root:
 # Build and run all unit and integration tests
 cargo test -p hex-desktop
 
-# Unit tests colocated with src/ modules
+# Unit tests colocated with apps/desktop/src/ modules
 cargo test -p hex-desktop --lib
 
-# Integration/acceptance suites under tests/
+# Integration/acceptance suites under apps/desktop/tests/
 cargo test -p hex-desktop --tests
 
 # One acceptance suite

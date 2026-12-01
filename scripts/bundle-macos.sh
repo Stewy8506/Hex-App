@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DESKTOP_DIR="${ROOT_DIR}/apps/desktop"
 APP_NAME="HEX.app"
 BUILD_PROFILE="${1:-release}"
 
@@ -25,8 +26,8 @@ rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 cp "${BIN_PATH}" "${MACOS_DIR}/hex-desktop"
-cp "${ROOT_DIR}/assets/Info.plist" "${CONTENTS_DIR}/Info.plist"
-cp "${ROOT_DIR}/assets/branding/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
-cp -R "${ROOT_DIR}/assets" "${RESOURCES_DIR}/assets"
+cp "${DESKTOP_DIR}/assets/Info.plist" "${CONTENTS_DIR}/Info.plist"
+cp "${DESKTOP_DIR}/assets/branding/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+cp -R "${DESKTOP_DIR}/assets" "${RESOURCES_DIR}/assets"
 
 echo "Bundled: ${APP_BUNDLE}"
