@@ -1271,8 +1271,10 @@ impl ChatView {
                 }),
                 on_select_session: Some({
                     let weak = weak.clone();
-                    Rc::new(move |id, _, _, cx| {
-                        weak.update(cx, |this, cx| this.switch_session(id, cx)).ok();
+                    Rc::new(move |id, event, _, cx| {
+                        let new_tab = event.modifiers().platform;
+                        weak.update(cx, |this, cx| this.switch_session_tab(id, new_tab, cx))
+                            .ok();
                     })
                 }),
                 on_needs_you: Some({
@@ -5025,7 +5027,7 @@ impl ChatView {
                     return;
                 }
                 if let Some((load, feed)) = restored {
-                    view.adopt_loaded_session(load, feed, cx);
+                    view.adopt_loaded_session(load, feed, false, cx);
                 } else {
                     view.clear_session_transition(cx);
                     view.show_home = true;
@@ -6884,8 +6886,15 @@ impl ChatView {
             return;
         }
         if !force_new_tab {
-            if let Some(BrowserTab::NewTab { .. }) = self.tabs.get(self.active_tab_index) {
-                self.tabs[self.active_tab_index] = BrowserTab::Session {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab_index) {
+                if let BrowserTab::Session { session_id: replaced } = tab {
+                    let replaced = replaced.clone();
+                    self.unread_tabs.remove(&replaced);
+                    if let Some(state) = self.tab_sessions.remove(&replaced) {
+                        self.sessions.put(replaced, state);
+                    }
+                }
+                *tab = BrowserTab::Session {
                     session_id: session_id.clone(),
                 };
                 self.unread_tabs.remove(&session_id);
@@ -7036,6 +7045,7 @@ impl ChatView {
         &mut self,
         load: PagedSessionLoad,
         feed: MessageFeed,
+        open_in_new_tab: bool,
         cx: &mut Context<Self>,
     ) {
         self.find.reset();
@@ -7110,7 +7120,7 @@ impl ChatView {
         };
         item.message_count = item.message_count.max(load.page.history_count);
         self.shell.sidebar.add_session(item);
-        self.upsert_session_tab(id.clone(), false);
+        self.upsert_session_tab(id.clone(), open_in_new_tab);
         self.shell.select_session(id.clone());
         let loaded_cwd = (!load.cwd.trim().is_empty()).then_some(load.cwd.as_str());
         self.shell.sidebar.collapse_projects_except(loaded_cwd);
@@ -7138,6 +7148,10 @@ impl ChatView {
     }
 
     fn switch_session(&mut self, id: String, cx: &mut Context<Self>) {
+        self.switch_session_tab(id, false, cx);
+    }
+
+    fn switch_session_tab(&mut self, id: String, open_in_new_tab: bool, cx: &mut Context<Self>) {
         if self.creating_session {
             return;
         }
@@ -7229,7 +7243,7 @@ impl ChatView {
                 self.current_model.clone(),
                 self.current_provider.clone(),
             );
-            self.upsert_session_tab(id.clone(), false);
+            self.upsert_session_tab(id.clone(), open_in_new_tab);
             self.shell.select_session(id.clone());
             self.reset_context_usage();
             self.restore_draft(&id, cx);
@@ -7286,7 +7300,7 @@ impl ChatView {
                             view.force_feed_resync();
                             view.adopt_planning_updates(&ui_id);
                             view.reset_editor(cx);
-                            view.upsert_session_tab(ui_id.clone(), false);
+                            view.upsert_session_tab(ui_id.clone(), open_in_new_tab);
                             view.shell.select_session(ui_id.clone());
                             view.reset_context_usage();
                             view.update_model_identity(String::new(), instance_name);
@@ -7352,7 +7366,9 @@ impl ChatView {
                     return;
                 }
                 match restored {
-                    Some((load, feed)) => view.adopt_loaded_session(load, feed, cx),
+                    Some((load, feed)) => {
+                        view.adopt_loaded_session(load, feed, open_in_new_tab, cx)
+                    }
                     None => {
                         view.deferred_session_transition = None;
                         view.shell.feed.add_system_notice(format!(
@@ -23587,6 +23603,7 @@ mod tests {
                         },
                     },
                     MessageFeed::new(),
+                    false,
                     cx,
                 );
                 assert!(view.harness.is_hex_session("ses_bridge_legacy"));
@@ -24973,6 +24990,51 @@ mod tests {
                 assert_eq!(view.tabs.len(), 1);
                 assert!(matches!(view.tabs[0], BrowserTab::NewTab { .. }));
                 assert!(view.show_home);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn plain_session_switch_reuses_active_tab_and_platform_click_opens_new(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                for id in ["ses_reuse_a", "ses_reuse_b"] {
+                    view.shell.sidebar.add_session(SessionItem::new(id, "Chat"));
+                    view.sessions.put(
+                        id.to_string(),
+                        SessionState {
+                            feed: MessageFeed::new(),
+                            draft: String::new(),
+                            attachments: Vec::new(),
+                            model_id: None,
+                            current_model: String::new(),
+                            current_provider: String::new(),
+                            mode: SessionMode::Agent,
+                            planning: PlanningState::default(),
+                        },
+                    );
+                }
+                view.switch_session("ses_reuse_a".to_string(), cx);
+                assert_eq!(view.tabs.len(), 1);
+
+                view.switch_session("ses_reuse_b".to_string(), cx);
+                assert_eq!(view.tabs.len(), 1, "plain click reuses the active tab");
+                assert!(matches!(
+                    &view.tabs[0],
+                    BrowserTab::Session { session_id } if session_id == "ses_reuse_b"
+                ));
+                assert!(
+                    view.sessions.peek(&"ses_reuse_a".to_string()).is_some(),
+                    "the replaced session stays cached for reopening"
+                );
+
+                view.switch_session_tab("ses_reuse_a".to_string(), true, cx);
+                assert_eq!(view.tabs.len(), 2, "platform-click opens a new tab");
+                assert_eq!(view.active_tab_index, 1);
             });
         });
     }
