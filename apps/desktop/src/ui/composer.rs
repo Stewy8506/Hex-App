@@ -326,8 +326,7 @@ pub fn glow_card_with_bloom(
             Animation::new(std::time::Duration::from_millis(GLOW_BLOOM_DURATION_MS)),
             move |el, phase| {
                 let envelope = glow_bloom_envelope(phase);
-                el.shadow(glow_shadow_stack_bloom(accent, envelope))
-                    .opacity(HALO_STATIC_OPACITY + 0.26 * envelope)
+                el.opacity(HALO_STATIC_OPACITY + 0.34 * envelope)
             },
         )
         .into_any_element()

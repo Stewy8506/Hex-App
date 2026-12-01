@@ -19429,21 +19429,33 @@ impl ChatView {
                 .sidebar
                 .set_running_sessions(self.running_turns.clone());
         }
-        let mut review: HashSet<String> = HashSet::new();
-        if let ActiveModal::Approval(modal) = &self.shell.active_modal {
-            if let Some(sid) = &modal.session_id {
-                review.insert(sid.clone());
+        let has_modal_approval = matches!(self.shell.active_modal, ActiveModal::Approval(_))
+            || self
+                .shell
+                .modal_queue
+                .iter()
+                .any(|modal| matches!(modal, ActiveModal::Approval(_)));
+        if !has_modal_approval {
+            if !self.shell.sidebar.review_sessions.is_empty() {
+                self.shell.sidebar.set_review_sessions(HashSet::new());
             }
-        }
-        for modal in &self.shell.modal_queue {
-            if let ActiveModal::Approval(modal) = modal {
+        } else {
+            let mut review: HashSet<String> = HashSet::new();
+            if let ActiveModal::Approval(modal) = &self.shell.active_modal {
                 if let Some(sid) = &modal.session_id {
                     review.insert(sid.clone());
                 }
             }
-        }
-        if self.shell.sidebar.review_sessions != review {
-            self.shell.sidebar.set_review_sessions(review);
+            for modal in &self.shell.modal_queue {
+                if let ActiveModal::Approval(modal) = modal {
+                    if let Some(sid) = &modal.session_id {
+                        review.insert(sid.clone());
+                    }
+                }
+            }
+            if self.shell.sidebar.review_sessions != review {
+                self.shell.sidebar.set_review_sessions(review);
+            }
         }
         self.shell.sidebar.agent_picker_open =
             matches!(self.shell.active_modal, ActiveModal::AgentPicker(_));
@@ -19505,8 +19517,32 @@ impl ChatView {
     }
 
     fn sync_sidebar_folder_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::hash::{Hash, Hasher};
+
         let owner = cx.entity().entity_id();
-        let mut targets: Vec<(String, f32)> = Vec::new();
+        let mut sync_one = |key: &str, target: f32| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            key.hash(&mut hasher);
+            let spring = motion::SpringKey::for_slot(owner, "sidebar_folder", hasher.finish());
+
+            let cached = self.shell.sidebar.folder_open_progress.get(key).copied();
+            if cached == Some(target) && motion::MotionSystem::is_settled(&*cx, spring) {
+                return;
+            }
+            if !motion::MotionSystem::has(&*cx, spring) {
+                motion::MotionSystem::snap(window, cx, spring, target, motion::SNAPPY);
+            } else {
+                motion::MotionSystem::set_target(window, cx, spring, target, motion::SNAPPY);
+            }
+            let progress = motion::MotionSystem::value(cx, spring).clamp(0.0, 1.0);
+            if cached != Some(progress) {
+                self.shell
+                    .sidebar
+                    .folder_open_progress
+                    .insert(key.to_string(), progress);
+            }
+        };
+
         if !self.shell.sidebar.projects.is_empty() {
             for project in &self.shell.sidebar.projects {
                 let target = f32::from(
@@ -19516,28 +19552,11 @@ impl ChatView {
                         .collapsed_projects
                         .contains(&project.path),
                 );
-                targets.push((project.path.clone(), target));
+                sync_one(&project.path, target);
             }
         } else if self.shell.sidebar.has_active_project {
-            targets.push((
-                "__active__".to_string(),
-                f32::from(!self.shell.sidebar.projects_collapsed),
-            ));
-        }
-
-        self.shell.sidebar.folder_open_progress.clear();
-        for (key, target) in targets {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            key.hash(&mut hasher);
-            let spring = motion::SpringKey::for_slot(owner, "sidebar_folder", hasher.finish());
-            if !motion::MotionSystem::has(&*cx, spring) {
-                motion::MotionSystem::snap(window, cx, spring, target, motion::SNAPPY);
-            } else {
-                motion::MotionSystem::set_target(window, cx, spring, target, motion::SNAPPY);
-            }
-            let progress = motion::MotionSystem::value(cx, spring).clamp(0.0, 1.0);
-            self.shell.sidebar.folder_open_progress.insert(key, progress);
+            let target = f32::from(!self.shell.sidebar.projects_collapsed);
+            sync_one("__active__", target);
         }
     }
 

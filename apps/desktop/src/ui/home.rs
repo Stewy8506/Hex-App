@@ -213,10 +213,6 @@ pub fn render_agent_hero_transition(
     let in_t = smoothstep01((p - 0.24) / 0.64);
     let in_alpha = in_t.clamp(0.0, 1.0);
 
-    // Subtle soft-focus bloom peaks mid-dissolve and settles to 0.0px cleanly.
-    let out_soft = (out_t * (1.0 - out_t) * 4.0) * 2.5;
-    let in_soft = (in_t * (1.0 - in_t) * 4.0) * 2.5;
-
     div()
         .relative()
         .w_full()
@@ -234,36 +230,8 @@ pub fn render_agent_hero_transition(
                     .items_center()
                     .justify_center()
                     .mt(px(-4.0 * out_t))
-                    .when(out_soft > 0.15, |layer| {
-                        layer
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .ml(px(-out_soft))
-                                    .opacity(out_alpha * 0.22)
-                                    .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .ml(px(out_soft))
-                                    .opacity(out_alpha * 0.22)
-                                    .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
-                            )
-                    })
-                    .child(
-                        div()
-                            .opacity(out_alpha)
-                            .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
-                    ),
+                    .opacity(out_alpha)
+                    .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
             )
         })
         .when(in_alpha > 0.01, |d| {
@@ -274,36 +242,8 @@ pub fn render_agent_hero_transition(
                     .items_center()
                     .justify_center()
                     .mt(px(5.0 * (1.0 - in_t)))
-                    .when(in_soft > 0.15, |layer| {
-                        layer
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .ml(px(-in_soft))
-                                    .opacity(in_alpha * 0.22)
-                                    .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .ml(px(in_soft))
-                                    .opacity(in_alpha * 0.22)
-                                    .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
-                            )
-                    })
-                    .child(
-                        div()
-                            .opacity(in_alpha)
-                            .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
-                    ),
+                    .opacity(in_alpha)
+                    .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
             )
         })
         .into_any_element()

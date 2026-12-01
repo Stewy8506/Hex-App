@@ -209,11 +209,11 @@ impl InterfaceDensity {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypographyTokens {
     /// Monospace font family stack.
-    pub font_mono: Vec<SharedString>,
+    pub font_mono: std::sync::Arc<[SharedString]>,
     /// Sans-serif system font family stack.
-    pub font_sans: Vec<SharedString>,
+    pub font_sans: std::sync::Arc<[SharedString]>,
     /// Editorial serif font family stack (used by Claude Code branding).
-    pub font_serif: Vec<SharedString>,
+    pub font_serif: std::sync::Arc<[SharedString]>,
     /// Title size in pixels (default 15px).
     pub title_size: Pixels,
     /// Title font weight (default 600 / Semibold).
@@ -235,7 +235,7 @@ pub struct TypographyTokens {
 impl Default for TypographyTokens {
     fn default() -> Self {
         Self {
-            font_mono: vec![
+            font_mono: std::sync::Arc::from([
                 // Mockup (DesktopStart.dc.html) typography: Geist Mono first.
                 "Geist Mono".into(),
                 "JetBrains Mono".into(),
@@ -243,8 +243,8 @@ impl Default for TypographyTokens {
                 "Menlo".into(),
                 "Courier New".into(),
                 "monospace".into(),
-            ],
-            font_sans: vec![
+            ]),
+            font_sans: std::sync::Arc::from([
                 // Mockup (DesktopStart.dc.html) typography: Apfel Grotezk first.
                 "Apfel Grotezk".into(),
                 "Helvetica Neue".into(),
@@ -254,13 +254,13 @@ impl Default for TypographyTokens {
                 "SF Pro Text".into(),
                 "system-ui".into(),
                 "sans-serif".into(),
-            ],
-            font_serif: vec![
+            ]),
+            font_serif: std::sync::Arc::from([
                 "Charter".into(),
                 "Georgia".into(),
                 "Baskerville".into(),
                 "serif".into(),
-            ],
+            ]),
             title_size: px(16.0),
             title_weight: FontWeight::SEMIBOLD,
             body_size: px(14.0),
@@ -529,32 +529,32 @@ impl HermesTheme {
             self.mockup_text_base = rgb(0xdfdbd2);
             self.mockup_inline_code_bg = rgb(0x282622);
 
-            self.typography.font_sans = vec![
+            self.typography.font_sans = std::sync::Arc::from([
                 "Inter".into(),
                 "-apple-system".into(),
                 "SF Pro Text".into(),
                 "Helvetica Neue".into(),
                 "sans-serif".into(),
-            ];
-            self.typography.font_serif = vec![
+            ]);
+            self.typography.font_serif = std::sync::Arc::from([
                 "Charter".into(),
                 "Georgia".into(),
                 "Baskerville".into(),
                 "serif".into(),
-            ];
+            ]);
         } else if lower.contains("codex") {
             let emerald = rgb(0x10b981);
             self.accent_blue = emerald;
             self.focus_ring = rgba(0x10b9818c);
             self.mockup_accent_border = rgba(0x10b9814d);
             self.mockup_accent_chip_bg = rgba(0x10b98124);
-            self.typography.font_sans = vec![
+            self.typography.font_sans = std::sync::Arc::from([
                 "Inter".into(),
                 "-apple-system".into(),
                 "SF Pro Text".into(),
                 "Helvetica Neue".into(),
                 "sans-serif".into(),
-            ];
+            ]);
         } else if lower.contains("gemini") {
             let gemini_blue = rgb(0x4285f4);
             self.accent_blue = gemini_blue;
