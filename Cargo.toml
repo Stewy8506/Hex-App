@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["apps/desktop", "crates/acp-client", "crates/hex-harness"]
+members = [
+    "apps/desktop",
+    "crates/acp-client",
+    "crates/codex-client",
+    "crates/hex-harness",
+]
 
 [profile.dev]
 opt-level = 1

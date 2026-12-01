@@ -158,7 +158,7 @@ the next begins.
   `session/request_permission`, `session/cancel`, auth methods). Verify against
   `claude-code-acp` and `gemini --experimental-acp`. Capability-gate the UI.
   Ship harness picker (composer + new-session flow) with Hex and ACP agents.
-- **P3 — Codex adapter.** `crates/codex-client` for `codex app-server`; map
+- **P3 — Codex adapter (done).** `crates/codex-client` for `codex app-server`; map
   thread/turn/items, approval policies, and review mode into `HarnessEvent`.
   Reference: `packages/effect-codex-app-server` and `CodexAdapterV2.ts`.
 - **P4 — Harness management UX.** Settings panel: discovered harnesses, install

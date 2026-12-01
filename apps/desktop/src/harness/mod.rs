@@ -5,6 +5,7 @@
 //! asks the registry for capabilities, never for a harness name.
 
 pub mod acp;
+pub mod codex;
 pub mod hex;
 pub mod launch;
 
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 pub use acp::AcpAdapter;
+pub use codex::CodexAdapter;
 pub use hex::HexAdapter;
 
 use hex_harness::{
@@ -87,8 +89,8 @@ impl HarnessRegistry {
             let instance = candidate.into_instance();
             let adapter: Arc<dyn HarnessAdapter> = match instance.kind {
                 HarnessKind::Acp => Arc::new(AcpAdapter::new(instance)),
-                // Codex installs once its client crate lands (P3).
-                HarnessKind::Codex | HarnessKind::Hex => continue,
+                HarnessKind::Codex => Arc::new(CodexAdapter::new(instance)),
+                HarnessKind::Hex => continue,
             };
             self.install(adapter);
         }
