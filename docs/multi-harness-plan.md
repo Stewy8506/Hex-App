@@ -179,10 +179,24 @@ the next begins.
     `unsupported` error and points at session config options instead.
   - Login state is HEX-specific today (`/cloud` status), so the Agents section
     does not surface it for ACP/Codex backends.
-- **P5 — Native Claude adapter (optional, deferred).** Only if the ACP path
-  proves lossy for Claude-specific features (subagents, hooks). T3 needed a
-  native SDK adapter; in Rust the equivalent is the CLI's `--output-format
-  stream-json`, not the TS Agent SDK. Decide with P2 evidence.
+- **P5 — Native Claude adapter (done).** `crates/claude-client` speaks Claude
+  Code's own programmatic interface: `claude -p --input-format stream-json
+  --output-format stream-json --verbose --include-partial-messages
+  --permission-prompt-tool stdio`. The desktop's `ClaudeAdapter` maps
+  `system/init` (session id, model, permission mode), `stream_event` deltas,
+  assistant/tool_use blocks, tool results, `TodoWrite` checklists, `result`
+  turn terminators, and `can_use_tool` control requests into normalized events;
+  `ApprovalResponse` becomes a `control_response`, cancel becomes the CLI's
+  interrupt control request, and sessions are created with a caller-chosen
+  `--session-id`/resumed with `--resume`. Settings → Agents and the palette list
+  it as "Claude Code (native)" with default model and permission-mode rows.
+  Deviation from the original plan text: "native SDK" in Rust means this CLI
+  protocol, not the Messages API. Anthropic's Agent SDKs are TS/Python wrappers
+  around *this same CLI*; calling the Messages API directly would mean
+  reimplementing the agent loop (tools, hooks, subagents, MCP) rather than
+  adding Claude Code support. Limits recorded honestly: one live CLI process per
+  instance (the CLI is per-conversation), no model catalog endpoint
+  (`--model` takes a free-form id), no fork, and no session listing.
 - **P6 — Cross-harness fork/handoff (deferred).** T3's `ProviderSwitchService`
   equivalent: carry a transcript into a new harness session. Needs the catalog
   from P1 and stable adapters from P2–P3.

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "apps/desktop",
     "crates/acp-client",
+    "crates/claude-client",
     "crates/codex-client",
     "crates/hex-harness",
 ]

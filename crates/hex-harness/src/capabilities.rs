@@ -151,11 +151,41 @@ impl HarnessCapabilities {
         }
     }
 
+    /// Claude Code's native CLI: streaming, permission modes, todo checklist,
+    /// resume by session id. No catalog endpoint and no live model switch.
+    pub fn claude() -> Self {
+        Self {
+            streaming_text: true,
+            thoughts: true,
+            tool_cards: true,
+            diffs: false,
+            approvals: true,
+            approval_lease: false,
+            modes: true,
+            plan_artifacts: false,
+            todos: true,
+            clarification: false,
+            session_list: false,
+            session_resume: true,
+            session_fork: false,
+            model_listing: false,
+            model_switching: false,
+            attachments: true,
+            teams: false,
+            extensions: false,
+            vault: false,
+            cloud: false,
+            review_mode: false,
+            auth_status: false,
+        }
+    }
+
     pub fn for_kind(kind: HarnessKind) -> Self {
         match kind {
             HarnessKind::Hex => Self::hex(),
             HarnessKind::Acp => Self::generic_acp(),
             HarnessKind::Codex => Self::codex(),
+            HarnessKind::Claude => Self::claude(),
         }
     }
 
@@ -198,6 +228,14 @@ mod tests {
         assert!(caps.hex_workspaces());
         assert!(caps.offers_lease());
         assert!(caps.clarification && caps.todos && caps.plan_artifacts);
+    }
+
+    #[test]
+    fn claude_supports_modes_and_resume_but_no_catalog() {
+        let caps = HarnessCapabilities::for_kind(HarnessKind::Claude);
+        assert!(caps.modes && caps.approvals && caps.todos && caps.session_resume);
+        assert!(!caps.model_listing && !caps.session_fork && !caps.review_mode);
+        assert!(!caps.hex_workspaces());
     }
 
     #[test]

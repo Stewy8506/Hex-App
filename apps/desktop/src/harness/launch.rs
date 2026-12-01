@@ -141,6 +141,33 @@ pub fn builtin_candidates_with_path(path: &std::ffi::OsStr) -> Vec<HarnessCandid
     candidates
 }
 
+/// Claude Code's native CLI, discovered separately from its ACP adapter.
+pub fn claude_candidate(path: &std::ffi::OsStr) -> HarnessCandidate {
+    let available = which_in("claude", path).is_some();
+    HarnessCandidate {
+        id: "claude-native".to_string(),
+        name: "Claude Code".to_string(),
+        kind: HarnessKind::Claude,
+        launch: LaunchSpec::binary(
+            "claude",
+            vec![
+                "-p".to_string(),
+                "--input-format".to_string(),
+                "stream-json".to_string(),
+                "--output-format".to_string(),
+                "stream-json".to_string(),
+                "--verbose".to_string(),
+                "--include-partial-messages".to_string(),
+                "--permission-prompt-tool".to_string(),
+                "stdio".to_string(),
+            ],
+        ),
+        install_hint: "npm i -g @anthropic-ai/claude-code, then run `claude` once to sign in"
+            .to_string(),
+        available,
+    }
+}
+
 /// Codex ships its own app-server; discovered separately from ACP agents.
 pub fn codex_candidate(path: &std::ffi::OsStr) -> HarnessCandidate {
     let available = which_in("codex", path).is_some();

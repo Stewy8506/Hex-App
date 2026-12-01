@@ -9,6 +9,7 @@ readme = "../../README.md"
 
 [dependencies]
 acp-client = { path = "../../crates/acp-client" }
+claude-client = { path = "../../crates/claude-client" }
 codex-client = { path = "../../crates/codex-client" }
 gpui = "0.2.2"
 hex-harness = { path = "../../crates/hex-harness", features = ["hex-events"] }
@@ -33,6 +34,7 @@ log = "0.4"
 rfd = "0.15"
 lru = "0.12"
 zeroize = "1.9"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

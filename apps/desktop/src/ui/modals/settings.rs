@@ -310,7 +310,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 72] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -647,6 +647,13 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 72] = [
     },
     SettingDescriptor {
         section: SettingsSection::Agents,
+        key: "desktop.action.agent.claude-native",
+        label: "Claude Code (native)",
+        description: "Use Claude Code's native stream-json CLI for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
         key: "desktop.action.agent.hex",
         label: "HEX Agent",
         description: "Use the built-in HEX Agent for new sessions.",
@@ -783,6 +790,20 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 72] = [
         key: "desktop.harness.codex.mode",
         label: "Codex — default mode",
         description: "Mode or approval policy passed to Codex for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.claude-native.model",
+        label: "Claude Code (native) — default model",
+        description: "Model id passed to Claude Code for new sessions; empty uses its own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.claude-native.mode",
+        label: "Claude Code (native) — default mode",
+        description: "Permission mode (default, acceptEdits, plan, dontAsk, bypassPermissions).",
         kind: SettingKind::Text { required: false },
     },
 ];
@@ -5888,7 +5909,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 60 + keyboard_count);
+        assert_eq!(modal.fields.len(), 63 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 16);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");

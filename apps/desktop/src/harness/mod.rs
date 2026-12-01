@@ -5,6 +5,7 @@
 //! asks the registry for capabilities, never for a harness name.
 
 pub mod acp;
+pub mod claude;
 pub mod codex;
 pub mod hex;
 pub mod launch;
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 pub use acp::AcpAdapter;
+pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
 pub use hex::HexAdapter;
 
@@ -95,6 +97,7 @@ impl HarnessRegistry {
     pub fn refresh_discovery(&mut self) -> usize {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut candidates = launch::builtin_candidates();
+        candidates.push(launch::claude_candidate(&path));
         candidates.push(launch::codex_candidate(&path));
         // A cached copy of the published ACP registry document (`acp_registry.json`
         // beside `preferences.json`) widens discovery without a network client.
@@ -120,6 +123,7 @@ impl HarnessRegistry {
             let adapter: Arc<dyn HarnessAdapter> = match instance.kind {
                 HarnessKind::Acp => Arc::new(AcpAdapter::new(instance)),
                 HarnessKind::Codex => Arc::new(CodexAdapter::new(instance)),
+                HarnessKind::Claude => Arc::new(ClaudeAdapter::new(instance)),
                 HarnessKind::Hex => continue,
             };
             self.install(adapter);

@@ -21,6 +21,8 @@ pub enum HarnessKind {
     Acp,
     /// `codex app-server` JSON-RPC/stdio.
     Codex,
+    /// Claude Code's native `stream-json` CLI interface.
+    Claude,
 }
 
 impl HarnessKind {
@@ -30,6 +32,7 @@ impl HarnessKind {
             Self::Hex => "hex",
             Self::Acp => "acp",
             Self::Codex => "codex",
+            Self::Claude => "claude",
         }
     }
 
@@ -40,6 +43,7 @@ impl HarnessKind {
             Self::Hex => "HEX Agent",
             Self::Acp => "ACP agent",
             Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
         }
     }
 
@@ -48,6 +52,7 @@ impl HarnessKind {
             "hex" => Some(Self::Hex),
             "acp" => Some(Self::Acp),
             "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
             _ => None,
         }
     }
@@ -301,7 +306,12 @@ mod tests {
 
     #[test]
     fn kind_round_trips_through_ids() {
-        for kind in [HarnessKind::Hex, HarnessKind::Acp, HarnessKind::Codex] {
+        for kind in [
+            HarnessKind::Hex,
+            HarnessKind::Acp,
+            HarnessKind::Codex,
+            HarnessKind::Claude,
+        ] {
             assert_eq!(HarnessKind::parse(kind.id()), Some(kind));
             assert!(!kind.display_name().is_empty());
         }
