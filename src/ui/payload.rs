@@ -31,9 +31,6 @@ impl ScrollablePayload for Div {
     fn scroll_y(mut self, id: &str) -> Self {
         self.interactivity().element_id = Some(ElementId::Name(SharedString::from(id.to_owned())));
         self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
-        self.interactivity().occlude_mouse();
-        self.interactivity()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
         self
     }
 
@@ -41,9 +38,6 @@ impl ScrollablePayload for Div {
         self.interactivity().element_id = Some(ElementId::Name(SharedString::from(id.to_owned())));
         self.interactivity().base_style.overflow.x = Some(Overflow::Scroll);
         self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
-        self.interactivity().occlude_mouse();
-        self.interactivity()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
         self
     }
 }
