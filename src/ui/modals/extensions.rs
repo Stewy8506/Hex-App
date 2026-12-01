@@ -369,8 +369,8 @@ impl McpDraft {
             let rest = &url[scheme_len..];
             let authority_end = rest
                 .find(|ch| ch == '/' || ch == '?' || ch == '#')
-                .map_or(rest.len(), |index| scheme_len + index);
-            if url[scheme_len..authority_end].contains('@') {
+                .unwrap_or(rest.len());
+            if rest[..authority_end].contains('@') {
                 return Err("URL userinfo is rejected; pass auth through headers.".to_string());
             }
             params.url = url.to_string();
@@ -431,7 +431,11 @@ pub fn join_command_line(parts: &[String]) -> String {
     parts
         .iter()
         .map(|part| {
-            if part.is_empty() || part.chars().any(|ch| ch.is_whitespace() || ch == '"' || ch == '\'') {
+            if part.is_empty()
+                || part
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch == '"' || ch == '\'' || ch == '\\')
+            {
                 format!("\"{}\"", part.replace('\\', "\\\\").replace('"', "\\\""))
             } else {
                 part.clone()
@@ -464,11 +468,10 @@ pub fn parse_env_pairs(line: &str) -> Result<std::collections::BTreeMap<String, 
                 "“{key}” is not a valid key; use letters, digits, ‘_’ or ‘-’."
             ));
         }
-        for quote in ['"', '\''] {
-            if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
-                value = value[1..value.len() - 1].to_string();
-                break;
-            }
+        if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+            value = unescape_double_quoted(&value[1..value.len() - 1]);
+        } else if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+            value = value[1..value.len() - 1].to_string();
         }
         if value.is_empty() {
             return Err(format!("“{key}” needs a value."));
@@ -478,22 +481,49 @@ pub fn parse_env_pairs(line: &str) -> Result<std::collections::BTreeMap<String, 
     Ok(pairs)
 }
 
+fn unescape_double_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Splits `KEY=VALUE` pairs on commas that are not inside quotes so values
 /// like `https://a,https://b` survive the round trip.
 fn split_env_line(line: &str) -> Vec<String> {
     let mut entries = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
-    for ch in line.chars() {
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
         match quote {
             Some(active) => {
-                if ch == active {
-                    quote = None;
+                if ch == '\\' && active == '"' {
+                    current.push(ch);
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    if ch == active {
+                        quote = None;
+                    }
+                    current.push(ch);
                 }
-                current.push(ch);
             }
             None => match ch {
-                '"' | '\'' => {
+                '"' | '\''
+                    if current
+                        .split_once('=')
+                        .is_some_and(|(_, val)| val.trim().is_empty()) =>
+                {
                     quote = Some(ch);
                     current.push(ch);
                 }
@@ -510,8 +540,11 @@ pub fn join_env_pairs(pairs: &std::collections::BTreeMap<String, String>) -> Str
     pairs
         .iter()
         .map(|(key, value)| {
-            if value.contains(',') {
-                format!("{key}=\"{value}\"")
+            if value.contains([',', '"', '\'', '\\']) || value != value.trim() {
+                format!(
+                    "{key}=\"{}\"",
+                    value.replace('\\', "\\\\").replace('"', "\\\"")
+                )
             } else {
                 format!("{key}={value}")
             }
@@ -5677,6 +5710,29 @@ mod tests {
 
         draft.url = "https://user@example.com".to_string();
         assert!(draft.validate().is_err());
+
+        // Short host without path/query/fragment must not panic.
+        draft.url = "https://mcp.io".to_string();
+        assert!(draft.validate().is_ok());
+
+        // Long host without path/query/fragment still checks entire authority.
+        draft.url = "https://very-long-subdomain.example.org@evil.test".to_string();
+        assert!(draft.validate().is_err());
+    }
+
+    #[test]
+    fn mcp_command_and_env_round_trip_backslashes_and_quotes() {
+        let parts = vec![r"C:\tools\mcp.exe".to_string(), "--flag".to_string()];
+        let joined = join_command_line(&parts);
+        assert_eq!(split_command_line(&joined), parts);
+
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("LABEL".to_string(), "O'Reilly".to_string());
+        env.insert("REGION".to_string(), "us-east-1".to_string());
+        env.insert("ENDPOINTS".to_string(), "https://a,https://b".to_string());
+        env.insert("QUOTED".to_string(), r#"say "hi", ok"#.to_string());
+        let joined_env = join_env_pairs(&env);
+        assert_eq!(parse_env_pairs(&joined_env).expect("parses"), env);
     }
 
     #[test]

@@ -98,10 +98,14 @@ pub struct CloudTasksView {
     pub tasks: Vec<CloudTaskSummary>,
     pub loaded: bool,
     pub busy: bool,
+    pub pending_foreground: bool,
     pub error: Option<String>,
     pub status: Option<String>,
     pub signed_in: bool,
+    pub account_key: Option<String>,
     pub draft: Option<CloudTaskDraft>,
+    pub draft_id: u64,
+    next_draft_id: u64,
     pub confirm_cancel: Option<String>,
 }
 
@@ -117,10 +121,14 @@ impl CloudTasksView {
             tasks: Vec::new(),
             loaded: false,
             busy: false,
+            pending_foreground: false,
             error: None,
             status: None,
             signed_in: false,
+            account_key: None,
             draft: None,
+            draft_id: 0,
+            next_draft_id: 0,
             confirm_cancel: None,
         }
     }
@@ -133,6 +141,25 @@ impl CloudTasksView {
         }
     }
 
+    /// Updates the current cloud account identity; returns true when the
+    /// account changed so the caller can invalidate in-flight RPCs.
+    pub fn set_account(&mut self, account: Option<String>) -> bool {
+        let changed = self.account_key != account;
+        if changed {
+            self.account_key = account.clone();
+            self.tasks.clear();
+            self.loaded = false;
+            self.busy = false;
+            self.pending_foreground = false;
+            self.error = None;
+            self.status = None;
+            self.draft = None;
+            self.confirm_cancel = None;
+        }
+        self.set_signed_in(account.is_some());
+        changed
+    }
+
     pub fn clear_feedback(&mut self) {
         self.error = None;
         self.status = None;
@@ -140,6 +167,7 @@ impl CloudTasksView {
 
     pub fn begin_load(&mut self) {
         self.busy = true;
+        self.pending_foreground = true;
         self.error = None;
     }
 
@@ -147,11 +175,24 @@ impl CloudTasksView {
         self.tasks = tasks;
         self.loaded = true;
         self.busy = false;
+        self.pending_foreground = false;
         self.error = None;
+    }
+
+    /// Applies a background poll without clearing foreground submit/cancel
+    /// busy or error state.
+    pub fn finish_quiet_load(&mut self, tasks: Vec<CloudTaskSummary>) {
+        self.tasks = tasks;
+        self.loaded = true;
+        if !self.pending_foreground {
+            self.busy = false;
+            self.error = None;
+        }
     }
 
     pub fn fail(&mut self, message: String) {
         self.busy = false;
+        self.pending_foreground = false;
         self.error = Some(message);
         self.status = None;
     }
@@ -163,6 +204,8 @@ impl CloudTasksView {
         self.confirm_cancel = None;
         self.error = None;
         self.status = None;
+        self.next_draft_id = self.next_draft_id.wrapping_add(1);
+        self.draft_id = self.next_draft_id;
         self.draft = Some(CloudTaskDraft::default());
     }
 
@@ -182,6 +225,7 @@ impl CloudTasksView {
             return false;
         }
         self.busy = true;
+        self.pending_foreground = true;
         self.error = None;
         self.status = Some("Queuing cloud task…".to_string());
         true
@@ -189,20 +233,44 @@ impl CloudTasksView {
 
     pub fn finish_submit(&mut self, task: CloudTaskSummary) {
         self.busy = false;
+        self.pending_foreground = false;
         self.draft = None;
         self.error = None;
         self.status = Some(format!("Queued {}.", task.task_id));
         self.upsert_task(task);
     }
 
+    /// Reconciles a completed submit even if Tasks was hidden while the RPC
+    /// ran: clears `draft` only when `submitted_draft_id` still matches so a
+    /// replacement draft is preserved.
+    pub fn finish_submit_for_draft(
+        &mut self,
+        submitted_draft_id: u64,
+        task: CloudTaskSummary,
+        update_feedback: bool,
+    ) {
+        if self.draft.is_some() && self.draft_id == submitted_draft_id {
+            self.draft = None;
+        }
+        if update_feedback {
+            self.busy = false;
+            self.pending_foreground = false;
+            self.error = None;
+            self.status = Some(format!("Queued {}.", task.task_id));
+        }
+        self.upsert_task(task);
+    }
+
     pub fn begin_cancel(&mut self, task_id: &str) {
         self.busy = true;
+        self.pending_foreground = true;
         self.error = None;
         self.status = Some(format!("Requesting cancellation for {task_id}…"));
     }
 
     pub fn finish_cancel(&mut self, task: CloudTaskSummary) {
         self.busy = false;
+        self.pending_foreground = false;
         self.error = None;
         self.status = Some(if task.cancel_requested {
             format!("Cancellation requested for {}.", task.task_id)
@@ -212,7 +280,7 @@ impl CloudTasksView {
         self.upsert_task(task);
     }
 
-    fn upsert_task(&mut self, task: CloudTaskSummary) {
+    pub fn upsert_task(&mut self, task: CloudTaskSummary) {
         if let Some(existing) = self.tasks.iter_mut().find(|row| row.task_id == task.task_id) {
             *existing = task;
         } else {
@@ -1177,5 +1245,34 @@ mod tests {
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         assert_eq!(relative_age(now), "0s ago");
+    }
+
+    #[test]
+    fn quiet_load_preserves_pending_submit_busy_and_error() {
+        let mut view = CloudTasksView::new();
+        view.set_account(Some("a@example.com".to_string()));
+        view.open_draft();
+        assert!(view.begin_submit());
+        view.finish_quiet_load(vec![task("tsk_1", "RUNNING")]);
+        assert!(view.busy);
+        assert!(view.pending_foreground);
+        assert!(view.draft.is_some());
+        assert_eq!(view.tasks.len(), 1);
+    }
+
+    #[test]
+    fn account_change_clears_previous_account_tasks_and_drafts() {
+        let mut view = CloudTasksView::new();
+        assert!(view.set_account(Some("a@example.com".to_string())));
+        view.finish_load(vec![task("tsk_a", "COMPLETED")]);
+        view.open_draft();
+        assert!(!view.set_account(Some("a@example.com".to_string())));
+        assert_eq!(view.tasks.len(), 1);
+        assert!(view.draft.is_some());
+
+        assert!(view.set_account(Some("b@example.com".to_string())));
+        assert!(view.tasks.is_empty());
+        assert!(!view.loaded);
+        assert!(view.draft.is_none());
     }
 }

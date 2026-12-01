@@ -49,10 +49,43 @@ pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     };
     // explorer.exe takes the path as a plain argv entry and applies the file
     // association itself; routing through `cmd /C start` would let cmd
-    // reinterpret shell metacharacters inside filenames.
+    // reinterpret shell metacharacters inside filenames. For script/HTML
+    // extensions whose default Windows handler executes their contents (e.g.
+    // WSH on .js), launch notepad.exe explicitly instead of Explorer.
     #[cfg(target_os = "windows")]
     let mut command = {
-        let mut command = Command::new("explorer");
+        let is_executable_text = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "js" | "mjs"
+                        | "cjs"
+                        | "jsx"
+                        | "ts"
+                        | "tsx"
+                        | "html"
+                        | "htm"
+                        | "hta"
+                        | "sh"
+                        | "bat"
+                        | "cmd"
+                        | "ps1"
+                        | "vbs"
+                        | "vbe"
+                        | "wsf"
+                        | "wsh"
+                        | "py"
+                        | "rb"
+                        | "pl"
+                )
+            });
+        let mut command = if is_executable_text {
+            Command::new("notepad.exe")
+        } else {
+            Command::new("explorer")
+        };
         command.arg(path);
         command
     };

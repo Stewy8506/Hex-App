@@ -1,5 +1,7 @@
 //! Minimal TeX-to-Unicode conversion for inline and block math in chat.
 
+const MAX_TEX_DEPTH: usize = 64;
+
 /// Converts a TeX math fragment into readable Unicode text.
 ///
 /// This is deliberately a small subset (Greek letters, common operators,
@@ -8,8 +10,16 @@
 pub fn to_unicode(source: &str) -> String {
     let chars: Vec<char> = source.chars().collect();
     let mut out = String::new();
-    convert(&chars, &mut out);
-    normalize_spaces(&out)
+    match convert(&chars, 0, &mut out) {
+        Ok(()) => normalize_spaces(&out),
+        Err(()) => normalize_spaces(source),
+    }
+}
+
+fn to_unicode_nested(chars: &[char], depth: usize) -> Result<String, ()> {
+    let mut out = String::new();
+    convert(chars, depth, &mut out)?;
+    Ok(normalize_spaces(&out))
 }
 
 fn normalize_spaces(input: &str) -> String {
@@ -29,21 +39,24 @@ fn normalize_spaces(input: &str) -> String {
     out.trim().to_string()
 }
 
-fn convert(chars: &[char], out: &mut String) {
+fn convert(chars: &[char], depth: usize, out: &mut String) -> Result<(), ()> {
+    if depth > MAX_TEX_DEPTH {
+        return Err(());
+    }
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
-            '\\' => i = command(chars, i, out),
+            '\\' => i = command(chars, i, depth, out)?,
             '{' => {
                 let (group, next) = braced_group(chars, i + 1);
-                convert(group, out);
+                convert(group, depth + 1, out)?;
                 i = next;
             }
             '}' | '$' => i += 1,
             '^' | '_' => {
                 let marker = chars[i];
-                let (arg, next) = argument(chars, i + 1);
-                let text = to_unicode(&chars_to_string(&arg));
+                let (arg, next) = argument(chars, i + 1, depth + 1)?;
+                let text = to_unicode_nested(&arg, depth + 1)?;
                 let mapped = if marker == '^' {
                     superscript(&text)
                 } else {
@@ -74,14 +87,15 @@ fn convert(chars: &[char], out: &mut String) {
             }
         }
     }
+    Ok(())
 }
 
 /// Consumes a command starting at `start` (the backslash) and returns the next index.
-fn command(chars: &[char], start: usize, out: &mut String) -> usize {
+fn command(chars: &[char], start: usize, depth: usize, out: &mut String) -> Result<usize, ()> {
     let mut i = start + 1;
     if i >= chars.len() {
         out.push('\\');
-        return i;
+        return Ok(i);
     }
     if !chars[i].is_ascii_alphabetic() {
         let symbol = chars[i];
@@ -92,7 +106,7 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
             '\\' => out.push(' '),
             _ => out.push(symbol),
         }
-        return i;
+        return Ok(i);
     }
     let name_start = i;
     while i < chars.len() && chars[i].is_ascii_alphabetic() {
@@ -101,22 +115,22 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
     let name: String = chars[name_start..i].iter().collect();
     match name.as_str() {
         "frac" | "dfrac" | "tfrac" => {
-            let (numerator, next) = argument(chars, i);
-            let (denominator, next) = argument(chars, next);
-            write_fraction(&numerator, &denominator, out);
-            next
+            let (numerator, next) = argument(chars, i, depth + 1)?;
+            let (denominator, next) = argument(chars, next, depth + 1)?;
+            write_fraction(&numerator, &denominator, depth + 1, out)?;
+            Ok(next)
         }
         "sqrt" => {
             let mut index: Option<String> = None;
             if chars.get(i) == Some(&'[') {
                 let start = i + 1;
-                let mut depth = 0usize;
+                let mut bracket_depth = 0usize;
                 let mut scan = start;
                 while scan < chars.len() {
                     match chars[scan] {
-                        '[' => depth += 1,
-                        ']' if depth == 0 => break,
-                        ']' => depth -= 1,
+                        '[' => bracket_depth += 1,
+                        ']' if bracket_depth == 0 => break,
+                        ']' => bracket_depth -= 1,
                         _ => {}
                     }
                     scan += 1;
@@ -124,8 +138,8 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
                 index = Some(chars_to_string(&chars[start..scan.min(chars.len())]));
                 i = (scan + 1).min(chars.len());
             }
-            let (body, next) = argument(chars, i);
-            let text = to_unicode(&chars_to_string(&body));
+            let (body, next) = argument(chars, i, depth + 1)?;
+            let text = to_unicode_nested(&body, depth + 1)?;
             match index.as_deref().map(str::trim) {
                 Some("3") => {
                     out.push('∛');
@@ -146,17 +160,17 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
                     push_radical_body(out, &text);
                 }
             }
-            next
+            Ok(next)
         }
         "text" | "textrm" | "mathrm" | "operatorname" | "mathit" | "mathbf" | "textbf"
         | "textit" | "mathsf" | "mathtt" => {
-            let (body, next) = argument(chars, i);
-            out.push_str(&to_unicode(&chars_to_string(&body)));
-            next
+            let (body, next) = argument(chars, i, depth + 1)?;
+            out.push_str(&to_unicode_nested(&body, depth + 1)?);
+            Ok(next)
         }
         "mathbb" => {
-            let (body, next) = argument(chars, i);
-            let text = to_unicode(&chars_to_string(&body));
+            let (body, next) = argument(chars, i, depth + 1)?;
+            let text = to_unicode_nested(&body, depth + 1)?;
             match text.trim() {
                 "R" => out.push('ℝ'),
                 "N" => out.push('ℕ'),
@@ -165,7 +179,7 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
                 "C" => out.push('ℂ'),
                 _ => out.push_str(&text),
             }
-            next
+            Ok(next)
         }
         "left" | "right" | "big" | "Big" | "bigl" | "bigr" | "Bigl" | "Bigr" | "bigg"
         | "Bigg" => {
@@ -180,30 +194,30 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
                     if glyph_start < chars.len() && chars[glyph_start] != '.' {
                         out.push(chars[glyph_start]);
                     }
-                    glyph_start + 1
+                    Ok(glyph_start + 1)
                 } else {
                     let name: String = chars[glyph_start..end].iter().collect();
                     if let Some(mapped) = symbol(&name) {
                         out.push_str(mapped);
                     }
-                    end
+                    Ok(end)
                 }
             } else if i < chars.len() && matches!(chars[i], '(' | ')' | '[' | ']' | '|' | '.') {
                 if chars[i] != '.' {
                     out.push(chars[i]);
                 }
-                i + 1
+                Ok(i + 1)
             } else {
-                i
+                Ok(i)
             }
         }
         "quad" | "," | "limits" | "nolimits" | "displaystyle" | "textstyle" => {
             out.push(' ');
-            i
+            Ok(i)
         }
         "qquad" => {
             out.push_str("  ");
-            i
+            Ok(i)
         }
         _ => {
             match symbol(&name) {
@@ -216,7 +230,7 @@ fn command(chars: &[char], start: usize, out: &mut String) -> usize {
                     }
                 },
             }
-            i
+            Ok(i)
         }
     }
 }
@@ -235,9 +249,14 @@ fn push_radical_body(out: &mut String, text: &str) {
     }
 }
 
-fn write_fraction(numerator: &[char], denominator: &[char], out: &mut String) {
-    let num = to_unicode(&numerator.iter().collect::<String>());
-    let den = to_unicode(&denominator.iter().collect::<String>());
+fn write_fraction(
+    numerator: &[char],
+    denominator: &[char],
+    depth: usize,
+    out: &mut String,
+) -> Result<(), ()> {
+    let num = to_unicode_nested(numerator, depth)?;
+    let den = to_unicode_nested(denominator, depth)?;
     if num.chars().count() > 1 && !num.starts_with('(') {
         out.push('(');
         out.push_str(&num);
@@ -253,27 +272,31 @@ fn write_fraction(numerator: &[char], denominator: &[char], out: &mut String) {
     } else {
         out.push_str(&den);
     }
+    Ok(())
 }
 
 /// Reads the argument of a script/fraction: a braced group, a command, or one character.
-fn argument(chars: &[char], start: usize) -> (Vec<char>, usize) {
+fn argument(chars: &[char], start: usize, depth: usize) -> Result<(Vec<char>, usize), ()> {
+    if depth > MAX_TEX_DEPTH {
+        return Err(());
+    }
     let mut i = start;
     while i < chars.len() && chars[i].is_whitespace() {
         i += 1;
     }
     if i >= chars.len() {
-        return (Vec::new(), i);
+        return Ok((Vec::new(), i));
     }
     if chars[i] == '{' {
         let (group, next) = braced_group(chars, i + 1);
-        return (group.to_vec(), next);
+        return Ok((group.to_vec(), next));
     }
     if chars[i] == '\\' {
         let mut text = String::new();
-        let next = command(chars, i, &mut text);
-        return (text.chars().collect(), next);
+        let next = command(chars, i, depth + 1, &mut text)?;
+        return Ok((text.chars().collect(), next));
     }
-    (vec![chars[i]], i + 1)
+    Ok((vec![chars[i]], i + 1))
 }
 
 /// Returns the contents of a `{...}` group whose body starts at `start`, plus the index after `}`.
@@ -613,5 +636,11 @@ mod tests {
     fn ignores_delimiter_sizing_commands() {
         assert_eq!(to_unicode("\\left( x \\right)"), "( x )");
         assert_eq!(to_unicode("\\lim_{x \\to 0}"), "lim_(x → 0)");
+    }
+
+    #[test]
+    fn deeply_nested_braces_fall_back_to_source_without_overflow() {
+        let nested = format!("{}x{}", "{".repeat(200), "}".repeat(200));
+        assert_eq!(to_unicode(&nested), nested);
     }
 }

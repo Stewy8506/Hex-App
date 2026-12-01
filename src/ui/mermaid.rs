@@ -6,8 +6,6 @@
 //! that subset parses as `None` so the caller can fall back to rendering the
 //! source as a code block.
 
-use std::collections::VecDeque;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowDirection {
     TopDown,
@@ -103,12 +101,12 @@ pub fn parse_flowchart(source: &str) -> Option<Flowchart> {
         if parse_statement(statement, &mut chart).is_none() {
             return None;
         }
+        if chart.nodes.len() > MERMAID_NODE_CAP || chart.edges.len() > MERMAID_EDGE_CAP {
+            return None;
+        }
     }
 
-    if chart.nodes.is_empty() || chart.nodes.len() > MERMAID_NODE_CAP {
-        return None;
-    }
-    if chart.edges.len() > MERMAID_EDGE_CAP {
+    if chart.nodes.is_empty() {
         return None;
     }
     Some(chart)
@@ -329,7 +327,7 @@ fn skip_spaces(chars: &[char], start: usize) -> usize {
     pos
 }
 
-/// Depth-first-compatible breadth layout: roots first, then each node's depth.
+/// Depth-first tree layout: roots first, keeping each subtree grouped under its parent.
 pub fn layout(chart: &Flowchart) -> Vec<FlowRow> {
     let count = chart.nodes.len();
     let mut incoming = vec![0usize; count];
@@ -337,24 +335,30 @@ pub fn layout(chart: &Flowchart) -> Vec<FlowRow> {
         incoming[edge.to] += 1;
     }
     let mut visited = vec![false; count];
-    let mut queue: VecDeque<(usize, usize, Option<usize>)> = (0..count)
+    let mut stack: Vec<(usize, usize, Option<usize>)> = (0..count)
+        .rev()
         .filter(|&index| incoming[index] == 0)
         .map(|index| (index, 0, None))
         .collect();
-    if queue.is_empty() && count > 0 {
-        queue.push_back((0, 0, None));
+    if stack.is_empty() && count > 0 {
+        stack.push((0, 0, None));
     }
     let mut rows = Vec::new();
-    while let Some((node, depth, via)) = queue.pop_front() {
+    while let Some((node, depth, via)) = stack.pop() {
         if visited[node] {
             continue;
         }
         visited[node] = true;
         rows.push(FlowRow { node, depth, via });
-        for (index, edge) in chart.edges.iter().enumerate() {
-            if edge.from == node && !visited[edge.to] {
-                queue.push_back((edge.to, depth + 1, Some(index)));
-            }
+        let children: Vec<(usize, usize, Option<usize>)> = chart
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, edge)| edge.from == node && !visited[edge.to])
+            .map(|(index, edge)| (edge.to, depth + 1, Some(index)))
+            .collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
         }
     }
     for (index, visited) in visited.iter().enumerate() {
@@ -466,5 +470,16 @@ mod tests {
         .expect("parses");
         assert_eq!(chart.nodes.len(), 2);
         assert_eq!(chart.edges.len(), 1);
+    }
+
+    #[test]
+    fn layout_keeps_subtrees_together_in_depth_first_order() {
+        let chart = parse_flowchart("graph TD\nA --> B\nA --> C\nB --> D").expect("parses");
+        let rows = layout(&chart);
+        let ids: Vec<(&str, usize)> = rows
+            .iter()
+            .map(|row| (chart.nodes[row.node].id.as_str(), row.depth))
+            .collect();
+        assert_eq!(ids, vec![("A", 0), ("B", 1), ("D", 2), ("C", 1)]);
     }
 }

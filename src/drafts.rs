@@ -36,6 +36,8 @@ pub fn persist_limit() -> usize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DraftEntry {
     content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<String>,
     updated_at: i64,
 }
 
@@ -78,10 +80,28 @@ impl DraftStore {
             .filter(|content| !content.trim().is_empty())
     }
 
+    pub fn get_attachments(&self, session_id: &str) -> &[String] {
+        self.entries
+            .get(session_id)
+            .map(|entry| entry.attachments.as_slice())
+            .unwrap_or(&[])
+    }
+
     /// Records `content` as the draft for `session_id`, removing the entry when
     /// the draft becomes blank. Returns true when the stored value changed.
     pub fn set(&mut self, session_id: &str, content: &str) -> bool {
-        if content.trim().is_empty() {
+        self.set_with_attachments(session_id, content, &[])
+    }
+
+    /// Records `content` and `attachments` as the draft for `session_id`,
+    /// removing the entry only when both become empty.
+    pub fn set_with_attachments(
+        &mut self,
+        session_id: &str,
+        content: &str,
+        attachments: &[String],
+    ) -> bool {
+        if content.trim().is_empty() && attachments.is_empty() {
             return self.remove(session_id);
         }
         if content.len() > DRAFT_PERSIST_LIMIT {
@@ -92,7 +112,7 @@ impl DraftStore {
         let unchanged = self
             .entries
             .get(session_id)
-            .is_some_and(|entry| entry.content == content);
+            .is_some_and(|entry| entry.content == content && entry.attachments == attachments);
         if unchanged {
             return false;
         }
@@ -100,6 +120,7 @@ impl DraftStore {
             session_id.to_string(),
             DraftEntry {
                 content: content.to_string(),
+                attachments: attachments.to_vec(),
                 updated_at,
             },
         );
@@ -250,5 +271,18 @@ mod tests {
         }
         assert!(store.entries.len() <= DRAFT_ENTRY_CAP);
         assert_eq!(store.get(&format!("session-{}", DRAFT_ENTRY_CAP + 4)), Some("draft"));
+    }
+
+    #[test]
+    fn attachment_only_drafts_round_trip() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let mut store = store_in(&directory);
+        let attachments = vec!["/tmp/screenshot.png".to_string()];
+        assert!(store.set_with_attachments("session-a", "", &attachments));
+        store.flush().expect("flush");
+
+        let reloaded = store_in(&directory);
+        assert_eq!(reloaded.get("session-a"), None);
+        assert_eq!(reloaded.get_attachments("session-a"), attachments.as_slice());
     }
 }

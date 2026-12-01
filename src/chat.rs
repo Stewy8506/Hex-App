@@ -1988,12 +1988,12 @@ impl ChatView {
         self.show_tasks = true;
         self.shell.sidebar.tasks_active = true;
         self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
-        let signed_in = self
-            .cloud_status
-            .as_ref()
-            .is_some_and(|status| status.logged_in);
-        self.cloud_tasks.set_signed_in(signed_in);
-        if !signed_in {
+        let account = self.cloud_account_key();
+        let account_changed = self.cloud_tasks.set_account(account);
+        if account_changed {
+            self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        }
+        if !self.cloud_tasks.signed_in {
             self.cloud_tasks.clear_feedback();
         } else if !self.bridge.is_connected() {
             self.cloud_tasks.fail(
@@ -2054,6 +2054,7 @@ impl ChatView {
         }
         let generation = self.cloud_tasks_generation.wrapping_add(1);
         self.cloud_tasks_generation = generation;
+        let expected_account = self.cloud_tasks.account_key.clone();
         self.cloud_tasks.begin_load();
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
@@ -2062,7 +2063,10 @@ impl ChatView {
                 .spawn(async move { bridge.cloud_tasks_list().await })
                 .await;
             this.update(cx, |view, cx| {
-                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                if view.cloud_tasks_generation != generation
+                    || !view.show_tasks
+                    || view.cloud_tasks.account_key != expected_account
+                {
                     return;
                 }
                 match result {
@@ -2123,6 +2127,7 @@ impl ChatView {
             return;
         }
         let generation = self.cloud_tasks_generation;
+        let expected_account = self.cloud_tasks.account_key.clone();
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -2130,11 +2135,14 @@ impl ChatView {
                 .spawn(async move { bridge.cloud_tasks_list().await })
                 .await;
             this.update(cx, |view, cx| {
-                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                if view.cloud_tasks_generation != generation
+                    || !view.show_tasks
+                    || view.cloud_tasks.account_key != expected_account
+                {
                     return;
                 }
                 if let Ok(Ok(response)) = result {
-                    view.cloud_tasks.finish_load(response.tasks);
+                    view.cloud_tasks.finish_quiet_load(response.tasks);
                 }
                 view.ensure_cloud_tasks_poll(cx);
                 cx.notify();
@@ -2171,6 +2179,8 @@ impl ChatView {
             return;
         }
         let generation = self.cloud_tasks_generation;
+        let expected_account = self.cloud_tasks.account_key.clone();
+        let submitted_draft_id = self.cloud_tasks.draft_id;
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -2178,18 +2188,29 @@ impl ChatView {
                 .spawn(async move { bridge.cloud_task_submit(params).await })
                 .await;
             this.update(cx, |view, cx| {
-                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                if view.cloud_tasks.account_key != expected_account {
                     return;
                 }
+                let same_view_session =
+                    view.cloud_tasks_generation == generation && view.show_tasks;
                 match result {
                     Ok(Ok(response)) => {
-                        view.cloud_tasks.finish_submit(response.task);
-                        view.ensure_cloud_tasks_poll(cx);
+                        view.cloud_tasks.finish_submit_for_draft(
+                            submitted_draft_id,
+                            response.task,
+                            same_view_session,
+                        );
+                        if view.show_tasks {
+                            view.ensure_cloud_tasks_poll(cx);
+                        }
                     }
-                    Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
-                    Err(error) => view
+                    Ok(Err(error)) if same_view_session => {
+                        view.cloud_tasks.fail(error.to_string());
+                    }
+                    Err(error) if same_view_session => view
                         .cloud_tasks
                         .fail(format!("Cloud task submit aborted: {error}")),
+                    _ => {}
                 }
                 cx.notify();
             })
@@ -2438,17 +2459,39 @@ impl ChatView {
             .to_string();
     }
 
+    fn cloud_account_key(&self) -> Option<String> {
+        let status = self.cloud_status.as_ref()?;
+        if !status.logged_in {
+            return None;
+        }
+        Some(
+            status
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .unwrap_or("__signed_in__")
+                .to_string(),
+        )
+    }
+
     /// Fetch the local cloud account/device status for the footer + device chip.
     /// Mirrors the current cloud sign-in state into the Tasks page so an
     /// in-app sign-out (or sign-in) can't leave it showing the stale state.
-    fn sync_tasks_signed_in(&mut self) {
-        let signed_in = self
-            .cloud_status
-            .as_ref()
-            .is_some_and(|status| status.logged_in);
-        self.cloud_tasks.set_signed_in(signed_in);
-        if !signed_in {
+    fn sync_tasks_signed_in(&mut self, cx: &mut Context<Self>) {
+        let account = self.cloud_account_key();
+        let account_changed = self.cloud_tasks.set_account(account);
+        if account_changed {
+            self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        }
+        if !self.cloud_tasks.signed_in {
             self.cloud_tasks.clear_feedback();
+        } else if self.show_tasks
+            && self.bridge.is_connected()
+            && !self.cloud_tasks.loaded
+            && !self.cloud_tasks.busy
+        {
+            self.refresh_cloud_tasks(cx);
         }
     }
 
@@ -2462,7 +2505,7 @@ impl ChatView {
             this.update(cx, |view, cx| {
                 if let Ok(Ok(status)) = res {
                     view.cloud_status = Some(status.clone());
-                    view.sync_tasks_signed_in();
+                    view.sync_tasks_signed_in(cx);
                     if status.logged_in {
                         view.shell.sidebar.set_account_status(
                             status.email.clone().unwrap_or_else(|| "Account".into()),
@@ -5303,6 +5346,13 @@ impl ChatView {
                 // disconnected) must reach the rail without a running turn.
                 self.reload_processes(cx);
                 self.ensure_sidebar_process_poll(cx);
+                if self.show_tasks
+                    && self.cloud_tasks.signed_in
+                    && !self.cloud_tasks.loaded
+                    && !self.cloud_tasks.busy
+                {
+                    self.refresh_cloud_tasks(cx);
+                }
             }
             if let AcpEvent::Disconnected { reason } = &event {
                 self.shell.feed.add_system_notice(format!(
@@ -8762,7 +8812,7 @@ impl ChatView {
                         Ok(Ok(status)) => {
                             modal.status = Some(status.clone());
                             view.cloud_status = Some(status);
-                            view.sync_tasks_signed_in();
+                            view.sync_tasks_signed_in(cx);
                         }
                         Ok(Err(err)) => modal.error = Some(format!("{err}")),
                         Err(err) => {
@@ -8851,7 +8901,7 @@ impl ChatView {
                                 }
                             }
                         }
-                        view.sync_tasks_signed_in();
+                        view.sync_tasks_signed_in(cx);
                         view.refresh_cloud_status(cx);
                         if refresh_modal {
                             view.refresh_account_modal_data(cx);
@@ -10207,15 +10257,6 @@ impl ChatView {
         if self.handle_modal_key("cmd-v", cx) {
             return;
         }
-        if self.find.is_open() && !self.shell.active_modal.is_open() {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                for ch in text.chars() {
-                    self.find.push_char(ch);
-                }
-                self.refresh_find(cx);
-            }
-            return;
-        }
         if self.show_tasks && !self.shell.active_modal.is_open() {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.cloud_tasks.insert_text(&text);
@@ -10236,6 +10277,15 @@ impl ChatView {
                     self.extensions_page.push_char(&text);
                     cx.notify();
                 }
+            }
+            return;
+        }
+        if self.find.is_open() && !self.shell.active_modal.is_open() {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                for ch in text.chars() {
+                    self.find.push_char(ch);
+                }
+                self.refresh_find(cx);
             }
             return;
         }
@@ -10839,11 +10889,14 @@ impl ChatView {
         let Some(session_id) = self.shell.active_session_id.clone() else {
             return;
         };
-        if !allow_clear && self.content.trim().is_empty() {
+        if !allow_clear && self.content.trim().is_empty() && self.attachments.is_empty() {
             return;
         }
         let oversize = self.content.len() > crate::drafts::persist_limit();
-        if !self.drafts.set(&session_id, &self.content) {
+        if !self
+            .drafts
+            .set_with_attachments(&session_id, &self.content, &self.attachments)
+        {
             if oversize && !self.draft_oversize_warned {
                 self.draft_oversize_warned = true;
                 self.shell.feed.add_system_notice(format!(
@@ -10891,39 +10944,59 @@ impl ChatView {
         if !self.persist_preferences {
             return;
         }
-        let queues: Vec<(String, Vec<String>)> = self
+        let queues: Vec<(String, Vec<String>, Vec<String>)> = self
             .queued_prompts
             .iter()
             .map(|(session, queue)| {
-                (
-                    session.clone(),
-                    queue.iter().map(|prompt| prompt.text.clone()).collect(),
-                )
+                let mut texts = Vec::new();
+                let mut attachments = Vec::new();
+                for prompt in queue.iter() {
+                    if !prompt.text.trim().is_empty() {
+                        texts.push(prompt.text.clone());
+                    }
+                    for path in &prompt.attachments {
+                        if !attachments.contains(path) {
+                            attachments.push(path.clone());
+                        }
+                    }
+                }
+                (session.clone(), texts, attachments)
             })
             .collect();
-        for (session, texts) in queues {
-            if texts.is_empty() {
+        for (session, texts, queued_attachments) in queues {
+            if texts.is_empty() && queued_attachments.is_empty() {
                 continue;
             }
             let queued = texts.join("\n\n");
             let merged = match self.drafts.get(&session) {
-                Some(existing) if !existing.trim().is_empty() => {
+                Some(existing) if !existing.trim().is_empty() && !queued.is_empty() => {
                     format!("{queued}\n\n{existing}")
                 }
+                Some(existing) if !existing.trim().is_empty() => existing.to_string(),
                 _ => queued,
             };
-            self.drafts.set(&session, &merged);
+            let mut merged_attachments = queued_attachments;
+            for path in self.drafts.get_attachments(&session) {
+                if !merged_attachments.contains(path) {
+                    merged_attachments.push(path.clone());
+                }
+            }
+            self.drafts
+                .set_with_attachments(&session, &merged, &merged_attachments);
         }
     }
 
     /// Restores a persisted draft when the composer is blank for `session_id`.
     fn restore_draft(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        if !self.content.trim().is_empty() {
+        if !self.content.trim().is_empty() || !self.attachments.is_empty() {
             return;
         }
-        let Some(text) = self.drafts.get(session_id).map(str::to_owned) else {
+        let text = self.drafts.get(session_id).unwrap_or("").to_string();
+        let attachments = self.drafts.get_attachments(session_id).to_vec();
+        if text.is_empty() && attachments.is_empty() {
             return;
-        };
+        }
+        self.attachments = attachments;
         self.set_editor_content(text, cx);
     }
 
@@ -16073,21 +16146,6 @@ impl ChatView {
     fn apply_session_delete(&mut self, session_id: &str, cx: &mut Context<Self>) {
         let was_active = self.shell.active_session_id.as_deref() == Some(session_id);
         self.forget_session_state(session_id);
-        // Checkpoint refs are per-session; deleting the session must not leave
-        // the objects rooted forever.
-        if !self.workspace.as_os_str().is_empty() {
-            let workspace = self.workspace.clone();
-            let deleted = session_id.to_string();
-            let rt = self.rt.clone();
-            cx.spawn(async move |_this, _cx| {
-                let _ = rt
-                    .spawn_blocking(move || {
-                        git_checkpoints::delete_refs(&workspace, &deleted)
-                    })
-                    .await;
-            })
-            .detach();
-        }
         if self.drafts.remove(session_id) {
             self.flush_drafts();
         }
@@ -16112,10 +16170,19 @@ impl ChatView {
         }
         let rt = self.rt.clone();
         let sid = session_id.to_string();
+        let workspace = self.workspace.clone();
         cx.spawn(async move |this, cx| {
+            let deleted = sid.clone();
             let res = rt
                 .spawn(async move { bridge.delete_session(&sid).await })
                 .await;
+            if matches!(res, Ok(Ok(_))) && !workspace.as_os_str().is_empty() {
+                // Checkpoint refs are per-session; remove them only after the
+                // runtime confirms the session was deleted.
+                let _ = rt
+                    .spawn_blocking(move || git_checkpoints::delete_refs(&workspace, &deleted))
+                    .await;
+            }
             this.update(cx, |view, cx| {
                 match res {
                     Ok(Ok(_)) => {}
@@ -18427,15 +18494,6 @@ impl EntityInputHandler for ChatView {
             }
             return;
         }
-        if self.find.is_open() {
-            // IME composition and programmatic edits bypass keydown routing;
-            // send their text into the find query instead of the composer.
-            for ch in new_text.chars() {
-                self.find.push_char(ch);
-            }
-            self.refresh_find(cx);
-            return;
-        }
         if self.show_extensions && !self.shell.active_modal.is_open() {
             if self.extensions_page.accepts_text_edit() {
                 self.extensions_page.push_char(new_text);
@@ -18448,6 +18506,15 @@ impl EntityInputHandler for ChatView {
                 self.cloud_tasks.insert_text(new_text);
                 cx.notify();
             }
+            return;
+        }
+        if self.find.is_open() {
+            // IME composition and programmatic edits bypass keydown routing;
+            // send their text into the find query instead of the composer.
+            for ch in new_text.chars() {
+                self.find.push_char(ch);
+            }
+            self.refresh_find(cx);
             return;
         }
         let range = range_utf16
