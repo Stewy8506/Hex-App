@@ -373,30 +373,9 @@ impl HarnessRegistry {
         self.bus.subscribe()
     }
 
-    /// Record (or refresh) the routing entry for a UI session and persist.
-    pub fn record_session(
-        &self,
-        session_id: &str,
-        native_session_id: &str,
-        can_resume: bool,
-    ) {
-        let kind = self
-            .adapter_for_instance(&self.active)
-            .map(|adapter| adapter.kind())
-            .unwrap_or(HarnessKind::Hex);
-        if let Ok(mut catalog) = self.catalog.lock() {
-            catalog.record_session(
-                session_id,
-                &self.active,
-                kind,
-                native_session_id,
-                can_resume,
-            );
-        }
-        self.persist();
-    }
-
-    /// Record a session for an explicit instance (used by non-active pickers).
+    /// Record (or refresh) the routing entry for a UI session on its owning
+    /// instance and persist. The owner must be explicit: the active switcher
+    /// agent is not evidence of which harness served a session.
     pub fn record_session_on(
         &self,
         instance_id: &HarnessInstanceId,
@@ -543,8 +522,8 @@ mod tests {
         let path = dir.path().join("session_catalog.json");
         {
             let registry = registry(&dir);
-            registry.record_session("ui-1", "native-1", true);
-            registry.record_session("ui-2", "native-2", false);
+            registry.record_session_on(&HarnessInstanceId::hex(), "ui-1", "native-1", true);
+            registry.record_session_on(&HarnessInstanceId::hex(), "ui-2", "native-2", false);
             assert!(registry.can_resume("ui-1"));
             assert!(!registry.can_resume("ui-2"));
             assert!(registry.catalog_error().is_none());
@@ -558,7 +537,7 @@ mod tests {
     fn forgetting_a_session_removes_routing() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(&dir);
-        registry.record_session("ui-1", "native-1", true);
+        registry.record_session_on(&HarnessInstanceId::hex(), "ui-1", "native-1", true);
         registry.forget_session("ui-1");
         assert!(registry.catalog_entry("ui-1").is_none());
         assert_eq!(registry.session_count(), 0);
@@ -568,7 +547,7 @@ mod tests {
     fn resume_flag_can_be_corrected_after_handshake() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(&dir);
-        registry.record_session("ui-1", "native-1", false);
+        registry.record_session_on(&HarnessInstanceId::hex(), "ui-1", "native-1", false);
         registry.set_can_resume("ui-1", true);
         assert!(registry.can_resume("ui-1"));
     }

@@ -6975,8 +6975,14 @@ impl ChatView {
         // Route this UI session to the harness instance that owns it; only
         // harnesses that advertise resume may claim it.
         if self.harness.resume_target(&id).is_none() {
-            let resume = self.harness.active_capabilities().session_resume;
-            self.harness.record_session(&id, &id, resume);
+            // The HEX bridge created this session, so it owns the routing
+            // entry no matter which agent the switcher has active.
+            self.harness.record_session_on(
+                &hex_harness::HarnessInstanceId::hex(),
+                &id,
+                &id,
+                true,
+            );
         }
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
@@ -7041,9 +7047,16 @@ impl ChatView {
         self.pending_session_transition = Some(transition);
         self.save_active_session();
         let id = load.session_id.clone();
-        // A resumed session keeps its routing entry on its owning harness.
+        // A resumed session keeps its routing entry on its owning harness;
+        // a legacy session loaded from the HEX bridge belongs to HEX, not
+        // to whichever agent the switcher has active.
         if self.harness.resume_target(&id).is_none() {
-            self.harness.record_session(&id, &id, true);
+            self.harness.record_session_on(
+                &hex_harness::HarnessInstanceId::hex(),
+                &id,
+                &id,
+                true,
+            );
         }
         self.running_turns.remove(&id);
         self.turn_assistants.remove(&id);
@@ -23515,6 +23528,75 @@ mod tests {
                 assert!(!view.show_home);
                 assert_eq!(view.session_mode, SessionMode::Plan);
                 assert!(view.pending_home_prompt.is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn hex_bridge_adoption_stays_hex_while_claude_is_active(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let empty_path = tempfile::tempdir().unwrap();
+                view.harness = HarnessRegistry::with_catalog_and_path(
+                    view.bridge.clone(),
+                    None,
+                    empty_path.path().as_os_str(),
+                );
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let instance = hex_harness::HarnessInstance::new(
+                    claude_id.clone(),
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        instance,
+                    )));
+                assert!(view.harness.set_active(&claude_id));
+
+                view.adopt_session(
+                    SessionNewResponse {
+                        session_id: "ses_bridge_new".to_string(),
+                        cwd: String::new(),
+                        model: "test-model".to_string(),
+                        mode: Some(SessionMode::Agent),
+                        provider: None,
+                        tools_count: None,
+                        skills_count: None,
+                        cow_backend: None,
+                        splash_text: None,
+                    },
+                    true,
+                    cx,
+                );
+                assert!(view.harness.is_hex_session("ses_bridge_new"));
+
+                view.adopt_loaded_session(
+                    PagedSessionLoad {
+                        session_id: "ses_bridge_legacy".to_string(),
+                        cwd: String::new(),
+                        model: "test-model".to_string(),
+                        mode: None,
+                        page: hex_protocol::models::HistoryPage {
+                            history: Vec::new(),
+                            history_count: 0,
+                            next_before: None,
+                        },
+                    },
+                    MessageFeed::new(),
+                    cx,
+                );
+                assert!(view.harness.is_hex_session("ses_bridge_legacy"));
+                assert_eq!(
+                    view.harness
+                        .catalog_entry("ses_bridge_legacy")
+                        .unwrap()
+                        .kind,
+                    hex_harness::HarnessKind::Hex,
+                );
             });
         });
     }
