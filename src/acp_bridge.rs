@@ -548,9 +548,18 @@ impl AcpBridge {
         cwd: Option<&str>,
         model: Option<&str>,
     ) -> Result<hex_protocol::models::SessionNewResponse, AcpError> {
+        self.new_session_full_with_mode(cwd, model, None).await
+    }
+
+    pub async fn new_session_full_with_mode(
+        &self,
+        cwd: Option<&str>,
+        model: Option<&str>,
+        mode: Option<SessionMode>,
+    ) -> Result<hex_protocol::models::SessionNewResponse, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
-            client.session_new(cwd, model).await
+            client.session_new_with_mode(cwd, model, mode).await
         } else {
             Err(AcpError::ConnectionClosed)
         }

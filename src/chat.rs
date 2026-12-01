@@ -859,6 +859,7 @@ pub struct ChatView {
     current_model: String,
     current_provider: String,
     session_mode: SessionMode,
+    last_project_mode: SessionMode,
     glow_mode_from: SessionMode,
     glow_mode_to: SessionMode,
     glow_from_color: Option<Hsla>,
@@ -1275,6 +1276,7 @@ impl ChatView {
             current_model: String::new(),
             current_provider: String::new(),
             session_mode: SessionMode::Agent,
+            last_project_mode: SessionMode::Agent,
             glow_mode_from: SessionMode::Agent,
             glow_mode_to: SessionMode::Agent,
             glow_from_color: None,
@@ -4780,6 +4782,9 @@ impl ChatView {
                     Ok(Ok(resp)) => {
                         view.reset_workspace_sessions(cx);
                         view.apply_active_workspace(PathBuf::from(&resp.active_workspace), cx);
+                        if view.show_home && view.session_mode == SessionMode::Chat {
+                            view.set_session_mode(view.last_project_mode, cx);
+                        }
                         view.refresh_session_list(cx);
                         view.request_model_identity(cx);
                     }
@@ -6074,9 +6079,11 @@ impl ChatView {
         self.force_feed_resync();
         self.adopt_planning_updates(&id);
         self.reset_editor(cx);
-        self.shell
-            .sidebar
-            .add_session(SessionItem::new(id.clone(), "New Chat").with_model(resp.model.clone()));
+        self.shell.sidebar.add_session(
+            SessionItem::new(id.clone(), "New Chat")
+                .with_model(resp.model.clone())
+                .with_cwd(resp.cwd.clone()),
+        );
         self.shell.select_session(id);
         let provider =
             self.provider_for_model(&resp.model, resp.provider.clone().unwrap_or_default());
@@ -6084,17 +6091,22 @@ impl ChatView {
         // A Home slash command selects the mode before the session exists.
         let home_mode = self.pending_home_prompt.as_ref().map(|_| self.session_mode);
         self.session_mode = home_mode.unwrap_or_else(|| resp.mode.unwrap_or(SessionMode::Agent));
+        if self.session_mode != SessionMode::Chat {
+            self.last_project_mode = self.session_mode;
+        }
         self.home_connection_error = None;
         let was_home = self.show_home;
         let home_prompt = self.pending_home_prompt.take();
         if let Some(text) = home_prompt {
             self.show_home = false;
+            self.shell.sidebar.collapse_all_projects();
             if was_home {
                 self.trigger_home_to_chat_transition();
             }
             self.submit_text(text, cx);
         } else if opens_view {
             self.show_home = false;
+            self.shell.sidebar.collapse_all_projects();
             if was_home {
                 self.trigger_home_to_chat_transition();
             }
@@ -6164,9 +6176,15 @@ impl ChatView {
         item.title = title;
         item.title_is_explicit = title_is_explicit;
         item.model_name = Some(load.model.clone());
+        item.cwd = if load.cwd.trim().is_empty() {
+            None
+        } else {
+            Some(load.cwd.clone())
+        };
         item.message_count = item.message_count.max(load.page.history_count);
         self.shell.sidebar.add_session(item);
         self.shell.select_session(id.clone());
+        self.shell.sidebar.collapse_all_projects();
         self.reset_context_usage();
         self.restore_draft(&id, cx);
         if needs_inferred_title {
@@ -6181,7 +6199,10 @@ impl ChatView {
             }
         }
         self.update_model_identity(load.model.clone(), String::new());
-        self.session_mode = SessionMode::Agent;
+        self.session_mode = load.mode.unwrap_or(SessionMode::Agent);
+        if self.session_mode != SessionMode::Chat {
+            self.last_project_mode = self.session_mode;
+        }
         self.request_model_identity(cx);
         self.sync_transport_state();
         cx.notify();
@@ -6244,6 +6265,7 @@ impl ChatView {
         let was_home = self.show_home;
         let transition = self.capture_session_transition(!was_home);
         self.show_home = false;
+        self.shell.sidebar.collapse_all_projects();
         let generation = self.begin_session_navigation();
         if let Some(SessionState {
             feed,
@@ -6415,7 +6437,13 @@ impl ChatView {
                     project: s
                         .project_name()
                         .map(str::to_string)
-                        .unwrap_or_else(|| workspace.clone()),
+                        .unwrap_or_else(|| {
+                            if s.cwd.as_deref().unwrap_or("").trim().is_empty() {
+                                "Chat".to_string()
+                            } else {
+                                workspace.clone()
+                            }
+                        }),
                     running: self.running_turns.contains(&s.id),
                     pending_review: pending_sessions.contains(&s.id),
                 })
@@ -6425,7 +6453,12 @@ impl ChatView {
         let show_continue_toggle =
             hidden_recent > 0 || (self.home_continue_expanded && total_recent > home::CONTINUE_DEFAULT_LIMIT);
 
-        let home_dock = {
+        let (dock_retract, dock_visible) = self.home_dock_retract_state(cx);
+        let effective_dock_opacity = (dock_opacity * dock_retract).clamp(0.0, 1.0);
+        let dock_interactive = dock_retract > 0.02;
+        let dock_mt = -14.0 - (1.0 - dock_retract) * 38.0;
+
+        let home_dock = if dock_visible {
             let has_proj = self.shell.sidebar.has_active_project;
             let project_label = if has_proj {
                 self.shell.sidebar.workspace_name.clone()
@@ -6539,7 +6572,7 @@ impl ChatView {
                 .top(relative(1.0))
                 .left_0()
                 .right_0()
-                .mt(px(-14.0))
+                .mt(px(dock_mt))
                 .px(px(24.0))
                 .child(
                     div()
@@ -6558,9 +6591,12 @@ impl ChatView {
                         .border_1()
                         .border_t_0()
                         .border_color(theme.mockup_dock_border)
-                        .child(project_button)
-                        .child(branch_button),
+                        .when(dock_interactive, |dock| {
+                            dock.child(project_button).child(branch_button)
+                        }),
                 )
+        } else {
+            div()
         };
 
         // Top-level titlebar owns the Home top bar and navigation cluster so
@@ -6644,7 +6680,9 @@ impl ChatView {
                                             composer_bounds.set(Some(bounds));
                                         }
                                     })
-                                    .child(home_dock.opacity(dock_opacity.clamp(0.0, 1.0)))
+                                    .when(dock_visible && effective_dock_opacity > 0.01, |d| {
+                                        d.child(home_dock.opacity(effective_dock_opacity))
+                                    })
                                     .child(self.render_home_composer(theme, window, cx))
                             } else {
                                 div()
@@ -6653,8 +6691,8 @@ impl ChatView {
                                     .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                     .h(px(placeholder_h))
                                     .min_w_0()
-                                    .when(dock_opacity > 0.01, |d| {
-                                        d.child(home_dock.opacity(dock_opacity.clamp(0.0, 1.0)))
+                                    .when(dock_visible && effective_dock_opacity > 0.01, |d| {
+                                        d.child(home_dock.opacity(effective_dock_opacity))
                                     })
                             })
                     })
@@ -6821,11 +6859,16 @@ impl ChatView {
         let generation = self.begin_session_navigation();
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
-        let cwd = self.workspace.to_string_lossy().to_string();
+        let mode = self.session_mode;
+        let cwd = (mode != SessionMode::Chat).then(|| self.workspace.to_string_lossy().to_string());
         let model = self.model_id.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
-                .spawn(async move { bridge.new_session_full(Some(&cwd), model.as_deref()).await })
+                .spawn(async move {
+                    bridge
+                        .new_session_full_with_mode(cwd.as_deref(), model.as_deref(), Some(mode))
+                        .await
+                })
                 .await;
             this.update(cx, |view, cx| {
                 view.creating_session = false;
@@ -6890,12 +6933,31 @@ impl ChatView {
     fn apply_session_mode(&mut self, session_id: &str, mode: SessionMode) {
         if self.shell.active_session_id.as_deref() == Some(session_id) {
             self.session_mode = mode;
+            if mode != SessionMode::Chat {
+                self.last_project_mode = mode;
+            }
         } else if let Some(state) = self.sessions.get_mut(session_id) {
             state.mode = mode;
         }
     }
 
+    fn toggle_chat_mode(&mut self, cx: &mut Context<Self>) {
+        if self.active_turn_running() {
+            return;
+        }
+        let target = if self.session_mode == SessionMode::Chat {
+            self.last_project_mode
+        } else {
+            self.last_project_mode = self.session_mode;
+            SessionMode::Chat
+        };
+        self.set_session_mode(target, cx);
+    }
+
     fn set_session_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
+        if mode != SessionMode::Chat {
+            self.last_project_mode = mode;
+        }
         self.session_mode = mode;
         self.trigger_composer_bloom();
         if let Some(session_id) = self.shell.active_session_id.clone() {
@@ -6942,6 +7004,7 @@ impl ChatView {
                         SessionMode::Plan => "Read-only planning enabled.",
                         SessionMode::Agent => "Autonomous agent execution enabled.",
                         SessionMode::Code => "Direct code execution enabled.",
+                        SessionMode::Chat => "General chat mode enabled.",
                     };
                     self.shell.feed.add_system_notice(detail);
                     cx.notify();
@@ -6959,7 +7022,7 @@ impl ChatView {
             }
             SlashDispatch::InvalidMode(mode) => {
                 self.shell.feed.add_system_notice(format!(
-                    "Unknown mode \"{mode}\". Choose /plan, /agent, or /code."
+                    "Unknown mode \"{mode}\". Choose /plan, /agent, /code, or /chat."
                 ));
                 cx.notify();
             }
@@ -9883,6 +9946,9 @@ impl ChatView {
         {
             return;
         }
+        if self.session_mode == SessionMode::Chat {
+            return;
+        }
         self.set_session_mode(self.session_mode.next(), cx);
     }
 
@@ -12492,40 +12558,111 @@ impl ChatView {
                     attach_values,
                 )),
             )
-            .child(
-                motion::hover_feedback(
-                    motion::press_feedback(
-                        div()
-                            .id("composer_mode")
-                            .debug_selector(|| "composer_mode".into())
-                            .tooltip(text_tooltip("Session mode — click or Tab to cycle")),
+            .when(!session || mode != SessionMode::Chat, |toolbar| {
+                toolbar.child(
+                    motion::hover_feedback(
+                        motion::press_feedback(
+                            div()
+                                .id("composer_mode")
+                                .debug_selector(|| "composer_mode".into())
+                                .tooltip(text_tooltip("Session mode — click or Tab to cycle")),
+                            mode_motion,
+                            cx,
+                        ),
                         mode_motion,
-                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.active_turn_running() {
+                            if this.session_mode == SessionMode::Chat {
+                                this.set_session_mode(this.last_project_mode, cx);
+                            } else {
+                                this.set_session_mode(this.session_mode.next(), cx);
+                            }
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .rounded(px(8.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .overflow_hidden()
+                            .bg(mode_values.color(
+                                gpui::rgba(0x00000000).into(),
+                                theme.mockup_hover.into(),
+                            ))
+                            .text_size(px(12.5))
+                            .line_height(px(17.0))
+                            .text_color(if mode == SessionMode::Chat {
+                                theme.mockup_text_dim
+                            } else {
+                                theme.mockup_text
+                            })
+                            .child(if mode == SessionMode::Chat {
+                                div()
+                                    .whitespace_nowrap()
+                                    .child(self.last_project_mode.label())
+                            } else {
+                                self.render_mode_label(theme, cx)
+                            }),
                     ),
-                    mode_motion,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.active_turn_running() {
-                        this.set_session_mode(this.session_mode.next(), cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .rounded(px(8.0))
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .overflow_hidden()
-                        .bg(mode_values
-                            .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into()))
-                        .text_size(px(12.5))
-                        .line_height(px(17.0))
-                        .text_color(theme.mockup_text)
-                        .child(self.render_mode_label(theme, cx)),
-                ),
-            )
+            })
+            .when(!session || mode == SessionMode::Chat, |toolbar| {
+                let chat_active = mode == SessionMode::Chat;
+                let chat_motion =
+                    motion::ControlMotion::for_identity(owner, "composer_control", "chat");
+                let chat_values = chat_motion.values(cx);
+                toolbar.child(
+                    motion::hover_feedback(
+                        motion::press_feedback(
+                            div()
+                                .id("composer_chat_toggle")
+                                .debug_selector(|| "composer_chat_toggle".into())
+                                .tooltip(text_tooltip(if chat_active {
+                                    "General chat (no project) — click to switch back to project mode"
+                                } else {
+                                    "Switch to projectless Chat mode"
+                                })),
+                            chat_motion,
+                            cx,
+                        ),
+                        chat_motion,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.active_turn_running() && this.show_home {
+                            this.toggle_chat_mode(cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .rounded(px(8.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .bg(if chat_active {
+                                theme.mockup_seg_active.into()
+                            } else {
+                                chat_values.color(
+                                    gpui::rgba(0x00000000).into(),
+                                    theme.mockup_hover.into(),
+                                )
+                            })
+                            .text_size(px(12.5))
+                            .line_height(px(17.0))
+                            .text_color(if chat_active {
+                                theme.mockup_text
+                            } else {
+                                theme.mockup_text_dim
+                            })
+                            .child("Chat"),
+                    ),
+                )
+            })
             .child(div().flex_1())
             .child({
                 let pill_bounds = Rc::clone(&self.model_pill_bounds);
@@ -16412,7 +16549,37 @@ impl ChatView {
             SessionMode::Agent => theme.accent_blue(),
             SessionMode::Code => theme.sage_fg(),
             SessionMode::Plan => theme.warning_amber(),
+            SessionMode::Chat => theme.mockup_text_muted,
         }
+    }
+
+    fn home_dock_retract_key(&self, cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity().entity_id(), "home_dock_retract")
+    }
+
+    fn sync_home_dock_retract_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.home_dock_retract_key(cx);
+        let target = if self.session_mode == SessionMode::Chat {
+            0.0
+        } else {
+            1.0
+        };
+        if !motion::MotionSystem::has(&*cx, key) {
+            motion::MotionSystem::snap(window, cx, key, target, motion::SNAPPY);
+        } else {
+            motion::MotionSystem::set_target(window, cx, key, target, motion::SNAPPY);
+        }
+    }
+
+    fn home_dock_retract_state(&self, cx: &Context<Self>) -> (f32, bool) {
+        let fallback = if self.session_mode == SessionMode::Chat {
+            0.0
+        } else {
+            1.0
+        };
+        let key = self.home_dock_retract_key(cx);
+        let v = motion::MotionSystem::value_or(cx, key, fallback).clamp(0.0, 1.0);
+        (v, v > 0.01)
     }
 
     fn mode_glow_key(&self, cx: &Context<Self>) -> motion::SpringKey {
@@ -17274,6 +17441,7 @@ impl Render for ChatView {
         self.sync_update_banner_motion(window, cx);
         self.sync_mode_glow_motion(window, cx);
         self.sync_mode_text_motion(window, cx);
+        self.sync_home_dock_retract_motion(window, cx);
         self.sync_todo_stack_motion(window, cx);
         self.sync_feed_scroll_motion(cx);
         self.sync_home_transition(window, cx);
@@ -17326,6 +17494,12 @@ impl Render for ChatView {
                 .ok();
             })
         };
+        let on_toggle_projects_list: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| {
+                this.shell.sidebar.projects_list_expanded =
+                    !this.shell.sidebar.projects_list_expanded;
+                cx.notify();
+            }));
         let on_toggle_project_chats: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
             let weak = cx.entity().downgrade();
             Rc::new(move |key, _event, _window, cx| {
@@ -17373,6 +17547,7 @@ impl Render for ChatView {
             on_settings: Some(on_settings),
             on_toggle_project: Some(on_toggle_project),
             on_toggle_project_group: Some(on_toggle_project_group),
+            on_toggle_projects_list: Some(on_toggle_projects_list),
             on_toggle_project_chats: Some(on_toggle_project_chats),
             on_add_project: Some(on_add_project),
             on_select_project: Some(on_select_project),
@@ -21829,6 +22004,63 @@ mod tests {
                     message.as_ref(),
                     MessageItem::User(user) if user.content == "second thought"
                 )));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn chat_mode_retracts_home_dock_and_opening_chat_collapses_projects(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        let window_id = vc.update(|window, _| window.window_handle().window_id());
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.show_home = true;
+                view.shell.sidebar.projects = vec![crate::ui::sidebar::SidebarProject {
+                    id: "p1".into(),
+                    name: "Hex-App".into(),
+                    path: "/tmp/Hex-App".into(),
+                    stack: "rust".into(),
+                    is_cloud: false,
+                }];
+                assert_eq!(view.session_mode, SessionMode::Agent);
+                view.sync_home_dock_retract_motion(window, cx);
+                assert_eq!(view.home_dock_retract_state(cx), (1.0, true));
+
+                view.toggle_chat_mode(cx);
+                assert_eq!(view.session_mode, SessionMode::Chat);
+                view.sync_home_dock_retract_motion(window, cx);
+            });
+            advance_motion(app, window_id, 600);
+            view.update(app, |view, cx| {
+                view.sync_home_dock_retract_motion(window, cx);
+                let (retract, visible) = view.home_dock_retract_state(cx);
+                assert!(retract < 0.02, "expected retracted dock, got {retract}");
+                assert!(!visible);
+
+                view.toggle_chat_mode(cx);
+                assert_eq!(view.session_mode, SessionMode::Agent);
+
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_recent", "General question"));
+                view.sessions.put(
+                    "ses_recent".to_string(),
+                    SessionState {
+                        feed: MessageFeed::new(),
+                        draft: String::new(),
+                        attachments: Vec::new(),
+                        model_id: None,
+                        current_model: String::new(),
+                        current_provider: String::new(),
+                        mode: SessionMode::Chat,
+                        planning: PlanningState::default(),
+                    },
+                );
+                view.switch_session("ses_recent".to_string(), cx);
+                assert!(view.shell.sidebar.projects_collapsed);
+                assert!(view.shell.sidebar.collapsed_projects.contains("/tmp/Hex-App"));
+                assert_eq!(view.session_mode, SessionMode::Chat);
             });
         });
     }

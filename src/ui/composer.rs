@@ -86,7 +86,7 @@ pub struct SlashCommand {
     pub mode: Option<SessionMode>,
 }
 
-pub const SLASH_COMMANDS: [SlashCommand; 4] = [
+pub const SLASH_COMMANDS: [SlashCommand; 5] = [
     SlashCommand {
         name: "/plan",
         summary: "Plan a goal without changing the workspace",
@@ -106,6 +106,11 @@ pub const SLASH_COMMANDS: [SlashCommand; 4] = [
         name: "/code",
         summary: "Switch to direct code execution",
         mode: Some(SessionMode::Code),
+    },
+    SlashCommand {
+        name: "/chat",
+        summary: "General chat without a project workspace",
+        mode: Some(SessionMode::Chat),
     },
 ];
 
@@ -469,7 +474,7 @@ mod planning_tests {
             .into_iter()
             .map(|command| command.name)
             .collect();
-        assert_eq!(names, vec!["/plan", "/mode", "/agent", "/code"]);
+        assert_eq!(names, vec!["/plan", "/mode", "/agent", "/code", "/chat"]);
         assert_eq!(matching_slash_commands("/pl")[0].name, "/plan");
         assert!(matching_slash_commands("/plan ").is_empty());
         assert!(matching_slash_commands("plan").is_empty());
@@ -496,6 +501,13 @@ mod planning_tests {
             Some(SlashDispatch::SetMode {
                 mode: SessionMode::Code,
                 goal: "update tests".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_slash_dispatch("/chat explain fourier transforms"),
+            Some(SlashDispatch::SetMode {
+                mode: SessionMode::Chat,
+                goal: "explain fourier transforms".to_string(),
             })
         );
     }

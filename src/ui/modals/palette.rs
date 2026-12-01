@@ -207,6 +207,7 @@ impl CommandPaletteModal {
             (SessionMode::Plan, "Inspect and specify without changing the workspace"),
             (SessionMode::Agent, "Allow autonomous implementation and tool execution"),
             (SessionMode::Code, "Use direct code execution for focused changes"),
+            (SessionMode::Chat, "General chat without an active project workspace"),
         ] {
             items.push(
                 PaletteItem::new(

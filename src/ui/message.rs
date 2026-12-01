@@ -1106,8 +1106,8 @@ fn render_code_block(
     block
 }
 
-/// Display math rendered through the TeX-to-Unicode subset in `ui::tex`, with
-/// a header affordance for copying the raw TeX source.
+/// Display math rendered through the TeX-to-Unicode subset in `ui::tex`
+/// directly in the message flow without code-block chrome.
 fn render_math_block(
     source: &str,
     id: &str,
@@ -1115,47 +1115,35 @@ fn render_math_block(
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
     let text = crate::ui::tex::to_unicode(source);
+    let group_name = SharedString::from(format!("math_group_{id}"));
     div()
         .w_full()
         .min_w_0()
+        .group(group_name.clone())
+        .relative()
         .flex()
-        .flex_col()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.mockup_border)
-        .bg(theme.mockup_sidebar)
-        .overflow_hidden()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .px(px(28.0))
+        .py(px(10.0))
+        .text_size(px(MockupTypeScale::BASE_SIZE + 8.0))
+        .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT + 8.0))
+        .text_color(theme.mockup_text_bright)
+        .child(crate::ui::SelectableText::new(
+            format!("sel_math_{id}"),
+            text,
+            None,
+            rgba(0x7aa7ff40).into(),
+        ))
         .child(
             div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px(px(10.0))
-                .py(px(5.0))
-                .border_b_1()
-                .border_color(theme.mockup_border)
-                .text_size(px(MockupTypeScale::HINT_SIZE))
-                .text_color(theme.mockup_text_dim)
-                .child(div().min_w_0().truncate().child("math"))
+                .absolute()
+                .top(px(4.0))
+                .right(px(4.0))
+                .opacity(0.0)
+                .group_hover(group_name, |style| style.opacity(1.0))
                 .child(copy_button(id, source, on_copy, theme)),
-        )
-        .child(
-            div()
-                .px(px(14.0))
-                .py(px(10.0))
-                .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::DIFF_SIZE))
-                .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
-                .text_color(theme.mockup_text_bright)
-                .child(crate::ui::SelectableText::new(
-                    format!("sel_math_{id}"),
-                    text,
-                    None,
-                    rgba(0x7aa7ff40).into(),
-                )),
         )
 }
 
@@ -1176,8 +1164,7 @@ fn render_mermaid_block(
         .scroll_y(&format!("mermaid_body_{id}"))
         .flex()
         .flex_col()
-        .gap(px(5.0))
-        .px(px(12.0))
+        .gap(px(8.0))
         .py(px(10.0));
 
     for row in &rows {
@@ -1226,13 +1213,13 @@ fn render_mermaid_block(
         line = line.child(
             div()
                 .flex_none()
-                .px(px(8.0))
-                .py(px(3.0))
+                .px(px(12.0))
+                .py(px(6.0))
                 .rounded(px(radius))
                 .border_1()
                 .border_color(border)
                 .bg(theme.mockup_seg_active)
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(px(MockupTypeScale::BASE_SIZE))
                 .text_color(theme.mockup_text)
                 .child(SharedString::from(node.label.clone())),
         );
@@ -1274,34 +1261,25 @@ fn render_mermaid_block(
         body = body.child(footer);
     }
 
+    let group_name = SharedString::from(format!("mmd_group_{id}"));
     div()
         .w_full()
         .min_w_0()
+        .group(group_name.clone())
+        .relative()
         .flex()
         .flex_col()
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.mockup_border)
-        .bg(theme.mockup_sidebar)
-        .overflow_hidden()
+        .py(px(4.0))
+        .child(body)
         .child(
             div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px(px(10.0))
-                .py(px(5.0))
-                .border_b_1()
-                .border_color(theme.mockup_border)
-                .text_size(px(MockupTypeScale::HINT_SIZE))
-                .text_color(theme.mockup_text_dim)
-                .child(div().min_w_0().truncate().child("mermaid diagram"))
+                .absolute()
+                .top(px(4.0))
+                .right(px(4.0))
+                .opacity(0.0)
+                .group_hover(group_name, |style| style.opacity(1.0))
                 .child(copy_button(id, source, on_copy, theme)),
         )
-        .child(body)
 }
 
 // --------------------------------------------------------------------------

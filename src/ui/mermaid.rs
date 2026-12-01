@@ -261,7 +261,13 @@ fn parse_node(chars: &[char], start: usize) -> Option<(NodeSpec, usize)> {
     if end >= chars.len() {
         return None;
     }
-    let mut label: String = chars[body_start..end].iter().collect();
+    let mut body_end = end;
+    if stadium && body_end > body_start && chars[body_end - 1] == ']' {
+        body_end -= 1;
+    } else if doubled && body_end > body_start && chars[body_end - 1] == close {
+        body_end -= 1;
+    }
+    let mut label: String = chars[body_start..body_end].iter().collect();
     if label.len() >= 2 && label.starts_with('"') && label.ends_with('"') {
         label = label[1..label.len() - 1].to_string();
     }
@@ -481,5 +487,13 @@ mod tests {
             .map(|row| (chart.nodes[row.node].id.as_str(), row.depth))
             .collect();
         assert_eq!(ids, vec![("A", 0), ("B", 1), ("D", 2), ("C", 1)]);
+    }
+
+    #[test]
+    fn parses_doubled_and_stadium_node_labels_without_trailing_delimiters() {
+        let chart = parse_flowchart("graph TD\nA((Done)) --> B([Ready]) --> C[[Sub]] --> D{{Hex}}")
+            .expect("parses");
+        let labels: Vec<&str> = chart.nodes.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, vec!["Done", "Ready", "Sub", "Hex"]);
     }
 }

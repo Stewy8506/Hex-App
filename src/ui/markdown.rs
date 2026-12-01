@@ -477,7 +477,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                     text: crate::ui::tex::to_unicode(inner),
                     bold,
                     italic,
-                    code: true,
+                    code: false,
                     link: None,
                 });
                 index += close + 2;
@@ -918,10 +918,10 @@ mod tests {
         let tokens = parse_inline("energy $E = mc^2$ and $\\alpha$ stay readable");
         let joined: String = tokens.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(joined, "energy E = mc² and α stay readable");
-        assert!(tokens.iter().any(|t| t.text == "E = mc²" && t.code));
+        assert!(tokens.iter().any(|t| t.text == "E = mc²" && !t.code));
         assert!(tokens
             .iter()
-            .any(|t| t.text == "α" && t.code && !t.bold));
+            .any(|t| t.text == "α" && !t.code && !t.bold));
     }
 
     #[test]
