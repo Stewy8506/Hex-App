@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "acp-client"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2490,6 +2502,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "hex-desktop"
 version = "0.1.0"
 dependencies = [
+ "acp-client",
  "anyhow",
  "async-trait",
  "block2",

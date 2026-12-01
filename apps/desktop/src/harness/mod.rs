@@ -4,7 +4,9 @@
 //! Protocol translation is confined to the adapters in this module. View code
 //! asks the registry for capabilities, never for a harness name.
 
+pub mod acp;
 pub mod hex;
+pub mod launch;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
+pub use acp::AcpAdapter;
 pub use hex::HexAdapter;
 
 use hex_harness::{
@@ -70,7 +73,25 @@ impl HarnessRegistry {
             hex,
         };
         registry.install(registry.hex.clone());
+        registry.install_discovered();
         registry
+    }
+
+    /// Install an adapter for every harness discovered on this machine. Nothing
+    /// is spawned until the operator picks one and connects.
+    fn install_discovered(&mut self) {
+        let mut candidates = launch::builtin_candidates();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        candidates.push(launch::codex_candidate(&path));
+        for candidate in candidates.into_iter().filter(|candidate| candidate.available) {
+            let instance = candidate.into_instance();
+            let adapter: Arc<dyn HarnessAdapter> = match instance.kind {
+                HarnessKind::Acp => Arc::new(AcpAdapter::new(instance)),
+                // Codex installs once its client crate lands (P3).
+                HarnessKind::Codex | HarnessKind::Hex => continue,
+            };
+            self.install(adapter);
+        }
     }
 
     /// The built-in HEX adapter (its bridge also exposes hex-only RPCs that the
@@ -130,6 +151,35 @@ impl HarnessRegistry {
         self.adapter_for_session(session_id).capabilities()
     }
 
+    /// True when this session is served by the built-in HEX runtime, the only
+    /// harness with the paged transcript and superset RPCs.
+    pub fn is_hex_session(&self, session_id: &str) -> bool {
+        self.adapter_for_session(session_id).kind() == HarnessKind::Hex
+    }
+
+    /// Kind of the harness that owns a session.
+    pub fn kind_for_session(&self, session_id: &str) -> HarnessKind {
+        self.adapter_for_session(session_id).kind()
+    }
+
+    /// Resolve a session on its owning adapter for a resume attempt.
+    pub fn resume_target(&self, session_id: &str) -> Option<CatalogEntry> {
+        self.catalog
+            .lock()
+            .ok()
+            .and_then(|catalog| catalog.resume_target(session_id).cloned())
+    }
+
+    /// True when the owning harness cannot resume this session, so the UI must
+    /// replay history read-only instead.
+    pub fn needs_transcript_replay(&self, session_id: &str) -> bool {
+        self.catalog
+            .lock()
+            .ok()
+            .map(|catalog| catalog.needs_transcript_replay(session_id))
+            .unwrap_or(false)
+    }
+
     /// Capabilities of the instance new sessions are created on.
     pub fn active_capabilities(&self) -> HarnessCapabilities {
         self.adapter_for_instance(&self.active)
@@ -139,6 +189,23 @@ impl HarnessRegistry {
 
     pub fn active_instance_id(&self) -> HarnessInstanceId {
         self.active.clone()
+    }
+
+    /// True when new sessions go to the built-in HEX runtime.
+    pub fn is_hex_active(&self) -> bool {
+        self.active == HarnessInstanceId::hex()
+    }
+
+    /// Adapter new sessions are created on.
+    pub fn active_adapter(&self) -> Arc<dyn HarnessAdapter> {
+        self.adapter_for_instance(&self.active)
+            .unwrap_or_else(|| Arc::clone(&self.hex) as Arc<dyn HarnessAdapter>)
+    }
+
+    pub fn active_instance_name(&self) -> String {
+        self.active_instance()
+            .map(|instance| instance.name)
+            .unwrap_or_else(|| HarnessKind::Hex.display_name().to_string())
     }
 
     pub fn active_instance(&self) -> Option<HarnessInstance> {
@@ -285,10 +352,21 @@ mod tests {
     fn hex_is_always_installed_and_active() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(&dir);
-        assert_eq!(registry.adapters().len(), 1);
+        // Other harnesses installed on this machine may also be registered;
+        // HEX is always present and is the default backend.
+        let ids: Vec<String> = registry
+            .adapters()
+            .iter()
+            .map(|adapter| adapter.instance().id.as_str().to_string())
+            .collect();
+        assert!(ids.contains(&"hex".to_string()));
         assert_eq!(registry.active_instance_id(), HarnessInstanceId::hex());
+        assert!(registry.is_hex_active());
         assert!(registry.active_capabilities().teams);
-        assert_eq!(registry.picker_rows().len(), 1);
+        assert!(registry
+            .picker_rows()
+            .iter()
+            .any(|(instance, _)| instance.id == HarnessInstanceId::hex()));
     }
 
     #[test]

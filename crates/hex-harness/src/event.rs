@@ -157,6 +157,8 @@ pub enum HarnessEvent {
         session_id: String,
         modes: Vec<ModeOption>,
     },
+    /// The harness moved the session into another mode on its own.
+    CurrentMode { session_id: String, mode_id: String },
     /// Harness-reported login/readiness state.
     Auth(AuthState),
     /// A stderr diagnostic line from the harness child (never contains keys:
@@ -210,7 +212,8 @@ impl HarnessEvent {
             | Self::ToolResult { session_id, .. }
             | Self::PermissionRequest { session_id, .. }
             | Self::ApprovalRequest { session_id, .. }
-            | Self::ModeOptions { session_id, .. } => Some(session_id),
+            | Self::ModeOptions { session_id, .. }
+            | Self::CurrentMode { session_id, .. } => Some(session_id),
             #[cfg(feature = "hex-events")]
             Self::ModeChanged { session_id, .. }
             | Self::TodosUpdated { session_id, .. }

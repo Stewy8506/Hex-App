@@ -153,7 +153,7 @@ the next begins.
   catalog. All existing tests pass unmodified (fixture paths already updated).
   This is the riskiest refactor (chat.rs is ~22k lines); do it mechanically,
   no UI changes.
-- **P2 — Generic ACP adapter.** New `crates/acp-client` implementing real ACP
+- **P2 — Generic ACP adapter (done; picker lives in the command palette).** New `crates/acp-client` implementing real ACP
   (`initialize`, `session/new`, `session/prompt`, `session/update`,
   `session/request_permission`, `session/cancel`, auth methods). Verify against
   `claude-code-acp` and `gemini --experimental-acp`. Capability-gate the UI.

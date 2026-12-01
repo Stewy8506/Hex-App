@@ -1150,7 +1150,12 @@ impl ChatView {
             "No project".to_string()
         };
 
-        let harness = HarnessRegistry::new(bridge.clone());
+        let mut harness = HarnessRegistry::new(bridge.clone());
+        if !preferences.harness_instance.is_empty() {
+            harness.set_active(&hex_harness::HarnessInstanceId::new(
+                preferences.harness_instance.clone(),
+            ));
+        }
         let mut shell = AppShell::new().with_acp_bridge(bridge.clone());
         shell.set_sidebar_collapsed(preferences.sidebar_collapsed);
         shell.set_right_sidebar_collapsed(preferences.right_sidebar_collapsed);
@@ -4435,6 +4440,19 @@ impl ChatView {
     }
 
     pub fn start_backend(&mut self, cx: &mut Context<Self>) {
+        if !self.harness.is_hex_active() {
+            // Non-HEX harnesses connect lazily on their first session; the HEX
+            // runtime is not required for them.
+            let name = self.harness.active_instance_name();
+            self.shell.composer.model_pill.set_model(name.clone(), "agent");
+            self.shell.sidebar.provider_status.provider_name = name;
+            self.shell.sidebar.provider_status.state = ProviderState::Connected;
+            self.shell.sidebar.provider_status.model_name.clear();
+            self.apply_harness_gating(cx);
+            self.sync_transport_state();
+            cx.notify();
+            return;
+        }
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -6088,8 +6106,10 @@ impl ChatView {
         self.pending_session_transition = Some(self.capture_session_transition(!self.show_home));
         self.save_active_session();
         let id = resp.session_id.clone();
-        // Route this UI session to the harness instance that owns it.
-        self.harness.record_session(&id, &id, true);
+        // Route this UI session to the harness instance that owns it; only
+        // harnesses that advertise resume may claim it.
+        let resume = self.harness.active_capabilities().session_resume;
+        self.harness.record_session(&id, &id, resume);
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
         self.adopt_planning_updates(&id);
@@ -6868,6 +6888,10 @@ impl ChatView {
 
     fn create_session_for_prompt(&mut self, text: String, cx: &mut Context<Self>) {
         if self.creating_session {
+            return;
+        }
+        if !self.harness.is_hex_active() {
+            self.create_harness_session_for_prompt(text, cx);
             return;
         }
         if !self.bridge.is_connected() {
@@ -8062,6 +8086,40 @@ impl ChatView {
             Some(seed) => format!("{seed}\n\n{text}"),
             None => text.clone(),
         };
+        // A session owned by a non-HEX harness runs its turn on that adapter.
+        if !self.harness.is_hex_session(&session_id) {
+            let adapter = self.harness.adapter_for_session(&session_id);
+            let session =
+                hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
+            let request = hex_harness::PromptRequest {
+                text: prompt_text,
+                attachments,
+            };
+            let rt = self.rt.clone();
+            cx.spawn(async move |this, cx| {
+                let res = rt
+                    .spawn(async move { adapter.prompt(&session, request).await })
+                    .await;
+                this.update(cx, |view, cx| {
+                    let result = match res {
+                        Ok(Ok(())) => Ok(Ok(SessionPromptResponse {
+                            session_id: session_id.clone(),
+                            status: "completed".to_string(),
+                            content: Vec::new(),
+                            task_id: None,
+                            response_chars: None,
+                            turn_index: None,
+                        })),
+                        Ok(Err(err)) => Ok(Err(AcpError::InvalidResponse(err.detail()))),
+                        Err(err) => Err(err),
+                    };
+                    view.finish_turn(&session_id, result, cx)
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         let params = self.prompt_params(&session_id, &prompt_text, attachments);
         cx.spawn(async move |this, cx| {
             // The snapshot must land before the prompt reaches the agent, or
@@ -8233,6 +8291,193 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Create the first session of a chat on a non-HEX harness.
+    fn create_harness_session_for_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.creating_session {
+            return;
+        }
+        self.pending_home_prompt = Some(text);
+        self.creating_session = true;
+        self.home_connection_error = None;
+        let generation = self.begin_session_navigation();
+        let adapter = self.harness.active_adapter();
+        let instance_id = adapter.instance().id.clone();
+        let instance_name = adapter.instance().name.clone();
+        let can_resume = adapter.capabilities().session_resume;
+        let workspace = self.workspace.clone();
+        let model = self.model_id.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let cwd = workspace.to_string_lossy().to_string();
+            let res = rt
+                .spawn(async move {
+                    if !adapter.is_connected() {
+                        adapter.connect(&workspace).await?;
+                    }
+                    adapter
+                        .new_session(hex_harness::NewSession {
+                            workspace: (!cwd.is_empty()).then(|| cwd.clone()),
+                            model,
+                            mode: None,
+                            title: None,
+                        })
+                        .await
+                        .map(|session| (session, cwd))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.creating_session = false;
+                if view.session_load_generation != generation {
+                    view.pending_home_prompt = None;
+                    return;
+                }
+                match res {
+                    Ok(Ok((session, cwd))) => {
+                        let native = session.native_session_id.clone();
+                        view.harness
+                            .record_session_on(&instance_id, &native, &native, can_resume);
+                        let resp = SessionNewResponse {
+                            session_id: native,
+                            cwd,
+                            model: String::new(),
+                            mode: None,
+                            provider: Some(instance_name),
+                            tools_count: None,
+                            skills_count: None,
+                            cow_backend: None,
+                            splash_text: None,
+                        };
+                        view.adopt_session(resp, true, cx);
+                    }
+                    Ok(Err(err)) => {
+                        view.pending_home_prompt = None;
+                        view.home_connection_error =
+                            Some(format!("Could not start the agent: {}", err.detail()));
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        view.pending_home_prompt = None;
+                        view.home_connection_error =
+                            Some(format!("Session task aborted: {err}"));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Switch the backend new sessions are created on and persist the choice.
+    fn set_active_harness(&mut self, instance_id: &str, cx: &mut Context<Self>) {
+        let id = hex_harness::HarnessInstanceId::new(instance_id);
+        let Some(name) = self
+            .harness
+            .adapter_for_instance(&id)
+            .map(|adapter| adapter.instance().name.clone())
+        else {
+            self.shell
+                .feed
+                .add_system_notice(format!("No installed agent matches `{instance_id}`."));
+            cx.notify();
+            return;
+        };
+        self.harness.set_active(&id);
+        self.preferences.harness_instance = instance_id.to_string();
+        if let Err(err) = self.save_desktop_preferences() {
+            self.shell
+                .feed
+                .add_system_notice(format!("Could not save the agent choice: {err}"));
+        }
+        self.shell
+            .feed
+            .add_system_notice(format!("New sessions will use {name}."));
+        self.shell.sidebar.provider_status.provider_name = name.clone();
+        self.shell.composer.model_pill.set_model(name, "agent");
+        self.apply_harness_gating(cx);
+        self.start_backend(cx);
+        cx.notify();
+    }
+
+    /// Hide HEX-only destinations for harnesses that cannot serve them. Views
+    /// gate on capabilities, never on the harness name.
+    fn apply_harness_gating(&mut self, cx: &mut Context<Self>) {
+        let caps = self.harness.active_capabilities();
+        if !caps.hex_workspaces() {
+            self.show_teams = false;
+            self.show_extensions = false;
+            self.show_tasks = false;
+            if matches!(
+                self.shell.active_modal,
+                ActiveModal::Extensions(_) | ActiveModal::Account(_)
+            ) {
+                self.shell.dismiss_modal();
+            }
+        }
+        if !caps.modes {
+            self.session_mode = SessionMode::Agent;
+            self.last_project_mode = SessionMode::Agent;
+        }
+        if !caps.model_listing {
+            self.model_catalog.clear();
+        }
+        cx.notify();
+    }
+
+    /// Offer every installed harness in the command palette. Selecting one
+    /// switches the backend new sessions are created on.
+    fn inject_harness_palette_items(&mut self) {
+        let active = self.harness.active_instance_id();
+        let rows: Vec<(String, String, String)> = self
+            .harness
+            .picker_rows()
+            .into_iter()
+            .map(|(instance, caps)| {
+                let mut surfaces = vec!["streaming".to_string()];
+                if caps.approvals {
+                    surfaces.push("approvals".to_string());
+                }
+                if caps.session_resume {
+                    surfaces.push("resume".to_string());
+                }
+                if caps.teams {
+                    surfaces.push("teams".to_string());
+                }
+                if caps.vault {
+                    surfaces.push("vault".to_string());
+                }
+                (
+                    instance.id.as_str().to_string(),
+                    instance.name,
+                    format!(
+                        "{} · {}",
+                        instance.kind.display_name(),
+                        surfaces.join(" · ")
+                    ),
+                )
+            })
+            .collect();
+        if let ActiveModal::Palette(palette) = &mut self.shell.active_modal {
+            for (id, name, subtitle) in rows {
+                let title = if active.as_str() == id {
+                    format!("{name} (active)")
+                } else {
+                    name
+                };
+                palette.items.push(
+                    crate::ui::PaletteItem::new(
+                        format!("harness_{id}"),
+                        title,
+                        crate::ui::modals::palette::PaletteCategory::Actions,
+                        "settings",
+                        PaletteAction::Custom(format!("harness:{id}")),
+                    )
+                    .with_subtitle(subtitle),
+                );
+            }
+        }
+    }
+
     fn cancel_turn(&mut self, cx: &mut Context<Self>) {
         if !self.active_turn_running() {
             return;
@@ -8240,6 +8485,30 @@ impl ChatView {
         let Some(session_id) = self.shell.active_session_id.clone() else {
             return;
         };
+        if !self.harness.is_hex_session(&session_id) {
+            let adapter = self.harness.adapter_for_session(&session_id);
+            let session =
+                hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
+            let rt = self.rt.clone();
+            let cancel_session_id = session_id.clone();
+            cx.spawn(async move |this, cx| {
+                let res = rt.spawn(async move { adapter.cancel(&session).await }).await;
+                this.update(cx, |view, cx| {
+                    if matches!(res, Ok(Ok(()))) {
+                        view.close_clarification(&cancel_session_id, "Turn cancelled.".to_string());
+                    } else {
+                        view.shell.feed.add_system_notice(
+                            "Cancel request failed — the agent did not acknowledge it.",
+                        );
+                    }
+                    view.sync_transport_state();
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         let cancel_session_id = session_id.clone();
@@ -8323,6 +8592,57 @@ impl ChatView {
         let approval_id = result.request_id.clone();
         let choice = result.choice;
         let ttl = result.lease_seconds();
+        let approval_session = match &self.shell.active_modal {
+            ActiveModal::Approval(modal) if modal.request_id == approval_id => {
+                modal.session_id.clone()
+            }
+            _ => None,
+        };
+        if let Some(session_id) = approval_session.as_deref() {
+            if !self.harness.is_hex_session(session_id) {
+                let adapter = self.harness.adapter_for_session(session_id);
+                let request = hex_harness::ApprovalResponse {
+                    approval_id: approval_id.clone(),
+                    choice: match choice {
+                        ToolApprovalChoice::Once => hex_harness::ApprovalChoice::Once,
+                        ToolApprovalChoice::Session => hex_harness::ApprovalChoice::Always,
+                        ToolApprovalChoice::Deny => hex_harness::ApprovalChoice::Deny,
+                    },
+                    option_id: None,
+                    lease_ttl_seconds: ttl,
+                };
+                let id = approval_id.clone();
+                let rt = self.rt.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = rt
+                        .spawn(async move { adapter.respond_approval(request).await })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        let mapped = match res {
+                            Ok(Ok(())) => Ok(Ok(ApprovalDecisionResponse {
+                                approval_id: id.clone(),
+                                status: "applied".to_string(),
+                                decision: "acp_permission".to_string(),
+                                applied: Some(true),
+                                outcome: Some(if choice == ToolApprovalChoice::Deny {
+                                    "DENY".to_string()
+                                } else {
+                                    "APPROVE".to_string()
+                                }),
+                                lease_id: None,
+                                lease_ttl_seconds: ttl,
+                            })),
+                            Ok(Err(err)) => Ok(Err(AcpError::InvalidResponse(err.detail()))),
+                            Err(err) => Err(err),
+                        };
+                        view.apply_approval_outcome(&id, choice, mapped, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+                return;
+            }
+        }
         if !bridge.is_connected() {
             self.apply_approval_outcome(
                 &approval_id,
@@ -8465,10 +8785,14 @@ impl ChatView {
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
             PaletteAction::ExportTranscript => self.export_transcript(cx),
             PaletteAction::Custom(label) => {
-                self.shell
-                    .feed
-                    .add_system_notice(format!("{label} is not available in the desktop yet."));
-                cx.notify();
+                if let Some(instance_id) = label.strip_prefix("harness:") {
+                    self.set_active_harness(instance_id, cx);
+                } else {
+                    self.shell.feed.add_system_notice(format!(
+                        "{label} is not available in the desktop yet."
+                    ));
+                    cx.notify();
+                }
             }
         }
     }
@@ -9992,6 +10316,7 @@ impl ChatView {
             self.shell.dismiss_modal();
         } else {
             self.shell.open_command_palette();
+            self.inject_harness_palette_items();
         }
         cx.notify();
     }

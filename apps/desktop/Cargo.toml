@@ -8,6 +8,7 @@ repository = "https://github.com/Stewy8506/Hex-App"
 readme = "../../README.md"
 
 [dependencies]
+acp-client = { path = "../../crates/acp-client" }
 gpui = "0.2.2"
 hex-harness = { path = "../../crates/hex-harness", features = ["hex-events"] }
 hex-protocol = { path = "../../../Harness/crates/hex-protocol" }

@@ -67,6 +67,8 @@ pub struct DesktopPreferences {
     pub project_session_id: String,
     /// Last active HEX project workspace path on disk.
     pub active_workspace: String,
+    /// Harness instance new sessions are created on (`hex` by default).
+    pub harness_instance: String,
     /// Recently opened HEX project workspace paths (most recent first).
     pub recent_projects: Vec<String>,
     /// Starred/favorite model identifiers pinned to the top of the model selector.
@@ -101,6 +103,7 @@ impl Default for DesktopPreferences {
             team_id: String::new(),
             project_session_id: String::new(),
             active_workspace: String::new(),
+            harness_instance: "hex".to_string(),
             recent_projects: Vec::new(),
             favorite_models: Vec::new(),
             cached_models: Vec::new(),

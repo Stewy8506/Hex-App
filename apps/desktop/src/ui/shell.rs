@@ -274,7 +274,9 @@ impl AppShell {
                     ProviderState::Offline
                 };
             }
-            AcpEvent::PlanEntries { .. } | AcpEvent::ModeOptions { .. } => {
+            AcpEvent::PlanEntries { .. }
+            | AcpEvent::ModeOptions { .. }
+            | AcpEvent::CurrentMode { .. } => {
                 // Plan/checklist and mode menus are rendered by ChatView.
             }
             AcpEvent::PermissionRequest { .. } => {
