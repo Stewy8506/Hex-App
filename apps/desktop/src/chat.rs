@@ -7014,6 +7014,26 @@ impl ChatView {
         self.set_session_mode(target, cx);
     }
 
+    /// Canonical composer mode → harness-native mode id. HEX speaks its own wire
+    /// modes through the bridge; Claude Code names its permission modes
+    /// differently; ACP agents advertise their own ids, where the lowercase
+    /// canonical name is the only honest guess; Codex fixes its policy when the
+    /// thread starts.
+    fn harness_mode_id(kind: hex_harness::HarnessKind, mode: SessionMode) -> Option<&'static str> {
+        match (kind, mode) {
+            (hex_harness::HarnessKind::Hex, _) | (hex_harness::HarnessKind::Codex, _) => None,
+            (hex_harness::HarnessKind::Claude, SessionMode::Plan) => Some("plan"),
+            (hex_harness::HarnessKind::Claude, SessionMode::Agent | SessionMode::Code) => {
+                Some("acceptEdits")
+            }
+            (hex_harness::HarnessKind::Claude, SessionMode::Chat) => Some("default"),
+            (hex_harness::HarnessKind::Acp, SessionMode::Plan) => Some("plan"),
+            (hex_harness::HarnessKind::Acp, SessionMode::Agent) => Some("agent"),
+            (hex_harness::HarnessKind::Acp, SessionMode::Code) => Some("code"),
+            (hex_harness::HarnessKind::Acp, SessionMode::Chat) => Some("chat"),
+        }
+    }
+
     fn set_session_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
         if mode != SessionMode::Chat {
             self.last_project_mode = mode;
@@ -7022,16 +7042,49 @@ impl ChatView {
         self.trigger_composer_bloom();
         if let Some(session_id) = self.shell.active_session_id.clone() {
             let bridge = self.bridge.clone();
+            let adapter = self.harness.adapter_for_session(&session_id);
+            let harness_kind = adapter.kind();
+            // A resumed session can be keyed by a UI id that differs from its
+            // native one; the adapter needs the native id.
+            let native_id = self
+                .harness
+                .resume_target(&session_id)
+                .map(|entry| entry.native_session_id)
+                .unwrap_or_else(|| session_id.clone());
             let rt = self.rt.clone();
             let sid = session_id.clone();
             cx.spawn(async move |this, cx| {
                 let result = rt
-                    .spawn(async move { bridge.set_session_mode(&sid, mode).await })
+                    .spawn(async move {
+                        if harness_kind == hex_harness::HarnessKind::Hex {
+                            return bridge
+                                .set_session_mode(&sid, mode)
+                                .await
+                                .map(|_| ())
+                                .map_err(|error| error.to_string());
+                        }
+                        match Self::harness_mode_id(harness_kind, mode) {
+                            Some(native_mode) => {
+                                let target = hex_harness::SessionRef::new(
+                                    adapter.instance().id.clone(),
+                                    native_id,
+                                );
+                                adapter
+                                    .set_mode(&target, native_mode)
+                                    .await
+                                    .map_err(|error| error.detail())
+                            }
+                            None => Err(format!(
+                                "{} takes its mode when a session starts",
+                                adapter.instance().name
+                            )),
+                        }
+                    })
                     .await;
                 this.update(cx, |view, cx| {
                     let error = match result {
-                        Ok(Ok(_)) => None,
-                        Ok(Err(error)) => Some(error.to_string()),
+                        Ok(Ok(())) => None,
+                        Ok(Err(error)) => Some(error),
                         Err(error) => Some(error.to_string()),
                     };
                     if let Some(error) = error {

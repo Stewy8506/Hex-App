@@ -139,6 +139,14 @@ pub trait HarnessAdapter: Send + Sync {
     /// Cancel the active turn.
     async fn cancel(&self, session: &SessionRef) -> Result<(), HarnessError>;
 
+    /// Switch the harness's native mode on a live session (`mode` is the
+    /// protocol's own id). Harnesses that fix their mode at session creation
+    /// stay unsupported, so the mode surface gates on this result instead of
+    /// assuming a switch happened.
+    async fn set_mode(&self, _session: &SessionRef, _mode: &str) -> Result<(), HarnessError> {
+        Err(HarnessError::unsupported("switching session mode"))
+    }
+
     /// Answer a permission/approval request.
     async fn respond_approval(&self, req: ApprovalResponse) -> Result<(), HarnessError>;
 

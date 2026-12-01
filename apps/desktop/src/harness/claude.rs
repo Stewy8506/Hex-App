@@ -495,6 +495,32 @@ impl HarnessAdapter for ClaudeAdapter {
             .map_err(|err| HarnessError::Transport(err.to_string()))
     }
 
+    async fn set_mode(&self, session: &SessionRef, mode: &str) -> Result<(), HarnessError> {
+        let mode = mode.trim();
+        // Reject ids the CLI would refuse, so a stale preference cannot look
+        // like a successful switch.
+        if !permission_modes().iter().any(|option| option.id == mode) {
+            return Err(HarnessError::unsupported(format!(
+                "Claude permission mode `{mode}`"
+            )));
+        }
+        if self.session_id().as_deref() == Some(session.native_session_id.as_str()) {
+            self.client()?
+                .set_permission_mode(mode)
+                .await
+                .map_err(|err| HarnessError::Transport(err.to_string()))?;
+        } else {
+            // The CLI carries the mode on the process, so a conversation the
+            // live process is not bound to is resumed with the new mode.
+            self.restart(Some(&session.native_session_id), true, None, Some(mode))?;
+        }
+        self.bus.send(HarnessEvent::CurrentMode {
+            session_id: session.native_session_id.clone(),
+            mode_id: mode.to_string(),
+        });
+        Ok(())
+    }
+
     async fn respond_approval(&self, req: ApprovalResponse) -> Result<(), HarnessError> {
         let known = self
             .permissions
@@ -569,6 +595,14 @@ mod tests {
         assert!(!caps.session_fork && !caps.review_mode && !caps.teams);
         // No catalog endpoint and no live model switch.
         assert!(!caps.model_listing && !caps.model_switching);
+    }
+
+    #[tokio::test]
+    async fn unknown_permission_modes_are_rejected_before_any_process() {
+        let adapter = adapter();
+        let session = SessionRef::new("claude-native", "sess_1");
+        let error = adapter.set_mode(&session, "yolo").await.unwrap_err();
+        assert!(matches!(error, HarnessError::Unsupported(_)), "{error:?}");
     }
 
     #[test]

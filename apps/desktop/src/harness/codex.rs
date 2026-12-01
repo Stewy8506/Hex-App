@@ -539,7 +539,9 @@ mod tests {
     #[test]
     fn capabilities_match_codex_surfaces() {
         let caps = adapter().capabilities();
-        assert!(caps.review_mode && caps.session_resume && caps.session_fork);
+        assert!(caps.session_resume && caps.session_fork);
+        // Nothing here implements review, a live model switch, or thread listing.
+        assert!(!caps.review_mode && !caps.model_switching && !caps.session_list);
         assert!(!caps.teams && !caps.vault && !caps.offers_lease());
     }
 

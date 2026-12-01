@@ -398,6 +398,23 @@ impl HarnessAdapter for AcpAdapter {
         Ok(SessionRef::new(self.instance.id.clone(), response.session_id))
     }
 
+    async fn set_mode(&self, session: &SessionRef, mode: &str) -> Result<(), HarnessError> {
+        if !self.capabilities().modes {
+            return Err(HarnessError::unsupported(
+                "session/set_mode (agent advertised no modes)",
+            ));
+        }
+        self.client()?
+            .set_mode(&session.native_session_id, mode)
+            .await
+            .map_err(|err| HarnessError::Transport(err.to_string()))?;
+        self.bus.send(HarnessEvent::CurrentMode {
+            session_id: session.native_session_id.clone(),
+            mode_id: mode.to_string(),
+        });
+        Ok(())
+    }
+
     async fn load_session(&self, id: &str) -> Result<SessionRef, HarnessError> {
         if !self.capabilities().session_resume {
             return Err(HarnessError::unsupported(
