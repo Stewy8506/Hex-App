@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Stewy8506/Hex-App/master/assets/icons/bolt.svg">
-    <img alt="Hex" src="https://raw.githubusercontent.com/Stewy8506/Hex-App/master/assets/icons/bolt.svg" width="48">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Stewy8506/Hex-App/master/apps/desktop/assets/icons/bolt.svg">
+    <img alt="Hex" src="https://raw.githubusercontent.com/Stewy8506/Hex-App/master/apps/desktop/assets/icons/bolt.svg" width="48">
   </picture>
 </p>
 
@@ -161,7 +161,7 @@ cargo clippy -p hex-desktop --all-targets
 cargo doc -p hex-desktop --no-deps
 ```
 
-The repository has unit tests beside implementation modules and GPUI acceptance suites under `tests/`. CI builds and tests on macOS and compiles against the sibling Harness checkout. Automated tests do not establish native rendering quality; manual visual QA remains required.
+The repository has unit tests beside implementation modules and GPUI acceptance suites under `apps/desktop/tests/`. CI builds and tests on macOS and compiles against the sibling Harness checkout. Automated tests do not establish native rendering quality; manual visual QA remains required.
 
 See [Testing and Verification](docs/testing.md).
 
@@ -202,24 +202,28 @@ Remaining or deferred:
 
 ```text
 Hex-App/
-├── src/
-│   ├── main.rs                 # Binary entrypoint
-│   ├── chat.rs                 # ChatView and cross-session state
-│   ├── acp_bridge.rs           # Supervised ACP transport
-│   ├── ui/
-│   │   ├── motion/             # Spring engine and interaction helpers
-│   │   ├── modals/             # Approvals, settings, account, pickers
-│   │   ├── teams.rs            # Live Teams workspace
-│   │   ├── feed.rs             # Conversation feed
-│   │   ├── planning.rs         # Todos, clarification, and plan artifacts
-│   │   ├── composer.rs         # Prompt editor
-│   │   ├── sidebar.rs          # Registered-project navigation
-│   │   └── ...                 # Messages, Markdown, diffs, tools
-│   └── ...                     # Theme, fonts, shortcuts, preferences
-├── tests/                      # GPUI acceptance suites
-├── assets/
-│   ├── fonts/                  # Embedded brand fonts
-│   └── icons/                  # Bundled SVG assets
+├── apps/
+│   ├── desktop/                # Native GPUI desktop app (hex-desktop)
+│   │   ├── src/
+│   │   │   ├── main.rs         # Binary entrypoint
+│   │   │   ├── chat.rs         # ChatView and cross-session state
+│   │   │   ├── acp_bridge.rs   # Supervised ACP transport
+│   │   │   ├── ui/
+│   │   │   │   ├── motion/     # Spring engine and interaction helpers
+│   │   │   │   ├── modals/     # Approvals, settings, account, pickers
+│   │   │   │   ├── teams.rs    # Live Teams workspace
+│   │   │   │   ├── feed.rs     # Conversation feed
+│   │   │   │   ├── planning.rs # Todos, clarification, and plan artifacts
+│   │   │   │   ├── composer.rs # Prompt editor
+│   │   │   │   ├── sidebar.rs  # Registered-project navigation
+│   │   │   │   └── ...         # Messages, Markdown, diffs, tools
+│   │   │   └── ...             # Theme, fonts, shortcuts, preferences
+│   │   ├── tests/              # GPUI acceptance suites
+│   │   └── assets/
+│   │       ├── fonts/          # Embedded brand fonts
+│   │       └── icons/          # Bundled SVG assets
+│   ├── mobile/                 # Reserved for the mobile surface
+│   └── web/                    # Reserved for the web surface
 ├── docs/                       # Technical documentation
 └── .github/workflows/          # CI
 ```

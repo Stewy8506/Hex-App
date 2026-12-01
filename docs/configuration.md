@@ -10,7 +10,7 @@ Hex Desktop splits configuration cleanly into two layers:
 
 | Layer | Storage | Managed By |
 |:---|:---|:---|
-| **Local desktop preferences** | `preferences.json` on disk | `DesktopPreferences` (`src/preferences.rs`) |
+| **Local desktop preferences** | `preferences.json` on disk | `DesktopPreferences` (`apps/desktop/src/preferences.rs`) |
 | **Runtime/agent settings** | HEX Agent backend | ACP `config/get` + `config/set` |
 
 Changes to local preferences apply immediately. Runtime settings are applied through ACP without restarting the desktop; project or session changes may reconnect or replace the active runtime context.

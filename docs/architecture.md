@@ -12,14 +12,18 @@ Development/
 │   ├── crates/hex-protocol/     # Shared Rust ACP contract
 │   └── harness_core/            # Python ACP server and agent runtime
 └── Hex-App/                     # This repository
-    ├── src/
-    ├── tests/
-    ├── assets/
+    ├── apps/
+    │   ├── desktop/             # This crate (hex-desktop)
+    │   │   ├── src/
+    │   │   ├── tests/
+    │   │   └── assets/
+    │   ├── mobile/              # Reserved for the mobile surface
+    │   └── web/                 # Reserved for the web surface
     ├── docs/
     └── .github/workflows/
 ```
 
-`Cargo.toml` declares `hex-protocol` as a path dependency on `../Harness/crates/hex-protocol`. At runtime, `AcpBridge::connect_auto()` starts `<python> -m harness_core.client.cli acp` over stdio. Repository and interpreter discovery are documented in [ACP Integration](acp-integration.md).
+`apps/desktop/Cargo.toml` declares `hex-protocol` as a path dependency on `../../../Harness/crates/hex-protocol` (the sibling `Harness` checkout). At runtime, `AcpBridge::connect_auto()` starts `<python> -m harness_core.client.cli acp` over stdio. Repository and interpreter discovery are documented in [ACP Integration](acp-integration.md).
 
 The desktop does not execute agent tools, own the Teams replication protocol, or persist provider-key values. Those responsibilities remain in Harness and on enrolled peer devices.
 
@@ -29,7 +33,7 @@ The desktop does not execute agent tools, own the Teams replication protocol, or
 main.rs
   │  Font and asset registration, logging, application initialization
   ▼
-ChatView (src/chat.rs)
+ChatView (apps/desktop/src/chat.rs)
   ├── Cross-session shell
   │     ├── SidebarView and SessionListView
   │     ├── Registered-project navigation
@@ -97,7 +101,7 @@ Files, Terminal, Browser, Notebook, Automations, and Extensions are not shipping
 
 ## 5. Motion Engine
 
-`src/ui/motion/` contains:
+`apps/desktop/src/ui/motion/` contains:
 
 | Module | Responsibility |
 | :--- | :--- |

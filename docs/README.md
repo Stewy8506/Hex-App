@@ -9,6 +9,7 @@ Technical documentation for the native GPUI client and its integration with the 
 | [Architecture](architecture.md) | Engineers and contributors | Repository boundary, runtime topology, module map, threading, assets, platform support |
 | [Configuration](configuration.md) | Users and operators | Preferences, settings sections, themes, shortcuts, motion, environment variables |
 | [ACP Integration](acp-integration.md) | Protocol and runtime developers | Process discovery, typed events, outbound RPCs, reconnect and canonical recovery |
+| [Multi-Harness Plan](multi-harness-plan.md) | Engineers and contributors | Proposal: adapter boundary, capability-gated UI, and phased rollout for Claude Code, Codex, and generic ACP agents |
 | [Motion Architecture](motion-architecture.md) | UI engineers | Spring model, presets, scheduler, interaction helpers, reduced motion, delivered choreography |
 | [Teams Architecture](teams-architecture.md) | Systems and UI architects | Delivered desktop/Harness/backend Teams flow, queue, approvals, replication, transports, and provider-key vault |
 | [Extensions](../../Harness/docs/guides/EXTENSIONS.md) | Users, runtime developers, and UI contributors | Bundle format, trust lifecycle, keychain secrets, ACP/CLI operations, and native manager behavior |

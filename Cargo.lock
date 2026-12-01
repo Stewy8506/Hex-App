@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "acp-client"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -891,6 +903,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude-client"
+version = "0.1.0"
+dependencies = [
+ "acp-client",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "cocoa"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -959,6 +981,17 @@ dependencies = [
  "serde",
  "termcolor",
  "unicode-width",
+]
+
+[[package]]
+name = "codex-client"
+version = "0.1.0"
+dependencies = [
+ "acp-client",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -2490,11 +2523,16 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "hex-desktop"
 version = "0.1.0"
 dependencies = [
+ "acp-client",
  "anyhow",
+ "async-trait",
  "block2",
  "chrono",
+ "claude-client",
+ "codex-client",
  "futures",
  "gpui",
+ "hex-harness",
  "hex-protocol",
  "log",
  "lru",
@@ -2508,7 +2546,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+ "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "hex-harness"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "hex-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]

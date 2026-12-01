@@ -1,0 +1,506 @@
+//! Modal dialogs and overlay views for HEX Desktop.
+//!
+//! Provides elevated overlay cards with a spring-animated backdrop scrim and
+//! shared press feedback (`modal_press`, `render_modal_container`):
+//! - Tool Approval (`approval.rs`): 3-way radio selection and 15-minute lease toggle.
+//! - Command Palette (`palette.rs`): Fuzzy search across actions, settings, and sessions.
+//! - Model Picker (`model_picker.rs`): Provider-grouped live model catalog.
+//! - Account (`account.rs`): Cloud sign-in, registration, and device revocation.
+//! - Session Actions & Search (`session_actions.rs`): Rename, pin, archive, delete, and search.
+//! - Settings (`settings.rs`): 14-section runtime, tool/skill/provider, and local preference editor.
+//! - Shared Input & Buttons (`text_input.rs`): Grapheme-aware modal input and button helpers.
+//! - About (`render_about`): Application identity and version dialog.
+
+pub mod account;
+pub mod agent_picker;
+pub mod approval;
+pub mod branch_picker;
+pub mod changes;
+pub mod checkpoints;
+pub mod extensions;
+pub mod model_picker;
+pub mod palette;
+pub mod processes;
+pub mod quick_ask;
+pub mod session_actions;
+pub mod settings;
+pub mod text_input;
+
+pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModal, AccountMode};
+pub use agent_picker::{
+    AgentPickerHandler, AgentPickerInteraction, AgentPickerModal, AgentPickerRow,
+};
+pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
+pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
+pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
+pub use checkpoints::{
+    CheckpointsHandler, CheckpointsInteraction, CheckpointsKey, CheckpointsModal,
+};
+pub use extensions::{
+    ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ExtensionsTab,
+    EXTENSIONS_CARD_WIDTH,
+};
+pub use model_picker::{
+    ModelEntry, ModelPickerActions, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
+};
+pub use palette::{CommandPaletteModal, PaletteAction, PaletteItem};
+pub use processes::{
+    ProcessEntry, ProcessState, ProcessesHandler, ProcessesInteraction, ProcessesKey,
+    ProcessesModal,
+};
+pub use quick_ask::{
+    QuickAskAnswer, QuickAskHandler, QuickAskInteraction, QuickAskKey, QuickAskModal, QuickAskPhase,
+};
+pub use session_actions::{
+    SessionActionHandler, SessionActionInteraction, SessionActionModal, SessionActionOutcome,
+    SessionSearchModal,
+};
+pub use settings::{
+    SettingsAction, SettingsHandler, SettingsInteraction, SettingsModal, SettingsNavGroup,
+    SettingsSection,
+};
+
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use crate::theme::HermesTheme;
+use crate::ui::motion::{MotionSystem, SpringKey, SNAPPY};
+
+/// Active modal state within the application cockpit.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum ActiveModal {
+    /// No modal currently displayed.
+    #[default]
+    None,
+    /// Privileged tool approval request dialog.
+    Approval(ToolApprovalModal),
+    /// Global command palette (Cmd+K).
+    Palette(CommandPaletteModal),
+    /// Git branch switcher & creator opened from the Home dock.
+    BranchPicker(BranchPickerModal),
+    /// Working-tree review and in-app commit surface.
+    Changes(ChangesModal),
+    /// Spotlight-style quick ask overlay answered by a throwaway session.
+    QuickAsk(QuickAskModal),
+    /// Background process supervisor: list, tail, and stop runtime PTY sessions.
+    Processes(ProcessesModal),
+    /// Workspace checkpoint browser and restore surface.
+    Checkpoints(CheckpointsModal),
+    /// Model selector dialog.
+    ModelPicker(ModelPickerModal),
+    /// Native extension discovery and lifecycle manager.
+    Extensions(ExtensionsModal),
+    /// Cloud account sign in / device management.
+    Account(AccountModal),
+    /// Per-session actions (rename / pin / archive / delete).
+    SessionAction(SessionActionModal),
+    /// Live chat search over the session list.
+    SessionSearch(SessionSearchModal),
+    /// Editable settings backed by ACP config/get + config/set (DX3).
+    Settings(SettingsModal),
+    /// Application identity and version information.
+    About,
+    /// Agent / harness switcher modal.
+    AgentPicker(AgentPickerModal),
+}
+
+impl ActiveModal {
+    /// Returns true if any modal is currently active/open.
+    pub fn is_open(&self) -> bool {
+        !matches!(self, ActiveModal::None)
+    }
+
+    pub fn same_instance(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Approval(current), Self::Approval(other)) => {
+                current.request_id == other.request_id
+            }
+            (Self::SessionAction(current), Self::SessionAction(other)) => {
+                current.session_id == other.session_id
+            }
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+
+    /// Dismiss/close the active modal.
+    pub fn close(&mut self) {
+        *self = ActiveModal::None;
+    }
+}
+
+/// Modal card corner radius (standardized 14px panel radius).
+pub const MODAL_CARD_RADIUS: f32 = crate::theme::RadiusTokens::PANEL;
+
+/// Width for form modals (account sign-in / device list).
+pub const MODAL_CARD_WIDTH_WIDE: f32 = 440.0;
+
+/// Vertical card travel during modal entrance and exit.
+pub const MODAL_CARD_RISE: f32 = 12.0;
+
+/// Minimum space retained between a modal card and the viewport edges.
+pub const MODAL_VIEWPORT_GUTTER: f32 = 16.0;
+
+/// Motion context passed into modal builders for spring-driven button press feedback.
+#[derive(Clone, Copy)]
+pub struct ModalMotion<'a> {
+    /// Owning view entity whose springs track button state.
+    pub owner: EntityId,
+    /// Active GPUI application context.
+    pub cx: &'a App,
+}
+
+/// Wraps an interactive modal control with `SNAPPY` spring press feedback.
+pub fn modal_press<T: InteractiveElement + Styled>(
+    button: T,
+    name: &'static str,
+    motion: ModalMotion<'_>,
+) -> T {
+    let key = SpringKey::new(motion.owner, name);
+    let press = MotionSystem::value_or(motion.cx, key, 0.0).clamp(0.0, 1.0);
+    button
+        .mt(px(press))
+        .opacity(1.0 - 0.18 * press)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            MotionSystem::set_target(window, cx, key, 1.0, SNAPPY);
+        })
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+            MotionSystem::set_target(window, cx, key, 0.0, SNAPPY);
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+            MotionSystem::set_target(window, cx, key, 0.0, SNAPPY);
+        })
+}
+
+/// Backdrop scrim: 70% black over the `#141414` canvas (derived — modals are
+/// not in the mockup).
+pub const MODAL_SCRIM: Rgba = Rgba {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 179.0 / 255.0, // 0xb3
+};
+
+/// Helper function to wrap modal content with the backdrop scrim and centered
+/// card: `#171717` card with a `#262626` border (derived — modals are not in
+/// the mockup).
+pub fn render_modal_container(
+    content: Div,
+    theme: &HermesTheme,
+    card_progress: f32,
+    scrim_progress: f32,
+    viewport_height: Pixels,
+    instance: u64,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+) -> Div {
+    let card_progress = card_progress.clamp(0.0, 1.0);
+    let scrim_progress = scrim_progress.clamp(0.0, 1.0);
+    let mut scrim = MODAL_SCRIM;
+    scrim.a *= scrim_progress;
+    let gutter = px(MODAL_VIEWPORT_GUTTER);
+    let max_height = (viewport_height - gutter * 2.0).max(px(1.0));
+
+    let mut backdrop = div()
+        .id(SharedString::from(format!("modal_scrim_{instance}")))
+        .absolute()
+        .inset_0()
+        .bg(scrim);
+    if let Some(on_dismiss) = on_dismiss {
+        backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
+    }
+
+    div()
+        .absolute()
+        .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(backdrop)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .p(gutter)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .mt(px(MODAL_CARD_RISE * (1.0 - card_progress)))
+                        .opacity(scrim_progress)
+                        .max_h(max_height)
+                        .max_w_full()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "modal_card_scroll_{instance}"
+                                )))
+                                .debug_selector(|| "modal_card_scroll".to_string())
+                                .max_h(max_height)
+                                .max_w_full()
+                                .overflow_y_scroll()
+                                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .bg(theme.mockup_surface)
+                                .border_1()
+                                .border_color(theme.mockup_border_strong)
+                                .rounded(px(MODAL_CARD_RADIUS))
+                                .shadow_lg()
+                                .child(content),
+                        ),
+                ),
+        )
+}
+
+/// Popover geometry anchored right above `anchor_bounds` (typically `model_pill_button`).
+pub fn popover_geometry(
+    viewport_size: Size<Pixels>,
+    left_inset: f32,
+    anchor_bounds: Option<Bounds<Pixels>>,
+    card_width: f32,
+) -> (f32, f32, f32) {
+    let gutter = MODAL_VIEWPORT_GUTTER;
+    let vp_w = f32::from(viewport_size.width);
+    let vp_h = f32::from(viewport_size.height);
+
+    let (bottom_offset, right_offset) = if let Some(anchor) = anchor_bounds {
+        let bottom = (vp_h - f32::from(anchor.top()) + 6.0).max(gutter);
+        let max_right = (vp_w - left_inset - gutter - card_width).max(gutter);
+        let right = (vp_w - f32::from(anchor.right())).clamp(gutter, max_right);
+        (bottom, right)
+    } else {
+        let right = ((vp_w - left_inset - 560.0).max(0.0) * 0.5 + gutter).max(gutter);
+        (114.0, right)
+    };
+    let max_height = (vp_h - bottom_offset - gutter).max(180.0);
+    (bottom_offset, right_offset, max_height)
+}
+
+/// Anchored popover container positioned directly above the composer's model trigger.
+pub fn render_popover_container(
+    content: Div,
+    card_progress: f32,
+    scrim_progress: f32,
+    bottom_offset: f32,
+    right_offset: f32,
+    instance: u64,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+) -> Div {
+    let card_progress = card_progress.clamp(0.0, 1.0);
+    let scrim_progress = scrim_progress.clamp(0.0, 1.0);
+
+    let mut backdrop = div()
+        .id(SharedString::from(format!("popover_backdrop_{instance}")))
+        .absolute()
+        .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+    if let Some(on_dismiss) = on_dismiss {
+        backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
+    }
+
+    div()
+        .absolute()
+        .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(backdrop)
+        .child(
+            div()
+                .id(SharedString::from(format!("popover_card_{instance}")))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .absolute()
+                .bottom(px(bottom_offset - 6.0 * (1.0 - card_progress)))
+                .right(px(right_offset))
+                .opacity(scrim_progress)
+                .child(content),
+        )
+}
+
+/// Top-left popover geometry anchored directly below `anchor_bounds` (sidebar switcher).
+pub fn top_left_popover_geometry(
+    viewport_size: Size<Pixels>,
+    anchor_bounds: Option<Bounds<Pixels>>,
+    card_width: f32,
+) -> (f32, f32, f32) {
+    let gutter = MODAL_VIEWPORT_GUTTER;
+    let vp_w = f32::from(viewport_size.width);
+    let vp_h = f32::from(viewport_size.height);
+
+    let (top_offset, left_offset) = if let Some(anchor) = anchor_bounds {
+        let top = (f32::from(anchor.bottom()) + 6.0).clamp(gutter, (vp_h - 140.0).max(gutter));
+        let max_left = (vp_w - card_width - gutter).max(gutter);
+        let left = f32::from(anchor.left()).clamp(gutter, max_left);
+        (top, left)
+    } else {
+        (96.0, 56.0)
+    };
+    let max_height = (vp_h - top_offset - gutter).max(180.0);
+    (top_offset, left_offset, max_height)
+}
+
+/// Anchored dropdown popover positioned directly beneath a top-left trigger.
+pub fn render_top_popover_container(
+    content: Div,
+    card_progress: f32,
+    scrim_progress: f32,
+    top_offset: f32,
+    left_offset: f32,
+    instance: u64,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+) -> Div {
+    let card_progress = card_progress.clamp(0.0, 1.0);
+    let scrim_progress = scrim_progress.clamp(0.0, 1.0);
+
+    let mut backdrop = div()
+        .id(SharedString::from(format!("top_popover_backdrop_{instance}")))
+        .debug_selector(|| "top_popover_backdrop".to_string())
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+    if let Some(on_dismiss) = on_dismiss {
+        backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
+    }
+
+    div()
+        .absolute()
+        .inset_0()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(backdrop)
+        .child(
+            div()
+                .id(SharedString::from(format!("top_popover_card_{instance}")))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .absolute()
+                .top(px(top_offset - 6.0 * (1.0 - card_progress)))
+                .left(px(left_offset))
+                .opacity(scrim_progress)
+                .child(content),
+        )
+}
+
+/// Renders the `ActiveModal::About` application version and identity card.
+pub fn render_about(theme: &HermesTheme) -> Div {
+    render_about_with_context(theme, None, None)
+}
+
+/// Renders the `ActiveModal::About` card with active project and runtime metadata.
+pub fn render_about_with_context(
+    theme: &HermesTheme,
+    workspace: Option<&str>,
+    runtime_version: Option<&str>,
+) -> Div {
+    div()
+        .w(px(440.0))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .px(px(24.0))
+        .py(px(22.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .size(px(44.0))
+                        .rounded(px(11.0))
+                        .bg(theme.mockup_body)
+                        .border_1()
+                        .border_color(theme.mockup_accent_border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .child(
+                            img("branding/AppIcon.png")
+                                .size(px(44.0))
+                                .rounded(px(10.0)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(20.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text)
+                                .child("HEX Desktop"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.mockup_text_muted)
+                                .child("Native GPU-accelerated workbench for HEX Agent"),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .mt(px(4.0))
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .bg(theme.mockup_body)
+                .border_1()
+                .border_color(theme.mockup_border)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(12.0))
+                .text_color(theme.mockup_text_dim)
+                .child(format!("Version      {}", env!("CARGO_PKG_VERSION")))
+                .child("Engine       GPUI 0.2.2 · Metal")
+                .when_some(runtime_version, |c, ver| {
+                    c.child(format!("Runtime      {ver}"))
+                })
+                .when_some(workspace, |c, ws| {
+                    c.child(
+                        div()
+                            .truncate()
+                            .child(format!("Project      {ws}")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .mt(px(4.0))
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(11.5))
+                .text_color(theme.mockup_text_dim)
+                .child("Press Enter or Esc to close"),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    // gpui re-exports a `test` macro that shadows the built-in attribute.
+    use core::prelude::v1::test;
+    use super::*;
+
+    #[test]
+    fn test_modal_container_tokens() {
+        // Standardized panel radius (14px).
+        assert_eq!(MODAL_CARD_RADIUS, crate::theme::RadiusTokens::PANEL);
+        assert!((14.0..=24.0).contains(&MODAL_CARD_RADIUS));
+
+        // Scrim: 70% black over the #141414 canvas.
+        assert_eq!(MODAL_SCRIM, rgba(0x000000b3));
+        let scrim = MODAL_SCRIM;
+        assert_eq!(scrim.r, 0.0);
+        assert_eq!(scrim.g, 0.0);
+        assert_eq!(scrim.b, 0.0);
+        let alpha_pct = scrim.a * 100.0;
+        assert!((69.0..=72.0).contains(&alpha_pct), "got {alpha_pct}%");
+
+        // Card surface uses the shared mockup tokens, not legacy zinc colors.
+        let theme = HermesTheme::default();
+        assert_eq!(theme.mockup_surface, rgb(0x171717));
+        assert_eq!(theme.mockup_border_strong, rgb(0x262626));
+    }
+}

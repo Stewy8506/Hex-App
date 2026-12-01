@@ -80,34 +80,34 @@ $$\omega_n = \frac{2\pi}{\text{duration}}, \quad k = \omega_n^2, \quad \zeta = 1
 
 | Surface | Tier | Implementation |
 |:---|:---|:---|
-| Motion engine core | — | `src/ui/motion/*` |
-| Home logo spring rise | Tier A `SMOOTH` | `src/ui/home.rs` |
+| Motion engine core | — | `apps/desktop/src/ui/motion/*` |
+| Home logo spring rise | Tier A `SMOOTH` | `apps/desktop/src/ui/home.rs` |
 
 ### Phase AN2 — Modals
 
 | Surface | Tier | Implementation |
 |:---|:---|:---|
-| Modal card/scrim transitions (8 variants) | Tier B `SNAPPY` | `src/chat.rs`, `src/ui/modals/mod.rs` |
-| `modal_press` feedback | Tier B `SNAPPY` | `src/ui/modals/mod.rs` |
+| Modal card/scrim transitions (8 variants) | Tier B `SNAPPY` | `apps/desktop/src/chat.rs`, `apps/desktop/src/ui/modals/mod.rs` |
+| `modal_press` feedback | Tier B `SNAPPY` | `apps/desktop/src/ui/modals/mod.rs` |
 
 ### Phase AN3 — Feed & Interaction
 
 | Surface | Tier | Implementation |
 |:---|:---|:---|
-| Feed message entrance | Tier A `SMOOTH` | `src/ui/feed.rs` |
-| Approval card color transition | Tier B `SNAPPY` | `src/chat.rs`, `src/ui/feed.rs` |
-| `<think>` disclosure + SVG caret (π/2 rotation) | Tier B `SMOOTH` | `src/ui/reasoning.rs` |
-| Tool card Parameters/Output folds | Tier B `SMOOTH` | `src/ui/tool_card.rs` |
-| Changes fold & attachment chips | Tier B `SMOOTH` | `src/ui/message.rs`, `src/chat.rs` |
-| Composer press & hover feedback | Tier B `SNAPPY` | `src/chat.rs` |
+| Feed message entrance | Tier A `SMOOTH` | `apps/desktop/src/ui/feed.rs` |
+| Approval card color transition | Tier B `SNAPPY` | `apps/desktop/src/chat.rs`, `apps/desktop/src/ui/feed.rs` |
+| `<think>` disclosure + SVG caret (π/2 rotation) | Tier B `SMOOTH` | `apps/desktop/src/ui/reasoning.rs` |
+| Tool card Parameters/Output folds | Tier B `SMOOTH` | `apps/desktop/src/ui/tool_card.rs` |
+| Changes fold & attachment chips | Tier B `SMOOTH` | `apps/desktop/src/ui/message.rs`, `apps/desktop/src/chat.rs` |
+| Composer press & hover feedback | Tier B `SNAPPY` | `apps/desktop/src/chat.rs` |
 
 ### Phase AN4 — Layout & Transitions
 
 | Surface | Tier | Implementation |
 |:---|:---|:---|
-| Sidebar collapse (width + opacity) | Tier B `SMOOTH` | `src/chat.rs` |
-| Session switch crossfade (two-layer) | Tier B `SMOOTH` | `src/chat.rs` |
-| Cloud update banner entrance/exit | Tier B `BOUNCY` | `src/chat.rs` |
+| Sidebar collapse (width + opacity) | Tier B `SMOOTH` | `apps/desktop/src/chat.rs` |
+| Session switch crossfade (two-layer) | Tier B `SMOOTH` | `apps/desktop/src/chat.rs` |
+| Cloud update banner entrance/exit | Tier B `BOUNCY` | `apps/desktop/src/chat.rs` |
 
 ---
 

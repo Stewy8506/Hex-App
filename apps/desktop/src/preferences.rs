@@ -1,0 +1,471 @@
+//! Local desktop preferences persisted to `preferences.json`.
+//!
+//! Stores non-secret UI settings (theme, density, motion policy, sidebar state,
+//! custom keybindings, and badge/banner toggles) atomically across macOS,
+//! Windows, and Linux/POSIX using write-and-rename and migrating legacy
+//! `reduce_motion` boolean entries.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::theme::{InterfaceDensity, InterfaceTextSize, ThemePreset};
+use crate::ui::modals::ModelEntry;
+use crate::ui::motion::MotionPreference;
+
+/// Default share of the context window where the gauge turns amber.
+pub const DEFAULT_CONTEXT_WARNING_PERCENT: u8 = 70;
+/// Default share of the context window where the gauge turns rose.
+pub const DEFAULT_CONTEXT_CRITICAL_PERCENT: u8 = 90;
+/// Token window assumed when the runtime does not report one.
+pub const DEFAULT_CONTEXT_LIMIT_TOKENS: u64 = 128_000;
+
+/// Per-backend defaults applied when a session starts on that harness.
+///
+/// An empty value means "let the agent decide"; the adapter receives the value
+/// as the `NewSession` model/mode, and each backend maps it to its own knob
+/// (ACP session mode, Codex approval policy, …).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HarnessDefaults {
+    /// Model id handed to the adapter for new sessions.
+    pub model: Option<String>,
+    /// Mode id (Agent mode or approval policy) for new sessions.
+    pub mode: Option<String>,
+}
+
+/// Local user preferences persisted outside the HEX runtime config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopPreferences {
+    /// Whether the left navigation sidebar starts collapsed.
+    pub sidebar_collapsed: bool,
+    /// Optional user-resized sidebar width in logical pixels.
+    pub sidebar_width: Option<u32>,
+    /// Whether the right session-context sidebar starts collapsed.
+    pub right_sidebar_collapsed: bool,
+    /// Optional user-resized right sidebar width in logical pixels.
+    pub right_sidebar_width: Option<u32>,
+    /// Animation preference (`system`, `reduced`, or `full`), migrating legacy `reduce_motion`.
+    #[serde(
+        default,
+        alias = "reduce_motion",
+        deserialize_with = "deserialize_motion_preference"
+    )]
+    pub motion: MotionPreference,
+    /// Selected color palette preset (`hermes`, `midnight`, or `mono`).
+    pub theme: ThemePreset,
+    /// Selected spacing scale (`comfortable` or `compact`).
+    pub density: InterfaceDensity,
+    /// Selected interface text size (`standard`, `large`, or `extra_large`).
+    pub text_size: InterfaceTextSize,
+    /// Per-action shortcut overrides keyed by [`crate::shortcuts::ShortcutId::id`];
+    /// an empty string explicitly unbinds the action.
+    pub keybindings: BTreeMap<String, String>,
+    /// Whether pending approval counts appear on the header bell and sidebar.
+    pub approval_badges: bool,
+    /// Whether available updates increment the header notification badge.
+    pub update_badges: bool,
+    /// Whether optional cloud update banners render above the active pane.
+    pub update_banners: bool,
+    /// Signed release channel checked for updates (`stable`, `beta`, or `nightly`).
+    pub update_channel: String,
+    /// Opt-in to anonymous operational telemetry (latency, cold starts, tool failures).
+    pub telemetry_opt_in: bool,
+    /// Last selected Teams team identifier.
+    pub team_id: String,
+    /// Last selected Teams project session identifier.
+    pub project_session_id: String,
+    /// Last active HEX project workspace path on disk.
+    pub active_workspace: String,
+    /// Harness instance new sessions are created on (`hex` by default).
+    pub harness_instance: String,
+    /// Per-backend model/mode defaults keyed by harness instance id.
+    pub harness_defaults: BTreeMap<String, HarnessDefaults>,
+    /// Recently opened HEX project workspace paths (most recent first).
+    pub recent_projects: Vec<String>,
+    /// Starred/favorite model identifiers pinned to the top of the model selector.
+    pub favorite_models: Vec<String>,
+    /// Last verified model catalog persisted across launches for instant popover open.
+    pub cached_models: Vec<ModelEntry>,
+    /// Share of the context window where the gauge and rail turn amber.
+    pub context_warning_percent: u8,
+    /// Share of the context window where the gauge turns rose and a notice fires.
+    pub context_critical_percent: u8,
+    /// Token window used when the runtime reports no context limit.
+    pub context_limit_tokens: u64,
+}
+
+impl Default for DesktopPreferences {
+    fn default() -> Self {
+        Self {
+            sidebar_collapsed: false,
+            sidebar_width: None,
+            right_sidebar_collapsed: false,
+            right_sidebar_width: None,
+            motion: MotionPreference::default(),
+            theme: ThemePreset::default(),
+            density: InterfaceDensity::default(),
+            text_size: InterfaceTextSize::default(),
+            keybindings: BTreeMap::new(),
+            approval_badges: true,
+            update_badges: true,
+            update_banners: true,
+            update_channel: "stable".to_string(),
+            telemetry_opt_in: false,
+            team_id: String::new(),
+            project_session_id: String::new(),
+            active_workspace: String::new(),
+            harness_instance: "hex".to_string(),
+            harness_defaults: BTreeMap::new(),
+            recent_projects: Vec::new(),
+            favorite_models: Vec::new(),
+            cached_models: Vec::new(),
+            context_warning_percent: DEFAULT_CONTEXT_WARNING_PERCENT,
+            context_critical_percent: DEFAULT_CONTEXT_CRITICAL_PERCENT,
+            context_limit_tokens: DEFAULT_CONTEXT_LIMIT_TOKENS,
+        }
+    }
+}
+
+/// Resolve the startup workspace directory without blindly latching onto an
+/// uninitialized source repository root like `Hex-App`.
+///
+/// Order:
+/// 1. Explicit CLI path argument (if it is an existing directory).
+/// 2. Last `preferences.active_workspace` (if it still exists on disk).
+/// 3. Current working directory **only if** it is an initialized HEX project
+///    (`<cwd>/.hex/config.yaml` exists).
+/// 4. `None` — let the ACP bridge spawn in `Harness` and fetch registered
+///    projects from `project/list`.
+pub fn resolve_startup_workspace(
+    cli_arg: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+    preferences: &DesktopPreferences,
+) -> Option<PathBuf> {
+    if let Some(arg) = cli_arg.filter(|p| p.is_dir()) {
+        return Some(arg);
+    }
+    if !preferences.active_workspace.trim().is_empty() {
+        let saved = PathBuf::from(preferences.active_workspace.trim());
+        if saved.is_dir() {
+            return Some(saved);
+        }
+    }
+    if let Some(dir) = cwd {
+        if dir.join(".hex").join("config.yaml").is_file() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+fn deserialize_motion_preference<'de, D>(deserializer: D) -> Result<MotionPreference, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Null => Ok(MotionPreference::System),
+        serde_json::Value::Bool(true) => Ok(MotionPreference::Reduced),
+        serde_json::Value::Bool(false) => Ok(MotionPreference::Full),
+        value @ serde_json::Value::String(_) => {
+            serde_json::from_value(value).map_err(serde::de::Error::custom)
+        }
+        _ => Err(serde::de::Error::custom(
+            "motion must be system, reduced, full, or a legacy boolean",
+        )),
+    }
+}
+
+impl DesktopPreferences {
+    /// Sanitized `(warning, critical)` gauge thresholds. Warning stays inside
+    /// 50–95 and critical always sits at least one point above it.
+    pub fn context_thresholds(&self) -> (u8, u8) {
+        let warning = self.context_warning_percent.clamp(50, 95);
+        let critical = self
+            .context_critical_percent
+            .clamp(warning.saturating_add(1), 100);
+        (warning, critical)
+    }
+
+    /// Context-window denominator used when the runtime reports none. Values
+    /// outside the settings UI's 8k–1m range fall back to the default, so a
+    /// hand-edited `preferences.json` cannot shrink or balloon the gauge.
+    pub fn context_limit(&self) -> usize {
+        let tokens = usize::try_from(self.context_limit_tokens).unwrap_or(0);
+        if tokens < 8_000 {
+            DEFAULT_CONTEXT_LIMIT_TOKENS as usize
+        } else {
+            tokens.min(1_000_000)
+        }
+    }
+
+    /// Loads preferences from the OS-specific `preferences.json` path, returning defaults if absent.
+    pub fn load() -> Result<Self, String> {
+        let Some(path) = default_path() else {
+            return Ok(Self::default());
+        };
+        Self::read_from(&path)
+    }
+
+    /// Saves preferences atomically to the OS-specific `preferences.json` path.
+    pub fn save(&self) -> Result<(), String> {
+        let path =
+            default_path().ok_or_else(|| "desktop preferences path is unavailable".to_string())?;
+        self.write_to(&path)
+    }
+
+    /// Reads and parses preferences from `path`, falling back to defaults when missing.
+    pub fn read_from(path: &Path) -> Result<Self, String> {
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| format!("could not parse {}: {error}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("could not read {}: {error}", path.display())),
+        }
+    }
+
+    /// Serializes preferences as pretty JSON and writes atomically via a temporary sibling file.
+    pub fn write_to(&self, path: &Path) -> Result<(), String> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("preferences path has no parent: {}", path.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|error| format!("could not serialize desktop preferences: {error}"))?;
+        let temporary = path.with_extension("json.tmp");
+        fs::write(&temporary, bytes)
+            .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
+        if let Err(error) = fs::rename(&temporary, path) {
+            #[cfg(windows)]
+            if path.exists() {
+                fs::remove_file(path)
+                    .and_then(|_| fs::rename(&temporary, path))
+                    .map_err(|replace| {
+                        format!(
+                            "could not replace {} after {error}: {replace}",
+                            path.display()
+                        )
+                    })?;
+                return Ok(());
+            }
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("could not replace {}: {error}", path.display()));
+        }
+        Ok(())
+    }
+}
+
+fn default_path() -> Option<PathBuf> {
+    default_config_dir().map(|dir| dir.join("preferences.json"))
+}
+
+/// OS-specific `hex-desktop` configuration directory shared by preferences,
+/// drafts, and other local desktop state files.
+pub(crate) fn default_config_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join("Library/Application Support/hex-desktop"))
+    }
+    #[cfg(windows)]
+    {
+        env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|root| root.join("hex-desktop"))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .map(|root| root.join("hex-desktop"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn preferences_round_trip_and_create_parent_directories() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("nested/preferences.json");
+        let preferences = DesktopPreferences {
+            sidebar_collapsed: true,
+            motion: MotionPreference::Reduced,
+            theme: ThemePreset::Midnight,
+            density: InterfaceDensity::Compact,
+            approval_badges: false,
+            update_badges: false,
+            update_banners: false,
+            team_id: "team-alpha".into(),
+            project_session_id: "project-alpha".into(),
+            ..DesktopPreferences::default()
+        };
+
+        preferences.write_to(&path).expect("write preferences");
+        assert_eq!(
+            DesktopPreferences::read_from(&path).expect("read preferences"),
+            preferences
+        );
+        assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn missing_preferences_use_defaults_and_invalid_json_is_reported() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("preferences.json");
+        assert_eq!(
+            DesktopPreferences::read_from(&path).expect("missing file"),
+            DesktopPreferences::default()
+        );
+
+        fs::write(&path, b"not json").expect("write invalid preferences");
+        let error = DesktopPreferences::read_from(&path).expect_err("invalid json");
+        assert!(error.contains("could not parse"));
+    }
+
+    #[test]
+    fn legacy_reduced_motion_values_migrate_to_motion_preferences() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("preferences.json");
+        for (legacy, expected) in [
+            ("true", MotionPreference::Reduced),
+            ("false", MotionPreference::Full),
+            ("null", MotionPreference::System),
+        ] {
+            fs::write(&path, format!(r#"{{"reduce_motion":{legacy}}}"#).as_bytes())
+                .expect("write legacy preferences");
+            let preferences = DesktopPreferences::read_from(&path).expect("read preferences");
+            assert_eq!(preferences.motion, expected);
+        }
+    }
+
+    #[test]
+    fn older_preferences_keep_new_fields_at_their_defaults() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("preferences.json");
+        fs::write(&path, br#"{"sidebar_collapsed":true}"#).expect("write older preferences");
+
+        let preferences = DesktopPreferences::read_from(&path).expect("read preferences");
+        assert!(preferences.sidebar_collapsed);
+        assert_eq!(preferences.motion, MotionPreference::System);
+        assert_eq!(preferences.theme, ThemePreset::Hermes);
+        assert_eq!(preferences.density, InterfaceDensity::Comfortable);
+        assert!(preferences.keybindings.is_empty());
+        assert!(preferences.approval_badges);
+        assert!(preferences.update_badges);
+        assert!(preferences.update_banners);
+        assert!(preferences.team_id.is_empty());
+        assert!(preferences.project_session_id.is_empty());
+        assert_eq!(
+            preferences.context_warning_percent,
+            DEFAULT_CONTEXT_WARNING_PERCENT
+        );
+        assert_eq!(
+            preferences.context_critical_percent,
+            DEFAULT_CONTEXT_CRITICAL_PERCENT
+        );
+        assert_eq!(
+            preferences.context_limit_tokens,
+            DEFAULT_CONTEXT_LIMIT_TOKENS
+        );
+    }
+
+    #[test]
+    fn context_budget_preferences_are_sanitized() {
+        let preferences = DesktopPreferences {
+            context_warning_percent: 96,
+            context_critical_percent: 40,
+            context_limit_tokens: 1_024,
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(preferences.context_thresholds(), (95, 96));
+        assert_eq!(
+            preferences.context_limit(),
+            DEFAULT_CONTEXT_LIMIT_TOKENS as usize
+        );
+
+        let preferences = DesktopPreferences {
+            context_warning_percent: 80,
+            context_critical_percent: 95,
+            context_limit_tokens: 200_000,
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(preferences.context_thresholds(), (80, 95));
+        assert_eq!(preferences.context_limit(), 200_000);
+
+        let preferences = DesktopPreferences {
+            context_limit_tokens: 999_999_999,
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(preferences.context_limit(), 1_000_000);
+    }
+
+    #[test]
+    fn keybinding_overrides_round_trip_including_explicitly_unbound_actions() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("preferences.json");
+        let preferences = DesktopPreferences {
+            keybindings: BTreeMap::from([
+                ("command_palette".to_string(), "cmd-alt-p".to_string()),
+                ("toggle_sidebar".to_string(), String::new()),
+            ]),
+            ..DesktopPreferences::default()
+        };
+
+        preferences.write_to(&path).expect("write preferences");
+        assert_eq!(
+            DesktopPreferences::read_from(&path).expect("read preferences"),
+            preferences
+        );
+    }
+
+    #[test]
+    fn startup_workspace_skips_uninitialized_repo_root() {
+        let root = tempfile::tempdir().expect("temp root");
+        let uninitialized = root.path().join("Hex-App");
+        let harness = root.path().join("Harness");
+        fs::create_dir_all(&uninitialized).unwrap();
+        fs::create_dir_all(harness.join(".hex")).unwrap();
+        fs::write(harness.join(".hex/config.yaml"), "name: Harness\n").unwrap();
+
+        // Launching from uninitialized Hex-App with empty prefs returns None
+        // so the app fetches registered projects from Harness instead.
+        let prefs = DesktopPreferences::default();
+        assert_eq!(
+            resolve_startup_workspace(None, Some(uninitialized.clone()), &prefs),
+            None
+        );
+
+        // Launching inside an initialized HEX project selects it directly.
+        assert_eq!(
+            resolve_startup_workspace(None, Some(harness.clone()), &prefs),
+            Some(harness.clone())
+        );
+
+        // Saved active_workspace overrides uninitialized cwd.
+        let saved_prefs = DesktopPreferences {
+            active_workspace: harness.to_string_lossy().to_string(),
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(
+            resolve_startup_workspace(None, Some(uninitialized.clone()), &saved_prefs),
+            Some(harness.clone())
+        );
+
+        // Explicit CLI argument overrides everything.
+        assert_eq!(
+            resolve_startup_workspace(Some(uninitialized.clone()), Some(harness), &saved_prefs),
+            Some(uninitialized)
+        );
+    }
+}
