@@ -47,24 +47,99 @@ pub const CONTINUE_PROJECT_SIZE: f32 = 12.0;
 pub const CONTINUE_TIME_SIZE: f32 = 13.0;
 pub const CONTINUE_TIME_WIDTH: f32 = 48.0;
 
+/// Fixed vertical stage height and bottom margin shared by all steady-state and
+/// transitioning heroes so swapping agents never shifts the composer below.
+pub const HERO_STAGE_HEIGHT: f32 = 112.0;
+pub const HERO_STAGE_MB: f32 = 46.0;
+
 /// Renders the centered ASCII logo block with a `SMOOTH` (`0.45s`) spring
 /// entrance (`opacity` `0→1` and a `6px→0` upward settle simulated via
 /// `margin-top`). Skipped entirely under reduced motion.
 pub fn render_logo(theme: &HermesTheme, reduced: bool) -> AnyElement {
-    let logo = div().flex().flex_col().items_center().mb(px(46.0)).child(
-        div()
-            .font_family(theme.font_mono()[0].clone())
-            .text_size(px(MockupTypeScale::LOGO_SIZE))
-            .line_height(px(MockupTypeScale::LOGO_LINE_HEIGHT))
-            .font_weight(MockupTypeScale::LOGO_WEIGHT)
-            .text_color(theme.mockup_text_bright)
-            .whitespace_nowrap()
-            .child(ASCII_LOGO),
-    );
-    if reduced {
-        logo.into_any_element()
+    render_agent_hero("hex", "HEX", theme, reduced, true)
+}
+
+/// Renders the core visual lockup for an agent hero without outer bottom margin
+/// or entrance animation, shared by steady-state rendering and hero crossfades.
+fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesTheme) -> Div {
+    let lower_id = agent_id.trim().to_ascii_lowercase();
+    let lower_name = agent_name.trim().to_ascii_lowercase();
+    if lower_id.is_empty() || lower_id == "hex" {
+        return div().flex().flex_col().items_center().child(
+            div()
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(MockupTypeScale::LOGO_SIZE))
+                .line_height(px(MockupTypeScale::LOGO_LINE_HEIGHT))
+                .font_weight(MockupTypeScale::LOGO_WEIGHT)
+                .text_color(theme.mockup_text_bright)
+                .whitespace_nowrap()
+                .child(ASCII_LOGO),
+        );
+    }
+
+    let is_claude = lower_id.contains("claude") || lower_name.contains("claude");
+    let display_title = if is_claude {
+        "Claude Code".to_string()
+    } else if agent_name.trim().is_empty() {
+        agent_id.to_string()
     } else {
-        logo.with_animation(
+        agent_name.to_string()
+    };
+
+    let mut title = div()
+        .text_size(px(if is_claude { 40.0 } else { 36.0 }))
+        .line_height(px(if is_claude { 46.0 } else { 42.0 }))
+        .font_weight(if is_claude {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::SEMIBOLD
+        })
+        .text_color(theme.mockup_text_bright)
+        .whitespace_nowrap()
+        .child(display_title);
+    if is_claude {
+        title = title.font_family(theme.font_serif()[0].clone());
+    }
+
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(14.0))
+        .child(crate::ui::render_agent_brand_icon(
+            agent_id,
+            agent_name,
+            theme,
+            if is_claude { 40.0 } else { 36.0 },
+            false,
+        ))
+        .child(title)
+}
+
+/// Renders the home hero mark for the active coding-agent harness inside a
+/// uniform `HERO_STAGE_HEIGHT` + `HERO_STAGE_MB` container so switching agents
+/// never shifts the composer. Pass `animate_entrance = false` right after an
+/// inline agent transition finishes so the settled hero never replays a fade-in.
+pub fn render_agent_hero(
+    agent_id: &str,
+    agent_name: &str,
+    theme: &HermesTheme,
+    reduced: bool,
+    animate_entrance: bool,
+) -> AnyElement {
+    let hero = div()
+        .w_full()
+        .min_h(px(HERO_STAGE_HEIGHT))
+        .mb(px(HERO_STAGE_MB))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(render_agent_hero_lockup(agent_id, agent_name, theme));
+    if reduced || !animate_entrance {
+        hero.into_any_element()
+    } else {
+        hero.with_animation(
             "home_logo_rise",
             Animation::new(std::time::Duration::from_secs_f32(motion::SMOOTH.duration)),
             |el, phase| {
@@ -74,6 +149,164 @@ pub fn render_logo(theme: &HermesTheme, reduced: bool) -> AnyElement {
         )
         .into_any_element()
     }
+}
+
+#[inline]
+fn smoothstep01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Renders a clean optical soft-dissolve crossfade between an outgoing agent
+/// hero (`from_*`) and the incoming hero (`to_*`) along `progress` (`0.0..=1.0`).
+/// Both stay centered inside the shared `HERO_STAGE_HEIGHT` + `HERO_STAGE_MB`
+/// stage so the layout never shifts during or after the handoff.
+#[allow(clippy::too_many_arguments)]
+pub fn render_agent_hero_transition(
+    from_id: &str,
+    from_name: &str,
+    from_theme: &HermesTheme,
+    to_id: &str,
+    to_name: &str,
+    to_theme: &HermesTheme,
+    progress: f32,
+    reduced: bool,
+) -> AnyElement {
+    let p = progress.clamp(0.0, 1.0);
+    if reduced {
+        let out_alpha = (1.0 - p * 1.4).clamp(0.0, 1.0);
+        let in_alpha = smoothstep01((p - 0.25) / 0.75);
+        return div()
+            .relative()
+            .w_full()
+            .min_h(px(HERO_STAGE_HEIGHT))
+            .mb(px(HERO_STAGE_MB))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(out_alpha > 0.01, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(out_alpha)
+                        .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(in_alpha)
+                    .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
+            )
+            .into_any_element();
+    }
+
+    let out_t = smoothstep01(p / 0.56);
+    let out_alpha = (1.0 - out_t).clamp(0.0, 1.0);
+    let in_t = smoothstep01((p - 0.24) / 0.64);
+    let in_alpha = in_t.clamp(0.0, 1.0);
+
+    // Subtle soft-focus bloom peaks mid-dissolve and settles to 0.0px cleanly.
+    let out_soft = (out_t * (1.0 - out_t) * 4.0) * 2.5;
+    let in_soft = (in_t * (1.0 - in_t) * 4.0) * 2.5;
+
+    div()
+        .relative()
+        .w_full()
+        .min_h(px(HERO_STAGE_HEIGHT))
+        .mb(px(HERO_STAGE_MB))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(out_alpha > 0.01, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .mt(px(-4.0 * out_t))
+                    .when(out_soft > 0.15, |layer| {
+                        layer
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .ml(px(-out_soft))
+                                    .opacity(out_alpha * 0.22)
+                                    .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .ml(px(out_soft))
+                                    .opacity(out_alpha * 0.22)
+                                    .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
+                            )
+                    })
+                    .child(
+                        div()
+                            .opacity(out_alpha)
+                            .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
+                    ),
+            )
+        })
+        .when(in_alpha > 0.01, |d| {
+            d.child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .mt(px(5.0 * (1.0 - in_t)))
+                    .when(in_soft > 0.15, |layer| {
+                        layer
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .ml(px(-in_soft))
+                                    .opacity(in_alpha * 0.22)
+                                    .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .ml(px(in_soft))
+                                    .opacity(in_alpha * 0.22)
+                                    .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
+                            )
+                    })
+                    .child(
+                        div()
+                            .opacity(in_alpha)
+                            .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
+                    ),
+            )
+        })
+        .into_any_element()
 }
 
 /// A "Continue" session row: title, project column, location chip, compact
@@ -314,5 +547,42 @@ mod tests {
         assert_eq!(CONTINUE_DEFAULT_LIMIT, 3);
         assert_eq!(continue_toggle_label(2, false), "+ 2 more");
         assert_eq!(continue_toggle_label(0, true), "Show less");
+    }
+
+    #[test]
+    fn test_render_agent_hero_supports_hex_and_claude() {
+        let hex_theme = HermesTheme::default();
+        let claude_theme = HermesTheme::default().with_harness_branding("claude-native");
+        let _ = render_agent_hero("hex", "HEX", &hex_theme, true, false);
+        let _ = render_agent_hero("claude-native", "Claude Code", &claude_theme, true, false);
+        let _ = render_agent_hero("claude-acp", "Claude Code", &claude_theme, false, false);
+    }
+
+    #[test]
+    fn test_render_agent_hero_transition_crossfade_and_reduced_motion() {
+        let hex_theme = HermesTheme::default();
+        let claude_theme = HermesTheme::default().with_harness_branding("claude-native");
+        for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let _ = render_agent_hero_transition(
+                "hex",
+                "HEX",
+                &hex_theme,
+                "claude-native",
+                "Claude Code",
+                &claude_theme,
+                progress,
+                false,
+            );
+            let _ = render_agent_hero_transition(
+                "claude-native",
+                "Claude Code",
+                &claude_theme,
+                "hex",
+                "HEX",
+                &hex_theme,
+                progress,
+                true,
+            );
+        }
     }
 }

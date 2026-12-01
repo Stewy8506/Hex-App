@@ -158,6 +158,11 @@ pub enum ModelPickerStatus {
     Loading,
     Ready,
     Error(String),
+    Notice {
+        title: String,
+        message: String,
+        retry_label: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,6 +405,7 @@ impl ModelPickerModal {
     pub fn error(&self) -> Option<&str> {
         match &self.status {
             ModelPickerStatus::Error(message) => Some(message),
+            ModelPickerStatus::Notice { message, .. } => Some(message),
             _ => None,
         }
     }
@@ -428,6 +434,24 @@ impl ModelPickerModal {
         self.models.clear();
         self.warning = None;
         self.status = ModelPickerStatus::Error(message.into());
+        self.is_refreshing = false;
+        self.highlighted_index = 0;
+        self.scroll_to_top();
+    }
+
+    pub fn set_notice(
+        &mut self,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        retry_label: impl Into<String>,
+    ) {
+        self.models.clear();
+        self.warning = None;
+        self.status = ModelPickerStatus::Notice {
+            title: title.into(),
+            message: message.into(),
+            retry_label: retry_label.into(),
+        };
         self.is_refreshing = false;
         self.highlighted_index = 0;
         self.scroll_to_top();
@@ -866,6 +890,41 @@ impl ModelPickerModal {
                     "Could not load models",
                     message.clone(),
                     Some(retry),
+                    theme,
+                    list_height,
+                )
+            }
+            ModelPickerStatus::Notice {
+                title,
+                message,
+                retry_label,
+            } => {
+                let on_retry = actions.on_retry.clone();
+                let action_btn = if !retry_label.is_empty() {
+                    let mut btn = div()
+                        .id("model_picker_retry")
+                        .debug_selector(|| "model_picker_retry".to_string())
+                        .cursor_pointer()
+                        .px_3()
+                        .py_1p5()
+                        .rounded(px(6.0))
+                        .bg(theme.mockup_hover)
+                        .border_1()
+                        .border_color(theme.mockup_border_strong)
+                        .text_size(px(12.0))
+                        .text_color(theme.mockup_text_bright)
+                        .child(retry_label.clone());
+                    if let Some(cb) = on_retry {
+                        btn = btn.on_click(move |event, window, cx| cb(event, window, cx));
+                    }
+                    Some(btn)
+                } else {
+                    None
+                };
+                render_picker_message(
+                    title.clone(),
+                    message.clone(),
+                    action_btn,
                     theme,
                     list_height,
                 )

@@ -548,16 +548,23 @@ impl SidebarView {
                 16.5,
                 false,
             ))
-            .child(
+            .child({
+                let is_claude = self.active_agent_id.to_ascii_lowercase().contains("claude")
+                    || self.active_agent_name.to_ascii_lowercase().contains("claude");
                 div()
                     .min_w_0()
-                    .text_size(theme.font(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(theme.font(if is_claude { 17.0 } else { 16.0 }))
+                    .font_weight(if is_claude {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::SEMIBOLD
+                    })
+                    .when(is_claude, |d| d.font_family(theme.font_serif()[0].clone()))
                     .text_color(theme.mockup_text_bright)
                     .overflow_hidden()
                     .text_ellipsis()
-                    .child(self.switcher_display_label().to_string()),
-            )
+                    .child(self.switcher_display_label().to_string())
+            })
             .child(Self::tinted_icon(
                 "chevron-down",
                 12.0,

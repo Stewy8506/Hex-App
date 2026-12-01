@@ -156,7 +156,7 @@ pub fn resolve_model_brand(provider_name: &str, model_id: &str) -> ModelBrand {
         ModelBrand::Nvidia
     } else if lower_prov.contains("google") || lower_prov.contains("gemini") {
         ModelBrand::Google
-    } else if lower_prov.contains("anthropic") {
+    } else if lower_prov.contains("anthropic") || lower_prov.contains("claude") {
         ModelBrand::Anthropic
     } else if lower_prov.contains("zhipu") || lower_prov.contains("glm") {
         ModelBrand::Glm
@@ -689,6 +689,17 @@ impl ModelSelectorPill {
     /// `[brand icon]  Model Name  [Free] [Reasoning Effort]  v`
     pub fn render(&self, theme: &HermesTheme) -> Div {
         let parts = self.display_parts();
+        let label = parts.plain_label();
+        let label_color = if self.model_name == "Not signed in" {
+            theme.warning_amber
+        } else if matches!(
+            self.model_name.as_str(),
+            "Not installed" | "Checking setup…"
+        ) {
+            theme.mockup_text_muted
+        } else {
+            theme.mockup_text
+        };
         let show_free = parts.tags.iter().any(|t| t == "Free");
         let mut row = div()
             .flex()
@@ -700,7 +711,7 @@ impl ModelSelectorPill {
             .py(px(5.0))
             .text_size(px(13.5))
             .line_height(px(18.0))
-            .text_color(theme.mockup_text)
+            .text_color(label_color)
             .hover(|s| s.bg(theme.mockup_hover))
             .child(render_model_brand_icon(
                 &self.provider_name,
@@ -708,7 +719,7 @@ impl ModelSelectorPill {
                 theme,
                 14.0,
             ))
-            .child(parts.plain_label());
+            .child(label);
         if show_free {
             row = row.child(
                 div()
@@ -764,7 +775,7 @@ impl SendButton {
         let bg_color: Hsla = if self.is_streaming {
             theme.rose_fg().into()
         } else {
-            rgb(0x2a2a2a).into()
+            theme.mockup_track.into()
         };
         self.render_with_background(bg_color)
     }
@@ -934,6 +945,10 @@ mod tests {
         assert_eq!(
             resolve_model_brand("ollama", "qwen2.5-coder"),
             ModelBrand::Local
+        );
+        assert_eq!(
+            resolve_model_brand("Claude Code", "Not signed in"),
+            ModelBrand::Anthropic
         );
     }
 }

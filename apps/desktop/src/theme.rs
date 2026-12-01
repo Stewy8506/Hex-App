@@ -212,6 +212,8 @@ pub struct TypographyTokens {
     pub font_mono: Vec<SharedString>,
     /// Sans-serif system font family stack.
     pub font_sans: Vec<SharedString>,
+    /// Editorial serif font family stack (used by Claude Code branding).
+    pub font_serif: Vec<SharedString>,
     /// Title size in pixels (default 15px).
     pub title_size: Pixels,
     /// Title font weight (default 600 / Semibold).
@@ -252,6 +254,12 @@ impl Default for TypographyTokens {
                 "SF Pro Text".into(),
                 "system-ui".into(),
                 "sans-serif".into(),
+            ],
+            font_serif: vec![
+                "Charter".into(),
+                "Georgia".into(),
+                "Baskerville".into(),
+                "serif".into(),
             ],
             title_size: px(16.0),
             title_weight: FontWeight::SEMIBOLD,
@@ -484,6 +492,133 @@ impl HermesTheme {
         self
     }
 
+    /// Applies the signature palette and typography of the active coding-agent
+    /// harness across the entire desktop workspace while leaving the default
+    /// `hex` harness untouched.
+    pub fn with_harness_branding(mut self, harness_id: &str) -> Self {
+        let lower = harness_id.to_ascii_lowercase();
+        if lower.contains("claude") {
+            let terracotta = rgb(0xd97757);
+            self.accent_blue = terracotta;
+            self.focus_ring = rgba(0xd977578c);
+            self.mockup_accent_border = rgba(0xd977574d);
+            self.mockup_accent_chip_bg = rgba(0xd9775724);
+
+            // Warm Anthropic obsidian surfaces + parchment inks (WCAG AA/AAA verified).
+            self.mockup_canvas = rgb(0x1a1917);
+            self.mockup_body = rgb(0x11100f);
+            self.mockup_sidebar = rgb(0x141311);
+            self.mockup_surface = rgb(0x21201d);
+            self.mockup_surface_raised = rgb(0x262421);
+            self.mockup_hover = rgb(0x2a2824);
+            self.mockup_chip = rgb(0x272522);
+            self.mockup_border = rgb(0x2c2a26);
+            self.mockup_border_strong = rgb(0x36332e);
+            self.mockup_text = rgb(0xece8df);
+            self.mockup_text_bright = rgb(0xf5f2eb);
+            self.mockup_text_muted = rgb(0xa49e93);
+            self.mockup_text_dim = rgb(0x908a7f);
+            self.mockup_row_hover = rgb(0x24221f);
+            self.mockup_pill = rgb(0x292723);
+            self.mockup_pill_hover = rgb(0x32302b);
+            self.mockup_dock = rgb(0x1f1e1b);
+            self.mockup_dock_border = rgb(0x2e2c28);
+            self.mockup_seg_active = rgb(0x302e2a);
+            self.mockup_track = rgb(0x35322d);
+            self.mockup_session_inactive = rgb(0xc6c1b6);
+            self.mockup_text_base = rgb(0xdfdbd2);
+            self.mockup_inline_code_bg = rgb(0x282622);
+
+            self.typography.font_sans = vec![
+                "Inter".into(),
+                "-apple-system".into(),
+                "SF Pro Text".into(),
+                "Helvetica Neue".into(),
+                "sans-serif".into(),
+            ];
+            self.typography.font_serif = vec![
+                "Charter".into(),
+                "Georgia".into(),
+                "Baskerville".into(),
+                "serif".into(),
+            ];
+        } else if lower.contains("codex") {
+            let emerald = rgb(0x10b981);
+            self.accent_blue = emerald;
+            self.focus_ring = rgba(0x10b9818c);
+            self.mockup_accent_border = rgba(0x10b9814d);
+            self.mockup_accent_chip_bg = rgba(0x10b98124);
+            self.typography.font_sans = vec![
+                "Inter".into(),
+                "-apple-system".into(),
+                "SF Pro Text".into(),
+                "Helvetica Neue".into(),
+                "sans-serif".into(),
+            ];
+        } else if lower.contains("gemini") {
+            let gemini_blue = rgb(0x4285f4);
+            self.accent_blue = gemini_blue;
+            self.focus_ring = rgba(0x4285f48c);
+            self.mockup_accent_border = rgba(0x4285f44d);
+            self.mockup_accent_chip_bg = rgba(0x4285f424);
+        }
+        self
+    }
+
+    /// Interpolates every palette color between `from` and `to` along `progress`
+    /// (`0.0..=1.0`) using shortest-hue `Hsla` blending. Used during harness
+    /// switches so the entire cockpit smoothly shifts themes without a hard cut.
+    pub fn lerp(from: &Self, to: &Self, progress: f32) -> Self {
+        let t = progress.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return from.clone();
+        }
+        if t >= 1.0 {
+            return to.clone();
+        }
+        let blend = |a: Rgba, b: Rgba| -> Rgba {
+            crate::ui::motion::lerp_hsla(a.into(), b.into(), t).into()
+        };
+        let mut out = if t < 0.4 { from.clone() } else { to.clone() };
+        out.accent_blue = blend(from.accent_blue, to.accent_blue);
+        out.focus_ring = blend(from.focus_ring, to.focus_ring);
+        out.sage_fg = blend(from.sage_fg, to.sage_fg);
+        out.sage_bg = blend(from.sage_bg, to.sage_bg);
+        out.rose_fg = blend(from.rose_fg, to.rose_fg);
+        out.rose_bg = blend(from.rose_bg, to.rose_bg);
+        out.warning_amber = blend(from.warning_amber, to.warning_amber);
+        out.mockup_canvas = blend(from.mockup_canvas, to.mockup_canvas);
+        out.mockup_body = blend(from.mockup_body, to.mockup_body);
+        out.mockup_sidebar = blend(from.mockup_sidebar, to.mockup_sidebar);
+        out.mockup_surface = blend(from.mockup_surface, to.mockup_surface);
+        out.mockup_surface_raised = blend(from.mockup_surface_raised, to.mockup_surface_raised);
+        out.mockup_hover = blend(from.mockup_hover, to.mockup_hover);
+        out.mockup_chip = blend(from.mockup_chip, to.mockup_chip);
+        out.mockup_border = blend(from.mockup_border, to.mockup_border);
+        out.mockup_border_strong = blend(from.mockup_border_strong, to.mockup_border_strong);
+        out.mockup_text = blend(from.mockup_text, to.mockup_text);
+        out.mockup_text_bright = blend(from.mockup_text_bright, to.mockup_text_bright);
+        out.mockup_text_muted = blend(from.mockup_text_muted, to.mockup_text_muted);
+        out.mockup_text_dim = blend(from.mockup_text_dim, to.mockup_text_dim);
+        out.mockup_row_hover = blend(from.mockup_row_hover, to.mockup_row_hover);
+        out.mockup_pill = blend(from.mockup_pill, to.mockup_pill);
+        out.mockup_pill_hover = blend(from.mockup_pill_hover, to.mockup_pill_hover);
+        out.mockup_dock = blend(from.mockup_dock, to.mockup_dock);
+        out.mockup_dock_border = blend(from.mockup_dock_border, to.mockup_dock_border);
+        out.mockup_seg_active = blend(from.mockup_seg_active, to.mockup_seg_active);
+        out.mockup_track = blend(from.mockup_track, to.mockup_track);
+        out.mockup_session_inactive = blend(from.mockup_session_inactive, to.mockup_session_inactive);
+        out.mockup_text_base = blend(from.mockup_text_base, to.mockup_text_base);
+        out.mockup_inline_code_bg = blend(from.mockup_inline_code_bg, to.mockup_inline_code_bg);
+        out.mockup_accent_border = blend(from.mockup_accent_border, to.mockup_accent_border);
+        out.mockup_accent_chip_bg = blend(from.mockup_accent_chip_bg, to.mockup_accent_chip_bg);
+        out.mockup_diff_add_fg = blend(from.mockup_diff_add_fg, to.mockup_diff_add_fg);
+        out.mockup_diff_add_bg = blend(from.mockup_diff_add_bg, to.mockup_diff_add_bg);
+        out.mockup_diff_del_fg = blend(from.mockup_diff_del_fg, to.mockup_diff_del_fg);
+        out.mockup_diff_del_bg = blend(from.mockup_diff_del_bg, to.mockup_diff_del_bg);
+        out
+    }
+
     pub fn space(&self, base: f32) -> Pixels {
         px(base * self.density.scale())
     }
@@ -547,6 +682,11 @@ impl HermesTheme {
     #[inline]
     pub fn font_sans(&self) -> &[SharedString] {
         &self.typography.font_sans
+    }
+
+    #[inline]
+    pub fn font_serif(&self) -> &[SharedString] {
+        &self.typography.font_serif
     }
 
     #[inline]
@@ -798,5 +938,50 @@ mod tests {
             .font_sans()
             .iter()
             .any(|f| f.as_ref() == "-apple-system"));
+        assert!(theme.font_serif().iter().any(|f| f.as_ref() == "Charter"));
+    }
+
+    #[test]
+    fn claude_harness_branding_switches_palette_fonts_and_preserves_contrast() {
+        let base = HermesTheme::default();
+        let hex = base.clone().with_harness_branding("hex");
+        assert_eq!(hex, base);
+
+        let claude = base.with_harness_branding("claude-native");
+        assert_eq!(claude.accent_blue, rgb(0xd97757));
+        assert_eq!(claude.font_sans()[0].as_ref(), "Inter");
+        assert_eq!(claude.font_serif()[0].as_ref(), "Charter");
+        assert_ne!(claude.mockup_canvas, hex.mockup_canvas);
+
+        // WCAG legibility checks across Claude warm obsidian surfaces.
+        for bg in [
+            claude.mockup_canvas,
+            claude.mockup_sidebar,
+            claude.mockup_surface,
+            claude.mockup_surface_raised,
+        ] {
+            assert!(contrast_ratio(claude.mockup_text_bright, bg) >= 9.0);
+            assert!(contrast_ratio(claude.mockup_text_base, bg) >= 7.0);
+            assert!(contrast_ratio(claude.mockup_text_muted, bg) >= 4.5);
+            assert!(contrast_ratio(claude.mockup_text_dim, bg) >= 4.2);
+        }
+        assert!(contrast_ratio(claude.accent_blue(), claude.mockup_surface) >= 4.5);
+
+        let acp_claude = HermesTheme::default().with_harness_branding("claude-acp");
+        assert_eq!(acp_claude, claude);
+    }
+
+    #[test]
+    fn harness_theme_lerp_crossfades_endpoints_and_mid_flight() {
+        let hex = HermesTheme::default();
+        let claude = HermesTheme::default().with_harness_branding("claude-native");
+        assert_eq!(HermesTheme::lerp(&hex, &claude, 0.0), hex);
+        assert_eq!(HermesTheme::lerp(&hex, &claude, 1.0), claude);
+
+        let mid = HermesTheme::lerp(&hex, &claude, 0.5);
+        assert_ne!(mid.accent_blue, hex.accent_blue);
+        assert_ne!(mid.accent_blue, claude.accent_blue);
+        assert_ne!(mid.mockup_canvas, hex.mockup_canvas);
+        assert_ne!(mid.mockup_canvas, claude.mockup_canvas);
     }
 }

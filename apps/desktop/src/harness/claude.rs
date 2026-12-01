@@ -27,6 +27,82 @@ use crate::chat::app_runtime;
 /// One Claude turn can run long; the cockpit must not wait forever.
 const TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+/// Result of querying `claude auth status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeAuthStatus {
+    pub logged_in: bool,
+    pub auth_method: String,
+    pub api_provider: String,
+}
+
+/// Parses JSON output from `claude auth status`.
+pub fn parse_claude_auth_status(raw: &str) -> Option<ClaudeAuthStatus> {
+    let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let logged_in = v.get("loggedIn")?.as_bool()?;
+    let auth_method = v
+        .get("authMethod")
+        .and_then(|val| val.as_str())
+        .unwrap_or("none")
+        .to_string();
+    let api_provider = v
+        .get("apiProvider")
+        .and_then(|val| val.as_str())
+        .unwrap_or("firstParty")
+        .to_string();
+    Some(ClaudeAuthStatus {
+        logged_in,
+        auth_method,
+        api_provider,
+    })
+}
+
+/// Probes local Claude Code CLI authentication status (`claude auth status`).
+pub async fn probe_claude_auth_status(command: &str) -> Result<ClaudeAuthStatus, String> {
+    let program = if command.trim().is_empty() {
+        "claude"
+    } else {
+        command.trim()
+    };
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(["auth", "status"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(2), cmd.output())
+        .await
+        .map_err(|_| "Timed out checking `claude auth status`".to_string())?
+        .map_err(|err| format!("Failed to run `{program} auth status`: {err}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(status) = parse_claude_auth_status(&stdout) {
+        return Ok(status);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() && !stderr.is_empty() {
+        return Err(stderr);
+    }
+    Err("Unexpected output from `claude auth status`".to_string())
+}
+
+/// Standard Claude Code CLI `--model` choices available once authenticated.
+pub fn claude_cli_model_catalog() -> Vec<hex_harness::ModelEntry> {
+    [
+        ("default", "Claude Default (Recommended)"),
+        ("sonnet", "Claude Sonnet"),
+        ("opus", "Claude Opus"),
+        ("haiku", "Claude Haiku"),
+    ]
+    .into_iter()
+    .map(|(id, name)| hex_harness::ModelEntry {
+        id: id.to_string(),
+        name: name.to_string(),
+        provider: Some("Claude Code".to_string()),
+        context_limit: None,
+        switchable: true,
+    })
+    .collect()
+}
+
 /// The CLI's permission modes, in the order the cockpit offers them.
 fn permission_modes() -> Vec<ModeOption> {
     [
@@ -864,5 +940,38 @@ mod tests {
         assert!(a.windows(2).any(|w| w == ["--session-id", "ses_alpha"]));
         assert!(b.windows(2).any(|w| w == ["--resume", "ses_beta"]));
         assert!(b.windows(2).any(|w| w == ["--permission-mode", "plan"]));
+    }
+
+    #[test]
+    fn parse_claude_auth_status_handles_signed_out_and_signed_in_json() {
+        let signed_out = r#"{
+            "loggedIn": false,
+            "authMethod": "none",
+            "apiProvider": "firstParty"
+        }"#;
+        assert_eq!(
+            parse_claude_auth_status(signed_out),
+            Some(ClaudeAuthStatus {
+                logged_in: false,
+                auth_method: "none".into(),
+                api_provider: "firstParty".into(),
+            })
+        );
+
+        let signed_in = r#"{
+            "loggedIn": true,
+            "authMethod": "claude.ai",
+            "apiProvider": "firstParty"
+        }"#;
+        assert_eq!(
+            parse_claude_auth_status(signed_in),
+            Some(ClaudeAuthStatus {
+                logged_in: true,
+                auth_method: "claude.ai".into(),
+                api_provider: "firstParty".into(),
+            })
+        );
+
+        assert_eq!(parse_claude_auth_status("not json"), None);
     }
 }

@@ -755,6 +755,19 @@ enum HomeTransitionDir {
     ToHome,
 }
 
+#[derive(Debug, Clone)]
+struct HarnessTransitionState {
+    from_id: String,
+    from_name: String,
+    to_id: String,
+    to_name: String,
+    from_theme: HermesTheme,
+    to_theme: HermesTheme,
+    active_theme: HermesTheme,
+    needs_start: bool,
+    progress: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MentionScope {
     Files,
@@ -854,6 +867,8 @@ pub struct ChatView {
     /// Set while the open model picker belongs to a non-HEX backend, so a
     /// selection updates that backend's default instead of the HEX session.
     adapter_model_picker: Option<AdapterModelPicker>,
+    claude_auth_status: Option<crate::harness::claude::ClaudeAuthStatus>,
+    harness_auth_generation: u64,
     model_identity_generation: u64,
     settings_generation: u64,
     extensions_generation: u64,
@@ -1102,6 +1117,10 @@ pub struct ChatView {
     home_transition_dir: Option<HomeTransitionDir>,
     /// Whether the pending Home <-> Chat transition still needs its spring targets started.
     home_transition_needs_start: bool,
+    /// Active soft-dissolve + theme morph transition between harnesses.
+    harness_transition: Option<HarnessTransitionState>,
+    /// Suppresses replaying `home_logo_rise` right after an inline harness transition finishes.
+    skip_hero_entrance: bool,
     /// Latest painted bounds of the main workspace pane for Home <-> Chat interpolation.
     home_workspace_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Latest painted bounds of the Home composer card.
@@ -1304,6 +1323,8 @@ impl ChatView {
             session_list_generation: 0,
             model_picker_generation: 0,
             adapter_model_picker: None,
+            claude_auth_status: None,
+            harness_auth_generation: 0,
             model_identity_generation: 0,
             settings_generation: 0,
             extensions_generation: 0,
@@ -1421,6 +1442,8 @@ impl ChatView {
             action_bar_handlers: Rc::new(std::cell::RefCell::new(HashMap::new())),
             home_transition_dir: None,
             home_transition_needs_start: false,
+            harness_transition: None,
+            skip_hero_entrance: false,
             home_workspace_bounds: Rc::new(std::cell::Cell::new(None)),
             home_composer_bounds: Rc::new(std::cell::Cell::new(None)),
             session_composer_bounds: Rc::new(std::cell::Cell::new(None)),
@@ -1428,6 +1451,11 @@ impl ChatView {
             right_sidebar_force_open: false,
         };
         view.sync_context_thresholds();
+        cx.set_global(view.configured_extension_theme());
+        if !view.harness.is_hex_active() {
+            view.sync_composer_harness_model_state(cx);
+            view.probe_active_harness_auth(cx);
+        }
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
         view.preload_notebooks_store(cx);
@@ -1463,12 +1491,15 @@ impl ChatView {
                     .iter()
                     .find(|theme| &theme.extension_id == extension_id && &theme.id == theme_id)
             });
-        HermesTheme::configured_with_text_scale(
+        let base = HermesTheme::configured_with_text_scale(
             self.preferences.theme,
             self.preferences.density,
             self.preferences.text_size,
-        )
-            .with_extension_colors(&selected.map(|theme| theme.colors.clone()).unwrap_or_default())
+        );
+        match selected {
+            Some(ext) => base.with_extension_colors(&ext.colors),
+            None => base.with_harness_branding(self.harness.active_id().as_str()),
+        }
     }
 
     fn apply_extension_presentation(
@@ -2515,7 +2546,9 @@ impl ChatView {
             .trim()
             .to_ascii_lowercase();
         self.reasoning_effort = effort.clone();
-        self.shell.composer.model_pill.set_reasoning_effort(effort);
+        if self.harness.is_hex_active() {
+            self.shell.composer.model_pill.set_reasoning_effort(effort);
+        }
         self.custom_base_url = model
             .cloud_base_url
             .as_deref()
@@ -4537,6 +4570,9 @@ impl ChatView {
             let _ = self.save_desktop_preferences();
         }
 
+        if !self.harness.is_hex_active() {
+            return;
+        }
         if active_model.is_empty()
             || (preserve_home_draft && self.draft_model_manual && self.model_id.is_some())
         {
@@ -4555,6 +4591,10 @@ impl ChatView {
     }
 
     fn request_model_identity(&mut self, cx: &mut Context<Self>) {
+        if !self.harness.is_hex_active() {
+            self.sync_composer_harness_model_state(cx);
+            return;
+        }
         if !self.bridge.is_connected() {
             if self.current_model.is_empty() {
                 self.shell.composer.model_pill.set_loading();
@@ -4573,6 +4613,7 @@ impl ChatView {
             this.update(cx, |view, cx| {
                 if view.model_identity_generation != generation
                     || view.shell.active_session_id != session_id
+                    || !view.harness.is_hex_active()
                 {
                     return;
                 }
@@ -4594,15 +4635,121 @@ impl ChatView {
         .detach();
     }
 
+    /// Synchronizes the composer model pill and sidebar provider status to the
+    /// active non-HEX harness without leaking any stale HEX model or effort.
+    fn sync_composer_harness_model_state(&mut self, _cx: &mut Context<Self>) {
+        if self.harness.is_hex_active() {
+            return;
+        }
+        self.shell
+            .composer
+            .model_pill
+            .set_reasoning_effort(String::new());
+        let adapter = self.harness.active_adapter();
+        let inst = adapter.instance();
+        let name = inst.name.clone();
+        let installed = self.harness.contains(inst.id.as_str());
+        let configured_model = self
+            .preferences
+            .harness_defaults
+            .get(inst.id.as_str())
+            .and_then(|defaults| defaults.model.clone())
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+
+        let (pill_label, state) = if !installed {
+            ("Not installed".to_string(), ProviderState::Offline)
+        } else if inst.kind == hex_harness::HarnessKind::Claude {
+            match self.claude_auth_status.as_ref() {
+                Some(status) if !status.logged_in => {
+                    ("Not signed in".to_string(), ProviderState::Offline)
+                }
+                Some(_) => (
+                    configured_model.unwrap_or_else(|| "Default".to_string()),
+                    ProviderState::Connected,
+                ),
+                None => (
+                    configured_model.unwrap_or_else(|| "Checking setup…".to_string()),
+                    ProviderState::Connected,
+                ),
+            }
+        } else {
+            (
+                configured_model.unwrap_or_else(|| "Ready".to_string()),
+                ProviderState::Connected,
+            )
+        };
+
+        self.shell
+            .composer
+            .model_pill
+            .set_model(name.clone(), pill_label.clone());
+        self.shell.sidebar.provider_status.provider_name = name;
+        self.shell.sidebar.provider_status.state = state;
+        self.shell.sidebar.provider_status.model_name = pill_label;
+    }
+
+    /// Probes authentication status for non-HEX harnesses that expose a quick
+    /// local status check (currently `claude auth status`).
+    fn probe_active_harness_auth(&mut self, cx: &mut Context<Self>) {
+        let adapter = self.harness.active_adapter();
+        let inst = adapter.instance().clone();
+        if inst.kind != hex_harness::HarnessKind::Claude
+            || !self.harness.contains(inst.id.as_str())
+        {
+            return;
+        }
+        let target_id = inst.id.clone();
+        let command = inst
+            .launch_spec()
+            .map(|spec| spec.command.clone())
+            .unwrap_or_else(|_| "claude".to_string());
+        self.harness_auth_generation = self.harness_auth_generation.wrapping_add(1);
+        let generation = self.harness_auth_generation;
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    crate::harness::claude::probe_claude_auth_status(&command).await
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.harness_auth_generation != generation
+                    || *view.harness.active_id() != target_id
+                {
+                    return;
+                }
+                match res {
+                    Ok(Ok(status)) => {
+                        view.claude_auth_status = Some(status);
+                        view.sync_composer_harness_model_state(cx);
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        if view.claude_auth_status.is_none() {
+                            let name = view.harness.active_instance_name();
+                            view.shell
+                                .composer
+                                .model_pill
+                                .set_model(name.clone(), "Setup needed");
+                            view.shell.sidebar.provider_status.provider_name = name;
+                            view.shell.sidebar.provider_status.model_name =
+                                "Setup needed".to_string();
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn start_backend(&mut self, cx: &mut Context<Self>) {
         if !self.harness.is_hex_active() {
             // Non-HEX harnesses connect lazily on their first session; the HEX
             // runtime is not required for them.
-            let name = self.harness.active_instance_name();
-            self.shell.composer.model_pill.set_model(name.clone(), "agent");
-            self.shell.sidebar.provider_status.provider_name = name;
-            self.shell.sidebar.provider_status.state = ProviderState::Connected;
-            self.shell.sidebar.provider_status.model_name.clear();
+            self.sync_composer_harness_model_state(cx);
+            self.probe_active_harness_auth(cx);
             self.apply_harness_gating(cx);
             self.sync_transport_state();
             cx.notify();
@@ -4616,6 +4763,9 @@ impl ChatView {
                 let res = rt.spawn(async move { b.connect_auto().await }).await;
                 if !matches!(res, Ok(Ok(()))) {
                     this.update(cx, |view, cx| {
+                        if !view.harness.is_hex_active() {
+                            return;
+                        }
                         view.shell
                             .composer
                             .model_pill
@@ -4630,6 +4780,13 @@ impl ChatView {
                 }
             }
             this.update(cx, |view, cx| {
+                if !view.harness.is_hex_active() {
+                    return;
+                }
+                view.shell
+                    .composer
+                    .model_pill
+                    .set_reasoning_effort(view.reasoning_effort.clone());
                 view.shell.composer.model_pill.set_loading();
                 view.shell.sidebar.provider_status.model_name.clear();
                 view.sync_transport_state();
@@ -4942,6 +5099,8 @@ impl ChatView {
         self.show_home = true;
         if was_chat {
             self.trigger_chat_to_home_transition();
+        } else if self.harness_transition.is_none() {
+            self.skip_hero_entrance = false;
         }
         self.show_notebooks = false;
         self.shell.sidebar.notebooks_active = false;
@@ -6399,6 +6558,7 @@ impl ChatView {
     }
 
     fn trigger_chat_to_home_transition(&mut self) {
+        self.skip_hero_entrance = false;
         self.home_transition_dir = Some(HomeTransitionDir::ToHome);
         self.home_transition_needs_start = true;
     }
@@ -6448,6 +6608,71 @@ impl ChatView {
             motion::MotionSystem::remove(cx, chrome);
             self.home_transition_dir = None;
         }
+    }
+
+    fn harness_transition_key(cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity_id(), "harness_hero_transition")
+    }
+
+    fn begin_harness_transition(
+        &mut self,
+        from_id: String,
+        from_name: String,
+        from_theme: HermesTheme,
+    ) {
+        let to_id = self.harness.active_id().as_str().to_string();
+        if from_id == to_id {
+            return;
+        }
+        let to_name = self.harness.active_instance_name();
+        let to_theme = self.configured_extension_theme();
+        self.harness_transition = Some(HarnessTransitionState {
+            from_id,
+            from_name,
+            to_id,
+            to_name,
+            from_theme: from_theme.clone(),
+            to_theme,
+            active_theme: from_theme,
+            needs_start: true,
+            progress: 0.0,
+        });
+    }
+
+    fn sync_harness_transition_motion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HermesTheme {
+        let key = Self::harness_transition_key(cx);
+        let reduced = motion::MotionSystem::is_reduced(cx);
+        let preset = if reduced {
+            motion::SNAPPY.with_duration(0.20)
+        } else {
+            motion::SMOOTH.with_duration(0.45)
+        };
+        let Some(tr) = self.harness_transition.as_mut() else {
+            return HermesTheme::get(cx).clone();
+        };
+        if tr.needs_start {
+            tr.needs_start = false;
+            motion::MotionSystem::snap(window, cx, key, 0.0, preset);
+            motion::MotionSystem::set_target(window, cx, key, 1.0, preset);
+        }
+        let p = motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0);
+        tr.progress = p;
+        let color_p = (p / 0.72).clamp(0.0, 1.0);
+        let eased_color = color_p * color_p * (3.0 - 2.0 * color_p);
+        let live_theme = HermesTheme::lerp(&tr.from_theme, &tr.to_theme, eased_color);
+        tr.active_theme = live_theme.clone();
+        if motion::MotionSystem::is_settled(&*cx, key) || p >= 0.999 {
+            let final_theme = tr.to_theme.clone();
+            motion::MotionSystem::remove(cx, key);
+            self.harness_transition = None;
+            self.skip_hero_entrance = true;
+            return final_theme;
+        }
+        live_theme
     }
 
     fn force_feed_resync(&mut self) {
@@ -7269,7 +7494,26 @@ impl ChatView {
                                     .items_center()
                                     .opacity(logo_opacity.clamp(0.0, 1.0))
                                     .mt(px(logo_offset_y))
-                                    .child(crate::ui::home::render_logo(theme, reduced)),
+                                    .child(if let Some(tr) = &self.harness_transition {
+                                        crate::ui::home::render_agent_hero_transition(
+                                            &tr.from_id,
+                                            &tr.from_name,
+                                            &tr.from_theme,
+                                            &tr.to_id,
+                                            &tr.to_name,
+                                            &tr.to_theme,
+                                            tr.progress,
+                                            reduced,
+                                        )
+                                    } else {
+                                        crate::ui::home::render_agent_hero(
+                                            self.harness.active_id().as_str(),
+                                            &self.harness.active_instance_name(),
+                                            theme,
+                                            reduced,
+                                            !self.skip_hero_entrance,
+                                        )
+                                    }),
                             ),
                     )
                     .child({
@@ -7454,6 +7698,8 @@ impl ChatView {
         self.show_home = true;
         if was_chat {
             self.trigger_chat_to_home_transition();
+        } else if self.harness_transition.is_none() {
+            self.skip_hero_entrance = false;
         }
         self.session_mode = SessionMode::Agent;
         self.planning = PlanningState::default();
@@ -7464,10 +7710,15 @@ impl ChatView {
             self.current_model.clear();
             self.current_provider.clear();
             self.model_id = None;
-            self.shell.composer.model_pill.set_loading();
-            self.shell.sidebar.provider_status.provider_name.clear();
-            self.shell.sidebar.provider_status.model_name.clear();
-            self.request_model_identity(cx);
+            if self.harness.is_hex_active() {
+                self.shell.composer.model_pill.set_loading();
+                self.shell.sidebar.provider_status.provider_name.clear();
+                self.shell.sidebar.provider_status.model_name.clear();
+                self.request_model_identity(cx);
+            } else {
+                self.sync_composer_harness_model_state(cx);
+                self.probe_active_harness_auth(cx);
+            }
         }
         self.sync_transport_state();
         cx.notify();
@@ -7480,10 +7731,19 @@ impl ChatView {
         {
             return;
         }
+        let from_id = self.harness.active_id().as_str().to_string();
+        let from_name = self.harness.active_instance_name();
+        let from_theme = self
+            .harness_transition
+            .as_ref()
+            .map(|tr| tr.active_theme.clone())
+            .unwrap_or_else(|| HermesTheme::get(cx).clone());
         let id = hex_harness::HarnessInstanceId::new(harness_id);
         self.harness.set_active(&id);
         self.preferences.harness_instance = harness_id.to_string();
         self.sync_sidebar_agent_pill();
+        cx.set_global(self.configured_extension_theme());
+        self.begin_harness_transition(from_id, from_name, from_theme);
         self.apply_harness_gating(cx);
         self.start_backend(cx);
     }
@@ -9596,6 +9856,13 @@ impl ChatView {
             cx.notify();
             return;
         };
+        let from_id = self.harness.active_id().as_str().to_string();
+        let from_name = self.harness.active_instance_name();
+        let from_theme = self
+            .harness_transition
+            .as_ref()
+            .map(|tr| tr.active_theme.clone())
+            .unwrap_or_else(|| HermesTheme::get(cx).clone());
         self.harness.set_active(&id);
         self.preferences.harness_instance = instance_id.to_string();
         if let Some(BrowserTab::NewTab { harness_id, .. }) =
@@ -9612,8 +9879,19 @@ impl ChatView {
         self.shell
             .feed
             .add_system_notice(format!("New sessions will use {name}."));
-        self.shell.sidebar.provider_status.provider_name = name.clone();
-        self.shell.composer.model_pill.set_model(name, "agent");
+        cx.set_global(self.configured_extension_theme());
+        self.begin_harness_transition(from_id, from_name, from_theme);
+        if self.harness.is_hex_active() {
+            self.shell
+                .composer
+                .model_pill
+                .set_reasoning_effort(self.reasoning_effort.clone());
+            self.shell.composer.model_pill.set_loading();
+            self.shell.sidebar.provider_status.provider_name = name;
+            self.shell.sidebar.provider_status.model_name.clear();
+        } else {
+            self.sync_composer_harness_model_state(cx);
+        }
         self.apply_harness_gating(cx);
         self.start_backend(cx);
         cx.notify();
@@ -10811,6 +11089,104 @@ impl ChatView {
             instance_id: instance_id.clone(),
         });
         self.shell.show_model_picker(picker);
+
+        let inst = adapter.instance().clone();
+        if !self.harness.contains(&instance_id) {
+            if let Some(picker) = self.model_picker_mut(request_id) {
+                picker.set_notice(
+                    format!("{instance_name} is not installed"),
+                    format!(
+                        "{instance_name} could not be found in PATH. Install it first to configure models."
+                    ),
+                    "Check again",
+                );
+            }
+            cx.notify();
+            return;
+        }
+
+        if inst.kind == hex_harness::HarnessKind::Claude {
+            let cmd = inst
+                .launch_spec()
+                .map(|spec| spec.command.clone())
+                .unwrap_or_else(|_| "claude".to_string());
+            let rt = self.rt.clone();
+            let model_name = instance_name.clone();
+            cx.spawn(async move |this, cx| {
+                let auth_res = rt
+                    .spawn(async move {
+                        crate::harness::claude::probe_claude_auth_status(&cmd).await
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    if view
+                        .adapter_model_picker
+                        .as_ref()
+                        .map(|target| target.request_id)
+                        != Some(request_id)
+                    {
+                        return;
+                    }
+                    match auth_res {
+                        Ok(Ok(status)) => {
+                            let logged_in = status.logged_in;
+                            let auth_method = status.auth_method.clone();
+                            view.claude_auth_status = Some(status);
+                            view.sync_composer_harness_model_state(cx);
+                            if let Some(picker) = view.model_picker_mut(request_id) {
+                                if !logged_in {
+                                    picker.set_notice(
+                                        format!("{model_name} needs sign-in"),
+                                        format!(
+                                            "{model_name} is installed, but not signed in or configured yet (authMethod: {auth_method}).\nRun `claude auth login` in your terminal (or set ANTHROPIC_API_KEY), then check again."
+                                        ),
+                                        "Check sign-in again",
+                                    );
+                                } else {
+                                    let entries = crate::harness::claude::claude_cli_model_catalog()
+                                        .into_iter()
+                                        .map(|m| {
+                                            ModelEntry::new(
+                                                m.id,
+                                                m.name,
+                                                model_name.clone(),
+                                                false,
+                                            )
+                                        })
+                                        .collect::<Vec<_>>();
+                                    let selected = if picker.selected_model_id.is_empty() {
+                                        "default".to_string()
+                                    } else {
+                                        picker.selected_model_id.clone()
+                                    };
+                                    picker.set_catalog(entries, selected, model_name.clone(), None);
+                                }
+                            }
+                        }
+                        Ok(Err(err)) => {
+                            if let Some(picker) = view.model_picker_mut(request_id) {
+                                picker.set_notice(
+                                    format!("{model_name} setup incomplete"),
+                                    format!(
+                                        "Could not verify authentication (`{err}`).\nRun `claude auth login` in your terminal, then check again."
+                                    ),
+                                    "Check sign-in again",
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(picker) = view.model_picker_mut(request_id) {
+                                picker.set_error(format!("Auth check aborted: {err}"));
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
 
         let rt = self.rt.clone();
         let workspace = self.workspace.clone();
@@ -19495,7 +19871,7 @@ impl Render for ChatView {
             self.sync_session_transition(window, cx);
         }
         self.sync_approval_motion(window, cx);
-        let theme = HermesTheme::get(cx).clone();
+        let theme = self.sync_harness_transition_motion(window, cx);
 
         let on_new_chat: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.request_new_chat(cx)));
@@ -24521,6 +24897,152 @@ mod tests {
                     panic!("expected Action field for Claude Code");
                 };
                 assert_eq!(value, "Active (ACP)");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn switching_to_claude_applies_claude_theme_and_isolates_composer_from_hex_model(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+
+                // Seed realistic HEX state (`GPT 6 Luna High`).
+                view.update_model_identity("gpt-6-luna".into(), "OpenAI".into());
+                view.apply_runtime_model_settings(&hex_protocol::models::ModelSettings {
+                    reasoning_effort: Some("high".into()),
+                    ..Default::default()
+                });
+                assert_eq!(
+                    view.shell.composer.model_pill.display_parts().plain_label(),
+                    "GPT 6 Luna"
+                );
+                assert_eq!(view.shell.composer.model_pill.reasoning_effort, "high");
+
+                // Install a fake `claude` binary that reports loggedIn: false.
+                let bin = tempfile::tempdir().unwrap();
+                let claude_bin = bin.path().join("claude");
+                std::fs::write(
+                    &claude_bin,
+                    "#!/bin/sh\necho '{\"loggedIn\":false,\"authMethod\":\"none\",\"apiProvider\":\"firstParty\"}'\n",
+                )
+                .unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = std::fs::metadata(&claude_bin).unwrap().permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&claude_bin, perms).unwrap();
+                }
+                view.harness = HarnessRegistry::with_catalog_and_path(
+                    view.bridge.clone(),
+                    None,
+                    std::ffi::OsStr::new(bin.path()),
+                );
+
+                // Switch to Claude Code and confirm app-wide theme + effort clearing.
+                view.set_active_harness("claude-native", cx);
+                assert_eq!(view.harness.active_id().as_str(), "claude-native");
+                assert!(view.shell.composer.model_pill.reasoning_effort.is_empty());
+                assert_eq!(view.shell.composer.model_pill.provider_name, "Claude Code");
+
+                // Simulate completed auth probe (`loggedIn: false`).
+                view.claude_auth_status = Some(crate::harness::claude::ClaudeAuthStatus {
+                    logged_in: false,
+                    auth_method: "none".into(),
+                    api_provider: "firstParty".into(),
+                });
+                view.sync_composer_harness_model_state(cx);
+                assert_eq!(view.shell.composer.model_pill.model_name, "Not signed in");
+
+                // Late HEX runtime model / effort updates must NOT leak onto Claude Code.
+                view.apply_model_catalog(
+                    hex_protocol::models::ModelCatalog {
+                        session_id: "default".into(),
+                        provider: "OpenAI".into(),
+                        active_model: "gpt-6-luna".into(),
+                        models: vec![],
+                        error: None,
+                    },
+                    true,
+                );
+                view.apply_runtime_model_settings(&hex_protocol::models::ModelSettings {
+                    reasoning_effort: Some("high".into()),
+                    ..Default::default()
+                });
+                view.reset_home_surface(cx);
+                assert_eq!(view.shell.composer.model_pill.model_name, "Not signed in");
+                assert!(view.shell.composer.model_pill.reasoning_effort.is_empty());
+            });
+
+            // Global theme updated to Claude Code terracotta + Inter/Charter.
+            let claude_theme = crate::theme::HermesTheme::get(app);
+            assert_eq!(claude_theme.accent_blue, gpui::rgb(0xd97757));
+            assert_eq!(claude_theme.font_sans()[0].as_ref(), "Inter");
+            assert_eq!(claude_theme.font_serif()[0].as_ref(), "Charter");
+
+            // Switching back to HEX restores HEX theme + reasoning effort.
+            view.update(app, |view, cx| {
+                view.set_active_harness("hex", cx);
+                assert_eq!(view.shell.composer.model_pill.reasoning_effort, "high");
+            });
+            let hex_theme = crate::theme::HermesTheme::get(app);
+            assert_eq!(hex_theme.accent_blue, gpui::rgb(0x7aa7ff));
+            assert_eq!(hex_theme.font_sans()[0].as_ref(), "Apfel Grotezk");
+        });
+    }
+
+    #[gpui::test]
+    fn harness_switch_arms_crossfade_transition_and_morphs_theme_to_settlement(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, false);
+        let window_id = vc.update(|window, _| window.window_handle().window_id());
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let bin = tempfile::tempdir().unwrap();
+                let claude_bin = bin.path().join("claude");
+                std::fs::write(
+                    &claude_bin,
+                    "#!/bin/sh\necho '{\"loggedIn\":false,\"authMethod\":\"none\",\"apiProvider\":\"firstParty\"}'\n",
+                )
+                .unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = std::fs::metadata(&claude_bin).unwrap().permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&claude_bin, perms).unwrap();
+                }
+                view.harness = HarnessRegistry::with_catalog_and_path(
+                    view.bridge.clone(),
+                    None,
+                    std::ffi::OsStr::new(bin.path()),
+                );
+
+                view.set_active_harness("claude-native", cx);
+                assert!(view.harness_transition.is_some());
+                let live_start = view.sync_harness_transition_motion(window, cx);
+                assert_eq!(live_start.accent_blue, gpui::rgb(0x7aa7ff));
+            });
+
+            advance_motion(app, window_id, 6);
+            view.update(app, |view, cx| {
+                let mid = view.sync_harness_transition_motion(window, cx);
+                assert_ne!(mid.accent_blue, gpui::rgb(0x7aa7ff));
+                assert_ne!(mid.accent_blue, gpui::rgb(0xd97757));
+            });
+
+            advance_motion(app, window_id, 80);
+            view.update(app, |view, cx| {
+                let done = view.sync_harness_transition_motion(window, cx);
+                assert_eq!(done.accent_blue, gpui::rgb(0xd97757));
+                assert!(view.harness_transition.is_none());
+                assert!(view.skip_hero_entrance);
             });
         });
     }

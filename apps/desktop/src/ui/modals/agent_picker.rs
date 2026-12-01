@@ -214,10 +214,16 @@ impl AgentPickerModal {
                                 .flex()
                                 .flex_col()
                                 .gap(px(1.0))
-                                .child(
+                                .child({
+                                    let label = row.display_name().to_string();
+                                    let is_claude = row.id.to_ascii_lowercase().contains("claude")
+                                        || label.to_ascii_lowercase().contains("claude");
                                     div()
-                                        .text_size(theme.font(13.5))
+                                        .text_size(theme.font(if is_claude { 14.5 } else { 13.5 }))
                                         .font_weight(FontWeight::MEDIUM)
+                                        .when(is_claude, |d| {
+                                            d.font_family(theme.font_serif()[0].clone())
+                                        })
                                         .text_color(if row.available {
                                             theme.mockup_text_bright
                                         } else {
@@ -225,8 +231,8 @@ impl AgentPickerModal {
                                         })
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .child(row.display_name().to_string()),
-                                )
+                                        .child(label)
+                                })
                                 .child(
                                     div()
                                         .text_size(theme.font(12.0))
