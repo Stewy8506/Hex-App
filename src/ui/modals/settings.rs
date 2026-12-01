@@ -136,13 +136,126 @@ impl SettingsSection {
                 | Self::Notifications
         )
     }
+}
+
+/// Consolidated 6-group left-rail navigation for Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsNavGroup {
+    General,
+    Models,
+    Agent,
+    Storage,
+    Cloud,
+    Shortcuts,
+}
+
+impl SettingsNavGroup {
+    pub const ALL: [Self; 6] = [
+        Self::General,
+        Self::Models,
+        Self::Agent,
+        Self::Storage,
+        Self::Cloud,
+        Self::Shortcuts,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Models => "models",
+            Self::Agent => "agent",
+            Self::Storage => "storage",
+            Self::Cloud => "cloud",
+            Self::Shortcuts => "shortcuts",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Models => "Models & Providers",
+            Self::Agent => "Agent & Tools",
+            Self::Storage => "Data & Storage",
+            Self::Cloud => "Cloud",
+            Self::Shortcuts => "Shortcuts",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::General => "Theme, layout, motion, updates, and notifications.",
+            Self::Models => "Default models, context limits, web search, and API providers.",
+            Self::Agent => "Execution profile, session learning, tool approvals, and skills.",
+            Self::Storage => "Retention policies, cleanup tools, sessions, and local paths.",
+            Self::Cloud => "HEX Cloud sign-in, sync, and enrolled devices.",
+            Self::Shortcuts => "Customize keyboard shortcuts across the workspace.",
+        }
+    }
+
+    pub const fn sections(self) -> &'static [SettingsSection] {
+        match self {
+            Self::General => &[
+                SettingsSection::Appearance,
+                SettingsSection::MotionDisplay,
+                SettingsSection::Notifications,
+            ],
+            Self::Models => &[
+                SettingsSection::Model,
+                SettingsSection::Context,
+                SettingsSection::WebSearch,
+                SettingsSection::Providers,
+            ],
+            Self::Agent => &[
+                SettingsSection::Runtime,
+                SettingsSection::Learning,
+                SettingsSection::Tools,
+                SettingsSection::Skills,
+            ],
+            Self::Storage => &[SettingsSection::Retention, SettingsSection::Sessions],
+            Self::Cloud => &[SettingsSection::Cloud],
+            Self::Shortcuts => &[SettingsSection::Keyboard],
+        }
+    }
+
+    pub const fn default_section(self) -> SettingsSection {
+        self.sections()[0]
+    }
+
+    pub const fn from_section(section: SettingsSection) -> Self {
+        match section {
+            SettingsSection::Appearance
+            | SettingsSection::MotionDisplay
+            | SettingsSection::Notifications => Self::General,
+            SettingsSection::Model
+            | SettingsSection::Context
+            | SettingsSection::WebSearch
+            | SettingsSection::Providers => Self::Models,
+            SettingsSection::Runtime
+            | SettingsSection::Learning
+            | SettingsSection::Tools
+            | SettingsSection::Skills => Self::Agent,
+            SettingsSection::Retention | SettingsSection::Sessions => Self::Storage,
+            SettingsSection::Cloud => Self::Cloud,
+            SettingsSection::Keyboard => Self::Shortcuts,
+        }
+    }
+
+    pub const fn has_local_settings(self) -> bool {
+        matches!(self, Self::General | Self::Models | Self::Storage | Self::Shortcuts)
+    }
 
     fn adjacent(self, delta: isize) -> Self {
         let current = Self::ALL
             .iter()
-            .position(|section| *section == self)
+            .position(|group| *group == self)
             .unwrap_or(0) as isize;
         Self::ALL[(current + delta).rem_euclid(Self::ALL.len() as isize) as usize]
+    }
+}
+
+impl SettingsSection {
+    pub const fn group(self) -> SettingsNavGroup {
+        SettingsNavGroup::from_section(self)
     }
 }
 
@@ -1347,9 +1460,18 @@ pub enum SettingsAction {
 pub enum SettingsInteraction {
     SelectRow(usize),
     SelectSection(SettingsSection),
+    SelectGroup(SettingsNavGroup),
+    ToggleDropdown(String),
+    SelectDropdownOption(String, String),
+    SetChoice(usize, String),
+    ToggleBool(usize),
+    SetToolPolicy(String, ToolPolicyMode),
+    ToggleSkill(String, bool),
     FocusSearch,
     RevealSetting(&'static str),
+    Discard,
     Save,
+    Close,
     Activate(&'static str),
     RequestProviderDelete(String),
     EditProviderEndpoint(String),
@@ -1387,6 +1509,9 @@ pub struct SettingsModal {
     skill_drafts: HashMap<String, bool>,
     provider_delete_confirmation: Option<String>,
     pub active_section: SettingsSection,
+    pub model_catalog: Vec<super::ModelEntry>,
+    pub open_dropdown: Option<String>,
+    last_view: Option<ConfigGetResponse>,
     pub search_query: String,
     search_cursor: usize,
     search_anchor: usize,
@@ -1402,7 +1527,8 @@ pub struct SettingsModal {
     pub error: Option<String>,
     pub status: Option<String>,
     pub load_failed: bool,
-    scroll_handle: UniformListScrollHandle,
+    scroll_handle: gpui::ScrollHandle,
+    dropdown_scroll_handle: gpui::ScrollHandle,
 }
 
 impl PartialEq for SettingsModal {
@@ -1431,6 +1557,8 @@ impl PartialEq for SettingsModal {
             && self.skill_drafts == other.skill_drafts
             && self.provider_delete_confirmation == other.provider_delete_confirmation
             && self.active_section == other.active_section
+            && self.model_catalog == other.model_catalog
+            && self.open_dropdown == other.open_dropdown
             && self.search_query == other.search_query
             && self.search_cursor == other.search_cursor
             && self.search_anchor == other.search_anchor
@@ -1488,7 +1616,10 @@ impl Default for SettingsModal {
             tool_policy_active: false,
             skill_drafts: HashMap::new(),
             provider_delete_confirmation: None,
-            active_section: SettingsSection::Model,
+            active_section: SettingsSection::Appearance,
+            model_catalog: Vec::new(),
+            open_dropdown: None,
+            last_view: None,
             search_query: String::new(),
             search_cursor: 0,
             search_anchor: 0,
@@ -1504,7 +1635,8 @@ impl Default for SettingsModal {
             error: None,
             status: None,
             load_failed: false,
-            scroll_handle: UniformListScrollHandle::new(),
+            scroll_handle: gpui::ScrollHandle::new(),
+            dropdown_scroll_handle: gpui::ScrollHandle::new(),
         }
     }
 }
@@ -1670,11 +1802,13 @@ impl SettingsModal {
         self.workspace = view.workspace.clone();
         self.data_dir = view.data_dir.clone();
         self.options = view.options.clone();
+        self.last_view = Some(view.clone());
         if !self.tool_policy_active {
             self.revision = view.revision.clone();
         }
         self.fields = fields;
         self.originals = originals;
+        self.open_dropdown = None;
         self.selected = self
             .fields
             .iter()
@@ -1716,8 +1850,7 @@ impl SettingsModal {
         if preserved_provider_edit {
             self.scroll_selected_into_view();
         } else {
-            self.scroll_handle
-                .scroll_to_item_strict(0, ScrollStrategy::Top);
+            self.scroll_handle.set_offset(gpui::Point::default());
         }
         if let Some(key) = self.pending_setting.take() {
             self.reveal_setting(&key);
@@ -2530,6 +2663,10 @@ impl SettingsModal {
         scored.into_iter().map(|(_, index)| index).collect()
     }
 
+    pub fn set_model_catalog(&mut self, catalog: Vec<super::ModelEntry>) {
+        self.model_catalog = catalog;
+    }
+
     fn visible_indices(&self) -> Vec<usize> {
         if self.search_query.trim().is_empty() {
             self.section_indices()
@@ -2659,6 +2796,18 @@ impl SettingsModal {
         }
     }
 
+    pub fn active_group(&self) -> SettingsNavGroup {
+        self.active_section.group()
+    }
+
+    pub fn list_scroll_offset(&self) -> gpui::Point<Pixels> {
+        self.scroll_handle.offset()
+    }
+
+    pub fn dropdown_scroll_offset(&self) -> gpui::Point<Pixels> {
+        self.dropdown_scroll_handle.offset()
+    }
+
     fn section_indices(&self) -> Vec<usize> {
         self.fields
             .iter()
@@ -2686,24 +2835,36 @@ impl SettingsModal {
     fn move_section(&mut self, delta: isize) {
         self.commit_edit();
         self.clear_search();
-        self.active_section = self.active_section.adjacent(delta);
-        self.selected = self
-            .fields
-            .iter()
-            .position(|field| setting_descriptor(field.key()).section == self.active_section)
-            .unwrap_or(self.fields.len());
-        self.selection_anchor = 0;
-        self.scroll_selected_into_view();
+        self.open_dropdown = None;
+        let next_group = self.active_group().adjacent(delta);
+        self.select_group(next_group);
     }
 
     fn scroll_selected_into_view(&self) {
-        let visible = self.visible_indices();
-        let index = visible
+        let Some(row_pos) = self
+            .visible_indices()
             .iter()
-            .position(|field_index| *field_index == self.selected)
-            .unwrap_or_else(|| visible.len().saturating_sub(1));
-        self.scroll_handle
-            .scroll_to_item(index, ScrollStrategy::Center);
+            .position(|index| *index == self.selected)
+        else {
+            return;
+        };
+        self.scroll_handle.scroll_to_item(row_pos);
+    }
+
+    pub fn select_group(&mut self, group: SettingsNavGroup) {
+        if self.busy {
+            return;
+        }
+        self.commit_edit();
+        self.clear_search();
+        self.open_dropdown = None;
+        self.active_section = group.default_section();
+        let visible = self.section_indices();
+        self.selected = visible.first().copied().unwrap_or(self.fields.len());
+        self.gc_confirm_armed = false;
+        self.clean_confirm_armed = false;
+        self.selection_anchor = 0;
+        self.scroll_handle.set_offset(gpui::Point::default());
     }
 
     pub fn select_section(&mut self, section: SettingsSection) {
@@ -2712,6 +2873,7 @@ impl SettingsModal {
         }
         self.commit_edit();
         self.clear_search();
+        self.open_dropdown = None;
         self.active_section = section;
         self.selected = self
             .fields
@@ -2730,6 +2892,7 @@ impl SettingsModal {
         }
         self.commit_edit();
         self.clear_search();
+        self.open_dropdown = None;
         self.selected = index.min(self.fields.len());
         self.provider_delete_confirmation = None;
         self.gc_confirm_armed = false;
@@ -2771,8 +2934,211 @@ impl SettingsModal {
             self.edit_snapshot = Some((value.clone(), *cursor, *cursor));
         } else if matches!(field, SettingField::Choice { .. }) {
             self.cycle_choice(1);
+        } else if matches!(field, SettingField::Toggle { .. }) {
+            self.toggle_selected();
         }
         self.scroll_selected_into_view();
+    }
+
+    pub fn toggle_dropdown(&mut self, key: &str) {
+        if self.busy {
+            return;
+        }
+        self.commit_edit();
+        self.clear_search();
+        if self.open_dropdown.as_deref() == Some(key) {
+            self.open_dropdown = None;
+        } else {
+            if let Some(index) = self.fields.iter().position(|f| f.key() == key) {
+                self.selected = index;
+                self.active_section = setting_descriptor(key).section;
+            }
+            self.open_dropdown = Some(key.to_string());
+            self.dropdown_scroll_handle.set_offset(gpui::Point::default());
+        }
+    }
+
+    pub fn select_dropdown_option(&mut self, key: &str, value: &str) {
+        if self.busy {
+            return;
+        }
+        self.open_dropdown = None;
+        let Some(index) = self.fields.iter().position(|f| f.key() == key) else {
+            return;
+        };
+        if value == "__custom__" {
+            self.select_row(index);
+            return;
+        }
+        self.selected = index;
+        self.active_section = setting_descriptor(key).section;
+        self.editing = false;
+        self.edit_snapshot = None;
+        match self.fields.get_mut(index) {
+            Some(SettingField::Text {
+                value: current,
+                cursor,
+                ..
+            }) => {
+                *current = value.to_string();
+                *cursor = current.len();
+            }
+            Some(SettingField::Choice {
+                value: current, ..
+            }) => {
+                *current = Some(value.to_string());
+            }
+            _ => {}
+        }
+        self.error = None;
+    }
+
+    pub fn set_choice(&mut self, index: usize, value: String) {
+        if self.busy {
+            return;
+        }
+        self.commit_edit();
+        self.clear_search();
+        self.open_dropdown = None;
+        self.selected = index.min(self.fields.len());
+        if let Some(SettingField::Choice {
+            key,
+            options,
+            value: current,
+            ..
+        }) = self.fields.get_mut(self.selected)
+        {
+            self.active_section = setting_descriptor(key).section;
+            if options.iter().any(|opt| opt == &value) {
+                *current = Some(value);
+            }
+        }
+        self.error = None;
+    }
+
+    pub fn toggle_bool(&mut self, index: usize) {
+        if self.busy {
+            return;
+        }
+        self.commit_edit();
+        self.clear_search();
+        self.open_dropdown = None;
+        self.selected = index.min(self.fields.len());
+        if let Some(SettingField::Toggle { key, value, .. }) = self.fields.get_mut(self.selected) {
+            self.active_section = setting_descriptor(key).section;
+            *value = !*value;
+        }
+        self.error = None;
+    }
+
+    pub fn set_tool_policy_direct(
+        &mut self,
+        name: &str,
+        mode: ToolPolicyMode,
+    ) -> Option<SettingsAction> {
+        if self.busy {
+            return None;
+        }
+        self.commit_edit();
+        self.clear_search();
+        self.open_dropdown = None;
+        if let Some(index) = self
+            .fields
+            .iter()
+            .position(|f| matches!(f, SettingField::ToolPolicy { name: n, .. } if n == name))
+        {
+            self.selected = index;
+            self.active_section = SettingsSection::Tools;
+        }
+        let Some(SettingField::ToolPolicy { policy, .. }) = self.fields.get(self.selected) else {
+            return None;
+        };
+        if !policy.writable {
+            return None;
+        }
+        self.tool_policy_drafts.insert(name.to_string(), mode);
+        self.busy = true;
+        Some(SettingsAction::SaveToolPolicy(name.to_string(), mode))
+    }
+
+    pub fn toggle_skill_direct(&mut self, name: &str, desired: bool) -> Option<SettingsAction> {
+        if self.busy {
+            return None;
+        }
+        self.commit_edit();
+        self.clear_search();
+        self.open_dropdown = None;
+        if let Some(index) = self
+            .fields
+            .iter()
+            .position(|f| matches!(f, SettingField::Skill { name: n, .. } if n == name))
+        {
+            self.selected = index;
+            self.active_section = SettingsSection::Skills;
+        }
+        self.skill_drafts.insert(name.to_string(), desired);
+        self.busy = true;
+        Some(SettingsAction::ToggleSkill(name.to_string(), desired))
+    }
+
+    pub fn discard(&mut self) {
+        if self.busy {
+            return;
+        }
+        let section = self.active_section;
+        self.commit_edit();
+        self.clear_search();
+        self.open_dropdown = None;
+        self.desktop_preferences = self.desktop_originals.clone();
+        self.tool_policy_drafts.clear();
+        self.skill_drafts.clear();
+        self.provider_drafts.clear();
+        self.provider_delete_confirmation = None;
+        self.gc_confirm_armed = false;
+        self.clean_confirm_armed = false;
+        self.fields.retain(|field| !is_desktop_setting(field.key()));
+        let mut rebuilt = local_setting_fields(&self.desktop_originals);
+        let runtime_fields = std::mem::take(&mut self.fields);
+        for mut field in runtime_fields {
+            let key = field.key().to_string();
+            if let Some(orig) = self.originals.get(&key) {
+                match &mut field {
+                    SettingField::Text { value, cursor, .. }
+                    | SettingField::Number { value, cursor, .. } => {
+                        *value = if orig == "required" || orig == "not set" || orig == "unset" {
+                            String::new()
+                        } else {
+                            orig.clone()
+                        };
+                        *cursor = value.len();
+                    }
+                    SettingField::Choice { value, .. } => {
+                        *value = if orig == "not set" {
+                            None
+                        } else {
+                            Some(orig.clone())
+                        };
+                    }
+                    SettingField::Toggle { value, .. } => {
+                        *value = orig == "enabled";
+                    }
+                    _ => {}
+                }
+            }
+            rebuilt.push(field);
+        }
+        self.fields = rebuilt;
+        if let Some(view) = self.last_view.clone() {
+            self.apply_view(&view);
+        }
+        self.active_section = section;
+        self.selected = self
+            .section_indices()
+            .first()
+            .copied()
+            .unwrap_or(self.fields.len());
+        self.error = None;
+        self.status = Some("Discarded unsaved changes.".to_string());
     }
 
     pub fn selected_action(&self) -> Option<&'static str> {
@@ -3480,59 +3846,55 @@ impl SettingsModal {
         motion: ModalMotion<'_>,
         on_action: SettingsHandler,
     ) -> Stateful<Div> {
+        let filtering = !self.search_query.trim().is_empty();
+        let active_group = self.active_group();
         let mut nav = div()
             .id("settings_navigation")
             .debug_selector(|| "settings_navigation".to_string())
-            .w(px(180.0))
-            .min_w(px(150.0))
+            .w(px(204.0))
+            .min_w(px(176.0))
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(3.0))
             .p(px(12.0))
             .bg(theme.mockup_sidebar)
+            .border_r_1()
+            .border_color(theme.mockup_border)
             .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .text_size(px(MockupTypeScale::FEATURE_LABEL_SIZE))
+                    .px(px(10.0))
+                    .pt(px(4.0))
+                    .pb(px(10.0))
+                    .text_size(px(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.mockup_text)
+                    .text_color(theme.mockup_text_bright)
                     .child("Settings"),
             );
 
-        for section in SettingsSection::ALL {
-            let selected = self.active_section == section;
-            let count = self
-                .fields
-                .iter()
-                .filter(|field| setting_descriptor(field.key()).section == section)
-                .count();
+        for group in SettingsNavGroup::ALL {
+            let selected = !filtering && active_group == group;
+            let group_dirty = self.fields.iter().any(|field| {
+                setting_descriptor(field.key()).section.group() == group && self.is_dirty(field)
+            });
             let handler =
-                settings_click_handler(&on_action, SettingsInteraction::SelectSection(section));
+                settings_click_handler(&on_action, SettingsInteraction::SelectGroup(group));
+            let selector = format!("settings_group_{}", group.id());
+            let debug_selector = selector.clone();
             let mut row = div()
-                .id(SharedString::from(format!(
-                    "settings_section_{}",
-                    section.id()
-                )))
-                .debug_selector(move || format!("settings_section_{}", section.id()))
-                .h(theme.space(40.0))
+                .id(SharedString::from(selector))
+                .debug_selector(move || debug_selector.clone())
+                .h(px(34.0))
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
                 .px(px(10.0))
                 .rounded(px(7.0))
-                .border_1()
-                .border_color(if selected {
-                    theme.accent_blue
-                } else {
-                    gpui::rgba(0x00000000)
-                })
-                .when(selected, |this| this.bg(theme.mockup_hover))
+                .when(selected, |this| this.bg(theme.mockup_seg_active))
                 .when(!selected && !self.busy, |this| {
-                    this.hover(|this| this.bg(theme.mockup_hover))
+                    this.hover(|this| this.bg(theme.mockup_row_hover))
                 })
                 .when(!self.busy, |this| {
                     this.cursor_pointer()
@@ -3541,44 +3903,24 @@ impl SettingsModal {
                 .child(
                     div()
                         .text_size(px(MockupTypeScale::BASE_SIZE))
+                        .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
                         .text_color(if selected {
-                            theme.mockup_text
+                            theme.mockup_text_bright
                         } else {
-                            theme.mockup_session_inactive
+                            theme.mockup_text_muted
                         })
-                        .child(section.title()),
-                )
-                .child(
-                    div()
-                        .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child(count.to_string()),
+                        .child(group.title()),
                 );
+            if group_dirty {
+                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent_blue));
+            }
             if selected {
-                row = modal_press(row, section.id(), motion);
+                row = modal_press(row, group.id(), motion);
             }
             nav = nav.child(row);
         }
 
-        nav.child(
-            div()
-                .mt(px(12.0))
-                .px(px(8.0))
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .text_size(px(MockupTypeScale::HINT_SIZE))
-                .text_color(theme.mockup_text_dim)
-                .child("CONFIG FILE")
-                .child(
-                    div()
-                        .font_family(theme.font_mono()[0].clone())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(self.path.clone()),
-                ),
-        )
+        nav
     }
 
     /// Renders the split settings shell.
@@ -3588,79 +3930,166 @@ impl SettingsModal {
         motion: ModalMotion<'_>,
         on_action: SettingsHandler,
     ) -> Div {
+        let filtering = !self.search_query.trim().is_empty();
+        let active_group = self.active_group();
         let card = div()
             .debug_selector(|| "settings_content".to_string())
-            .w(px(880.0))
+            .w(px(900.0))
             .max_w_full()
-            .h(px(560.0))
+            .h(px(600.0))
             .flex()
             .flex_row()
             .child(self.render_navigation(theme, motion, on_action.clone()));
+
         let mut content = div()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .px(px(20.0))
+            .gap(px(12.0))
+            .px(px(24.0))
             .py(px(18.0));
+
+        let visible_indices = self.visible_indices();
+        let header_title = if filtering {
+            "Search results"
+        } else {
+            active_group.title()
+        };
+        let header_subtitle = if filtering {
+            format!(
+                "{} matching setting{}",
+                visible_indices.len(),
+                if visible_indices.len() == 1 { "" } else { "s" }
+            )
+        } else {
+            active_group.description().to_string()
+        };
+        let close_handler = settings_click_handler(&on_action, SettingsInteraction::Close);
 
         content = content.child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .text_size(px(18.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.mockup_text)
-                                .child(self.active_section.title()),
+                                .text_color(theme.mockup_text_bright)
+                                .child(header_title),
                         )
                         .child(
                             div()
                                 .text_size(px(MockupTypeScale::HINT_SIZE))
                                 .text_color(theme.mockup_text_dim)
-                                .child(self.active_section.description()),
+                                .child(header_subtitle),
                         ),
                 )
                 .child(
                     div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(3.0))
-                        .bg(theme.mockup_hover)
-                        .border_1()
-                        .border_color(theme.mockup_border)
-                        .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child("Esc"),
+                        .id("settings_close_button")
+                        .debug_selector(|| "settings_close_button".to_string())
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(16.0))
+                        .text_color(theme.mockup_text_muted)
+                        .hover(|s| {
+                            s.bg(theme.mockup_row_hover)
+                                .text_color(theme.mockup_text_bright)
+                        })
+                        .cursor_pointer()
+                        .on_click(move |event, window, cx| close_handler(event, window, cx))
+                        .child("×"),
                 ),
         );
+
+        if !filtering && active_group.sections().len() > 1 {
+            let mut subtabs = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .p(px(3.0))
+                .rounded(px(8.0))
+                .bg(theme.mockup_dock)
+                .border_1()
+                .border_color(theme.mockup_dock_border);
+            for &section in active_group.sections() {
+                let is_active = self.active_section == section;
+                let section_dirty = self.fields.iter().any(|field| {
+                    setting_descriptor(field.key()).section == section && self.is_dirty(field)
+                });
+                let handler =
+                    settings_click_handler(&on_action, SettingsInteraction::SelectSection(section));
+                let sec_id = format!("settings_section_{}", section.id());
+                let sec_debug = sec_id.clone();
+                let mut tab = div()
+                    .id(SharedString::from(sec_id))
+                    .debug_selector(move || sec_debug.clone())
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .when(is_active, |this| {
+                        this.bg(theme.mockup_seg_active)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text_bright)
+                    })
+                    .when(!is_active, |this| {
+                        this.text_color(theme.mockup_text_muted)
+                            .when(!self.busy, |this| this.hover(|s| s.bg(theme.mockup_row_hover)))
+                    })
+                    .when(!self.busy, |this| {
+                        this.cursor_pointer()
+                            .on_click(move |event, window, cx| handler(event, window, cx))
+                    })
+                    .child(section.title());
+                if section_dirty {
+                    tab = tab.child(
+                        div()
+                            .w(px(5.0))
+                            .h(px(5.0))
+                            .rounded_full()
+                            .bg(theme.accent_blue),
+                    );
+                }
+                subtabs = subtabs.child(tab);
+            }
+            content = content.child(subtabs);
+        }
 
         let search_handler = settings_click_handler(&on_action, SettingsInteraction::FocusSearch);
         let search = div()
             .id("settings_search")
             .debug_selector(|| "settings_search".to_string())
             .w_full()
-            .min_h(px(38.0))
+            .h(px(36.0))
             .flex()
             .items_center()
             .gap(px(10.0))
-            .px(px(11.0))
+            .px(px(12.0))
             .rounded(px(8.0))
-            .bg(theme.mockup_sidebar)
+            .bg(theme.mockup_dock)
             .border_1()
             .border_color(if self.searching {
                 theme.accent_blue
             } else {
-                theme.mockup_border
+                theme.mockup_dock_border
             })
             .when(!self.busy, |this| {
                 this.cursor_pointer()
@@ -3678,15 +4107,14 @@ impl SettingsModal {
                 )
                 .flex_1()
                 .min_w_0()
-                .font_family(theme.font_mono()[0].clone())
                 .text_size(px(MockupTypeScale::BASE_SIZE)),
             )
             .child(
                 div()
-                    .px(px(5.0))
+                    .px(px(6.0))
                     .py(px(1.0))
-                    .rounded(px(3.0))
-                    .bg(theme.mockup_hover)
+                    .rounded(px(4.0))
+                    .bg(theme.mockup_pill)
                     .font_family(theme.font_mono()[0].clone())
                     .text_size(px(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
@@ -3697,14 +4125,21 @@ impl SettingsModal {
         if self.load_failed {
             content = content.child(
                 div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(7.0))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_border_strong)
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::BASE_SIZE))
+                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
-                            .child("Runtime settings are unavailable."),
+                            .child("Runtime offline — showing local device settings only."),
                     )
                     .when(self.error.is_some(), |this| {
                         this.child(
@@ -3733,34 +4168,20 @@ impl SettingsModal {
             );
         }
 
-        let visible_indices = self.visible_indices();
         let has_visible_runtime_row = visible_indices.iter().any(|index| {
             self.fields[*index].is_action()
                 || matches!(self.fields[*index], SettingField::Info { .. })
         });
-        if !self.fields.is_empty()
+        let can_show_rows = !self.fields.is_empty()
             && (!self.load_failed
                 || self.active_section.is_local()
-                || !self.search_query.trim().is_empty()
-                || has_visible_runtime_row)
-        {
-            let fields = self.fields.clone();
-            let filtering = !self.search_query.trim().is_empty();
-            let originals = self.originals.clone();
-            let provider_drafts = self.provider_drafts.clone();
-            let provider_delete_confirmation = self.provider_delete_confirmation.clone();
-            let tool_policy_drafts = self.tool_policy_drafts.clone();
-            let skill_drafts = self.skill_drafts.clone();
-            let selected = self.selected;
-            let editing = self.editing && !self.searching;
-            let capturing_keybind = self.capturing_keybind;
-            let selection_anchor = self.selection_anchor;
-            let busy = self.busy;
-            let scroll_handle = self.scroll_handle.clone();
-            let theme = theme.clone();
-            let on_action = on_action.clone();
-            let list_id = format!("settings_rows_{}", self.active_section.id());
-            if visible_indices.is_empty() {
+                || active_group.has_local_settings()
+                || filtering
+                || has_visible_runtime_row);
+        if can_show_rows {
+            if visible_indices.is_empty()
+                && !(active_group == SettingsNavGroup::Storage && !filtering)
+            {
                 let message = if filtering {
                     format!("No settings match “{}”", self.search_query.trim())
                 } else {
@@ -3778,140 +4199,178 @@ impl SettingsModal {
                         .child(message),
                 );
             } else {
-                let list = uniform_list(
-                    SharedString::from(list_id),
-                    visible_indices.len(),
-                    move |range, _window, cx| {
-                        let motion = ModalMotion {
-                            owner: motion.owner,
-                            cx,
-                        };
-                        range
-                            .map(|row_index| {
-                                let index = visible_indices[row_index];
-                                render_setting_row(
-                                    &fields[index],
-                                    index,
-                                    index == selected,
-                                    editing,
-                                    capturing_keybind,
-                                    selection_anchor,
-                                    busy,
-                                    filtering,
-                                    &originals,
-                                    &provider_drafts,
-                                    &tool_policy_drafts,
-                                    &skill_drafts,
-                                    provider_delete_confirmation.as_deref(),
-                                    &theme,
-                                    motion,
-                                    on_action.clone(),
-                                )
-                                .into_any_element()
-                            })
-                            .collect::<Vec<_>>()
-                    },
-                )
-                .track_scroll(scroll_handle)
-                .w_full()
-                .h_full();
-                content = content.child(
-                    div()
-                        .debug_selector(|| "settings_list".to_string())
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_hidden()
-                        .child(list),
-                );
+                let mut list = div()
+                    .id("settings_list")
+                    .debug_selector(|| "settings_list".to_string())
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .flex()
+                    .flex_col()
+                    .pr(px(4.0));
+
+                let selected_provider = self.fields.iter().find_map(|field| match field {
+                    SettingField::Text { key, value, .. } if *key == "model.cloudProvider" => {
+                        Some(value.as_str())
+                    }
+                    _ => None,
+                });
+
+                for &index in &visible_indices {
+                    let field = &self.fields[index];
+                    let row_el = render_setting_row(
+                        field,
+                        index,
+                        index == self.selected,
+                        self.editing && !self.searching,
+                        self.capturing_keybind,
+                        self.selection_anchor,
+                        self.busy,
+                        filtering,
+                        self.open_dropdown.as_deref() == Some(field.key()),
+                        &self.dropdown_scroll_handle,
+                        &self.model_catalog,
+                        &self.providers,
+                        selected_provider,
+                        &self.originals,
+                        &self.provider_drafts,
+                        &self.tool_policy_drafts,
+                        &self.skill_drafts,
+                        self.provider_delete_confirmation.as_deref(),
+                        theme,
+                        motion,
+                        on_action.clone(),
+                    );
+                    list = list.child(row_el);
+                }
+
+                if !filtering && self.active_section == SettingsSection::Retention {
+                    list = list.child(render_storage_paths_block(
+                        &self.path,
+                        &self.workspace,
+                        &self.data_dir,
+                        theme,
+                    ));
+                }
+
+                content = content.child(list);
             }
         }
 
         let dirty = self.dirty_count();
         let validation_error = self.validation_error();
-        let save_selected = self.selected == self.fields.len();
-        content = content.child(modal_press(
+        let save_ready = dirty > 0 && validation_error.is_none();
+        let footer_note = if let Some(err) = &validation_error {
+            (err.clone(), theme.rose_fg())
+        } else if let Some(err) = &self.error {
+            (err.clone(), theme.rose_fg())
+        } else if let Some(status) = &self.status {
+            (status.clone(), theme.accent_blue)
+        } else if dirty > 0 {
+            (
+                format!("{dirty} unsaved change{}", if dirty == 1 { "" } else { "s" }),
+                theme.mockup_text_muted,
+            )
+        } else {
+            ("All changes saved".to_string(), theme.mockup_text_dim)
+        };
+
+        let mut actions = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+        if dirty > 0 && !self.busy {
+            let discard_handler = settings_click_handler(&on_action, SettingsInteraction::Discard);
+            actions = actions.child(modal_press(
+                div()
+                    .id("settings_discard_button")
+                    .debug_selector(|| "settings_discard_button".into())
+                    .h(px(30.0))
+                    .px(px(12.0))
+                    .rounded(px(6.0))
+                    .bg(theme.mockup_pill)
+                    .border_1()
+                    .border_color(theme.mockup_border_strong)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text_muted)
+                    .hover(|s| {
+                        s.bg(theme.mockup_pill_hover)
+                            .text_color(theme.mockup_text_bright)
+                    })
+                    .cursor_pointer()
+                    .on_click(move |event, window, cx| discard_handler(event, window, cx))
+                    .child("Discard"),
+                "settings_discard_press",
+                motion,
+            ));
+        }
+        actions = actions.child(modal_press(
             div()
                 .id("settings_save_row")
                 .debug_selector(|| "settings_save_row".into())
-                .w_full()
+                .h(px(30.0))
+                .px(px(14.0))
+                .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .justify_between()
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if save_selected {
+                .justify_center()
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .bg(if save_ready {
                     theme.accent_blue
                 } else {
-                    theme.mockup_border
+                    theme.mockup_pill
                 })
-                .when(save_selected, |c| c.bg(theme.mockup_hover))
-                .when(!save_selected, |c| c.hover(|s| s.bg(theme.mockup_hover)))
+                .border_1()
+                .border_color(if save_ready {
+                    theme.accent_blue
+                } else {
+                    theme.mockup_border_strong
+                })
+                .text_color(if save_ready {
+                    rgb(0x0b0b0c)
+                } else {
+                    theme.mockup_text_dim
+                })
                 .cursor_pointer()
                 .on_click(move |event, window, cx| {
                     on_action(SettingsInteraction::Save, event, window, cx)
                 })
-                .child(
-                    div()
-                        .text_size(px(MockupTypeScale::BASE_SIZE))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if dirty > 0 {
-                            theme.mockup_text
-                        } else {
-                            theme.mockup_text_dim
-                        })
-                        .child(if validation_error.is_some() {
-                            "Fix invalid values".to_string()
-                        } else if dirty > 0 {
-                            format!("Save changes ({dirty})")
-                        } else {
-                            "No changes".to_string()
-                        }),
-                )
-                .child(
-                    div()
-                        .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child("Enter"),
-                ),
+                .child(if validation_error.is_some() {
+                    "Fix errors".to_string()
+                } else if dirty > 0 {
+                    format!("Save ({dirty})")
+                } else {
+                    "Saved".to_string()
+                }),
             "settings_save_press",
             motion,
         ));
 
-        if let Some(status) = &self.status {
-            content = content.child(
-                div()
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.accent_blue)
-                    .child(status.clone()),
-            );
-        }
-        if let Some(error) = &self.error {
-            content = content.child(
-                div()
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.rose_fg())
-                    .child(error.clone()),
-            );
-        }
-
         content = content.child(
             div()
+                .w_full()
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(theme.mockup_border)
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::HINT_SIZE))
-                .text_color(theme.mockup_text_dim)
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
                 .child(
-                    "↑↓ rows · PgUp/PgDn sections · / search · Enter open/edit · ←→ adjust · Esc cancel",
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_color(footer_note.1)
+                        .child(footer_note.0),
                 )
-                .child("Appearance, motion, display, keyboard & notifications · saved locally on this device")
-                .child(format!("Workspace · {}", self.workspace))
-                .child(format!("Data · {}", self.data_dir)),
+                .child(actions),
         );
 
         card.child(content)
@@ -3927,6 +4386,436 @@ fn settings_click_handler(
     std::rc::Rc::new(move |event, window, cx| on_action(interaction.clone(), event, window, cx))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DropdownOption {
+    value: String,
+    label: String,
+    meta: Option<String>,
+}
+
+fn is_dropdown_text_key(key: &str) -> bool {
+    matches!(
+        key,
+        "model.cloudProvider" | "model.cloudModelId" | "model.localModelId"
+    )
+}
+
+fn is_toggle_choice(options: &[String]) -> bool {
+    options.len() == 2
+        && options.iter().any(|opt| opt == "enabled")
+        && options.iter().any(|opt| opt == "disabled")
+}
+
+fn dropdown_options_for_field(
+    field: &SettingField,
+    model_catalog: &[super::ModelEntry],
+    providers: &ProvidersState,
+    selected_provider: Option<&str>,
+) -> Vec<DropdownOption> {
+    match field {
+        SettingField::Text { key, .. } if *key == "model.cloudProvider" => {
+            let mut opts = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            if let ProvidersState::Ready(_, list) = providers {
+                for p in list {
+                    if seen.insert(p.id.to_lowercase()) {
+                        opts.push(DropdownOption {
+                            value: p.id.clone(),
+                            label: if p.name.is_empty() {
+                                p.id.clone()
+                            } else {
+                                p.name.clone()
+                            },
+                            meta: Some(if p.credential_configured {
+                                "configured".to_string()
+                            } else {
+                                p.id.clone()
+                            }),
+                        });
+                    }
+                }
+            }
+            for model in model_catalog.iter().filter(|m| !m.is_local) {
+                if !model.provider.trim().is_empty()
+                    && seen.insert(model.provider.trim().to_lowercase())
+                {
+                    opts.push(DropdownOption {
+                        value: model.provider.clone(),
+                        label: model.provider.clone(),
+                        meta: Some("catalog".to_string()),
+                    });
+                }
+            }
+            if opts.is_empty() {
+                for fallback in ["anthropic", "openai", "gemini", "openrouter", "custom"] {
+                    opts.push(DropdownOption {
+                        value: fallback.to_string(),
+                        label: fallback.to_string(),
+                        meta: None,
+                    });
+                }
+            }
+            opts.push(DropdownOption {
+                value: "__custom__".to_string(),
+                label: "Custom provider…".to_string(),
+                meta: Some("type id".to_string()),
+            });
+            opts
+        }
+        SettingField::Text { key, .. } if *key == "model.cloudModelId" => {
+            let mut models: Vec<&super::ModelEntry> =
+                model_catalog.iter().filter(|m| !m.is_local).collect();
+            let provider_filter = selected_provider
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("custom"));
+            if let Some(target_provider) = provider_filter {
+                models.sort_by_key(|m| !m.provider.eq_ignore_ascii_case(target_provider));
+            }
+            let mut opts: Vec<DropdownOption> = models
+                .into_iter()
+                .map(|m| DropdownOption {
+                    value: m.id.clone(),
+                    label: if m.display_name.trim().is_empty() {
+                        m.id.clone()
+                    } else {
+                        m.display_name.clone()
+                    },
+                    meta: Some(m.provider.clone()),
+                })
+                .collect();
+            opts.push(DropdownOption {
+                value: "__custom__".to_string(),
+                label: "Custom model ID…".to_string(),
+                meta: Some("type id".to_string()),
+            });
+            opts
+        }
+        SettingField::Text { key, .. } if *key == "model.localModelId" => {
+            let mut opts: Vec<DropdownOption> = model_catalog
+                .iter()
+                .filter(|m| m.is_local)
+                .map(|m| DropdownOption {
+                    value: m.id.clone(),
+                    label: if m.display_name.trim().is_empty() {
+                        m.id.clone()
+                    } else {
+                        m.display_name.clone()
+                    },
+                    meta: Some(if m.provider.is_empty() {
+                        "local".to_string()
+                    } else {
+                        m.provider.clone()
+                    }),
+                })
+                .collect();
+            opts.push(DropdownOption {
+                value: "__custom__".to_string(),
+                label: "Custom local model…".to_string(),
+                meta: Some("type id".to_string()),
+            });
+            opts
+        }
+        SettingField::Choice { options, .. } => options
+            .iter()
+            .map(|opt| DropdownOption {
+                value: opt.clone(),
+                label: opt.clone(),
+                meta: None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn render_toggle_switch(
+    id: impl Into<SharedString>,
+    debug_selector_str: String,
+    checked: bool,
+    busy: bool,
+    theme: &HermesTheme,
+    on_click: crate::ui::modals::text_input::ModalClickHandler,
+) -> Stateful<Div> {
+    let mut track = div()
+        .id(id.into())
+        .debug_selector(move || debug_selector_str.clone())
+        .w(px(36.0))
+        .h(px(20.0))
+        .rounded_full()
+        .p(px(2.0))
+        .flex()
+        .items_center()
+        .when(checked, |this| {
+            this.justify_end()
+                .bg(theme.accent_blue)
+                .border_1()
+                .border_color(theme.accent_blue)
+        })
+        .when(!checked, |this| {
+            this.justify_start()
+                .bg(theme.mockup_track)
+                .border_1()
+                .border_color(theme.mockup_border_strong)
+        })
+        .child(
+            div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
+                .bg(if checked {
+                    rgb(0x0b0b0c)
+                } else {
+                    theme.mockup_text_muted
+                }),
+        );
+    if !busy {
+        track = track
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                on_click(event, window, cx);
+            });
+    } else {
+        track = track.opacity(0.5);
+    }
+    track
+}
+
+fn render_segmented_pills(
+    prefix: &str,
+    options: &[(String, String)],
+    active: Option<&str>,
+    busy: bool,
+    theme: &HermesTheme,
+    make_handler: impl Fn(&str) -> crate::ui::modals::text_input::ModalClickHandler,
+) -> Div {
+    let mut dock = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(7.0))
+        .bg(theme.mockup_dock)
+        .border_1()
+        .border_color(theme.mockup_dock_border);
+
+    for (val, label) in options {
+        let is_active = active == Some(val.as_str());
+        let selector = format!("{prefix}_{val}");
+        let debug_sel = selector.clone();
+        let handler = make_handler(val);
+        let mut btn = div()
+            .id(SharedString::from(selector))
+            .debug_selector(move || debug_sel.clone())
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .when(is_active, |this| {
+                this.bg(theme.mockup_seg_active)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text_bright)
+            })
+            .when(!is_active, |this| {
+                this.text_color(theme.mockup_text_muted)
+                    .when(!busy, |this| this.hover(|s| s.bg(theme.mockup_row_hover)))
+            })
+            .child(label.clone());
+        if !busy {
+            btn = btn
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    handler(event, window, cx);
+                });
+        }
+        dock = dock.child(btn);
+    }
+    dock
+}
+
+fn render_dropdown_menu(
+    key: &str,
+    current_value: Option<&str>,
+    options: &[DropdownOption],
+    scroll_handle: &gpui::ScrollHandle,
+    busy: bool,
+    theme: &HermesTheme,
+    on_action: &SettingsHandler,
+) -> Stateful<Div> {
+    let menu_id = format!("settings_dropdown_menu_{key}");
+    let menu_debug = menu_id.clone();
+    let mut menu = div()
+        .id(SharedString::from(menu_id))
+        .debug_selector(move || menu_debug.clone())
+        .w_full()
+        .mt(px(4.0))
+        .mb(px(6.0))
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .bg(theme.mockup_dock)
+        .border_1()
+        .border_color(theme.mockup_border_strong)
+        .max_h(px(210.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll_handle)
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
+
+    for (opt_idx, opt) in options.iter().enumerate() {
+        let is_current = opt.value != "__custom__" && current_value == Some(opt.value.as_str());
+        let opt_id = format!("settings_dropdown_opt_{key}_{opt_idx}");
+        let opt_debug = opt_id.clone();
+        let handler = settings_click_handler(
+            on_action,
+            SettingsInteraction::SelectDropdownOption(key.to_string(), opt.value.clone()),
+        );
+        let mut item = div()
+            .id(SharedString::from(opt_id))
+            .debug_selector(move || opt_debug.clone())
+            .w_full()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .when(is_current, |this| this.bg(theme.mockup_seg_active))
+            .when(!is_current && !busy, |this| {
+                this.hover(|s| s.bg(theme.mockup_row_hover))
+            })
+            .when(!busy, |this| {
+                this.cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    })
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(MockupTypeScale::BASE_SIZE))
+                            .when(is_current, |this| this.font_weight(FontWeight::MEDIUM))
+                            .text_color(if opt.value == "__custom__" {
+                                theme.accent_blue
+                            } else if is_current {
+                                theme.mockup_text_bright
+                            } else {
+                                theme.mockup_text
+                            })
+                            .child(opt.label.clone()),
+                    )
+                    .when_some(opt.meta.clone(), |this, meta| {
+                        this.child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(theme.mockup_pill)
+                                .text_size(px(10.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child(meta),
+                        )
+                    }),
+            );
+        if is_current {
+            item = item.child(
+                div()
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_color(theme.accent_blue)
+                    .child("✓"),
+            );
+        } else if opt.value != "__custom__" && opt.value != opt.label {
+            item = item.child(
+                div()
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(px(10.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(opt.value.clone()),
+            );
+        }
+        menu = menu.child(item);
+    }
+
+    menu
+}
+
+fn render_storage_paths_block(
+    path: &str,
+    workspace: &str,
+    data_dir: &str,
+    theme: &HermesTheme,
+) -> Div {
+    let mut block = div()
+        .w_full()
+        .pt(px(16.0))
+        .pb(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .pb(px(6.0))
+                .px(px(6.0))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.mockup_text_dim)
+                .child("PATHS"),
+        );
+
+    for (label, val) in [
+        ("Config file", path),
+        ("Workspace", workspace),
+        ("Data directory", data_dir),
+    ] {
+        let display = if val.trim().is_empty() { "—" } else { val };
+        block = block.child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .child(
+                    div()
+                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_right()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .child(display.to_string()),
+                ),
+        );
+    }
+    block
+}
+
 fn render_setting_row(
     field: &SettingField,
     index: usize,
@@ -3936,6 +4825,11 @@ fn render_setting_row(
     selection_anchor: usize,
     busy: bool,
     filtering: bool,
+    dropdown_open: bool,
+    dropdown_scroll_handle: &gpui::ScrollHandle,
+    model_catalog: &[super::ModelEntry],
+    providers: &ProvidersState,
+    selected_provider: Option<&str>,
     originals: &HashMap<String, String>,
     provider_drafts: &HashMap<String, ProviderDraft>,
     tool_policy_drafts: &HashMap<String, ToolPolicyMode>,
@@ -3944,7 +4838,7 @@ fn render_setting_row(
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
     on_action: SettingsHandler,
-) -> Stateful<Div> {
+) -> Div {
     let dirty = !matches!(
         field,
         SettingField::Info { .. }
@@ -3952,33 +4846,136 @@ fn render_setting_row(
             | SettingField::ToolPolicy { .. }
             | SettingField::Skill { .. }
     ) && field.display() != originals.get(field.key()).cloned().unwrap_or_default();
-    let mut value = match field {
+
+    let dropdown_options = if dropdown_open {
+        dropdown_options_for_field(field, model_catalog, providers, selected_provider)
+    } else {
+        Vec::new()
+    };
+
+    let control: AnyElement = match field {
         SettingField::Text {
+            key,
             value,
             cursor,
             required,
             ..
         } => {
-            if selected && editing {
-                crate::ui::modals::text_input::input_content(
-                    value,
-                    *cursor,
-                    selection_anchor,
-                    if *required { "required" } else { "not set" },
-                    false,
-                    !busy,
-                    theme,
-                )
-            } else if value.is_empty() {
-                div().text_color(theme.mockup_text_dim).child(if *required {
-                    "required"
+            if is_dropdown_text_key(key) && !(selected && editing) {
+                let trigger_id = format!("settings_dropdown_{key}");
+                let trigger_debug = trigger_id.clone();
+                let handler = settings_click_handler(
+                    &on_action,
+                    SettingsInteraction::ToggleDropdown((*key).to_string()),
+                );
+                let display_text = if value.is_empty() {
+                    if *required {
+                        "Select…".to_string()
+                    } else {
+                        "not set".to_string()
+                    }
                 } else {
-                    "not set"
-                })
+                    model_catalog
+                        .iter()
+                        .find(|m| m.id == *value)
+                        .filter(|m| !m.display_name.trim().is_empty())
+                        .map(|m| m.display_name.clone())
+                        .unwrap_or_else(|| value.clone())
+                };
+                div()
+                    .id(SharedString::from(trigger_id))
+                    .debug_selector(move || trigger_debug.clone())
+                    .h(px(28.0))
+                    .max_w(px(240.0))
+                    .px(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(theme.mockup_pill)
+                    .border_1()
+                    .border_color(if dropdown_open {
+                        theme.accent_blue
+                    } else {
+                        theme.mockup_border_strong
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(!busy, |this| {
+                        this.cursor_pointer()
+                            .hover(|s| s.bg(theme.mockup_pill_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |event, window, cx| {
+                                cx.stop_propagation();
+                                handler(event, window, cx);
+                            })
+                    })
+                    .child(
+                        div()
+                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_color(if value.is_empty() {
+                                theme.mockup_text_dim
+                            } else {
+                                theme.mockup_text_bright
+                            })
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(display_text),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(if dropdown_open { "⌃" } else { "⌄" }),
+                    )
+                    .into_any_element()
+            } else if selected && editing {
+                div()
+                    .min_w(px(170.0))
+                    .max_w(px(260.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.accent_blue)
+                    .child(
+                        crate::ui::modals::text_input::input_content(
+                            value,
+                            *cursor,
+                            selection_anchor,
+                            if *required { "required" } else { "not set" },
+                            false,
+                            !busy,
+                            theme,
+                        )
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(MockupTypeScale::HINT_SIZE)),
+                    )
+                    .into_any_element()
             } else {
                 div()
-                    .text_color(theme.mockup_text_bright)
-                    .child(value.clone())
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_dock_border)
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_color(if value.is_empty() {
+                        theme.mockup_text_dim
+                    } else {
+                        theme.mockup_text_bright
+                    })
+                    .child(if value.is_empty() {
+                        if *required {
+                            "required".to_string()
+                        } else {
+                            "not set".to_string()
+                        }
+                    } else {
+                        value.clone()
+                    })
+                    .into_any_element()
             }
         }
         SettingField::Number {
@@ -3989,55 +4986,145 @@ fn render_setting_row(
             ..
         } => {
             if selected && editing {
-                crate::ui::modals::text_input::input_content(
-                    value,
-                    *cursor,
-                    selection_anchor,
-                    &format!("{min}–{max}"),
-                    false,
-                    !busy,
-                    theme,
-                )
-            } else if value.is_empty() {
                 div()
-                    .text_color(theme.mockup_text_dim)
-                    .child(format!("{min}–{max}"))
+                    .min_w(px(90.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.accent_blue)
+                    .child(
+                        crate::ui::modals::text_input::input_content(
+                            value,
+                            *cursor,
+                            selection_anchor,
+                            &format!("{min}–{max}"),
+                            false,
+                            !busy,
+                            theme,
+                        )
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_size(px(MockupTypeScale::HINT_SIZE)),
+                    )
+                    .into_any_element()
             } else {
                 div()
-                    .text_color(theme.mockup_text_bright)
-                    .child(value.clone())
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_dock_border)
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_color(if value.is_empty() {
+                        theme.mockup_text_dim
+                    } else {
+                        theme.mockup_text_bright
+                    })
+                    .child(if value.is_empty() {
+                        format!("{min}–{max}")
+                    } else {
+                        value.clone()
+                    })
+                    .into_any_element()
             }
         }
-        SettingField::Choice { value, .. } => {
-            let current = value
-                .as_deref()
-                .map(str::to_string)
-                .unwrap_or_else(|| "not set".to_string());
-            div()
-                .text_color(if value.is_none() {
-                    theme.mockup_text_dim
-                } else {
-                    theme.mockup_text_bright
-                })
-                .child(if selected {
-                    format!("‹ {current} ›")
-                } else {
-                    current
-                })
+        SettingField::Choice {
+            key,
+            options,
+            value,
+            ..
+        } => {
+            if is_toggle_choice(options) {
+                let checked = value.as_deref() == Some("enabled");
+                let next_val = if checked { "disabled" } else { "enabled" }.to_string();
+                let handler = settings_click_handler(
+                    &on_action,
+                    SettingsInteraction::SetChoice(index, next_val),
+                );
+                let toggle_id = format!("settings_switch_{key}");
+                render_toggle_switch(toggle_id.clone(), toggle_id, checked, busy, theme, handler)
+                    .into_any_element()
+            } else if !options.is_empty()
+                && options.len() <= 4
+                && options.iter().map(|s| s.len()).sum::<usize>() <= 32
+            {
+                let pairs: Vec<(String, String)> =
+                    options.iter().map(|o| (o.clone(), o.clone())).collect();
+                render_segmented_pills(
+                    &format!("settings_seg_{key}"),
+                    &pairs,
+                    value.as_deref(),
+                    busy,
+                    theme,
+                    |opt| {
+                        settings_click_handler(
+                            &on_action,
+                            SettingsInteraction::SetChoice(index, opt.to_string()),
+                        )
+                    },
+                )
+                .into_any_element()
+            } else {
+                let trigger_id = format!("settings_dropdown_{key}");
+                let trigger_debug = trigger_id.clone();
+                let handler = settings_click_handler(
+                    &on_action,
+                    SettingsInteraction::ToggleDropdown((*key).to_string()),
+                );
+                let current = value.as_deref().unwrap_or("not set").to_string();
+                div()
+                    .id(SharedString::from(trigger_id))
+                    .debug_selector(move || trigger_debug.clone())
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(theme.mockup_pill)
+                    .border_1()
+                    .border_color(if dropdown_open {
+                        theme.accent_blue
+                    } else {
+                        theme.mockup_border_strong
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(!busy, |this| {
+                        this.cursor_pointer()
+                            .hover(|s| s.bg(theme.mockup_pill_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |event, window, cx| {
+                                cx.stop_propagation();
+                                handler(event, window, cx);
+                            })
+                    })
+                    .child(
+                        div()
+                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_color(if value.is_none() {
+                                theme.mockup_text_dim
+                            } else {
+                                theme.mockup_text_bright
+                            })
+                            .child(current),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(if dropdown_open { "⌃" } else { "⌄" }),
+                    )
+                    .into_any_element()
+            }
         }
-        SettingField::Toggle { value, .. } => {
-            let label = if *value { "enabled" } else { "disabled" };
-            div()
-                .text_color(if selected {
-                    theme.accent_blue
-                } else {
-                    theme.mockup_text_bright
-                })
-                .child(if selected {
-                    format!("‹ {label} ›")
-                } else {
-                    label.to_string()
-                })
+        SettingField::Toggle { key, value, .. } => {
+            let handler =
+                settings_click_handler(&on_action, SettingsInteraction::ToggleBool(index));
+            let switch_id = format!("settings_switch_{key}");
+            render_toggle_switch(switch_id.clone(), switch_id, *value, busy, theme, handler)
+                .into_any_element()
         }
         SettingField::Keybind { value, .. } => {
             let capturing = capturing_keybind == Some(field.key());
@@ -4046,31 +5133,60 @@ fn render_setting_row(
                 .map(shortcuts::display_keystroke)
                 .unwrap_or_else(|| "Unbound".to_string());
             div()
+                .px(px(9.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(theme.mockup_pill)
+                .border_1()
+                .border_color(if capturing {
+                    theme.accent_blue
+                } else {
+                    theme.mockup_border_strong
+                })
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(MockupTypeScale::HINT_SIZE))
                 .text_color(if capturing || value.is_none() {
                     theme.accent_blue
                 } else {
                     theme.mockup_text_bright
                 })
                 .child(if capturing {
-                    "Press a shortcut…".to_string()
-                } else if selected {
-                    format!("‹ {current} ›")
+                    "Press keys…".to_string()
                 } else {
                     current
                 })
+                .into_any_element()
         }
         SettingField::Action { value, .. } => div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(theme.mockup_pill)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(theme.accent_blue)
-            .child(format!("{value} →")),
-        SettingField::Info { value, .. } => div().text_color(if value.is_empty() {
-            theme.mockup_text_dim
-        } else {
-            theme.mockup_text_bright
-        }).child(if value.is_empty() {
-            "Read-only".to_string()
-        } else {
-            value.clone()
-        }),
+            .child(format!("{value} →"))
+            .into_any_element(),
+        SettingField::Info { value, .. } => div()
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .bg(theme.mockup_dock)
+            .font_family(theme.font_mono()[0].clone())
+            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .text_color(if value.is_empty() {
+                theme.mockup_text_dim
+            } else {
+                theme.mockup_text_bright
+            })
+            .child(if value.is_empty() {
+                "Read-only".to_string()
+            } else {
+                value.clone()
+            })
+            .into_any_element(),
         SettingField::Provider { provider, .. } => {
             let mut row = div().flex().flex_row().items_center().gap(px(8.0));
             let draft = provider_drafts.get(&provider.id);
@@ -4082,25 +5198,36 @@ fn render_setting_row(
                 && ((!editing_endpoint && provider.credential_writable) || editing_endpoint)
             {
                 row = row.child(
-                    crate::ui::modals::text_input::input_content(
-                        draft.map(|draft| draft.value.as_str()).unwrap_or_default(),
-                        draft.map(|draft| draft.cursor).unwrap_or_default(),
-                        selection_anchor,
-                        if editing_endpoint {
-                            "https://proxy.example/v1 · empty resets"
-                        } else {
-                            "Paste API key or token"
-                        },
-                        !editing_endpoint,
-                        !busy,
-                        theme,
-                    )
-                    .flex_1()
-                    .min_w_0(),
+                    div()
+                        .min_w(px(190.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(theme.mockup_dock)
+                        .border_1()
+                        .border_color(theme.accent_blue)
+                        .child(
+                            crate::ui::modals::text_input::input_content(
+                                draft.map(|draft| draft.value.as_str()).unwrap_or_default(),
+                                draft.map(|draft| draft.cursor).unwrap_or_default(),
+                                selection_anchor,
+                                if editing_endpoint {
+                                    "https://proxy.example/v1 · empty resets"
+                                } else {
+                                    "Paste API key or token"
+                                },
+                                !editing_endpoint,
+                                !busy,
+                                theme,
+                            )
+                            .font_family(theme.font_mono()[0].clone())
+                            .text_size(px(MockupTypeScale::HINT_SIZE)),
+                        ),
                 );
             } else {
                 row = row.child(
                     div()
+                        .text_size(px(MockupTypeScale::HINT_SIZE))
                         .text_color(if provider.credential_configured {
                             theme.mockup_text_bright
                         } else {
@@ -4122,11 +5249,12 @@ fn render_setting_row(
                 let mut endpoint = div()
                     .id(SharedString::from(selector))
                     .debug_selector(move || debug_selector.clone())
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .bg(theme.mockup_pill)
                     .border_1()
-                    .border_color(theme.mockup_border)
+                    .border_color(theme.mockup_border_strong)
                     .text_size(px(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.accent_blue)
                     .cursor_pointer()
@@ -4159,14 +5287,14 @@ fn render_setting_row(
                 let mut remove = div()
                     .id(SharedString::from(selector))
                     .debug_selector(move || debug_selector.clone())
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
                     .border_1()
                     .border_color(if confirming {
                         theme.rose_fg()
                     } else {
-                        theme.mockup_border
+                        theme.mockup_border_strong
                     })
                     .text_size(px(MockupTypeScale::HINT_SIZE))
                     .text_color(if confirming {
@@ -4186,28 +5314,69 @@ fn render_setting_row(
                 }
                 row = row.child(remove);
             }
-            row
+            row.into_any_element()
         }
         SettingField::ToolPolicy { name, policy, .. } => {
-            let draft = tool_policy_drafts.get(name).copied();
-            let label = tool_policy_display(*policy, draft);
-            let value_color = if policy.writable && (selected || draft.is_some()) {
-                theme.accent_blue
+            if !policy.writable {
+                div()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .bg(theme.mockup_dock)
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_color(theme.mockup_text_dim)
+                    .child("Fixed · deny")
+                    .into_any_element()
             } else {
-                theme.mockup_text_dim
-            };
-            div()
-                .text_color(value_color)
-                .child(if selected && policy.writable {
-                    format!("‹ {label} ›")
+                let draft = tool_policy_drafts.get(name).copied();
+                let current_mode = draft.unwrap_or(if policy.is_default {
+                    ToolPolicyMode::Default
                 } else {
-                    label
-                })
+                    policy.mode
+                });
+                let active_str = tool_policy_mode_label(current_mode);
+                let pairs = vec![
+                    ("allow".to_string(), "Allow".to_string()),
+                    ("ask".to_string(), "Ask".to_string()),
+                    ("deny".to_string(), "Deny".to_string()),
+                    ("default".to_string(), "Default".to_string()),
+                ];
+                let tool_name = name.clone();
+                render_segmented_pills(
+                    &format!("settings_tool_seg_{name}"),
+                    &pairs,
+                    Some(active_str),
+                    busy,
+                    theme,
+                    |val| {
+                        let mode = match val {
+                            "allow" => ToolPolicyMode::Allow,
+                            "ask" => ToolPolicyMode::Ask,
+                            "deny" => ToolPolicyMode::Deny,
+                            _ => ToolPolicyMode::Default,
+                        };
+                        settings_click_handler(
+                            &on_action,
+                            SettingsInteraction::SetToolPolicy(tool_name.clone(), mode),
+                        )
+                    },
+                )
+                .into_any_element()
+            }
         }
-        SettingField::Skill { name, enabled, gate, .. } => {
+        SettingField::Skill {
+            name,
+            enabled,
+            gate,
+            ..
+        } => {
             let draft = skill_drafts.get(name).copied();
             let state = draft.unwrap_or(*enabled);
-            let label = if state { "enabled" } else { "disabled" };
+            let switch_handler = settings_click_handler(
+                &on_action,
+                SettingsInteraction::ToggleSkill(name.clone(), !state),
+            );
+            let switch_id = format!("settings_skill_switch_{name}");
             div()
                 .flex()
                 .flex_row()
@@ -4219,30 +5388,17 @@ fn render_setting_row(
                         .text_color(theme.mockup_text_dim)
                         .child(gate.clone()),
                 )
-                .child(
-                    div()
-                        .text_color(if selected || draft.is_some() {
-                            theme.accent_blue
-                        } else {
-                            theme.mockup_text_dim
-                        })
-                        .child(if selected {
-                            format!("‹ {label} ›")
-                        } else {
-                            label.to_string()
-                        }),
-                )
+                .child(render_toggle_switch(
+                    switch_id.clone(),
+                    switch_id,
+                    state,
+                    busy,
+                    theme,
+                    switch_handler,
+                ))
+                .into_any_element()
         }
     };
-    value = value
-        .font_family(theme.font_mono()[0].clone())
-        .text_size(px(MockupTypeScale::INLINE_CODE_SIZE))
-        .when(dirty, |this| this.text_color(theme.accent_blue))
-        .flex_1()
-        .min_w_0()
-        .justify_end()
-        .overflow_hidden()
-        .whitespace_nowrap();
 
     let interaction = match field {
         SettingField::Action { key, .. } => SettingsInteraction::Activate(key),
@@ -4269,26 +5425,59 @@ fn render_setting_row(
         ),
         _ => format!("settings_row_{index}"),
     };
+    let descriptor = setting_descriptor(field.key());
+    let description = match field {
+        SettingField::Info { description, .. } => description.clone(),
+        SettingField::Provider { provider, .. } => provider_description(provider),
+        SettingField::ToolPolicy {
+            risk_class,
+            description,
+            ..
+        } => {
+            format!("{risk_class} · {description}")
+        }
+        SettingField::Skill { description, .. } => description.clone(),
+        _ => descriptor.description.to_string(),
+    };
+
+    let mut label_row = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(MockupTypeScale::BASE_SIZE))
+                .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
+                .text_color(if selected {
+                    theme.mockup_text_bright
+                } else {
+                    theme.mockup_text
+                })
+                .child(field.label().to_string()),
+        );
+    if dirty {
+        label_row =
+            label_row.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(theme.accent_blue));
+    }
+
     let mut row = div()
         .id(SharedString::from(format!("settings_row_{index}")))
         .debug_selector(move || row_selector.clone())
-        .h(theme.space(76.0))
         .w_full()
+        .min_h(px(52.0))
+        .py(px(10.0))
+        .px(px(8.0))
+        .rounded(px(6.0))
+        .border_b_1()
+        .border_color(theme.mockup_border)
         .flex()
-        .flex_col()
-        .justify_center()
-        .gap(theme.space(3.0))
-        .px(theme.space(12.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if selected {
-            theme.accent_blue
-        } else {
-            gpui::rgba(0x00000000)
-        })
-        .when(selected, |this| this.bg(theme.mockup_hover))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .when(selected, |this| this.bg(theme.mockup_row_hover))
         .when(!selected && !busy, |this| {
-            this.hover(|this| this.bg(theme.mockup_hover))
+            this.hover(|this| this.bg(theme.mockup_row_hover))
         })
         .when(!busy, |this| {
             this.cursor_pointer()
@@ -4296,48 +5485,47 @@ fn render_setting_row(
         })
         .child(
             div()
-                .w_full()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
+                .flex_col()
+                .gap(px(2.0))
+                .child(label_row)
                 .child(
                     div()
-                        .text_size(px(MockupTypeScale::BASE_SIZE))
-                        .text_color(if selected {
-                            theme.mockup_text
+                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .child(if filtering {
+                            format!("{} · {}", descriptor.section.title(), description)
                         } else {
-                            theme.mockup_session_inactive
-                        })
-                        .child(field.label().to_string()),
-                )
-                .child(value),
-        );
-    let descriptor = setting_descriptor(field.key());
-    let description = match field {
-        SettingField::Info { description, .. } => description.clone(),
-        SettingField::Provider { provider, .. } => provider_description(provider),
-        SettingField::ToolPolicy { risk_class, description, .. } => {
-            format!("{risk_class} · {description}")
-        }
-        SettingField::Skill { description, .. } => description.clone(),
-        _ => descriptor.description.to_string(),
-    };
-    row = row.child(
-        div()
-            .w_full()
-            .text_size(px(MockupTypeScale::HINT_SIZE))
-            .text_color(theme.mockup_text_dim)
-            .child(if filtering {
-                format!("{} · {}", descriptor.section.title(), description)
-            } else {
-                description.to_string()
-            }),
-    );
+                            description
+                        }),
+                ),
+        )
+        .child(div().flex_shrink_0().flex().items_center().child(control));
+
     if selected {
         row = modal_press(row, "settings_selected_press", motion);
     }
-    row
+
+    let mut wrapper = div().w_full().flex().flex_col().child(row);
+    if dropdown_open && !dropdown_options.is_empty() {
+        let current_val = match field {
+            SettingField::Text { value, .. } => (!value.is_empty()).then_some(value.as_str()),
+            SettingField::Choice { value, .. } => value.as_deref(),
+            _ => None,
+        };
+        wrapper = wrapper.child(render_dropdown_menu(
+            field.key(),
+            current_val,
+            &dropdown_options,
+            dropdown_scroll_handle,
+            busy,
+            theme,
+            &on_action,
+        ));
+    }
+    wrapper
 }
 
 #[cfg(test)]
@@ -5622,59 +6810,36 @@ mod tests {
         let mut modal = SettingsModal::loading();
         modal.apply_view(&sample_view());
 
+        assert_eq!(modal.active_section, SettingsSection::Appearance);
+        assert_eq!(modal.active_group(), SettingsNavGroup::General);
+        assert_eq!(modal.section_indices(), vec![16, 17, 18]);
+        modal.handle_key("down");
+        assert_eq!(modal.selected, 17);
+
+        modal.handle_key("pageup");
+        assert_eq!(modal.active_group(), SettingsNavGroup::Shortcuts);
+        assert_eq!(modal.active_section, SettingsSection::Keyboard);
+        assert_eq!(modal.section_indices().first(), Some(&24));
+
+        modal.handle_key("pageup");
+        assert_eq!(modal.active_group(), SettingsNavGroup::Cloud);
+        assert_eq!(modal.active_section, SettingsSection::Cloud);
+
+        modal.select_group(SettingsNavGroup::Models);
         assert_eq!(modal.active_section, SettingsSection::Model);
         assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 38]);
         modal.handle_key("down");
         assert_eq!(modal.selected, 1);
 
-        modal.handle_key("pageup");
-        assert_eq!(modal.active_section, SettingsSection::Notifications);
-        assert_eq!(
-            modal.section_indices().first(),
-            Some(&14)
-        );
-        assert_eq!(
-            modal.section_indices().last(),
-            Some(&(modal.fields.len() - 12))
-        );
-        assert_eq!(modal.selected, 14);
-
-        modal.handle_key("pageup");
-        assert_eq!(modal.active_section, SettingsSection::Keyboard);
-        assert_eq!(modal.section_indices().first(), Some(&24));
-        let keyboard_count = ShortcutId::ALL
-            .into_iter()
-            .filter(|id| id.available())
-            .count();
-        assert_eq!(
-            modal.section_indices().last(),
-            Some(&(24 + keyboard_count - 1))
-        );
-        assert_eq!(modal.selected, 24);
-
-        modal.handle_key("pageup");
-        assert_eq!(modal.active_section, SettingsSection::MotionDisplay);
-        assert_eq!(modal.section_indices(), vec![19, 20]);
-        assert_eq!(modal.selected, 19);
-        modal.handle_key("down");
-        assert_eq!(modal.selected, 20);
-        modal.handle_key("down");
-        assert_eq!(modal.selected, modal.fields.len());
-        modal.handle_key("down");
-        assert_eq!(modal.selected, 19);
-
-        modal.handle_key("pageup");
-        assert_eq!(modal.active_section, SettingsSection::Appearance);
-        assert_eq!(modal.section_indices(), vec![16, 17, 18]);
-        assert_eq!(modal.selected, 16);
-
         modal.select_section(SettingsSection::Runtime);
         assert_eq!(modal.active_section, SettingsSection::Runtime);
+        assert_eq!(modal.active_group(), SettingsNavGroup::Agent);
         assert_eq!(modal.section_indices(), vec![7]);
         assert_eq!(modal.selected, 7);
 
         modal.select_row(0);
         assert_eq!(modal.active_section, SettingsSection::Model);
+        assert_eq!(modal.active_group(), SettingsNavGroup::Models);
         assert_eq!(modal.selected, 0);
     }
 
@@ -5811,6 +6976,7 @@ mod tests {
     fn test_row_navigation_commits_text_and_preserves_choice_cycling() {
         let mut modal = SettingsModal::loading();
         modal.apply_view(&sample_view());
+        modal.select_section(SettingsSection::Model);
         modal.handle_key("enter");
         modal.push_char("x");
         modal.handle_key("down");
@@ -5959,7 +7125,7 @@ mod tests {
     fn test_save_row_requires_changes_and_is_last() {
         let mut modal = SettingsModal::loading();
         modal.apply_view(&sample_view());
-        assert_eq!(modal.selected, 0);
+        assert_eq!(modal.selected, 16);
         // Navigate to the Save row (last index) with nothing changed.
         modal.selected = modal.fields.len();
         assert_eq!(modal.handle_key("enter"), None);
@@ -5974,5 +7140,44 @@ mod tests {
         assert!(modal.cycle_choice(1));
         modal.selected = modal.fields.len();
         assert_eq!(modal.handle_key("enter"), Some(SettingsAction::Save));
+    }
+
+    #[test]
+    fn test_model_dropdown_selection_and_discard() {
+        let mut modal = SettingsModal::loading();
+        modal.apply_view(&sample_view());
+        modal.set_model_catalog(vec![
+            super::super::ModelEntry::new("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", false),
+            super::super::ModelEntry::new("qwen3-coder:30b", "Qwen 3 Coder 30B", "ollama", true),
+        ]);
+
+        modal.toggle_dropdown("model.cloudModelId");
+        assert_eq!(modal.open_dropdown.as_deref(), Some("model.cloudModelId"));
+
+        modal.select_dropdown_option("model.cloudModelId", "claude-sonnet-4-6");
+        assert!(modal.open_dropdown.is_none());
+        assert_eq!(modal.dirty_count(), 1);
+        assert_eq!(
+            modal.dirty_updates(),
+            serde_json::json!({ "model": { "cloudModelId": "claude-sonnet-4-6" } })
+        );
+
+        // Selecting __custom__ opens inline text editing for arbitrary model ids.
+        modal.toggle_dropdown("model.localModelId");
+        modal.select_dropdown_option("model.localModelId", "__custom__");
+        assert!(modal.editing);
+        assert!(modal.open_dropdown.is_none());
+
+        // Discard restores both desktop and runtime fields.
+        let theme_idx = modal
+            .fields
+            .iter()
+            .position(|f| f.key() == "desktop.theme")
+            .unwrap();
+        modal.set_choice(theme_idx, "midnight".to_string());
+        assert_eq!(modal.dirty_count(), 2);
+        modal.discard();
+        assert_eq!(modal.dirty_count(), 0);
+        assert!(!modal.editing);
     }
 }

@@ -11,7 +11,7 @@
 //! feature destinations, and "Coming soon" badges are not rendered; provider
 //! state is still tracked for events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -118,37 +118,43 @@ pub const SIDEBAR_MAX_WIDTH: f32 = 440.0;
 pub const SIDEBAR_COMPACT_BREAKPOINT: f32 = 1100.0;
 /// Sidebar padding: 18px top, 12px x, 14px bottom.
 pub const SIDEBAR_PADDING_TOP: f32 = 18.0;
-pub const SIDEBAR_PADDING_X: f32 = 12.0;
-pub const SIDEBAR_PADDING_BOTTOM: f32 = 14.0;
-/// Standard `.row` metrics: gap 10, padding 6px 10px, radius 10.
-pub const ROW_GAP: f32 = 10.0;
-pub const ROW_PADDING_X: f32 = 10.0;
-pub const ROW_PADDING_Y: f32 = 6.0;
-pub const ROW_RADIUS: f32 = 10.0;
+pub const SIDEBAR_PADDING_X: f32 = 8.0;
+pub const SIDEBAR_PADDING_BOTTOM: f32 = 10.0;
+/// Left icon rail width inside the sidebar.
+pub const SIDEBAR_RAIL_WIDTH: f32 = 48.0;
+/// Tighter ChatGPT-aligned sidebar typography.
+pub const SIDEBAR_TITLE_SIZE: f32 = 13.5;
+pub const SIDEBAR_HEADER_SIZE: f32 = 12.0;
+/// Standard `.row` metrics: gap 8, padding 4.5px 8px, radius 7.
+pub const ROW_GAP: f32 = 8.0;
+pub const ROW_PADDING_X: f32 = 8.0;
+pub const ROW_PADDING_Y: f32 = 4.5;
+pub const ROW_RADIUS: f32 = 7.0;
 /// New chat row bottom margin.
-pub const NEW_CHAT_MARGIN_BOTTOM: f32 = 8.0;
-/// New chat row plus icon in px.
-pub const NEW_CHAT_ICON: f32 = 16.0;
-/// Search box: padding 7px 12px, gap 10, margin-bottom 22, icons 16.
+pub const NEW_CHAT_MARGIN_BOTTOM: f32 = 6.0;
+/// New chat row icon in px.
+pub const NEW_CHAT_ICON: f32 = 14.5;
+/// Search button icon in px.
 pub const SEARCH_PADDING_X: f32 = 12.0;
 pub const SEARCH_PADDING_Y: f32 = 7.0;
 pub const SEARCH_GAP: f32 = 10.0;
-pub const SEARCH_MARGIN_BOTTOM: f32 = 22.0;
-pub const SEARCH_ICON: f32 = 16.0;
+pub const SEARCH_MARGIN_BOTTOM: f32 = 8.0;
+pub const SEARCH_ICON: f32 = 15.0;
 /// Project/session row icons: folder, chevrons, feature icons.
-pub const PROJECT_ICON: f32 = 16.0;
-pub const CHEVRON_ICON: f32 = 14.0;
-pub const FEATURE_ICON: f32 = 16.0;
-/// Session rows indent: padding-left 18 with a 16px leading slot.
-pub const SESSION_ROW_INDENT: f32 = 18.0;
+pub const PROJECT_ICON: f32 = 15.0;
+pub const CHEVRON_ICON: f32 = 13.0;
+pub const FEATURE_ICON: f32 = 17.0;
+/// Single-level indent for project child sessions (aligns under folder label).
+pub const SESSION_ROW_INDENT: f32 = 22.0;
+pub const SESSION_ROW_HEIGHT: f32 = 27.0;
 pub const SESSION_SLOT: f32 = 16.0;
 /// Running project dot (`.pl`) diameter.
 pub const RUNNING_DOT: f32 = 7.0;
-/// Account footer: padding 12px 8px 0, gap 10, avatar 30 circle.
-pub const ACCOUNT_PADDING_TOP: f32 = 12.0;
-pub const ACCOUNT_PADDING_X: f32 = 8.0;
-pub const ACCOUNT_GAP: f32 = 10.0;
-pub const AVATAR: f32 = 30.0;
+/// Account footer: padding 8px 4px 0, gap 8, avatar 26 circle.
+pub const ACCOUNT_PADDING_TOP: f32 = 8.0;
+pub const ACCOUNT_PADDING_X: f32 = 4.0;
+pub const ACCOUNT_GAP: f32 = 8.0;
+pub const AVATAR: f32 = 26.0;
 
 /// Mockup `ctrl K` (Windows/Linux) / `cmd K` (macOS) sidebar hint.
 pub fn shortcut_hint_for(is_mac: bool) -> &'static str {
@@ -287,6 +293,8 @@ pub struct SidebarView {
     pub collapsed_projects: HashSet<String>,
     /// Project paths whose nested chat list is expanded beyond `PROJECT_CHAT_FOLD_LIMIT`.
     pub expanded_project_chats: HashSet<String>,
+    /// Animated expand/collapse progress (`0.0` collapsed .. `1.0` open) per folder key.
+    pub folder_open_progress: HashMap<String, f32>,
     /// Account footer primary line (email when signed in to HEX cloud).
     pub account_label: String,
     /// Account footer secondary line (cloud/local connection state).
@@ -330,6 +338,7 @@ impl SidebarView {
             projects_list_expanded: false,
             collapsed_projects: HashSet::new(),
             expanded_project_chats: HashSet::new(),
+            folder_open_progress: HashMap::new(),
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
             notebooks_active: false,
@@ -362,6 +371,7 @@ impl SidebarView {
             projects_list_expanded: false,
             collapsed_projects: HashSet::new(),
             expanded_project_chats: HashSet::new(),
+            folder_open_progress: HashMap::new(),
             account_label: "Account".to_string(),
             account_sub: "Local mode".to_string(),
             notebooks_active: false,
@@ -373,13 +383,40 @@ impl SidebarView {
         }
     }
 
-    /// Collapses all project folders so the ChatGPT-style Projects + Recents
-    /// hierarchy stays compact once the user opens or creates a chat.
-    pub fn collapse_all_projects(&mut self) {
-        self.projects_collapsed = true;
+    pub fn is_chats_mode(&self) -> bool {
+        !self.notebooks_active
+            && !self.team_active
+            && !self.extensions_active
+            && !self.tasks_active
+    }
+
+    /// Collapses project folders other than `keep_cwd` (or all folders when
+    /// `keep_cwd` is `None`) so the ChatGPT-style Projects + Recents hierarchy
+    /// stays compact without hiding the folder containing the active chat.
+    pub fn collapse_projects_except(&mut self, keep_cwd: Option<&str>) {
+        let keep = keep_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::Path::new);
+        let active_matches = keep.is_some_and(|k| {
+            self.active_project_path
+                .as_deref()
+                .is_some_and(|p| std::path::Path::new(p) == k)
+        });
+        self.projects_collapsed = !active_matches;
         for project in &self.projects {
-            self.collapsed_projects.insert(project.path.clone());
+            let matches = keep.is_some_and(|k| std::path::Path::new(&project.path) == k);
+            if matches {
+                self.collapsed_projects.remove(&project.path);
+            } else {
+                self.collapsed_projects.insert(project.path.clone());
+            }
         }
+    }
+
+    /// Collapses all project folders.
+    pub fn collapse_all_projects(&mut self) {
+        self.collapse_projects_except(None);
     }
 
     /// Returns `true` when the currently active workspace is a cloud repo.
@@ -460,76 +497,66 @@ impl SidebarView {
         )
     }
 
-    /// New chat `.row`, margin-bottom 8: plus 16 `#e6e6e6` · label flex-1
-    /// 14.5 `#e6e6e6`.
-    fn render_new_chat_row(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
-        let mut row = Self::mockup_row(theme)
+    /// Compact top bar: New chat on the left, subtle search icon on the right.
+    fn render_top_header(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Div {
+        let mut new_chat = div()
             .id("sidebar_new_chat")
             .debug_selector(|| "sidebar_new_chat".to_string())
-            .mb(theme.space(NEW_CHAT_MARGIN_BOTTOM))
+            .flex_1()
+            .min_w_0()
+            .h(px(30.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(theme.space(ROW_GAP))
+            .px(theme.space(ROW_PADDING_X))
+            .rounded(px(ROW_RADIUS))
+            .hover(|s| s.bg(theme.mockup_row_hover))
             .cursor_pointer()
-            .child(Self::tinted_icon("plus", NEW_CHAT_ICON, theme.mockup_text))
+            .child(Self::tinted_icon("pencil", NEW_CHAT_ICON, theme.mockup_text))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(MockupTypeScale::FEATURE_LABEL_SIZE))
+                    .text_size(px(SIDEBAR_TITLE_SIZE))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text)
                     .child("New chat"),
             );
         if let Some(on_new_chat) = &handlers.on_new_chat {
             let on_new_chat = on_new_chat.clone();
-            row = row.on_click(move |event, window, cx| on_new_chat(event, window, cx));
+            new_chat = new_chat.on_click(move |event, window, cx| on_new_chat(event, window, cx));
         }
-        row
-    }
 
-    /// Search box: bg `#1a1a1a`, radius 10, padding 7px 12px, gap 10,
-    /// margin-bottom 22: search 16 · "Search chats" 14.5 flex-1 · shortcut
-    /// hint mono 11.5 (all `#858585`). Clicking opens the command palette.
-    fn render_search_row(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
-        let mut row = div()
+        let mut search_btn = div()
+            .id("sidebar_search")
+            .debug_selector(|| "sidebar_search".to_string())
+            .size(px(30.0))
+            .rounded(px(ROW_RADIUS))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .cursor_pointer()
+            .child(Self::tinted_icon("search", SEARCH_ICON, theme.mockup_text_muted));
+        if let Some(on_search) = &handlers.on_search {
+            let on_search = on_search.clone();
+            search_btn = search_btn.on_click(move |event, window, cx| on_search(event, window, cx));
+        }
+
+        div()
             .w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(theme.space(SEARCH_GAP))
-            .px(theme.space(SEARCH_PADDING_X))
-            .py(theme.space(SEARCH_PADDING_Y))
+            .gap(px(4.0))
             .mb(theme.space(SEARCH_MARGIN_BOTTOM))
-            .rounded(px(ROW_RADIUS))
-            .bg(theme.mockup_row_hover)
-            .cursor_pointer()
-            .id("sidebar_search")
-            .child(Self::tinted_icon("search", SEARCH_ICON, theme.mockup_text_dim))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(MockupTypeScale::SEARCH_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child(if self.session_list.search_query.is_empty() {
-                        "Search chats".to_string()
-                    } else {
-                        self.session_list.search_query.clone()
-                    }),
-            )
-            .child(
-                div()
-                    .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child(shortcut_hint()),
-            );
-        if let Some(on_search) = &handlers.on_search {
-            let on_search = on_search.clone();
-            row = row.on_click(move |event, window, cx| on_search(event, window, cx));
-        }
-        row
+            .child(new_chat)
+            .child(search_btn)
     }
 
-    /// Projects header: padding 0 10px 4px, label 13.5 `#858585`, plus a right-aligned
-    /// `+` button to add/open a project directory.
+    /// Projects header: compact muted label + `+` button to add a project directory.
     fn render_projects_header(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Div {
         let mut add_btn = div()
             .id("sidebar_add_project")
@@ -553,11 +580,12 @@ impl SidebarView {
             .flex_row()
             .items_center()
             .px(theme.space(ROW_PADDING_X))
-            .pb(theme.space(4.0))
+            .pt(theme.space(4.0))
+            .pb(theme.space(2.0))
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(MockupTypeScale::PROJECTS_HEADER_SIZE))
+                    .text_size(px(SIDEBAR_HEADER_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("Projects"),
             )
@@ -608,7 +636,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
                     .text_color(text_color)
                     .child(project.name.clone()),
             );
@@ -663,24 +691,9 @@ impl SidebarView {
                 .into_any_element()
             };
             row = row.child(indicator);
-        } else if session_count > 0 {
-            row = row.child(
-                div()
-                    .text_size(px(MockupTypeScale::PROJECT_COUNT_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child(session_count.to_string()),
-            );
+        } else {
+            let _ = session_count;
         }
-
-        row = row.child(Self::tinted_icon(
-            if is_collapsed {
-                "chevron-right"
-            } else {
-                "chevron-down"
-            },
-            CHEVRON_ICON,
-            theme.mockup_text_dim,
-        ));
 
         if let Some(on_toggle) = &handlers.on_toggle_project_group {
             let on_toggle = on_toggle.clone();
@@ -715,7 +728,7 @@ impl SidebarView {
             .items_center()
             .pl(px(SESSION_ROW_INDENT))
             .pr(px(ROW_PADDING_X))
-            .py(px(4.0))
+            .h(px(SESSION_ROW_HEIGHT))
             .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(theme.mockup_row_hover))
@@ -744,7 +757,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
                     .text_color(theme.mockup_text)
                     .child("Add a project..."),
             );
@@ -766,32 +779,31 @@ impl SidebarView {
         any_running: bool,
         reduced: bool,
     ) -> Stateful<Div> {
-        let running_dot = if any_running {
+        let running_indicator = if any_running {
             let dot = div()
                 .size(px(RUNNING_DOT))
                 .rounded_full()
                 .bg(theme.accent_blue);
             if reduced {
-                dot.into_any_element()
+                Some(dot.into_any_element())
             } else {
-                dot.with_animation(
-                    "sidebar_project_pl",
-                    Animation::new(motion::PULSE_PERIOD).repeat(),
-                    |el, phase| {
-                        let elapsed = Duration::from_secs_f32(
-                            phase * motion::PULSE_PERIOD.as_secs_f32(),
-                        );
-                        el.opacity(motion::pulse_opacity(elapsed))
-                    },
+                Some(
+                    dot.with_animation(
+                        "sidebar_project_pl",
+                        Animation::new(motion::PULSE_PERIOD).repeat(),
+                        |el, phase| {
+                            let elapsed = Duration::from_secs_f32(
+                                phase * motion::PULSE_PERIOD.as_secs_f32(),
+                            );
+                            el.opacity(motion::pulse_opacity(elapsed))
+                        },
+                    )
+                    .into_any_element(),
                 )
-                .into_any_element()
             }
         } else {
-            div()
-                .text_size(px(MockupTypeScale::PROJECT_COUNT_SIZE))
-                .text_color(theme.mockup_text_dim)
-                .child(session_count.to_string())
-                .into_any_element()
+            let _ = session_count;
+            None
         };
 
         let active_icon = project_icon_name(self.active_project_is_cloud());
@@ -812,20 +824,11 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
                     .text_color(theme.mockup_text)
                     .child(self.workspace_name.clone()),
             )
-            .child(running_dot)
-            .child(Self::tinted_icon(
-                if self.projects_collapsed {
-                    "chevron-right"
-                } else {
-                    "chevron-down"
-                },
-                CHEVRON_ICON,
-                theme.mockup_text_dim,
-            ));
+            .when_some(running_indicator, |r, dot| r.child(dot));
         if let Some(on_toggle_project) = &handlers.on_toggle_project {
             let on_toggle_project = on_toggle_project.clone();
             row = row.on_click(move |event, window, cx| on_toggle_project(event, window, cx));
@@ -899,10 +902,23 @@ impl SidebarView {
         let mut row = Self::mockup_row(theme)
             .id(SharedString::from(format!("sidebar_session_{}", session.id)))
             .group("sidebar_session_row")
+            .h(px(SESSION_ROW_HEIGHT))
+            .py(px(0.0))
             .cursor_pointer()
             .when(indented, |s| s.pl(px(SESSION_ROW_INDENT)))
             .when(is_active, |s| s.bg(theme.mockup_hover))
-            .when(indented || running, |s| {
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
+                    .when(is_active, |s| s.text_color(theme.mockup_text))
+                    .when(!is_active, |s| s.text_color(theme.mockup_session_inactive))
+                    .when(session.is_pinned, |s| s.font_weight(FontWeight::MEDIUM))
+                    .child(session.title.clone()),
+            )
+            .when(running, |s| {
                 s.child(
                     div()
                         .w(px(SESSION_SLOT))
@@ -914,17 +930,6 @@ impl SidebarView {
                         .child(slot),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
-                    .when(is_active, |s| s.text_color(theme.mockup_text))
-                    .when(!is_active, |s| s.text_color(theme.mockup_session_inactive))
-                    .when(session.is_pinned, |s| s.font_weight(FontWeight::MEDIUM))
-                    .child(session.title.clone()),
-            )
             .child(
                 // Row actions appear on hover only (paint trick: the icon is
                 // always laid out but transparent until group hover). The
@@ -1010,7 +1015,7 @@ impl SidebarView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
                     .text_color(theme.mockup_session_inactive)
                     .child(session.title.clone()),
             )
@@ -1029,156 +1034,163 @@ impl SidebarView {
         row
     }
 
-    /// Live operator queue: border-top `#222`, padding-top 10, full-bleed
-    /// (margin 0 −12px, padding-x 12), with the unresolved approval count.
-    fn render_features_block(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Div {
-        let needs_you = self
-            .feature_row(
-                theme,
-                "needs_you_row",
-                "Needs you",
-                "bell",
-                handlers.on_needs_you.clone(),
-            )
-            .when(self.pending_approvals_visible, |c| {
-                c.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(MockupTypeScale::CHIP_SIZE))
-                        .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
-                        .rounded(px(6.0))
-                        .px_2()
-                        .when(self.pending_approvals > 0, |c| {
-                            c.text_color(theme.accent_blue)
-                                .bg(theme.mockup_accent_chip_bg)
-                        })
-                        .when(self.pending_approvals == 0, |c| {
-                            c.text_color(theme.mockup_text_muted).bg(theme.mockup_chip)
-                        })
-                        .child(self.pending_approvals.to_string()),
-                )
-            });
+    /// Left 48px icon rail for top-level app modes (Chats, Notebooks, Teams,
+    /// Extensions, Tasks) and the Needs-you alert bell.
+    fn render_icon_rail(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
+        let chats_active = !self.notebooks_active
+            && !self.team_active
+            && !self.extensions_active
+            && !self.tasks_active;
 
-        let notebooks = self
-            .feature_row(
-                theme,
-                "notebooks",
-                "Notebooks",
-                "notebooks",
-                handlers.on_notebooks.clone(),
-            )
-            .when(self.notebooks_count > 0, |c| {
-                c.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(MockupTypeScale::CHIP_SIZE))
-                        .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
-                        .rounded(px(6.0))
-                        .px_2()
-                        .text_color(theme.mockup_text_muted)
-                        .bg(theme.mockup_chip)
-                        .child(self.notebooks_count.to_string()),
-                )
-            })
-            .when(self.notebooks_active, |row| {
-                row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
-            });
+        let chats_btn = self.rail_icon_button(
+            theme,
+            "sidebar_rail_chats",
+            "chat",
+            chats_active,
+            false,
+            handlers.on_new_chat.clone(),
+        );
+        let notebooks_btn = self.rail_icon_button(
+            theme,
+            "feature_notebooks",
+            "notebooks",
+            self.notebooks_active,
+            false,
+            handlers.on_notebooks.clone(),
+        );
+        let teams_btn = self.rail_icon_button(
+            theme,
+            "feature_teams",
+            "team",
+            self.team_active,
+            false,
+            handlers.on_teams.clone(),
+        );
+        let extensions_btn = self.rail_icon_button(
+            theme,
+            "feature_extensions",
+            "extensions",
+            self.extensions_active,
+            false,
+            handlers.on_extensions.clone(),
+        );
+        let tasks_btn = self.rail_icon_button(
+            theme,
+            "feature_tasks",
+            "bolt",
+            self.tasks_active,
+            false,
+            handlers.on_tasks.clone(),
+        );
+        let needs_you_btn = self.rail_icon_button(
+            theme,
+            "feature_needs_you_row",
+            "bell",
+            false,
+            self.pending_approvals_visible && self.pending_approvals > 0,
+            handlers.on_needs_you.clone(),
+        );
 
-        let extensions = self
-            .feature_row(
-                theme,
-                "extensions",
-                "Extensions",
-                "extensions",
-                handlers.on_extensions.clone(),
-            )
-            .when(self.extensions_count > 0, |c| {
-                c.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(MockupTypeScale::CHIP_SIZE))
-                        .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
-                        .rounded(px(6.0))
-                        .px_2()
-                        .text_color(theme.mockup_text_muted)
-                        .bg(theme.mockup_chip)
-                        .child(self.extensions_count.to_string()),
-                )
-            })
-            .when(self.extensions_active, |row| {
-                row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
-            });
-
-        let tasks = self
-            .feature_row(
-                theme,
-                "tasks",
-                "Tasks",
-                "bolt",
-                handlers.on_tasks.clone(),
-            )
-            .when(self.tasks_active, |row| {
-                row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
-            });
-
-        div()
-            .w_full()
+        let mut bottom = div()
             .flex()
             .flex_col()
-            .gap(theme.space(1.0))
-            .mt(theme.space(10.0))
-            .ml(theme.space(-12.0))
-            .mr(theme.space(-12.0))
-            .px(theme.space(SIDEBAR_PADDING_X))
-            .pt(theme.space(10.0))
-            .border_t_1()
+            .items_center()
+            .gap(px(4.0))
+            .child(needs_you_btn);
+        if !self.is_chats_mode() {
+            let settings_btn = self.rail_icon_button(
+                theme,
+                "sidebar_settings_gear",
+                "settings",
+                false,
+                false,
+                handlers.on_settings.clone(),
+            );
+            let account_btn = self.rail_icon_button(
+                theme,
+                "sidebar_account_gear",
+                "device",
+                false,
+                false,
+                handlers.on_account.clone(),
+            );
+            bottom = bottom.child(settings_btn).child(account_btn);
+        }
+
+        div()
+            .id("sidebar_icon_rail")
+            .debug_selector(|| "sidebar_icon_rail".to_string())
+            .w(px(SIDEBAR_RAIL_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .py(theme.space(SIDEBAR_PADDING_TOP))
+            .border_r_1()
             .border_color(theme.mockup_border)
-            .child(needs_you)
-            .child(notebooks)
+            .bg(theme.mockup_sidebar)
             .child(
-                self.feature_row(
-                    theme,
-                    "teams",
-                    "Teams",
-                    "team",
-                    handlers.on_teams.clone(),
-                )
-                .when(self.team_active, |row| {
-                    row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
-                }),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(chats_btn)
+                    .child(notebooks_btn)
+                    .child(teams_btn)
+                    .child(extensions_btn)
+                    .child(tasks_btn),
             )
-            .child(extensions)
-            .child(tasks)
+            .child(bottom)
     }
 
-    /// One standard feature `.row`: icon 16 `#9a9a9a` · label 14.5 `#cfcfcf`
-    /// flex-1. `id` keys the stateful element and doubles as the feature name.
-    fn feature_row(
+    fn rail_icon_button(
         &self,
         theme: &HermesTheme,
         id: &str,
-        label: &str,
         icon: &str,
+        active: bool,
+        badge_dot: bool,
         on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     ) -> Stateful<Div> {
-        let debug_id = format!("feature_{}", id);
-        let mut row = Self::mockup_row(theme)
+        let debug_id = id.to_string();
+        let tint = if active {
+            theme.mockup_text_bright
+        } else {
+            theme.mockup_text_muted
+        };
+        let mut btn = div()
             .id(SharedString::from(debug_id.clone()))
             .debug_selector(move || debug_id)
+            .relative()
+            .size(px(34.0))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_pointer()
-            .child(Self::tinted_icon(icon, FEATURE_ICON, theme.mockup_text_muted))
-            .child(
+            .when(active, |this| this.bg(theme.mockup_seg_active))
+            .when(!active, |this| {
+                this.hover(|s| s.bg(theme.mockup_row_hover))
+            })
+            .child(Self::tinted_icon(icon, FEATURE_ICON, tint));
+        if badge_dot {
+            btn = btn.child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(MockupTypeScale::FEATURE_LABEL_SIZE))
-                    .text_color(theme.mockup_text_muted)
-                    .child(label.to_string()),
+                    .absolute()
+                    .top(px(5.0))
+                    .right(px(5.0))
+                    .size(px(7.0))
+                    .rounded_full()
+                    .bg(theme.accent_blue),
             );
-        if let Some(on_click) = on_click {
-            row = row.on_click(move |event, window, cx| on_click(event, window, cx));
         }
-        row
+        if let Some(on_click) = on_click {
+            btn = btn.on_click(move |event, window, cx| on_click(event, window, cx));
+        }
+        btn
     }
 
     /// Account footer: padding 12px 8px 0, gap 10: avatar 30 circle `#262626`
@@ -1198,6 +1210,25 @@ impl SidebarView {
             div().child(initial).into_any_element()
         };
 
+        let mut gear = div()
+            .id("sidebar_settings_gear")
+            .debug_selector(|| "sidebar_settings_gear".to_string())
+            .flex_none()
+            .p(px(6.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .child(Self::tinted_icon("settings", FEATURE_ICON, theme.mockup_text_dim));
+        if let Some(on_settings) = &handlers.on_settings {
+            let on_settings = on_settings.clone();
+            gear = gear
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    on_settings(event, window, cx);
+                });
+        }
+
         let mut row = div()
             .w_full()
             .flex()
@@ -1207,6 +1238,7 @@ impl SidebarView {
             .px(theme.space(ACCOUNT_PADDING_X))
             .pt(theme.space(ACCOUNT_PADDING_TOP))
             .id("sidebar_account_gear")
+            .debug_selector(|| "sidebar_account_gear".to_string())
             .cursor_pointer()
             .child(
                 div()
@@ -1242,7 +1274,7 @@ impl SidebarView {
                             .child(self.account_sub.clone()),
                     ),
             )
-            .child(Self::tinted_icon("settings", FEATURE_ICON, theme.mockup_text_dim));
+            .child(gear);
         if let Some(on_account) = &handlers.on_account {
             let on_account = on_account.clone();
             row = row.on_click(move |event, window, cx| on_account(event, window, cx));
@@ -1294,7 +1326,7 @@ impl SidebarView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(theme.space(2.0))
+            .gap(px(1.0))
             .overflow_y_scroll()
             .child(self.render_projects_header(theme, handlers));
 
@@ -1349,20 +1381,41 @@ impl SidebarView {
                     handlers,
                 ));
 
-                if !is_collapsed && !project_sessions.is_empty() {
+                let open_progress = self
+                    .folder_open_progress
+                    .get(&project.path)
+                    .copied()
+                    .unwrap_or_else(|| if is_collapsed { 0.0 } else { 1.0 });
+
+                if open_progress > 0.01 && !project_sessions.is_empty() {
                     let visible_limit = if is_expanded {
                         project_sessions.len()
                     } else {
                         project_sessions.len().min(PROJECT_CHAT_FOLD_LIMIT)
                     };
+                    let has_more = project_sessions.len() > PROJECT_CHAT_FOLD_LIMIT;
+                    let total_rows = visible_limit + usize::from(has_more);
+                    let full_height = total_rows as f32 * SESSION_ROW_HEIGHT
+                        + total_rows.saturating_sub(1) as f32 * 1.0;
+                    let mut children_box = div()
+                        .w_full()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0));
+                    if open_progress < 0.999 {
+                        children_box = children_box
+                            .max_h(px(full_height * open_progress))
+                            .opacity(open_progress);
+                    }
                     for session in project_sessions.iter().take(visible_limit) {
-                        project_list = project_list.child(
+                        children_box = children_box.child(
                             self.render_session_row(theme, session, handlers, reduced),
                         );
                     }
-                    if project_sessions.len() > PROJECT_CHAT_FOLD_LIMIT {
+                    if has_more {
                         let remaining = project_sessions.len() - PROJECT_CHAT_FOLD_LIMIT;
-                        project_list = project_list.child(Self::render_project_show_more_row(
+                        children_box = children_box.child(Self::render_project_show_more_row(
                             theme,
                             &project.id,
                             &project.path,
@@ -1371,6 +1424,7 @@ impl SidebarView {
                             handlers,
                         ));
                     }
+                    project_list = project_list.child(children_box);
                 }
             }
 
@@ -1378,7 +1432,7 @@ impl SidebarView {
                 let mut more_projects = Self::mockup_row(theme)
                     .id("sidebar_projects_show_more")
                     .cursor_pointer()
-                    .text_size(theme.font(MockupTypeScale::SESSION_TITLE_SIZE))
+                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child(if self.projects_list_expanded {
                         "Show less"
@@ -1421,20 +1475,40 @@ impl SidebarView {
                 proj_running,
                 reduced,
             ));
-            if !self.projects_collapsed {
+            let open_progress = self
+                .folder_open_progress
+                .get("__active__")
+                .copied()
+                .unwrap_or_else(|| if self.projects_collapsed { 0.0 } else { 1.0 });
+            if open_progress > 0.01 && !project_sessions.is_empty() {
                 let is_expanded = self.expanded_project_chats.contains("__active__");
                 let visible_limit = if is_expanded {
                     project_sessions.len()
                 } else {
                     project_sessions.len().min(PROJECT_CHAT_FOLD_LIMIT)
                 };
-                for session in project_sessions.iter().take(visible_limit) {
-                    project_list =
-                        project_list.child(self.render_session_row(theme, session, handlers, reduced));
+                let has_more = project_sessions.len() > PROJECT_CHAT_FOLD_LIMIT;
+                let total_rows = visible_limit + usize::from(has_more);
+                let full_height = total_rows as f32 * SESSION_ROW_HEIGHT
+                    + total_rows.saturating_sub(1) as f32 * 1.0;
+                let mut children_box = div()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0));
+                if open_progress < 0.999 {
+                    children_box = children_box
+                        .max_h(px(full_height * open_progress))
+                        .opacity(open_progress);
                 }
-                if project_sessions.len() > PROJECT_CHAT_FOLD_LIMIT {
+                for session in project_sessions.iter().take(visible_limit) {
+                    children_box = children_box
+                        .child(self.render_session_row(theme, session, handlers, reduced));
+                }
+                if has_more {
                     let remaining = project_sessions.len() - PROJECT_CHAT_FOLD_LIMIT;
-                    project_list = project_list.child(Self::render_project_show_more_row(
+                    children_box = children_box.child(Self::render_project_show_more_row(
                         theme,
                         "__active__",
                         "__active__",
@@ -1443,6 +1517,7 @@ impl SidebarView {
                         handlers,
                     ));
                 }
+                project_list = project_list.child(children_box);
             }
         }
 
@@ -1450,10 +1525,10 @@ impl SidebarView {
             project_list = project_list.child(
                 div()
                     .w_full()
-                    .mt(theme.space(10.0))
+                    .mt(theme.space(8.0))
                     .px(theme.space(ROW_PADDING_X))
-                    .pb(theme.space(4.0))
-                    .text_size(px(MockupTypeScale::PROJECTS_HEADER_SIZE))
+                    .pb(theme.space(2.0))
+                    .text_size(px(SIDEBAR_HEADER_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("Recents"),
             );
@@ -1486,27 +1561,42 @@ impl SidebarView {
             project_list = project_list.child(archived_block);
         }
 
-        div()
+        let mut root = div()
             .debug_selector(|| "sidebar_content".to_string())
-            .w(px(width))
+            .w(px(if self.is_chats_mode() {
+                width
+            } else {
+                SIDEBAR_RAIL_WIDTH
+            }))
             .h_full()
             .min_w_0()
             .flex()
-            .flex_col()
+            .flex_row()
             .flex_none()
             .overflow_hidden()
             .bg(theme.mockup_sidebar)
             .border_r_1()
             .border_color(theme.mockup_border)
-            .pt(theme.space(SIDEBAR_PADDING_TOP))
-            .px(theme.space(SIDEBAR_PADDING_X))
-            .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
             .font_family(theme.font_sans()[0].clone())
-            .child(self.render_new_chat_row(theme, handlers))
-            .child(self.render_search_row(theme, handlers))
-            .child(project_list)
-            .child(self.render_features_block(theme, handlers))
-            .child(self.render_account_footer(theme, handlers))
+            .child(self.render_icon_rail(theme, handlers));
+
+        if self.is_chats_mode() {
+            let drawer = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .pt(theme.space(SIDEBAR_PADDING_TOP))
+                .px(theme.space(SIDEBAR_PADDING_X))
+                .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
+                .child(self.render_top_header(theme, handlers))
+                .child(project_list)
+                .child(self.render_account_footer(theme, handlers));
+            root = root.child(drawer);
+        }
+
+        root
     }
 }
 
@@ -1566,32 +1656,35 @@ mod tests {
     #[test]
     fn test_sidebar_metric_tokens_match_mockup() {
         assert_eq!(SIDEBAR_WIDTH, 296.0);
+        assert_eq!(SIDEBAR_RAIL_WIDTH, 48.0);
         assert_eq!(SIDEBAR_MIN_WIDTH, 220.0);
         assert_eq!(SIDEBAR_MAX_WIDTH, 440.0);
         assert_eq!(SIDEBAR_PADDING_TOP, 18.0);
-        assert_eq!(SIDEBAR_PADDING_X, 12.0);
-        assert_eq!(SIDEBAR_PADDING_BOTTOM, 14.0);
-        assert_eq!(ROW_GAP, 10.0);
-        assert_eq!(ROW_PADDING_X, 10.0);
-        assert_eq!(ROW_PADDING_Y, 6.0);
-        assert_eq!(ROW_RADIUS, 10.0);
-        assert_eq!(NEW_CHAT_MARGIN_BOTTOM, 8.0);
-        assert_eq!(NEW_CHAT_ICON, 16.0);
+        assert_eq!(SIDEBAR_PADDING_X, 8.0);
+        assert_eq!(SIDEBAR_PADDING_BOTTOM, 10.0);
+        assert_eq!(SIDEBAR_TITLE_SIZE, 13.5);
+        assert_eq!(SIDEBAR_HEADER_SIZE, 12.0);
+        assert_eq!(ROW_GAP, 8.0);
+        assert_eq!(ROW_PADDING_X, 8.0);
+        assert_eq!(ROW_PADDING_Y, 4.5);
+        assert_eq!(ROW_RADIUS, 7.0);
+        assert_eq!(NEW_CHAT_MARGIN_BOTTOM, 6.0);
+        assert_eq!(NEW_CHAT_ICON, 14.5);
         assert_eq!(SEARCH_PADDING_X, 12.0);
         assert_eq!(SEARCH_PADDING_Y, 7.0);
         assert_eq!(SEARCH_GAP, 10.0);
-        assert_eq!(SEARCH_MARGIN_BOTTOM, 22.0);
-        assert_eq!(SEARCH_ICON, 16.0);
-        assert_eq!(PROJECT_ICON, 16.0);
-        assert_eq!(CHEVRON_ICON, 14.0);
-        assert_eq!(FEATURE_ICON, 16.0);
-        assert_eq!(SESSION_ROW_INDENT, 18.0);
+        assert_eq!(SEARCH_MARGIN_BOTTOM, 8.0);
+        assert_eq!(SEARCH_ICON, 15.0);
+        assert_eq!(PROJECT_ICON, 15.0);
+        assert_eq!(CHEVRON_ICON, 13.0);
+        assert_eq!(FEATURE_ICON, 17.0);
+        assert_eq!(SESSION_ROW_INDENT, 22.0);
         assert_eq!(SESSION_SLOT, 16.0);
         assert_eq!(RUNNING_DOT, 7.0);
-        assert_eq!(ACCOUNT_PADDING_TOP, 12.0);
-        assert_eq!(ACCOUNT_PADDING_X, 8.0);
-        assert_eq!(ACCOUNT_GAP, 10.0);
-        assert_eq!(AVATAR, 30.0);
+        assert_eq!(ACCOUNT_PADDING_TOP, 8.0);
+        assert_eq!(ACCOUNT_PADDING_X, 4.0);
+        assert_eq!(ACCOUNT_GAP, 8.0);
+        assert_eq!(AVATAR, 26.0);
     }
 
     #[test]

@@ -4361,6 +4361,9 @@ impl ChatView {
             .map(|model| model.provider.clone())
             .unwrap_or_default();
         self.model_catalog = entries.clone();
+        if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
+            modal.set_model_catalog(entries.clone());
+        }
         if !entries.is_empty() && self.preferences.cached_models != entries {
             self.preferences.cached_models = entries;
             let _ = self.save_desktop_preferences();
@@ -6099,14 +6102,18 @@ impl ChatView {
         let home_prompt = self.pending_home_prompt.take();
         if let Some(text) = home_prompt {
             self.show_home = false;
-            self.shell.sidebar.collapse_all_projects();
+            self.shell
+                .sidebar
+                .collapse_projects_except((!resp.cwd.trim().is_empty()).then_some(resp.cwd.as_str()));
             if was_home {
                 self.trigger_home_to_chat_transition();
             }
             self.submit_text(text, cx);
         } else if opens_view {
             self.show_home = false;
-            self.shell.sidebar.collapse_all_projects();
+            self.shell
+                .sidebar
+                .collapse_projects_except((!resp.cwd.trim().is_empty()).then_some(resp.cwd.as_str()));
             if was_home {
                 self.trigger_home_to_chat_transition();
             }
@@ -6184,7 +6191,8 @@ impl ChatView {
         item.message_count = item.message_count.max(load.page.history_count);
         self.shell.sidebar.add_session(item);
         self.shell.select_session(id.clone());
-        self.shell.sidebar.collapse_all_projects();
+        let loaded_cwd = (!load.cwd.trim().is_empty()).then_some(load.cwd.as_str());
+        self.shell.sidebar.collapse_projects_except(loaded_cwd);
         self.reset_context_usage();
         self.restore_draft(&id, cx);
         if needs_inferred_title {
@@ -6265,7 +6273,9 @@ impl ChatView {
         let was_home = self.show_home;
         let transition = self.capture_session_transition(!was_home);
         self.show_home = false;
-        self.shell.sidebar.collapse_all_projects();
+        self.shell
+            .sidebar
+            .collapse_projects_except(target_cwd.as_deref());
         let generation = self.begin_session_navigation();
         if let Some(SessionState {
             feed,
@@ -9768,7 +9778,9 @@ impl ChatView {
                     return true;
                 }
                 if key == "escape" {
-                    if modal.searching {
+                    if modal.open_dropdown.is_some() {
+                        modal.open_dropdown = None;
+                    } else if modal.searching {
                         modal.cancel_search();
                     } else if modal.editing {
                         modal.cancel_edit();
@@ -15285,6 +15297,7 @@ impl ChatView {
         self.settings_generation = self.settings_generation.wrapping_add(1);
         let generation = self.settings_generation;
         let mut modal = SettingsModal::loading_with_preferences(self.preferences.clone());
+        modal.set_model_catalog(self.model_catalog.clone());
         if !self.bridge.is_connected() {
             modal.mark_load_failed("Runtime offline — settings unavailable until HEX connects.");
             modal.set_tools_error("Runtime offline — connect HEX to load the tool registry.");
@@ -17077,6 +17090,9 @@ impl ChatView {
     }
 
     fn effective_sidebar_width(&self, window: &Window) -> f32 {
+        if !self.shell.sidebar.is_chats_mode() {
+            return crate::ui::sidebar::SIDEBAR_RAIL_WIDTH;
+        }
         let viewport_w = f32::from(window.viewport_size().width);
         if let Some(custom) = self.sidebar_width_override {
             Self::clamp_sidebar_width(custom, viewport_w)
@@ -17119,6 +17135,43 @@ impl ChatView {
         } else {
             motion::MotionSystem::set_target(window, cx, width, target, motion::SMOOTH);
             motion::MotionSystem::set_opacity_target(window, cx, opacity, target, motion::SMOOTH);
+        }
+    }
+
+    fn sync_sidebar_folder_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.entity().entity_id();
+        let mut targets: Vec<(String, f32)> = Vec::new();
+        if !self.shell.sidebar.projects.is_empty() {
+            for project in &self.shell.sidebar.projects {
+                let target = f32::from(
+                    !self
+                        .shell
+                        .sidebar
+                        .collapsed_projects
+                        .contains(&project.path),
+                );
+                targets.push((project.path.clone(), target));
+            }
+        } else if self.shell.sidebar.has_active_project {
+            targets.push((
+                "__active__".to_string(),
+                f32::from(!self.shell.sidebar.projects_collapsed),
+            ));
+        }
+
+        self.shell.sidebar.folder_open_progress.clear();
+        for (key, target) in targets {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            key.hash(&mut hasher);
+            let spring = motion::SpringKey::for_slot(owner, "sidebar_folder", hasher.finish());
+            if !motion::MotionSystem::has(&*cx, spring) {
+                motion::MotionSystem::snap(window, cx, spring, target, motion::SNAPPY);
+            } else {
+                motion::MotionSystem::set_target(window, cx, spring, target, motion::SNAPPY);
+            }
+            let progress = motion::MotionSystem::value(cx, spring).clamp(0.0, 1.0);
+            self.shell.sidebar.folder_open_progress.insert(key, progress);
         }
     }
 
@@ -17434,6 +17487,7 @@ impl Render for ChatView {
         }
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
+        self.sync_sidebar_folder_motion(window, cx);
         self.sync_right_sidebar_data();
         self.ensure_sidebar_process_poll(cx);
         self.sync_right_sidebar_motion(window, cx);
@@ -17731,7 +17785,10 @@ impl Render for ChatView {
         if let Some(handle) = right_resize_handle {
             root = root.child(handle);
         }
-        if !self.shell.sidebar_collapsed && sidebar_progress > 0.9 {
+        if !self.shell.sidebar_collapsed
+            && sidebar_progress > 0.9
+            && self.shell.sidebar.is_chats_mode()
+        {
             let dragging = self.sidebar_resize_drag.is_some();
             let active_divider = theme.mockup_accent_border;
             root = root.child(
@@ -18265,6 +18322,7 @@ impl ChatView {
                 let on_action: SettingsHandler =
                     std::rc::Rc::new(move |interaction, _event, _window, cx| {
                         view.update(cx, |this, cx| {
+                            let mut deferred_action: Option<SettingsAction> = None;
                             if let ActiveModal::Settings(current) = &mut this.shell.active_modal {
                                 if current.busy {
                                     return;
@@ -18279,15 +18337,42 @@ impl ChatView {
                                     SettingsInteraction::SelectSection(section) => {
                                         current.select_section(section);
                                     }
+                                    SettingsInteraction::SelectGroup(group) => {
+                                        current.select_group(group);
+                                    }
+                                    SettingsInteraction::ToggleDropdown(key) => {
+                                        current.toggle_dropdown(&key);
+                                    }
+                                    SettingsInteraction::SelectDropdownOption(key, value) => {
+                                        current.select_dropdown_option(&key, &value);
+                                    }
+                                    SettingsInteraction::SetChoice(index, value) => {
+                                        current.set_choice(index, value);
+                                    }
+                                    SettingsInteraction::ToggleBool(index) => {
+                                        current.toggle_bool(index);
+                                    }
+                                    SettingsInteraction::SetToolPolicy(name, mode) => {
+                                        deferred_action = current.set_tool_policy_direct(&name, mode);
+                                    }
+                                    SettingsInteraction::ToggleSkill(name, desired) => {
+                                        deferred_action = current.toggle_skill_direct(&name, desired);
+                                    }
                                     SettingsInteraction::FocusSearch => {
                                         current.focus_search();
                                     }
                                     SettingsInteraction::RevealSetting(key) => {
                                         current.reveal_setting(&key);
                                     }
+                                    SettingsInteraction::Discard => {
+                                        current.discard();
+                                    }
                                     SettingsInteraction::Save => {
                                         current.selected = current.fields.len();
                                         this.execute_settings_save(cx);
+                                    }
+                                    SettingsInteraction::Close => {
+                                        this.shell.dismiss_modal();
                                     }
                                     SettingsInteraction::Activate(key) => {
                                         this.activate_settings_action(key, cx);
@@ -18311,6 +18396,17 @@ impl ChatView {
                                             }
                                         }
                                     }
+                                }
+                            }
+                            if let Some(action) = deferred_action {
+                                match action {
+                                    SettingsAction::SaveToolPolicy(tool, mode) => {
+                                        this.execute_tool_policy_save(tool, mode, cx);
+                                    }
+                                    SettingsAction::ToggleSkill(skill, enable) => {
+                                        this.execute_skill_toggle(skill, enable, cx);
+                                    }
+                                    _ => {}
                                 }
                             }
                             cx.notify();

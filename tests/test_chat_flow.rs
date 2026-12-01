@@ -2612,6 +2612,7 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         });
     });
     finish_motion(vc, &view);
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_row_0");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2620,7 +2621,7 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         assert!(modal.editing);
         assert_eq!(modal.selected, 0);
     });
-    click_debug_element(vc, "settings_section_runtime");
+    click_debug_element(vc, "settings_group_agent");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open");
@@ -2724,6 +2725,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .all(|field| field.key().starts_with("desktop.")));
     });
 
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_tools");
     click_debug_element(vc, "settings_info_tools");
     vc.simulate_keystrokes("enter");
@@ -2737,7 +2739,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert_eq!(modal.dirty_count(), 0);
     });
 
-    click_debug_element(vc, "settings_section_appearance");
+    click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_search");
     vc.simulate_input("theme");
     click_debug_element(vc, "settings_row_0");
@@ -2780,9 +2782,10 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     assert_eq!(theme.preset, ThemePreset::Midnight);
     assert_eq!(theme.density, InterfaceDensity::Compact);
 
+    click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_section_motion_display");
-    click_debug_element(vc, "settings_row_0");
-    click_debug_element(vc, "settings_row_1");
+    click_debug_element(vc, "settings_row_3");
+    click_debug_element(vc, "settings_row_4");
     click_debug_element(vc, "settings_save_row");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2797,8 +2800,8 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     });
     assert!(vc.read(MotionSystem::is_reduced));
 
-    click_debug_element(vc, "settings_section_keyboard");
-    click_debug_element(vc, "settings_row_0");
+    click_debug_element(vc, "settings_group_shortcuts");
+    click_debug_element(vc, "settings_row_8");
     vc.simulate_keystrokes("cmd-k");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2807,7 +2810,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert!(modal.capturing_keybind().is_none());
         assert_eq!(modal.desktop_dirty_count(), 0);
     });
-    click_debug_element(vc, "settings_row_0");
+    click_debug_element(vc, "settings_row_8");
     vc.simulate_keystrokes("cmd-alt-p");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2864,9 +2867,9 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     click_debug_element(vc, "home_settings_button");
     finish_motion(vc, &view);
-    click_debug_element(vc, "settings_section_appearance");
+    click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_row_0");
-    click_debug_element(vc, "settings_section_models");
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_action_models");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2883,7 +2886,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     finish_motion(vc, &view);
     click_debug_element(vc, "home_settings_button");
     finish_motion(vc, &view);
-    click_debug_element(vc, "settings_section_models");
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_action_models");
     snap(vc, &view, |view| {
         assert!(matches!(view.shell.active_modal, ActiveModal::ModelPicker(_)));
@@ -2893,6 +2896,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     finish_motion(vc, &view);
     click_debug_element(vc, "home_settings_button");
     finish_motion(vc, &view);
+    click_debug_element(vc, "settings_group_storage");
     click_debug_element(vc, "settings_section_sessions");
     click_debug_element(vc, "settings_action_sessions");
     snap(vc, &view, |view| {
@@ -2903,7 +2907,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     finish_motion(vc, &view);
     click_debug_element(vc, "home_settings_button");
     finish_motion(vc, &view);
-    click_debug_element(vc, "settings_section_cloud");
+    click_debug_element(vc, "settings_group_cloud");
     click_debug_element(vc, "settings_action_cloud");
     snap(vc, &view, |view| {
         assert!(matches!(view.shell.active_modal, ActiveModal::Account(_)));
@@ -2978,6 +2982,7 @@ fn test_connected_settings_load_runtime_config_and_tool_inventory(cx: &mut TestA
         );
     });
 
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_tools");
     click_debug_element(vc, "settings_info_tools");
     vc.simulate_keystrokes("enter");
@@ -3021,6 +3026,7 @@ fn test_connected_tool_policy_loads_and_saves_with_the_shared_revision(
         assert_eq!(modal.dirty_updates(), json!({}));
     });
 
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_tools");
     assert!(
         vc.debug_bounds("settings_tool_policy_write_file")
@@ -3087,6 +3093,7 @@ fn test_tool_policy_failure_preserves_the_draft_for_retry(cx: &mut TestAppContex
                     && modal.revision.as_deref() == Some("sha256:policy-v1")
         )
     });
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_tools");
     click_debug_element(vc, "settings_tool_policy_write_file");
     vc.simulate_keystrokes("right enter");
@@ -3168,6 +3175,7 @@ fn test_connected_provider_credentials_save_and_confirm_removal(cx: &mut TestApp
         assert_eq!(modal.dirty_count(), 0);
     });
 
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_section_providers");
     click_debug_element(vc, "settings_provider_anthropic");
     assert_eq!(focus_state(vc, &view), (false, true));
@@ -3312,6 +3320,7 @@ fn test_provider_credential_failure_preserves_the_masked_draft_for_retry(cx: &mu
                 if matches!(&modal.providers, ProvidersState::Ready(_, providers) if providers.len() == 3)
         )
     });
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_section_providers");
     click_debug_element(vc, "settings_provider_anthropic");
     vc.simulate_input("sk-retry-only");
@@ -3376,6 +3385,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
                 if matches!(&modal.providers, ProvidersState::Ready(_, providers) if providers.len() == 3)
         )
     });
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_section_providers");
     let endpoint_bounds = vc
         .debug_bounds("settings_provider_endpoint_anthropic")
@@ -3461,6 +3471,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
                 if matches!(&modal.providers, ProvidersState::Ready(_, providers) if providers.len() == 3)
         )
     });
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_section_providers");
     click_debug_element(vc, "settings_provider_endpoint_anthropic");
     snap(vc, &view, |view| {
@@ -3491,6 +3502,7 @@ fn test_provider_endpoint_failure_preserves_the_draft_for_retry(cx: &mut TestApp
                 if matches!(&modal.providers, ProvidersState::Ready(_, providers) if providers.len() == 3)
         )
     });
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_section_providers");
     click_debug_element(vc, "settings_provider_endpoint_openai");
     vc.simulate_keystrokes("cmd-a");
@@ -3552,6 +3564,7 @@ fn test_late_config_load_preserves_provider_credential_draft(cx: &mut TestAppCon
                     && modal.revision.is_none()
         )
     });
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_section_providers");
     click_debug_element(vc, "settings_provider_anthropic");
     vc.simulate_input("sk-late-config");
@@ -3599,7 +3612,7 @@ fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
             if !modal.load_failed && modal.revision.as_deref() == Some("sha256:mock-v1"))
     });
 
-    click_debug_element(vc, "settings_section_models");
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_row_3");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3637,9 +3650,9 @@ fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut Te
             if !modal.load_failed && modal.revision.is_some())
     });
 
-    click_debug_element(vc, "settings_section_appearance");
+    click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_row_0");
-    click_debug_element(vc, "settings_section_models");
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_row_3");
     *state.config_revision.lock().unwrap() = "sha256:external".to_string();
     click_debug_element(vc, "settings_save_row");
@@ -3701,6 +3714,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
                         && message.contains("provider registry denied")
             )
     });
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_tools");
     click_debug_element(vc, "settings_info_tools");
     snap(vc, &view, |view| {
@@ -3717,6 +3731,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
         assert_eq!(modal.dirty_count(), 0);
     });
 
+    click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_section_providers");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3774,6 +3789,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
                 if !modal.load_failed && modal.tools == InventoryState::Empty
         )
     });
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_tools");
     click_debug_element(vc, "settings_info_tools");
     snap(vc, &view, |view| {
@@ -3822,6 +3838,7 @@ fn test_skills_settings_require_a_real_session(cx: &mut TestAppContext) {
         );
         assert_eq!(state.skill_requests.load(Ordering::SeqCst), 0);
     });
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_skills");
     click_debug_element(vc, "settings_info_skills");
     vc.simulate_keystrokes("enter");
@@ -3928,6 +3945,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(
         assert_eq!(modal.dirty_count(), 0);
         assert_eq!(modal.dirty_updates(), json!({}));
     });
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_skills");
     click_debug_element(vc, "settings_info_skills");
     vc.simulate_keystrokes("enter");
@@ -3980,6 +3998,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(
                 if !modal.load_failed && modal.skills == InventoryState::Empty
         )
     });
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_skills");
     click_debug_element(vc, "settings_info_skills");
     snap(vc, &view, |view| {
@@ -4041,6 +4060,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
                 if matches!(modal.skills, InventoryState::Ready(_))
         )
     });
+    click_debug_element(vc, "settings_group_agent");
     click_debug_element(vc, "settings_section_skills");
     vc.update(|_, app| {
         view.update(app, |view, _| {
@@ -4150,7 +4170,7 @@ fn test_gc_preview_runs_dry_run_and_surfaces_failures(cx: &mut TestAppContext) {
             ActiveModal::Settings(modal) if !modal.busy
         )
     });
-    click_debug_element(vc, "settings_section_retention");
+    click_debug_element(vc, "settings_group_storage");
     vc.update(|_, app| {
         view.update(app, |view, _| {
             let ActiveModal::Settings(modal) = &mut view.shell.active_modal else {
@@ -6039,4 +6059,231 @@ async fn test_checkpoints_capture_and_restore_working_tree(cx: &mut TestAppConte
         repo.path().join("scratch.txt").exists(),
         "untracked files survive a restore"
     );
+}
+
+#[gpui::test]
+fn test_sidebar_gear_opens_settings_and_footer_opens_account(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            std::env::temp_dir(),
+            cx,
+        )
+    });
+    finish_motion(vc, &view);
+
+    click_debug_element(vc, "sidebar_settings_gear");
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
+        assert!(matches!(view.shell.active_modal, ActiveModal::Settings(_)));
+    });
+
+    click_debug_element(vc, "settings_close_button");
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
+        assert!(!view.shell.active_modal.is_open());
+    });
+
+    click_debug_element(vc, "sidebar_account_gear");
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
+        assert!(matches!(view.shell.active_modal, ActiveModal::Account(_)));
+    });
+}
+
+#[gpui::test]
+fn test_settings_model_dropdown_discard_and_close_button(cx: &mut TestAppContext) {
+    let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
+
+    click_debug_element(vc, "sidebar_settings_gear");
+    finish_motion(vc, &view);
+    pump_until(vc, &view, "connected settings load", |view| {
+        matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if !modal.load_failed && modal.revision.is_some())
+    });
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
+                modal.set_model_catalog(vec![
+                    hex_desktop::ui::modals::ModelEntry::new(
+                        "claude-sonnet-4-6",
+                        "Claude Sonnet 4.6",
+                        "anthropic",
+                        false,
+                    ),
+                    hex_desktop::ui::modals::ModelEntry::new(
+                        "qwen3-coder:30b",
+                        "Qwen 3 Coder 30B",
+                        "ollama",
+                        true,
+                    ),
+                ]);
+            }
+            cx.notify();
+        });
+    });
+
+    click_debug_element(vc, "settings_group_models");
+    click_debug_element(vc, "settings_dropdown_model.cloudModelId");
+    assert!(
+        vc.debug_bounds("settings_dropdown_menu_model.cloudModelId")
+            .is_some(),
+        "cloudModelId dropdown menu should expand"
+    );
+    click_debug_element(vc, "settings_dropdown_opt_model.cloudModelId_0");
+    snap(vc, &view, |view| {
+        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
+            panic!("settings should remain open");
+        };
+        assert_eq!(modal.dirty_count(), 1);
+        assert_eq!(
+            modal.dirty_updates(),
+            json!({"model": {"cloudModelId": "claude-sonnet-4-6"}})
+        );
+    });
+
+    click_debug_element(vc, "settings_discard_button");
+    snap(vc, &view, |view| {
+        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
+            panic!("settings should remain open after discard");
+        };
+        assert_eq!(modal.dirty_count(), 0);
+        assert_eq!(modal.dirty_updates(), json!({}));
+    });
+
+    click_debug_element(vc, "settings_close_button");
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
+        assert!(!view.shell.active_modal.is_open());
+    });
+}
+
+#[gpui::test]
+fn test_settings_dropdown_scroll_does_not_scroll_settings_list(cx: &mut TestAppContext) {
+    let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
+
+    click_debug_element(vc, "sidebar_settings_gear");
+    finish_motion(vc, &view);
+    pump_until(vc, &view, "connected settings load", |view| {
+        matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if !modal.load_failed && modal.revision.is_some())
+    });
+
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
+                let catalog = (0..16)
+                    .map(|i| {
+                        hex_desktop::ui::modals::ModelEntry::new(
+                            format!("model-{i}"),
+                            format!("Model {i}"),
+                            "anthropic",
+                            false,
+                        )
+                    })
+                    .collect();
+                modal.set_model_catalog(catalog);
+            }
+            cx.notify();
+        });
+    });
+
+    click_debug_element(vc, "settings_group_models");
+    click_debug_element(vc, "settings_dropdown_model.cloudModelId");
+    let menu_bounds = vc
+        .debug_bounds("settings_dropdown_menu_model.cloudModelId")
+        .expect("mounted settings dropdown menu");
+
+    vc.simulate_event(gpui::ScrollWheelEvent {
+        position: menu_bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-160.0))),
+        ..Default::default()
+    });
+    vc.run_until_parked();
+
+    snap(vc, &view, |view| {
+        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
+            panic!("settings should remain open");
+        };
+        assert!(
+            modal.dropdown_scroll_offset().y < px(0.0),
+            "dropdown should scroll vertically, got {:?}",
+            modal.dropdown_scroll_offset()
+        );
+        assert_eq!(
+            modal.list_scroll_offset().y,
+            px(0.0),
+            "parent settings list must not scroll when scrolling inside a dropdown"
+        );
+    });
+}
+
+#[gpui::test]
+fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mut TestAppContext) {
+    let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
+    finish_motion(vc, &view);
+
+    // Chats page shows the full sidebar (rail + chat history drawer).
+    let chat_sidebar = vc
+        .debug_bounds("sidebar_content")
+        .expect("sidebar rendered on chats page");
+    assert!(chat_sidebar.size.width > px(200.0));
+    assert!(vc.debug_bounds("sidebar_new_chat").is_some());
+
+    // Switching to Extensions hides the chat history drawer and leaves only the 48px rail.
+    click_debug_element(vc, "feature_extensions");
+    finish_motion(vc, &view);
+    let rail_only = vc
+        .debug_bounds("sidebar_content")
+        .expect("rail rendered on extensions page");
+    assert_eq!(rail_only.size.width, px(hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH));
+    assert!(snap(vc, &view, |v| !v.shell.sidebar.is_chats_mode()));
+    assert!(vc.debug_bounds("sidebar_settings_gear").is_some());
+
+    // Returning to Chats restores the chat drawer.
+    click_debug_element(vc, "sidebar_rail_chats");
+    finish_motion(vc, &view);
+    let restored = vc
+        .debug_bounds("sidebar_content")
+        .expect("sidebar restored on chats page");
+    assert!(restored.size.width > px(200.0));
+    assert!(vc.debug_bounds("sidebar_new_chat").is_some());
+
+    // Folder collapse and open animate via MotionSystem into folder_open_progress.
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.shell.sidebar.projects = vec![hex_desktop::ui::sidebar::SidebarProject {
+                id: "p1".into(),
+                name: "Hex-App".into(),
+                path: "/tmp/Hex-App".into(),
+                stack: "rust".into(),
+                is_cloud: false,
+            }];
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
+        assert_eq!(
+            view.shell.sidebar.folder_open_progress.get("/tmp/Hex-App").copied(),
+            Some(1.0)
+        );
+    });
+
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.shell.sidebar.collapsed_projects.insert("/tmp/Hex-App".into());
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
+        assert_eq!(
+            view.shell.sidebar.folder_open_progress.get("/tmp/Hex-App").copied(),
+            Some(0.0)
+        );
+    });
 }

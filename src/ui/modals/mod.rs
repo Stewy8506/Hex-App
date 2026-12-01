@@ -52,7 +52,8 @@ pub use session_actions::{
     SessionSearchModal,
 };
 pub use settings::{
-    SettingsAction, SettingsHandler, SettingsInteraction, SettingsModal, SettingsSection,
+    SettingsAction, SettingsHandler, SettingsInteraction, SettingsModal, SettingsNavGroup,
+    SettingsSection,
 };
 
 use gpui::prelude::FluentBuilder;
