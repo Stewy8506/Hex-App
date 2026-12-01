@@ -15,6 +15,7 @@ pub mod drafts;
 pub mod fonts;
 pub mod git_checkpoints;
 pub mod git_review;
+pub mod harness;
 pub mod menu;
 pub mod platform;
 pub mod preferences;
@@ -27,6 +28,7 @@ pub mod window;
 pub mod workspace_files;
 
 pub use acp_bridge::{AcpBridge, AcpEvent};
+pub use harness::{HarnessRegistry, HexAdapter};
 pub use chat::{init_app, open_chat_window, ChatView};
 pub use menu::{application_menus, init_menus};
 pub use shortcuts::{desktop_keybindings, init_shortcuts};

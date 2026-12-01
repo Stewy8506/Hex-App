@@ -147,7 +147,7 @@ the next begins.
 
 - **P0 — Repo restructure (done).** `apps/desktop` crate, workspace root,
   `apps/mobile` / `apps/web` reserved.
-- **P1 — Adapter boundary, zero behavior change.** Extract `HarnessAdapter` /
+- **P1 — Adapter boundary, zero behavior change (done).** Extract `HarnessAdapter` /
   `HarnessCapabilities` / `HarnessEvent` into `crates/hex-harness`; wrap today's
   bridge as the `hex` adapter; route `ChatView` through the trait and session
   catalog. All existing tests pass unmodified (fixture paths already updated).

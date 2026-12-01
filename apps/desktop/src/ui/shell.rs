@@ -274,6 +274,15 @@ impl AppShell {
                     ProviderState::Offline
                 };
             }
+            AcpEvent::PlanEntries { .. } | AcpEvent::ModeOptions { .. } => {
+                // Plan/checklist and mode menus are rendered by ChatView.
+            }
+            AcpEvent::PermissionRequest { .. } => {
+                // Protocol-native permissions surface through ChatView's modal.
+            }
+            AcpEvent::Auth(_) | AcpEvent::Diagnostic { .. } => {
+                // Harness login state and stderr tails are diagnostics-owned.
+            }
             AcpEvent::CloudAccount(_) => {
                 // Routed by ChatView (footer + notices); shell keeps no state.
             }
@@ -414,6 +423,7 @@ mod tests {
 
         // 1. Connection status
         shell.handle_acp_event(AcpEvent::Connected {
+            kind: hex_harness::HarnessKind::Hex,
             server_name: "harness_core_acp".to_string(),
             server_version: "2.0".to_string(),
         });

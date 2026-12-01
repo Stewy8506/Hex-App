@@ -11,19 +11,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hex_protocol::client::AcpClient;
 use hex_protocol::error::AcpError;
 use hex_protocol::models::{
     ApprovalDecisionResponse, ApprovalRequestNotification, ClarifyRequestNotification,
-    ClarifyResponseParams, ClarifyResponseResult, ClientInfo, JsonRpcNotification, PlanArtifact,
+    ClarifyResponseParams, ClarifyResponseResult, ClientInfo, JsonRpcNotification,
     SessionCommandResponse, SessionMode, SessionPromptParams, SessionUpdateNotification,
     TeamActivityMutation, TeamActivityStatus, TeamBlackboardNoteParams, TeamConflictReport,
     TeamContractChangeParams, TeamPeerQueryParams, TeamPeerQueryResult, TeamScopeClaimParams,
     TeamScopeReleaseParams, TeamScopeRenewParams, TeamTaskClaimParams, TeamTaskClaimResult,
-    TeamTaskList, TeamTaskOfferParams, TodoItem, VaultActivateResult, VaultStatus,
+    TeamTaskList, TeamTaskOfferParams, VaultActivateResult, VaultStatus,
     VaultTransferParams, VaultTransferResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -31,145 +31,12 @@ use tokio::sync::{mpsc, Mutex};
 
 use crate::ui::modals::approval::ToolApprovalChoice;
 
-/// High-level ACP events dispatched from backend to the desktop cockpit UI.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AcpEvent {
-    /// Handshake completed and client initialized
-    Connected {
-        server_name: String,
-        server_version: String,
-    },
-    /// Connection to ACP backend was interrupted or closed
-    Disconnected { reason: String },
-    /// Live streaming text chunk for a conversation session
-    TokenChunk { session_id: String, text: String },
-    /// Streaming `<think>` reasoning chunk; only emitted when the model
-    /// actually produced think-tag content.
-    ThoughtChunk { session_id: String, text: String },
-    /// Turn generation completed for the active prompt
-    TurnComplete { session_id: String },
-    /// Token usage of the completed turn (terminal status `usage` payload);
-    /// drives the context gauge. Emitted right after `TurnComplete`.
-    TurnUsage {
-        session_id: String,
-        input_tokens: u64,
-        output_tokens: u64,
-        model_id: Option<String>,
-        context_limit: Option<u64>,
-    },
-    /// Runtime changed the live session execution mode.
-    ModeChanged {
-        session_id: String,
-        mode: SessionMode,
-    },
-    /// Runtime synthesized or updated the session title.
-    SessionTitleUpdated {
-        session_id: String,
-        title: String,
-    },
-    /// Authoritative replacement snapshot for the session's live checklist.
-    TodosUpdated {
-        session_id: String,
-        todos: Vec<TodoItem>,
-    },
-    /// A durable Markdown plan was written under `.hex/plans/`.
-    PlanArtifactReady {
-        session_id: String,
-        plan: PlanArtifact,
-    },
-    /// The runtime is blocked waiting for an operator clarification.
-    ClarificationRequested(ClarifyRequestNotification),
-    /// Agent initiated a tool call
-    ToolCall {
-        session_id: String,
-        call_id: String,
-        tool_name: String,
-        arguments_json: String,
-    },
-    /// Tool execution finished with result or error
-    ToolResult {
-        session_id: String,
-        call_id: String,
-        output_text: String,
-        is_error: bool,
-        /// Bounded unified diff for file-edit tools, when the runtime sent one.
-        diff: Option<String>,
-    },
-    /// Runtime requests operator approval for privileged tool execution
-    ApprovalRequest {
-        session_id: String,
-        approval_id: String,
-        tool_name: String,
-        risk_level: String,
-        command: String,
-        description: Option<String>,
-    },
-    /// Provider status or health update
-    StatusUpdate {
-        provider_name: String,
-        is_healthy: bool,
-        latency_ms: Option<u64>,
-    },
-    /// Cloud account lifecycle change pushed by the backend (`cloud/event`)
-    CloudAccount(hex_protocol::models::CloudEvent),
-    /// Extension lifecycle or credential state changed; payload carries only a revision.
-    ExtensionsChanged { revision: String },
-    /// Verified team runtime lifecycle, peer, and turn event.
-    Team(hex_protocol::models::TeamEvent),
-}
-
-impl AcpEvent {
-    pub(crate) fn coalesce(&mut self, next: &AcpEvent) -> bool {
-        match (self, next) {
-            (
-                AcpEvent::TokenChunk { session_id, text },
-                AcpEvent::TokenChunk {
-                    session_id: next_session,
-                    text: next_text,
-                },
-            ) if session_id == next_session => {
-                text.push_str(next_text);
-                true
-            }
-            (
-                AcpEvent::ThoughtChunk { session_id, text },
-                AcpEvent::ThoughtChunk {
-                    session_id: next_session,
-                    text: next_text,
-                },
-            ) if session_id == next_session => {
-                text.push_str(next_text);
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Lossless fan-out for UI events. The ACP reader already applies transport
-/// backpressure; the desktop queue must not introduce a second dropping hop.
-#[derive(Debug, Clone, Default)]
-pub struct AcpEventBus {
-    subscribers: Arc<StdMutex<Vec<mpsc::UnboundedSender<AcpEvent>>>>,
-}
-
-impl AcpEventBus {
-    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<AcpEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.subscribers.lock().unwrap().push(tx);
-        rx
-    }
-
-    pub fn send(&self, event: AcpEvent) {
-        self.subscribers.lock().unwrap().retain(|tx| {
-            if tx.is_closed() {
-                false
-            } else {
-                tx.send(event.clone()).is_ok()
-            }
-        });
-    }
-}
+// The normalized event union lives in `hex-harness`; the HEX adapter emits the
+// superset variants (modes, todos, plan artifacts, clarification, teams, cloud,
+// extensions) that other harnesses never produce.
+pub use hex_harness::{
+    HarnessEvent as AcpEvent, HarnessEventBus as AcpEventBus, HarnessKind,
+};
 
 /// ACP client bridge connecting the desktop cockpit to `harness_core`.
 #[derive(Clone)]
@@ -237,6 +104,12 @@ impl AcpBridge {
     /// Subscribe to high-level UI events (tokens, tool cards, approvals).
     pub fn subscribe(&self) -> mpsc::UnboundedReceiver<AcpEvent> {
         self.event_tx.subscribe()
+    }
+
+    /// Clone of the lossless event bus, for adapters that fan events into a
+    /// multi-harness registry.
+    pub fn events_bus(&self) -> AcpEventBus {
+        self.event_tx.clone()
     }
 
     /// Check whether the bridge is actively connected.
@@ -344,6 +217,7 @@ impl AcpBridge {
 
         is_connected.store(true, Ordering::SeqCst);
         let _ = event_tx.send(AcpEvent::Connected {
+            kind: HarnessKind::Hex,
             server_name: server_name.to_string(),
             server_version: server_version.to_string(),
         });
@@ -364,6 +238,7 @@ impl AcpBridge {
             if closed_rx.recv().await.is_ok() {
                 close_connected.store(false, Ordering::SeqCst);
                 let _ = close_tx.send(AcpEvent::Disconnected {
+                    kind: HarnessKind::Hex,
                     reason: "ACP connection closed".to_string(),
                 });
             }
@@ -1843,6 +1718,7 @@ mod tests {
         assert_eq!(
             evt,
             AcpEvent::Connected {
+                kind: HarnessKind::Hex,
                 server_name: "harness_core_mock".to_string(),
                 server_version: "1.0.0".to_string(),
             }

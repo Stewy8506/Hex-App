@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::harness::HarnessRegistry;
 use crate::ui::home;
 use crate::ui::home::ContinueRow;
 
@@ -811,6 +812,10 @@ pub struct ChatView {
     modal_ime_snapshot: Option<ActiveModal>,
 
     bridge: AcpBridge,
+    /// Harness boundary: instance resolution, capability gating, and the
+    /// session catalog. `bridge` is the hex adapter's transport handle, kept
+    /// for the hex-only protocol surfaces the trait does not model.
+    harness: HarnessRegistry,
     rt: Handle,
     workspace: PathBuf,
     preferences: DesktopPreferences,
@@ -1145,6 +1150,7 @@ impl ChatView {
             "No project".to_string()
         };
 
+        let harness = HarnessRegistry::new(bridge.clone());
         let mut shell = AppShell::new().with_acp_bridge(bridge.clone());
         shell.set_sidebar_collapsed(preferences.sidebar_collapsed);
         shell.set_right_sidebar_collapsed(preferences.right_sidebar_collapsed);
@@ -1237,6 +1243,7 @@ impl ChatView {
             modal_marked_range: None,
             modal_ime_snapshot: None,
             bridge,
+            harness,
             rt,
             workspace,
             preferences,
@@ -3428,6 +3435,7 @@ impl ChatView {
     }
 
     fn discard_runtime_session(&mut self, session_id: String, cancel: bool, cx: &mut Context<Self>) {
+        self.harness.forget_session(&session_id);
         if !self.bridge.is_connected() {
             self.pending_session_discards.push(session_id);
             return;
@@ -5171,7 +5179,8 @@ impl ChatView {
     }
 
     fn start_event_pump(&mut self, cx: &mut Context<Self>) {
-        let mut rx = self.bridge.subscribe();
+        // Drain every installed harness through one merged stream.
+        let mut rx = self.harness.subscribe();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| loop {
             let first = match rx.recv().await {
@@ -5337,6 +5346,7 @@ impl ChatView {
             if let AcpEvent::Connected {
                 server_name,
                 server_version,
+                ..
             } = &event
             {
                 self.server_version = Some(format!("{server_name} {server_version}"));
@@ -5362,7 +5372,7 @@ impl ChatView {
                     self.refresh_cloud_tasks(cx);
                 }
             }
-            if let AcpEvent::Disconnected { reason } = &event {
+            if let AcpEvent::Disconnected { reason, .. } = &event {
                 self.shell.feed.add_system_notice(format!(
                     "Connection to the HEX runtime was lost ({reason}); reconnecting…"
                 ));
@@ -6078,6 +6088,8 @@ impl ChatView {
         self.pending_session_transition = Some(self.capture_session_transition(!self.show_home));
         self.save_active_session();
         let id = resp.session_id.clone();
+        // Route this UI session to the harness instance that owns it.
+        self.harness.record_session(&id, &id, true);
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
         self.adopt_planning_updates(&id);
@@ -6138,6 +6150,8 @@ impl ChatView {
         self.pending_session_transition = Some(transition);
         self.save_active_session();
         let id = load.session_id.clone();
+        // A resumed session keeps its routing entry on its owning harness.
+        self.harness.record_session(&id, &id, true);
         self.running_turns.remove(&id);
         self.turn_assistants.remove(&id);
         self.shell.feed = feed;

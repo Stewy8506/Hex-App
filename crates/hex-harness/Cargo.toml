@@ -1,0 +1,24 @@
+[package]
+name = "hex-harness"
+version = "0.1.0"
+edition = "2021"
+description = "Harness-agnostic adapter boundary for HEX: normalized events, capabilities, instances, and the desktop session catalog"
+license = "Apache-2.0"
+repository = "https://github.com/Stewy8506/Hex-App"
+
+[features]
+default = []
+# Enables the HEX Agent wire-superset event variants. Only the hex adapter and
+# the desktop cockpit enable this; spec-pure ACP/Codex clients stay independent.
+hex-events = ["dep:hex-protocol"]
+
+[dependencies]
+async-trait = "0.1"
+hex-protocol = { path = "../../../Harness/crates/hex-protocol", optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+tokio = { version = "1.0", features = ["sync"] }
+
+[dev-dependencies]
+tempfile = "3.8"

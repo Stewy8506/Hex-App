@@ -2491,10 +2491,12 @@ name = "hex-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "block2",
  "chrono",
  "futures",
  "gpui",
+ "hex-harness",
  "hex-protocol",
  "log",
  "lru",
@@ -2509,6 +2511,19 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "zeroize",
+]
+
+[[package]]
+name = "hex-harness"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "hex-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]

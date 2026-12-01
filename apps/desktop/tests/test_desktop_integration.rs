@@ -97,6 +97,7 @@ async fn test_mock_acp_handshake_and_stdio() {
     assert_eq!(
         evt,
         AcpEvent::Connected {
+            kind: hex_harness::HarnessKind::Hex,
             server_name: "harness_core".to_string(),
             server_version: "1.0.0".to_string(),
         }
