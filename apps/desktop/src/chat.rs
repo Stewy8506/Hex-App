@@ -102,8 +102,10 @@ use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_modal_container, render_popover_container,
     render_top_popover_container, top_left_popover_geometry, AccountModal, ActiveModal,
-    BranchAction, BranchActionHandler, BranchPickerModal, ExtensionsHandler, ExtensionsInteraction,
-    ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ToolApprovalModal,
+    BranchAction, BranchActionHandler, BranchPickerModal, CreateProjectAction,
+    CreateProjectActionHandler, CreateProjectModal, ExtensionsHandler, ExtensionsInteraction,
+    ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ProjectAction, ProjectActionHandler,
+    ProjectPickerModal, ProjectPickerRow, ToolApprovalModal, PROJECT_PICKER_WIDTH,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -1090,6 +1092,8 @@ pub struct ChatView {
     model_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Latest painted bounds of the sidebar agent switcher for anchoring the top-left popover.
     agent_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Latest painted bounds of the Home dock project button for anchoring the project picker.
+    project_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Pre-built sidebar click callbacks reused across frames without per-render Rc allocations.
     cached_sidebar_handlers: SidebarHandlers,
     /// Latest painted bounds of the effort scrubber tray for pointer drag-to-scrub.
@@ -1372,7 +1376,7 @@ impl ChatView {
                 on_add_project: Some({
                     let weak = weak.clone();
                     Rc::new(move |_, _, cx| {
-                        weak.update(cx, |this, cx| this.add_project_via_picker(cx))
+                        weak.update(cx, |this, cx| this.open_project_picker(cx))
                             .ok();
                     })
                 }),
@@ -1578,6 +1582,7 @@ impl ChatView {
             server_version: None,
             model_pill_bounds: Rc::new(std::cell::Cell::new(None)),
             agent_pill_bounds,
+            project_pill_bounds: Rc::new(std::cell::Cell::new(None)),
             cached_sidebar_handlers,
             effort_track_bounds: Rc::new(std::cell::Cell::new(None)),
             effort_drag_active: false,
@@ -2992,7 +2997,7 @@ impl ChatView {
 
     fn open_branch_picker(&mut self, cx: &mut Context<Self>) {
         if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
-            self.add_project_via_picker(cx);
+            self.open_project_picker(cx);
             return;
         }
         let current = self.shell.sidebar.git_branch.clone();
@@ -5179,29 +5184,7 @@ impl ChatView {
                 .await;
             this.update(cx, |view, cx| {
                 match res {
-                    Ok(Ok(resp)) => {
-                        view.reset_workspace_sessions(cx);
-                        let active = PathBuf::from(&resp.active_workspace);
-                        if !view.shell.sidebar.projects.iter().any(|p| p.path == resp.project.path)
-                        {
-                            view.shell.sidebar.projects.insert(
-                                0,
-                                SidebarProject {
-                                    id: resp.project.id.clone(),
-                                    name: resp.project.name.clone(),
-                                    path: resp.project.path.clone(),
-                                    stack: resp.project.stack.clone(),
-                                    is_cloud: crate::ui::sidebar::is_cloud_project_location(
-                                        &resp.project.path,
-                                        &resp.project.stack,
-                                    ),
-                                },
-                            );
-                        }
-                        view.apply_active_workspace(active, cx);
-                        view.refresh_projects_and_sessions(cx);
-                        view.request_model_identity(cx);
-                    }
+                    Ok(Ok(resp)) => view.adopt_added_project(resp, cx),
                     Ok(Err(err)) => {
                         view.home_connection_error = Some(format!("Could not add project: {err}"));
                         view.shell
@@ -5218,6 +5201,189 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    /// Applies a successful `project_add` response: registers the project in the
+    /// sidebar, activates its workspace, and refreshes sessions + model identity.
+    fn adopt_added_project(
+        &mut self,
+        resp: hex_protocol::models::ProjectMutationResponse,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_workspace_sessions(cx);
+        let active = PathBuf::from(&resp.active_workspace);
+        if !self.shell.sidebar.projects.iter().any(|p| p.path == resp.project.path) {
+            self.shell.sidebar.projects.insert(
+                0,
+                SidebarProject {
+                    id: resp.project.id.clone(),
+                    name: resp.project.name.clone(),
+                    path: resp.project.path.clone(),
+                    stack: resp.project.stack.clone(),
+                    is_cloud: crate::ui::sidebar::is_cloud_project_location(
+                        &resp.project.path,
+                        &resp.project.stack,
+                    ),
+                },
+            );
+        }
+        self.apply_active_workspace(active, cx);
+        self.refresh_projects_and_sessions(cx);
+        self.request_model_identity(cx);
+    }
+
+    /// Opens the Codex-style project switcher anchored under the Home dock button.
+    fn open_project_picker(&mut self, cx: &mut Context<Self>) {
+        let active_path = self.shell.sidebar.active_project_path.clone();
+        let rows = self
+            .shell
+            .sidebar
+            .projects
+            .iter()
+            .map(|project| ProjectPickerRow {
+                id: project.id.clone(),
+                name: project.name.clone(),
+                path: project.path.clone(),
+                is_cloud: project.is_cloud,
+                active: active_path.as_deref() == Some(project.path.as_str()),
+            })
+            .collect();
+        self.shell.open_project_picker(ProjectPickerModal::new(rows));
+        cx.notify();
+    }
+
+    fn open_create_project(&mut self, cx: &mut Context<Self>) {
+        self.shell.open_create_project(CreateProjectModal::new());
+        cx.notify();
+    }
+
+    fn execute_project_action(&mut self, action: ProjectAction, cx: &mut Context<Self>) {
+        match action {
+            ProjectAction::Select { path, .. } => {
+                let already_active =
+                    self.shell.sidebar.active_project_path.as_deref() == Some(path.as_str());
+                self.shell.dismiss_modal();
+                if already_active {
+                    cx.notify();
+                } else {
+                    self.switch_project(path, cx);
+                }
+            }
+            ProjectAction::NewProject => {
+                self.shell.dismiss_modal();
+                self.open_create_project(cx);
+            }
+            ProjectAction::OpenFolder => {
+                self.shell.dismiss_modal();
+                self.add_project_via_picker(cx);
+            }
+        }
+    }
+
+    fn execute_create_project_action(
+        &mut self,
+        action: CreateProjectAction,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CreateProjectAction::ChooseFolder => {
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Choose Source Folder")
+                    .pick_folder();
+                cx.spawn(async move |this, cx| {
+                    let Some(folder) = dialog.await else {
+                        return;
+                    };
+                    let path = folder.path().to_string_lossy().to_string();
+                    this.update(cx, |view, cx| {
+                        if let ActiveModal::CreateProject(modal) = &mut view.shell.active_modal {
+                            if !modal.submitting {
+                                modal.set_folder(path);
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            CreateProjectAction::ClearFolder => {
+                if let ActiveModal::CreateProject(modal) = &mut self.shell.active_modal {
+                    modal.clear_folder();
+                    cx.notify();
+                }
+            }
+            CreateProjectAction::Cancel => {
+                if let ActiveModal::CreateProject(modal) = &self.shell.active_modal {
+                    if modal.submitting {
+                        return;
+                    }
+                }
+                self.shell.dismiss_modal();
+                self.open_project_picker(cx);
+            }
+            CreateProjectAction::Submit => {
+                let submit = match &self.shell.active_modal {
+                    ActiveModal::CreateProject(modal) if modal.can_submit() => Some((
+                        modal.name.trim().to_string(),
+                        modal.folder.clone().unwrap_or_default(),
+                    )),
+                    _ => None,
+                };
+                let Some((name, folder)) = submit else {
+                    return;
+                };
+                if let ActiveModal::CreateProject(modal) = &mut self.shell.active_modal {
+                    modal.set_submitting(true);
+                }
+                cx.notify();
+                let bridge = self.bridge.clone();
+                let rt = self.rt.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = rt
+                        .spawn(async move {
+                            bridge
+                                .project_add(&folder, Some(name.as_str()), true)
+                                .await
+                        })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        match res {
+                            Ok(Ok(resp)) => {
+                                if matches!(
+                                    view.shell.active_modal,
+                                    ActiveModal::CreateProject(_)
+                                ) {
+                                    view.shell.dismiss_modal();
+                                }
+                                view.adopt_added_project(resp, cx);
+                            }
+                            Ok(Err(err)) => {
+                                if let ActiveModal::CreateProject(modal) =
+                                    &mut view.shell.active_modal
+                                {
+                                    modal.set_error(Some(format!(
+                                        "Could not create project: {err}"
+                                    )));
+                                }
+                            }
+                            Err(err) => {
+                                if let ActiveModal::CreateProject(modal) =
+                                    &mut view.shell.active_modal
+                                {
+                                    modal.set_error(Some(format!(
+                                        "Create project task aborted: {err}"
+                                    )));
+                                }
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
     }
 
     fn reset_workspace_sessions(&mut self, cx: &mut Context<Self>) {
@@ -7490,6 +7656,7 @@ impl ChatView {
         let dock_interactive = dock_retract > 0.02;
         let dock_mt = -14.0 - (1.0 - dock_retract) * 38.0;
 
+        let project_pill_bounds = Rc::clone(&self.project_pill_bounds);
         let home_dock = if dock_visible {
             let has_proj = self.shell.sidebar.has_active_project;
             let project_label = if has_proj {
@@ -7528,7 +7695,7 @@ impl ChatView {
                 .hover(|s| s.bg(theme.mockup_hover))
                 .tooltip(text_tooltip("Add or switch HEX project"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.add_project_via_picker(cx);
+                    this.open_project_picker(cx);
                 }))
                 .child(
                     crate::ui::icon_svg(
@@ -7576,7 +7743,7 @@ impl ChatView {
                     if this.shell.sidebar.has_active_project {
                         this.open_branch_picker(cx);
                     } else {
-                        this.add_project_via_picker(cx);
+                        this.open_project_picker(cx);
                     }
                 }))
                 .child(crate::ui::icon_svg("git-branch", 13.5).text_color(
@@ -7624,7 +7791,17 @@ impl ChatView {
                         .border_t_0()
                         .border_color(theme.mockup_dock_border)
                         .when(dock_interactive, |dock| {
-                            dock.child(project_button).child(branch_button)
+                            dock
+                                .child(
+                                    div()
+                                        .on_children_prepainted(move |children, _, _| {
+                                            if let Some(&bounds) = children.first() {
+                                                project_pill_bounds.set(Some(bounds));
+                                            }
+                                        })
+                                        .child(project_button),
+                                )
+                                .child(branch_button)
                         }),
                 )
         } else {
@@ -11606,6 +11783,22 @@ impl ChatView {
                 "home" | "end" => picker.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
+            ActiveModal::ProjectPicker(picker) => match plain_key {
+                "backspace" => picker.backspace(),
+                "delete" => picker.delete(),
+                "left" | "arrowleft" => picker.move_cursor(-1, selecting),
+                "right" | "arrowright" => picker.move_cursor(1, selecting),
+                "home" | "end" => picker.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
+            ActiveModal::CreateProject(modal) => match plain_key {
+                "backspace" => modal.backspace(),
+                "delete" => modal.delete(),
+                "left" | "arrowleft" => modal.move_cursor(-1, selecting),
+                "right" | "arrowright" => modal.move_cursor(1, selecting),
+                "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
             ActiveModal::ModelPicker(picker) => match plain_key {
                 "backspace" => picker.backspace_search(),
                 "delete" => picker.delete_search(),
@@ -11831,6 +12024,45 @@ impl ChatView {
                         let mut query = picker.query.clone();
                         query.pop();
                         picker.set_query(query);
+                        cx.notify();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            ActiveModal::ProjectPicker(picker) => {
+                if key == "escape" {
+                    self.shell.dismiss_modal();
+                    cx.notify();
+                    return true;
+                }
+                let action = picker.handle_key(key);
+                if let Some(action) = action {
+                    self.execute_project_action(action, cx);
+                    return true;
+                }
+                match key {
+                    "up" | "down" | "arrowup" | "arrowdown" | "enter" => {
+                        cx.notify();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            ActiveModal::CreateProject(modal) => {
+                if key == "escape" {
+                    if !modal.submitting {
+                        self.execute_create_project_action(CreateProjectAction::Cancel, cx);
+                    }
+                    return true;
+                }
+                let action = modal.handle_key(key);
+                if let Some(action) = action {
+                    self.execute_create_project_action(action, cx);
+                    return true;
+                }
+                match key {
+                    "up" | "down" | "arrowup" | "arrowdown" | "enter" | "tab" | "shift-tab" => {
                         cx.notify();
                         true
                     }
@@ -13678,6 +13910,7 @@ impl ChatView {
             ActiveModal::Palette(_) | ActiveModal::BranchPicker(_) | ActiveModal::SessionSearch(_) => {
                 true
             }
+            ActiveModal::ProjectPicker(_) | ActiveModal::CreateProject(_) => true,
             ActiveModal::Changes(_) => true,
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
@@ -13692,6 +13925,8 @@ impl ChatView {
         match &self.shell.active_modal {
             ActiveModal::Palette(modal) => Some(modal.selected_text()),
             ActiveModal::BranchPicker(modal) => Some(modal.selected_text()),
+            ActiveModal::ProjectPicker(modal) => Some(modal.selected_text()),
+            ActiveModal::CreateProject(modal) => Some(modal.selected_text()),
             ActiveModal::ModelPicker(modal) => Some(modal.selected_search_text()),
             ActiveModal::SessionSearch(modal) => Some(modal.selected_text()),
             ActiveModal::Changes(modal) => Some(modal.selected_text()),
@@ -13732,6 +13967,12 @@ impl ChatView {
             ActiveModal::Palette(modal) => Some((modal.query.clone().into(), modal.cursor, modal.anchor)),
             ActiveModal::BranchPicker(modal) => {
                 Some((modal.query.clone().into(), modal.cursor, modal.anchor))
+            }
+            ActiveModal::ProjectPicker(modal) => {
+                Some((modal.query.clone().into(), modal.cursor, modal.anchor))
+            }
+            ActiveModal::CreateProject(modal) => {
+                Some((modal.name.clone().into(), modal.cursor, modal.anchor))
             }
             ActiveModal::ModelPicker(modal) => Some((
                 modal.search_query.clone().into(),
@@ -13778,6 +14019,16 @@ impl ChatView {
                 modal.push_char(text);
             }
             ActiveModal::BranchPicker(modal) => {
+                modal.move_cursor_to(start, false);
+                modal.move_cursor_to(end, true);
+                modal.push_char(text);
+            }
+            ActiveModal::ProjectPicker(modal) => {
+                modal.move_cursor_to(start, false);
+                modal.move_cursor_to(end, true);
+                modal.push_char(text);
+            }
+            ActiveModal::CreateProject(modal) => {
                 modal.move_cursor_to(start, false);
                 modal.move_cursor_to(end, true);
                 modal.push_char(text);
@@ -13832,6 +14083,14 @@ impl ChatView {
                 modal.move_cursor_to(range.start, false);
                 modal.move_cursor_to(range.end, true);
             }
+            ActiveModal::ProjectPicker(modal) => {
+                modal.move_cursor_to(range.start, false);
+                modal.move_cursor_to(range.end, true);
+            }
+            ActiveModal::CreateProject(modal) => {
+                modal.move_cursor_to(range.start, false);
+                modal.move_cursor_to(range.end, true);
+            }
             ActiveModal::ModelPicker(modal) => {
                 modal.move_search_cursor_to(range.start, false);
                 modal.move_search_cursor_to(range.end, true);
@@ -13865,6 +14124,8 @@ impl ChatView {
     fn modal_move_cursor_to(&mut self, offset: usize, selecting: bool) {
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.move_cursor_to(offset, selecting),
+            ActiveModal::ProjectPicker(modal) => modal.move_cursor_to(offset, selecting),
+            ActiveModal::CreateProject(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::ModelPicker(modal) => modal.move_search_cursor_to(offset, selecting),
             ActiveModal::SessionSearch(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Changes(modal) => modal.move_cursor_to(offset, selecting),
@@ -13959,6 +14220,8 @@ impl ChatView {
         self.record_modal_edit(kind);
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.push_char(text),
+            ActiveModal::ProjectPicker(modal) => modal.push_char(text),
+            ActiveModal::CreateProject(modal) => modal.push_char(text),
             ActiveModal::BranchPicker(modal) => modal.push_char(text),
             ActiveModal::ModelPicker(modal) => modal.push_search_char(text),
             ActiveModal::SessionSearch(modal) => modal.push_char(text),
@@ -13978,6 +14241,8 @@ impl ChatView {
         self.modal_undo_break = true;
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.select_all_text(),
+            ActiveModal::ProjectPicker(modal) => modal.select_all_text(),
+            ActiveModal::CreateProject(modal) => modal.select_all_text(),
             ActiveModal::BranchPicker(modal) => modal.select_all_text(),
             ActiveModal::ModelPicker(modal) => modal.select_all_search(),
             ActiveModal::SessionSearch(modal) => modal.select_all_text(),
@@ -20965,6 +21230,32 @@ impl ChatView {
                     });
                 div().child(modal.render(theme, motion, &on_action))
             }
+            ActiveModal::ProjectPicker(picker) => {
+                let view = cx.entity().downgrade();
+                let on_action: ProjectActionHandler =
+                    std::rc::Rc::new(move |action, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::ProjectPicker(_)) {
+                                this.execute_project_action(action, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                picker.render(theme, motion, &on_action)
+            }
+            ActiveModal::CreateProject(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: CreateProjectActionHandler =
+                    std::rc::Rc::new(move |action, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::CreateProject(_)) {
+                                this.execute_create_project_action(action, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                div().child(modal.render(theme, motion, &on_action))
+            }
             ActiveModal::SessionSearch(_) => unreachable!("handled above"),
         }
     }
@@ -21055,6 +21346,34 @@ impl ChatView {
                         dismiss_view
                             .update(cx, |this, cx| {
                                 if matches!(this.shell.active_modal, ActiveModal::AgentPicker(_)) {
+                                    this.shell.dismiss_modal();
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    },
+                );
+                stack = stack.child(render_top_popover_container(
+                    content,
+                    card_progress,
+                    scrim_progress,
+                    top_offset,
+                    left_offset,
+                    instance,
+                    Some(on_dismiss),
+                ));
+            } else if matches!(active, ActiveModal::ProjectPicker(_)) {
+                let (top_offset, left_offset, _) = top_left_popover_geometry(
+                    window.viewport_size(),
+                    self.project_pill_bounds.get(),
+                    PROJECT_PICKER_WIDTH,
+                );
+                let dismiss_view = cx.entity().downgrade();
+                let on_dismiss = std::rc::Rc::new(
+                    move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        dismiss_view
+                            .update(cx, |this, cx| {
+                                if matches!(this.shell.active_modal, ActiveModal::ProjectPicker(_)) {
                                     this.shell.dismiss_modal();
                                     cx.notify();
                                 }
@@ -25254,6 +25573,91 @@ mod tests {
                 assert_eq!(done.accent_blue, gpui::rgb(0xd97757));
                 assert!(view.harness_transition.is_none());
                 assert!(view.skip_hero_entrance);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn project_picker_filters_projects_and_routes_selection(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.shell.sidebar.projects = vec![
+                    SidebarProject {
+                        id: "p1".into(),
+                        name: "alpha".into(),
+                        path: "/Users/dev/alpha".into(),
+                        stack: String::new(),
+                        is_cloud: false,
+                    },
+                    SidebarProject {
+                        id: "p2".into(),
+                        name: "beta".into(),
+                        path: "/Users/dev/beta".into(),
+                        stack: String::new(),
+                        is_cloud: false,
+                    },
+                ];
+                view.shell.sidebar.active_project_path = Some("/Users/dev/alpha".into());
+                view.open_project_picker(cx);
+                let ActiveModal::ProjectPicker(picker) = &view.shell.active_modal else {
+                    panic!("expected project picker");
+                };
+                assert_eq!(picker.projects.len(), 2);
+                assert!(picker.projects[0].active);
+                assert!(!picker.projects[1].active);
+
+                view.modal_insert_text("bet", cx);
+                let ActiveModal::ProjectPicker(picker) = &view.shell.active_modal else {
+                    panic!("expected project picker");
+                };
+                assert_eq!(picker.query, "bet");
+                assert_eq!(picker.filtered_projects().len(), 1);
+
+                // Down moves off "New project" onto the single filtered match.
+                assert!(view.handle_modal_key("down", cx));
+                assert!(view.handle_modal_key("enter", cx));
+                assert!(matches!(view.shell.active_modal, ActiveModal::None));
+
+                view.open_project_picker(cx);
+                assert!(view.handle_modal_key("enter", cx));
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::CreateProject(_)
+                ));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn create_project_requires_folder_and_cancel_returns_to_picker(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.open_create_project(cx);
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::CreateProject(_)
+                ));
+
+                view.modal_insert_text("demo", cx);
+                let ActiveModal::CreateProject(modal) = &view.shell.active_modal else {
+                    panic!("expected create project");
+                };
+                assert_eq!(modal.name, "demo");
+                assert!(!modal.can_submit());
+
+                let ActiveModal::CreateProject(modal) = &mut view.shell.active_modal else {
+                    panic!("expected create project");
+                };
+                modal.set_folder("/Users/dev/demo");
+                assert!(modal.can_submit());
+
+                assert!(view.handle_modal_key("escape", cx));
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::ProjectPicker(_)
+                ));
             });
         });
     }

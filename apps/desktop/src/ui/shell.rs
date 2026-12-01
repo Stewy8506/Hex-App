@@ -126,6 +126,28 @@ impl AppShell {
         self.push_modal(ActiveModal::BranchPicker(modal));
     }
 
+    /// Open (or replace) the project switcher popover.
+    pub fn open_project_picker(&mut self, modal: crate::ui::modals::ProjectPickerModal) {
+        self.modal_queue
+            .retain(|queued| !matches!(queued, ActiveModal::ProjectPicker(_)));
+        if matches!(self.active_modal, ActiveModal::ProjectPicker(_)) {
+            self.active_modal = ActiveModal::ProjectPicker(modal);
+        } else {
+            self.push_modal(ActiveModal::ProjectPicker(modal));
+        }
+    }
+
+    /// Open (or replace) the create-project form.
+    pub fn open_create_project(&mut self, modal: crate::ui::modals::CreateProjectModal) {
+        self.modal_queue
+            .retain(|queued| !matches!(queued, ActiveModal::CreateProject(_)));
+        if matches!(self.active_modal, ActiveModal::CreateProject(_)) {
+            self.active_modal = ActiveModal::CreateProject(modal);
+        } else {
+            self.push_modal(ActiveModal::CreateProject(modal));
+        }
+    }
+
     /// Open (or refresh) the working-tree review modal.
     pub fn open_changes(&mut self, modal: crate::ui::modals::ChangesModal) {
         self.modal_queue

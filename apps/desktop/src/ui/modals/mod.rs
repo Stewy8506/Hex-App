@@ -17,10 +17,12 @@ pub mod approval;
 pub mod branch_picker;
 pub mod changes;
 pub mod checkpoints;
+pub mod create_project;
 pub mod extensions;
 pub mod model_picker;
 pub mod palette;
 pub mod processes;
+pub mod project_picker;
 pub mod quick_ask;
 pub mod session_actions;
 pub mod settings;
@@ -32,6 +34,11 @@ pub use agent_picker::{
 };
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
 pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
+pub use create_project::{CreateProjectAction, CreateProjectActionHandler, CreateProjectModal};
+pub use project_picker::{
+    ProjectAction, ProjectActionHandler, ProjectPickerModal, ProjectPickerRow,
+    PROJECT_PICKER_WIDTH,
+};
 pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
 pub use checkpoints::{
     CheckpointsHandler, CheckpointsInteraction, CheckpointsKey, CheckpointsModal,
@@ -101,6 +108,10 @@ pub enum ActiveModal {
     About,
     /// Agent / harness switcher modal.
     AgentPicker(AgentPickerModal),
+    /// Project switcher popover opened from the Home dock and sidebar.
+    ProjectPicker(ProjectPickerModal),
+    /// Create-project form (name + source folder) opened from the picker.
+    CreateProject(CreateProjectModal),
 }
 
 impl ActiveModal {
@@ -376,6 +387,42 @@ pub fn render_top_popover_container(
                 .opacity(scrim_progress)
                 .child(content),
         )
+}
+
+/// Linearly interpolates two RGBA colors for spring-driven hover feedback.
+pub fn lerp_color(from: Rgba, to: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba {
+        r: from.r + (to.r - from.r) * t,
+        g: from.g + (to.g - from.g) * t,
+        b: from.b + (to.b - from.b) * t,
+        a: from.a + (to.a - from.a) * t,
+    }
+}
+
+/// Wraps an interactive modal row with a `SNAPPY` spring-animated hover
+/// background: `idle` at rest, `hovered` once the pointer enters. `slot`
+/// discriminates rows so each animates independently.
+pub fn modal_hover<T: Styled + StatefulInteractiveElement>(
+    row: T,
+    name: &'static str,
+    slot: u64,
+    motion: ModalMotion<'_>,
+    idle: Rgba,
+    hovered: Rgba,
+) -> T {
+    let key = SpringKey::for_slot(motion.owner, name, slot);
+    let t = MotionSystem::value_or(motion.cx, key, 0.0).clamp(0.0, 1.0);
+    row.bg(lerp_color(idle, hovered, t))
+        .on_hover(move |hovered, window, cx| {
+            MotionSystem::set_target(
+                window,
+                cx,
+                key,
+                if *hovered { 1.0 } else { 0.0 },
+                SNAPPY,
+            );
+        })
 }
 
 /// Renders the `ActiveModal::About` application version and identity card.
