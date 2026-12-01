@@ -23,6 +23,20 @@ pub const DEFAULT_CONTEXT_CRITICAL_PERCENT: u8 = 90;
 /// Token window assumed when the runtime does not report one.
 pub const DEFAULT_CONTEXT_LIMIT_TOKENS: u64 = 128_000;
 
+/// Per-backend defaults applied when a session starts on that harness.
+///
+/// An empty value means "let the agent decide"; the adapter receives the value
+/// as the `NewSession` model/mode, and each backend maps it to its own knob
+/// (ACP session mode, Codex approval policy, …).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HarnessDefaults {
+    /// Model id handed to the adapter for new sessions.
+    pub model: Option<String>,
+    /// Mode id (Agent mode or approval policy) for new sessions.
+    pub mode: Option<String>,
+}
+
 /// Local user preferences persisted outside the HEX runtime config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -69,6 +83,8 @@ pub struct DesktopPreferences {
     pub active_workspace: String,
     /// Harness instance new sessions are created on (`hex` by default).
     pub harness_instance: String,
+    /// Per-backend model/mode defaults keyed by harness instance id.
+    pub harness_defaults: BTreeMap<String, HarnessDefaults>,
     /// Recently opened HEX project workspace paths (most recent first).
     pub recent_projects: Vec<String>,
     /// Starred/favorite model identifiers pinned to the top of the model selector.
@@ -104,6 +120,7 @@ impl Default for DesktopPreferences {
             project_session_id: String::new(),
             active_workspace: String::new(),
             harness_instance: "hex".to_string(),
+            harness_defaults: BTreeMap::new(),
             recent_projects: Vec::new(),
             favorite_models: Vec::new(),
             cached_models: Vec::new(),

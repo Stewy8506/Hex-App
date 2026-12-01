@@ -310,7 +310,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 60] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 72] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -701,6 +701,90 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 60] = [
         description: "Re-scan PATH and the cached ACP registry document for new agent backends.",
         kind: SettingKind::Action,
     },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.claude-acp.model",
+        label: "Claude Code (ACP) — default model",
+        description: "Model id passed to Claude Code (ACP) for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.claude-acp.mode",
+        label: "Claude Code (ACP) — default mode",
+        description: "Mode or approval policy passed to Claude Code (ACP) for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.gemini.model",
+        label: "Gemini CLI — default model",
+        description: "Model id passed to Gemini CLI for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.gemini.mode",
+        label: "Gemini CLI — default mode",
+        description: "Mode or approval policy passed to Gemini CLI for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.kiro.model",
+        label: "Kiro — default model",
+        description: "Model id passed to Kiro for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.kiro.mode",
+        label: "Kiro — default mode",
+        description: "Mode or approval policy passed to Kiro for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.opencode.model",
+        label: "OpenCode — default model",
+        description: "Model id passed to OpenCode for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.opencode.mode",
+        label: "OpenCode — default mode",
+        description: "Mode or approval policy passed to OpenCode for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.uvx-agent.model",
+        label: "Python ACP agent (uvx) — default model",
+        description: "Model id passed to Python ACP agent (uvx) for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.uvx-agent.mode",
+        label: "Python ACP agent (uvx) — default mode",
+        description: "Mode or approval policy passed to Python ACP agent (uvx) for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.codex.model",
+        label: "Codex — default model",
+        description: "Model id passed to Codex for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.harness.codex.mode",
+        label: "Codex — default mode",
+        description: "Mode or approval policy passed to Codex for new sessions; empty uses the agent's own default.",
+        kind: SettingKind::Text { required: false },
+    },
 ];
 
 impl SettingDescriptor {
@@ -718,6 +802,40 @@ fn setting_descriptor(key: &str) -> &'static SettingDescriptor {
         .iter()
         .find(|descriptor| descriptor.key == key)
         .expect("every setting field has a descriptor")
+}
+
+/// One of the per-backend defaults edited in the Agents section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HarnessDefaultKind {
+    Model,
+    Mode,
+}
+
+/// Split `desktop.harness.<instance>.{model,mode}` into its parts.
+fn harness_default_key(key: &str) -> Option<(&str, HarnessDefaultKind)> {
+    let rest = key.strip_prefix("desktop.harness.")?;
+    let (instance, field) = rest.rsplit_once('.')?;
+    let kind = match field {
+        "model" => HarnessDefaultKind::Model,
+        "mode" => HarnessDefaultKind::Mode,
+        _ => return None,
+    };
+    Some((instance, kind))
+}
+
+fn harness_default_value(
+    preferences: &DesktopPreferences,
+    instance: &str,
+    kind: HarnessDefaultKind,
+) -> String {
+    preferences
+        .harness_defaults
+        .get(instance)
+        .map(|defaults| match kind {
+            HarnessDefaultKind::Model => defaults.model.clone().unwrap_or_default(),
+            HarnessDefaultKind::Mode => defaults.mode.clone().unwrap_or_default(),
+        })
+        .unwrap_or_default()
 }
 
 fn is_desktop_setting(key: &str) -> bool {
@@ -803,6 +921,17 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
             continue;
         }
         if matches!(descriptor.kind, SettingKind::Info) {
+            continue;
+        }
+        if let Some((instance, kind)) = harness_default_key(descriptor.key) {
+            let value = harness_default_value(preferences, instance, kind);
+            fields.push(SettingField::Text {
+                key: descriptor.key,
+                label: descriptor.label,
+                cursor: value.len(),
+                value,
+                required: false,
+            });
             continue;
         }
         if let Some(id) = ShortcutId::from_setting_key(descriptor.key) {
@@ -3847,6 +3976,23 @@ impl SettingsModal {
                         }
                     }
                 }
+                SettingField::Text { key, value, .. } => {
+                    if let Some((instance, kind)) = harness_default_key(key) {
+                        let trimmed = value.trim().to_string();
+                        let entry = preferences
+                            .harness_defaults
+                            .entry(instance.to_string())
+                            .or_default();
+                        let slot = match kind {
+                            HarnessDefaultKind::Model => &mut entry.model,
+                            HarnessDefaultKind::Mode => &mut entry.mode,
+                        };
+                        *slot = (!trimmed.is_empty()).then_some(trimmed);
+                        if entry.model.is_none() && entry.mode.is_none() {
+                            preferences.harness_defaults.remove(instance);
+                        }
+                    }
+                }
                 SettingField::Keybind {
                     key, value: None, ..
                 } => {
@@ -5669,6 +5815,72 @@ mod tests {
     }
 
     #[test]
+    fn harness_default_rows_show_and_persist_backend_defaults() {
+        let mut preferences = DesktopPreferences::default();
+        preferences.harness_defaults.insert(
+            "codex".to_string(),
+            crate::preferences::HarnessDefaults {
+                model: Some("gpt-5-codex".to_string()),
+                mode: Some("on-request".to_string()),
+            },
+        );
+        let mut modal = SettingsModal::loading_with_preferences(preferences);
+        let model_row = modal
+            .fields
+            .iter()
+            .find(|field| field.key() == "desktop.harness.codex.model")
+            .expect("codex model row");
+        assert_eq!(model_row.display(), "gpt-5-codex");
+        let mode_row = modal
+            .fields
+            .iter()
+            .find(|field| field.key() == "desktop.harness.codex.mode")
+            .expect("codex mode row");
+        assert_eq!(mode_row.display(), "on-request");
+        // Unset backends render an empty row rather than a stale value.
+        let gemini = modal
+            .fields
+            .iter()
+            .find(|field| field.key() == "desktop.harness.gemini.model")
+            .expect("gemini model row");
+        assert_eq!(gemini.display(), "");
+
+        let set_text = |modal: &mut SettingsModal, key: &str, text: &str| {
+            for field in &mut modal.fields {
+                if let SettingField::Text {
+                    key: field_key,
+                    value,
+                    cursor,
+                    ..
+                } = field
+                {
+                    if *field_key == key {
+                        *value = text.to_string();
+                        *cursor = value.len();
+                    }
+                }
+            }
+        };
+        set_text(&mut modal, "desktop.harness.codex.mode", "never");
+        let changed = modal.changed_desktop_preferences().expect("dirty");
+        assert_eq!(
+            changed.harness_defaults["codex"].mode.as_deref(),
+            Some("never")
+        );
+        assert_eq!(
+            changed.harness_defaults["codex"].model.as_deref(),
+            Some("gpt-5-codex"),
+            "editing the mode keeps the model default"
+        );
+
+        // Clearing both values drops the backend's entry entirely.
+        set_text(&mut modal, "desktop.harness.codex.mode", "");
+        set_text(&mut modal, "desktop.harness.codex.model", "");
+        let changed = modal.changed_desktop_preferences().expect("dirty");
+        assert!(!changed.harness_defaults.contains_key("codex"));
+    }
+
+    #[test]
     fn test_apply_view_builds_fields_and_dirty_tracking() {
         let mut modal = SettingsModal::loading();
         modal.apply_view(&sample_view());
@@ -5676,7 +5888,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 48 + keyboard_count);
+        assert_eq!(modal.fields.len(), 60 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 16);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -7074,7 +7286,12 @@ mod tests {
 
         modal.select_all_text();
         modal.push_char("Model ID");
-        assert_eq!(modal.search_results(), vec![1, 2]);
+        let results = modal.search_results();
+        assert_eq!(&results[..2], &[1, 2], "the model fields rank first");
+        // Per-backend default rows also describe a "model id".
+        assert!(results[2..]
+            .iter()
+            .all(|index| modal.fields[*index].key().starts_with("desktop.harness.")));
         modal.handle_key("enter");
         assert!(!modal.searching);
         assert!(modal.search_query.is_empty());

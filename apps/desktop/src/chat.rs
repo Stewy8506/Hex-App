@@ -780,6 +780,13 @@ struct MentionEntry {
 }
 
 /// The interactive desktop root: sidebar + feed + composer wired to ACP.
+/// The backend whose model catalog an open picker is showing.
+#[derive(Debug, Clone)]
+struct AdapterModelPicker {
+    request_id: u64,
+    instance_id: String,
+}
+
 pub struct ChatView {
     pub shell: AppShell,
     focus_handle: FocusHandle,
@@ -825,6 +832,9 @@ pub struct ChatView {
     session_load_generation: u64,
     session_list_generation: u64,
     model_picker_generation: u64,
+    /// Set while the open model picker belongs to a non-HEX backend, so a
+    /// selection updates that backend's default instead of the HEX session.
+    adapter_model_picker: Option<AdapterModelPicker>,
     model_identity_generation: u64,
     settings_generation: u64,
     extensions_generation: u64,
@@ -1260,6 +1270,7 @@ impl ChatView {
             session_load_generation: 0,
             session_list_generation: 0,
             model_picker_generation: 0,
+            adapter_model_picker: None,
             model_identity_generation: 0,
             settings_generation: 0,
             extensions_generation: 0,
@@ -8306,7 +8317,19 @@ impl ChatView {
         let instance_name = adapter.instance().name.clone();
         let can_resume = adapter.capabilities().session_resume;
         let workspace = self.workspace.clone();
-        let model = self.model_id.clone();
+        let defaults = self
+            .preferences
+            .harness_defaults
+            .get(instance_id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        let is_hex = adapter.kind() == hex_harness::HarnessKind::Hex;
+        let model = if is_hex {
+            self.model_id.clone()
+        } else {
+            defaults.model.clone()
+        };
+        let mode = if is_hex { None } else { defaults.mode.clone() };
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let cwd = workspace.to_string_lossy().to_string();
@@ -8319,7 +8342,7 @@ impl ChatView {
                         .new_session(hex_harness::NewSession {
                             workspace: (!cwd.is_empty()).then(|| cwd.clone()),
                             model,
-                            mode: None,
+                            mode,
                             title: None,
                         })
                         .await
@@ -8920,6 +8943,13 @@ impl ChatView {
         stage: ModelPickerStage,
         cx: &mut Context<Self>,
     ) {
+        // Non-HEX backends publish their own catalogs; HEX keeps its picker.
+        let adapter = self.harness.active_adapter();
+        if adapter.kind() != hex_harness::HarnessKind::Hex {
+            self.request_adapter_model_picker(adapter, cx);
+            return;
+        }
+        self.adapter_model_picker = None;
         let search_query = match &self.shell.active_modal {
             ActiveModal::ModelPicker(picker) => picker.search_query.clone(),
             _ => String::new(),
@@ -9419,6 +9449,116 @@ impl ChatView {
         }
     }
 
+    /// Open the model picker for a non-HEX backend, showing that adapter's own
+    /// catalog. Selecting a model stores it as the backend's default, since
+    /// these agents bind a model when a session (or turn) starts.
+    fn request_adapter_model_picker(
+        &mut self,
+        adapter: std::sync::Arc<dyn hex_harness::HarnessAdapter>,
+        cx: &mut Context<Self>,
+    ) {
+        let instance_id = adapter.instance().id.as_str().to_string();
+        let instance_name = adapter.instance().name.clone();
+        let selected = self
+            .preferences
+            .harness_defaults
+            .get(&instance_id)
+            .and_then(|defaults| defaults.model.clone())
+            .unwrap_or_default();
+        self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
+        let request_id = self.model_picker_generation;
+        let session_id = self.shell.active_session_id.clone();
+        let mut picker = ModelPickerModal::loading(
+            selected,
+            instance_name.clone(),
+            request_id,
+            session_id,
+        );
+        picker.is_refreshing = true;
+        self.adapter_model_picker = Some(AdapterModelPicker {
+            request_id,
+            instance_id: instance_id.clone(),
+        });
+        self.shell.show_model_picker(picker);
+
+        let rt = self.rt.clone();
+        let model_name = instance_name.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt.spawn(async move { adapter.list_models(None).await }).await;
+            this.update(cx, |view, cx| {
+                if view
+                    .adapter_model_picker
+                    .as_ref()
+                    .map(|target| target.request_id)
+                    != Some(request_id)
+                {
+                    return;
+                }
+                let Some(picker) = view.model_picker_mut(request_id) else {
+                    cx.notify();
+                    return;
+                };
+                match res {
+                    Ok(Ok(models)) if models.is_empty() => {
+                        picker.set_error(format!("{model_name} reported no models."));
+                    }
+                    Ok(Ok(models)) => {
+                        let entries = models
+                            .into_iter()
+                            .map(|model| {
+                                let provider = model
+                                    .provider
+                                    .clone()
+                                    .unwrap_or_else(|| model_name.clone());
+                                ModelEntry::new(model.id, model.name, provider, false)
+                            })
+                            .collect::<Vec<_>>();
+                        let selected = picker.selected_model_id.clone();
+                        picker.set_catalog(entries, selected, model_name.clone(), None);
+                    }
+                    Ok(Err(err)) => picker
+                        .set_error(format!("{model_name} has no model catalog: {}", err.detail())),
+                    Err(err) => picker.set_error(format!("Model catalog task aborted: {err}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Persist a model chosen from a backend's catalog as its default.
+    fn apply_adapter_model_choice(
+        &mut self,
+        instance_id: &str,
+        model_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .harness
+            .adapter_for_instance(&hex_harness::HarnessInstanceId::new(instance_id))
+            .map(|adapter| adapter.instance().name.clone())
+            .unwrap_or_else(|| instance_id.to_string());
+        self.preferences
+            .harness_defaults
+            .entry(instance_id.to_string())
+            .or_default()
+            .model = Some(model_id.clone());
+        if self.harness.active_id().as_str() == instance_id {
+            self.update_model_identity(model_id.clone(), name.clone());
+        }
+        if let Err(err) = self.save_desktop_preferences() {
+            self.shell
+                .feed
+                .add_system_notice(format!("Could not save the model default: {err}"));
+        }
+        self.populate_agent_settings_rows();
+        self.shell.feed.add_system_notice(format!(
+            "{name}: `{model_id}` saved for new sessions."
+        ));
+        cx.notify();
+    }
+
     /// Session switches apply only after backend confirmation; Home picks are draft state.
     fn apply_model_choice(
         &mut self,
@@ -9426,6 +9566,14 @@ impl ChatView {
         selected_provider: String,
         cx: &mut Context<Self>,
     ) {
+        if let Some(target) = self
+            .adapter_model_picker
+            .clone()
+            .filter(|target| target.request_id == self.model_picker_generation)
+        {
+            self.apply_adapter_model_choice(&target.instance_id, model_id, cx);
+            return;
+        }
         let Some(sid) = self.shell.active_session_id.clone() else {
             self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
             self.draft_model_manual = true;

@@ -161,18 +161,22 @@ the next begins.
 - **P3 — Codex adapter (done).** `crates/codex-client` for `codex app-server`; map
   thread/turn/items, approval policies, and review mode into `HarnessEvent`.
   Reference: `packages/effect-codex-app-server` and `CodexAdapterV2.ts`.
-- **P4 — Harness management UX (done: management surface).** Settings → Agents
-  lists every backend this machine could launch (HEX, ACP agents, Codex) with
-  its state (`Active` / `Use` / `Install`), activates one for new sessions, and
-  reports the install hint when a backend is missing. "Rescan agent backends"
-  re-walks `PATH` and merges a cached `acp_registry.json` document from the
-  config dir. Deviations, recorded so the next pass is explicit:
+- **P4 — Harness management UX (done).** Settings → Agents lists every backend
+  this machine could launch (HEX, ACP agents, Codex) with its state (`Active` /
+  `Use` / `Install`), activates one for new sessions, reports the install hint
+  when a backend is missing, and edits per-backend defaults for model and mode
+  (stored in `preferences.json` under `harness_defaults` and passed to the
+  adapter as `NewSession.model` / `.mode`: ACP applies the mode with
+  `session/set_mode`, Codex sends the mode as the thread's approval policy).
+  Opening the model picker on a non-HEX backend shows that adapter's own
+  `list_models` catalog; picking a model stores it as the backend's default,
+  because these agents bind a model when a session starts. "Rescan agent
+  backends" re-walks `PATH` and merges a cached `acp_registry.json` document
+  from the config dir. Remaining deviations:
   - Registry refresh reads the cached document instead of fetching it; the
     desktop has no HTTP client and adding one is out of scope for this phase.
-  - Per-instance defaults (model/mode per backend) and the adapter-fed
-    per-session model picker are not wired yet; adapters expose `list_models`
-    and Codex honors a per-turn model, so the picker can be added without
-    protocol work. HEX keeps its existing model picker.
+  - ACP v1 has no model catalog, so that picker reports the adapter's
+    `unsupported` error and points at session config options instead.
   - Login state is HEX-specific today (`/cloud` status), so the Agents section
     does not surface it for ACP/Codex backends.
 - **P5 — Native Claude adapter (optional, deferred).** Only if the ACP path

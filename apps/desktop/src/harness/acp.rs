@@ -386,6 +386,15 @@ impl HarnessAdapter for AcpAdapter {
                     .collect(),
             });
         }
+        if let Some(mode) = req.mode.filter(|mode| !mode.trim().is_empty()) {
+            // A stale mode id must not abort session creation: report it instead.
+            if let Err(err) = client.set_mode(&response.session_id, &mode).await {
+                self.bus.send(HarnessEvent::Diagnostic {
+                    kind: hex_harness::HarnessKind::Acp,
+                    line: format!("Could not apply default mode `{mode}`: {err}"),
+                });
+            }
+        }
         Ok(SessionRef::new(self.instance.id.clone(), response.session_id))
     }
 
