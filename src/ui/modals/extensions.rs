@@ -7,7 +7,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use hex_protocol::models::{
     ExtensionDetail, ExtensionDetailResponse, ExtensionSearchResponse, ExtensionSummary,
-    ExtensionUpdateItem, ExtensionsListResponse, MarketplaceEntry, SkillListEntry, ToolDefinition,
+    ExtensionUpdateItem, ExtensionsListResponse, MarketplaceEntry, McpServerSaveParams,
+    McpServerSummary, McpServersResponse, SkillListEntry, ToolDefinition,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -16,7 +17,7 @@ use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::text_input::{
     backspace, delete, input_content, insert_text, move_horizontal, move_to, move_to_edge,
-    select_all, selected_range, selected_text, text_field,
+    select_all, selected_range, selected_text, text_field, ModalClickHandler,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 use crate::ui::payload::ScrollablePayload;
@@ -29,16 +30,18 @@ pub enum ExtensionsTab {
     Extensions,
     Skills,
     Connectors,
+    Servers,
 }
 
 impl ExtensionsTab {
-    pub const ALL: [Self; 3] = [Self::Extensions, Self::Skills, Self::Connectors];
+    pub const ALL: [Self; 4] = [Self::Extensions, Self::Skills, Self::Connectors, Self::Servers];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Extensions => "Extensions",
             Self::Skills => "Skills",
             Self::Connectors => "Connectors",
+            Self::Servers => "Servers",
         }
     }
 }
@@ -87,6 +90,17 @@ pub enum ExtensionsInteraction {
         key: String,
     },
     CancelCredential,
+    McpAdd,
+    McpEdit(String),
+    McpRemove(String),
+    McpConfirmRemove(String),
+    McpCancelRemove,
+    McpSetScope(String),
+    McpSetTransport(String),
+    McpFocusField(McpDraftField),
+    McpSubmit,
+    McpSave(McpServerSaveParams),
+    McpCancel,
 }
 
 pub type ExtensionsHandler =
@@ -109,6 +123,434 @@ impl std::fmt::Debug for CredentialDraft {
             .field("value", &"[redacted]")
             .finish()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpDraftField {
+    Name,
+    Target,
+    Env,
+}
+
+impl McpDraftField {
+    fn cycle(self, backward: bool) -> Self {
+        let order = [Self::Name, Self::Target, Self::Env];
+        let index = order.iter().position(|field| *field == self).unwrap_or(0);
+        let next = if backward {
+            (index + order.len() - 1) % order.len()
+        } else {
+            (index + 1) % order.len()
+        };
+        order[next]
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpDraft {
+    pub editing: Option<String>,
+    pub scope: String,
+    pub transport: String,
+    pub name: String,
+    pub command: String,
+    pub url: String,
+    pub env: String,
+    pub focus: McpDraftField,
+    pub cursor: usize,
+    pub anchor: usize,
+}
+
+impl std::fmt::Debug for McpDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpDraft")
+            .field("editing", &self.editing)
+            .field("scope", &self.scope)
+            .field("transport", &self.transport)
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("url", &self.url)
+            .field("env", &"[redacted]")
+            .field("focus", &self.focus)
+            .finish()
+    }
+}
+
+impl Default for McpDraft {
+    fn default() -> Self {
+        Self {
+            editing: None,
+            scope: "global".to_string(),
+            transport: "stdio".to_string(),
+            name: String::new(),
+            command: String::new(),
+            url: String::new(),
+            env: String::new(),
+            focus: McpDraftField::Name,
+            cursor: 0,
+            anchor: 0,
+        }
+    }
+}
+
+impl McpDraft {
+    pub fn for_edit(server: &McpServerSummary) -> Self {
+        let scope = if server.scope == "global" { "global" } else { "project" };
+        Self {
+            editing: Some(server.id.clone()),
+            scope: scope.to_string(),
+            transport: if server.transport == "http" {
+                "http".to_string()
+            } else {
+                "stdio".to_string()
+            },
+            name: server.id.clone(),
+            command: join_command_line(&server.command),
+            url: server.url.clone(),
+            env: join_env_pairs(&server.env),
+            focus: McpDraftField::Name,
+            cursor: server.id.len(),
+            anchor: server.id.len(),
+        }
+    }
+
+    fn is_stdio(&self) -> bool {
+        self.transport != "http"
+    }
+
+    fn field_value(&self, field: McpDraftField) -> &String {
+        match field {
+            McpDraftField::Name => &self.name,
+            McpDraftField::Target => {
+                if self.is_stdio() {
+                    &self.command
+                } else {
+                    &self.url
+                }
+            }
+            McpDraftField::Env => &self.env,
+        }
+    }
+
+    pub fn focused_text(&self) -> &String {
+        self.field_value(self.focus)
+    }
+
+    pub fn focus_field(&mut self, field: McpDraftField) {
+        self.focus = field;
+        let end = self.field_value(field).len();
+        self.cursor = end;
+        self.anchor = end;
+    }
+
+    fn cycle_focus(&mut self, backward: bool) {
+        let next = self.focus.cycle(backward);
+        self.focus_field(next);
+    }
+
+    fn edit_focused(
+        &mut self,
+        edit: impl FnOnce(&mut String, &mut usize, &mut usize),
+    ) {
+        let stdio = self.is_stdio();
+        let Self {
+            cursor,
+            anchor,
+            focus,
+            name,
+            command,
+            url,
+            env,
+            ..
+        } = self;
+        let value = match *focus {
+            McpDraftField::Name => name,
+            McpDraftField::Target if stdio => command,
+            McpDraftField::Target => url,
+            McpDraftField::Env => env,
+        };
+        edit(value, cursor, anchor);
+    }
+
+    pub fn insert(&mut self, text: &str) {
+        self.edit_focused(|value, cursor, anchor| {
+            insert_text(value, cursor, anchor, text);
+        });
+    }
+
+    pub fn backspace(&mut self) {
+        self.edit_focused(|value, cursor, anchor| {
+            backspace(value, cursor, anchor);
+        });
+    }
+
+    pub fn delete(&mut self) {
+        self.edit_focused(|value, cursor, anchor| {
+            delete(value, cursor, anchor);
+        });
+    }
+
+    pub fn move_horizontal(&mut self, delta: isize, selecting: bool) {
+        self.edit_focused(|value, cursor, anchor| {
+            move_horizontal(value, cursor, anchor, delta, selecting);
+        });
+    }
+
+    pub fn move_to(&mut self, offset: usize, selecting: bool) {
+        self.edit_focused(|value, cursor, anchor| {
+            move_to(value, cursor, anchor, offset, selecting);
+        });
+    }
+
+    pub fn move_to_edge(&mut self, end: bool, selecting: bool) {
+        self.edit_focused(|value, cursor, anchor| {
+            move_to_edge(value, cursor, anchor, end, selecting);
+        });
+    }
+
+    pub fn select_all(&mut self) {
+        self.edit_focused(|value, cursor, anchor| select_all(value, cursor, anchor));
+    }
+
+    pub fn select_range(&mut self, range: std::ops::Range<usize>) {
+        self.edit_focused(|value, cursor, anchor| {
+            move_to(value, cursor, anchor, range.start, false);
+            move_to(value, cursor, anchor, range.end, true);
+        });
+    }
+
+    pub fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str) {
+        self.edit_focused(|value, cursor, anchor| {
+            let range = selected_range(value, range.start, range.end);
+            value.replace_range(range.clone(), text);
+            *cursor = range.start + text.len();
+            *anchor = *cursor;
+        });
+    }
+
+    pub fn validate(&self) -> Result<McpServerSaveParams, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Give the server a name.".to_string());
+        }
+        if name.contains(':') || name.chars().any(char::is_whitespace) {
+            return Err("Server names cannot contain spaces or ':'.".to_string());
+        }
+        let mut params = McpServerSaveParams {
+            id: name.to_string(),
+            scope: self.scope.clone(),
+            transport: if self.is_stdio() {
+                "stdio".to_string()
+            } else {
+                "http".to_string()
+            },
+            command: Vec::new(),
+            url: String::new(),
+            env: std::collections::BTreeMap::new(),
+            cwd: None,
+            previous_id: self.editing.clone(),
+        };
+        if self.is_stdio() {
+            params.command = split_command_line(&self.command);
+            if params.command.is_empty() {
+                return Err("Enter the command that launches the server.".to_string());
+            }
+        } else {
+            let url = self.url.trim();
+            if url.is_empty() {
+                return Err("Enter the server URL.".to_string());
+            }
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("Server URLs must start with http:// or https://.".to_string());
+            }
+            let scheme_len = if url.starts_with("https://") {
+                "https://".len()
+            } else {
+                "http://".len()
+            };
+            let rest = &url[scheme_len..];
+            let authority_end = rest
+                .find(|ch| ch == '/' || ch == '?' || ch == '#')
+                .unwrap_or(rest.len());
+            if rest[..authority_end].contains('@') {
+                return Err("URL userinfo is rejected; pass auth through headers.".to_string());
+            }
+            params.url = url.to_string();
+        }
+        params.env = parse_env_pairs(&self.env)?;
+        Ok(params)
+    }
+}
+
+pub fn split_command_line(line: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut has_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(active) if ch == '\\' && active == '"' => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+                has_token = true;
+            }
+            Some(active) if ch == active => {
+                quote = None;
+                has_token = true;
+            }
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                has_token = true;
+            }
+            None if ch == '\\' => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+                has_token = true;
+            }
+            None if ch.is_whitespace() => {
+                if has_token {
+                    parts.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            None => {
+                current.push(ch);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        parts.push(current);
+    }
+    parts
+}
+
+pub fn join_command_line(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|part| {
+            if part.is_empty()
+                || part
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch == '"' || ch == '\'' || ch == '\\')
+            {
+                format!("\"{}\"", part.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                part.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn parse_env_pairs(line: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut pairs = std::collections::BTreeMap::new();
+    for entry in split_env_line(line) {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = entry.split_once('=') else {
+            return Err(format!("Expected KEY=VALUE but found “{entry}”."));
+        };
+        let key = key.trim();
+        let mut value = value.trim().to_string();
+        if key.is_empty() {
+            return Err("Environment keys cannot be empty.".to_string());
+        }
+        if !key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            return Err(format!(
+                "“{key}” is not a valid key; use letters, digits, ‘_’ or ‘-’."
+            ));
+        }
+        if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+            value = unescape_double_quoted(&value[1..value.len() - 1]);
+        } else if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+            value = value[1..value.len() - 1].to_string();
+        }
+        if value.is_empty() {
+            return Err(format!("“{key}” needs a value."));
+        }
+        pairs.insert(key.to_string(), value);
+    }
+    Ok(pairs)
+}
+
+fn unescape_double_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Splits `KEY=VALUE` pairs on commas that are not inside quotes so values
+/// like `https://a,https://b` survive the round trip.
+fn split_env_line(line: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(active) => {
+                if ch == '\\' && active == '"' {
+                    current.push(ch);
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    if ch == active {
+                        quote = None;
+                    }
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '"' | '\''
+                    if current
+                        .split_once('=')
+                        .is_some_and(|(_, val)| val.trim().is_empty()) =>
+                {
+                    quote = Some(ch);
+                    current.push(ch);
+                }
+                ',' => entries.push(std::mem::take(&mut current)),
+                _ => current.push(ch),
+            },
+        }
+    }
+    entries.push(current);
+    entries
+}
+
+pub fn join_env_pairs(pairs: &std::collections::BTreeMap<String, String>) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            if value.contains([',', '"', '\'', '\\']) || value != value.trim() {
+                format!(
+                    "{key}=\"{}\"",
+                    value.replace('\\', "\\\\").replace('"', "\\\"")
+                )
+            } else {
+                format!("{key}={value}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone)]
@@ -138,7 +580,15 @@ pub struct ExtensionsModal {
     pub selected_marketplace_id: Option<String>,
     pub runtime_skills: Vec<SkillListEntry>,
     pub runtime_tools: Vec<ToolDefinition>,
+    pub mcp_servers: Vec<McpServerSummary>,
+    pub mcp_config_path: String,
+    pub mcp_project_config_path: String,
+    pub mcp_revision: String,
+    pub mcp_error: Option<String>,
+    pub mcp_loaded: bool,
+    pub confirm_mcp_remove: Option<String>,
     credential_draft: Option<CredentialDraft>,
+    mcp_draft: Option<McpDraft>,
 }
 
 impl Default for ExtensionsModal {
@@ -169,7 +619,15 @@ impl Default for ExtensionsModal {
             selected_marketplace_id: None,
             runtime_skills: Vec::new(),
             runtime_tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            mcp_config_path: String::new(),
+            mcp_project_config_path: String::new(),
+            mcp_revision: String::new(),
+            mcp_error: None,
+            mcp_loaded: false,
+            confirm_mcp_remove: None,
             credential_draft: None,
+            mcp_draft: None,
         }
     }
 }
@@ -201,6 +659,14 @@ impl PartialEq for ExtensionsModal {
             && self.selected_marketplace_id == other.selected_marketplace_id
             && self.runtime_skills == other.runtime_skills
             && self.runtime_tools == other.runtime_tools
+            && self.mcp_servers == other.mcp_servers
+            && self.mcp_config_path == other.mcp_config_path
+            && self.mcp_project_config_path == other.mcp_project_config_path
+            && self.mcp_revision == other.mcp_revision
+            && self.mcp_error == other.mcp_error
+            && self.mcp_loaded == other.mcp_loaded
+            && self.confirm_mcp_remove == other.confirm_mcp_remove
+            && self.mcp_draft == other.mcp_draft
             && self.credential_draft.as_ref().map(|draft| {
                 (
                     &draft.extension_id,
@@ -302,6 +768,125 @@ impl ExtensionsModal {
         });
     }
 
+    pub fn apply_mcp_servers(&mut self, response: McpServersResponse) {
+        // An identical inventory must not disturb interactive state (armed
+        // removals, open drafts, selection). The revision hash covers only the
+        // global config file, so the rows are compared as well before the
+        // short-circuit is trusted.
+        if self.mcp_loaded
+            && response.revision == self.mcp_revision
+            && response.servers == self.mcp_servers
+            && response.config_path == self.mcp_config_path
+            && response.project_config_path == self.mcp_project_config_path
+        {
+            return;
+        }
+        self.mcp_servers = response.servers;
+        self.mcp_config_path = response.config_path;
+        self.mcp_project_config_path = response.project_config_path;
+        self.mcp_revision = response.revision;
+        self.mcp_error = None;
+        self.mcp_loaded = true;
+        if self
+            .confirm_mcp_remove
+            .as_ref()
+            .is_some_and(|id| !self.mcp_servers.iter().any(|server| &server.id == id))
+        {
+            self.confirm_mcp_remove = None;
+        }
+        if self
+            .mcp_draft
+            .as_ref()
+            .and_then(|draft| draft.editing.as_ref())
+            .is_some_and(|id| !self.mcp_servers.iter().any(|server| &server.id == id))
+        {
+            self.mcp_draft = None;
+        }
+        self.clamp_selection();
+    }
+
+    pub fn apply_mcp_error(&mut self, message: impl Into<String>) {
+        self.mcp_error = Some(message.into());
+        self.mcp_loaded = true;
+    }
+
+    pub fn finish_mcp_save(&mut self, response: McpServersResponse) {
+        let saved = self
+            .mcp_draft
+            .as_ref()
+            .map(|draft| draft.name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        self.apply_mcp_servers(response);
+        self.mcp_draft = None;
+        self.busy = false;
+        self.status = Some(match saved {
+            Some(name) => format!("Saved MCP server {name}. Live tools appear for new turns."),
+            None => "Saved MCP server.".to_string(),
+        });
+    }
+
+    pub fn finish_mcp_remove(&mut self, id: &str, response: McpServersResponse) {
+        self.apply_mcp_servers(response);
+        self.confirm_mcp_remove = None;
+        self.busy = false;
+        self.status = Some(format!("Removed MCP server {id}."));
+    }
+
+    pub fn editing_mcp_server(&self) -> bool {
+        self.mcp_draft.is_some()
+    }
+
+    pub fn begin_mcp_add(&mut self) {
+        self.mcp_draft = Some(McpDraft::default());
+        self.confirm_mcp_remove = None;
+        self.searching = false;
+        self.query.clear();
+        self.cursor = 0;
+        self.anchor = 0;
+        self.clear_feedback();
+    }
+
+    fn begin_mcp_edit(&mut self, id: &str) {
+        let Some(server) = self.mcp_servers.iter().find(|server| server.id == id).cloned() else {
+            return;
+        };
+        self.mcp_draft = Some(McpDraft::for_edit(&server));
+        self.confirm_mcp_remove = None;
+        self.searching = false;
+        self.clear_feedback();
+    }
+
+    fn mcp_draft_mut(&mut self) -> Option<&mut McpDraft> {
+        self.mcp_draft.as_mut()
+    }
+
+    pub fn filtered_mcp_servers(&self) -> Vec<&McpServerSummary> {
+        let query = self.query.trim().to_ascii_lowercase();
+        let mut servers: Vec<&McpServerSummary> = self
+            .mcp_servers
+            .iter()
+            .filter(|server| {
+                query.is_empty()
+                    || server.id.to_ascii_lowercase().contains(&query)
+                    || server.url.to_ascii_lowercase().contains(&query)
+                    || server
+                        .command
+                        .iter()
+                        .any(|part| part.to_ascii_lowercase().contains(&query))
+                    || server
+                        .tools
+                        .iter()
+                        .any(|tool| tool.to_ascii_lowercase().contains(&query))
+            })
+            .collect();
+        servers.sort_by(|left, right| {
+            left.id
+                .to_ascii_lowercase()
+                .cmp(&right.id.to_ascii_lowercase())
+        });
+        servers
+    }
+
     fn filtered_marketplace(&self) -> Vec<&MarketplaceEntry> {
         let query = self.query.trim().to_ascii_lowercase();
         self.marketplace
@@ -381,6 +966,7 @@ impl ExtensionsModal {
             ExtensionsTab::Connectors => {
                 self.filtered_marketplace().len() + self.filtered_tools().len()
             }
+            ExtensionsTab::Servers => self.filtered_mcp_servers().len(),
             ExtensionsTab::Skills => self.filtered_extensions().len(),
         }
     }
@@ -414,11 +1000,13 @@ impl ExtensionsModal {
     }
 
     pub fn accepts_text_edit(&self) -> bool {
-        self.searching || self.editing_credential()
+        self.searching || self.editing_credential() || self.editing_mcp_server()
     }
 
     pub fn text_selection(&self) -> Option<(Zeroizing<String>, usize, usize)> {
-        if let Some(draft) = &self.credential_draft {
+        if let Some(draft) = &self.mcp_draft {
+            Some((draft.focused_text().clone().into(), draft.cursor, draft.anchor))
+        } else if let Some(draft) = &self.credential_draft {
             Some((draft.value.clone(), draft.cursor, draft.anchor))
         } else if self.searching {
             Some((self.query.clone().into(), self.cursor, self.anchor))
@@ -436,6 +1024,10 @@ impl ExtensionsModal {
     }
 
     pub fn push_char(&mut self, text: &str) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.insert(text);
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             insert_text(&mut draft.value, &mut draft.cursor, &mut draft.anchor, text);
             return;
@@ -447,6 +1039,10 @@ impl ExtensionsModal {
     }
 
     pub fn backspace(&mut self) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.backspace();
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             backspace(&mut draft.value, &mut draft.cursor, &mut draft.anchor);
             return;
@@ -458,6 +1054,10 @@ impl ExtensionsModal {
     }
 
     pub fn delete(&mut self) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.delete();
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             delete(&mut draft.value, &mut draft.cursor, &mut draft.anchor);
             return;
@@ -469,6 +1069,10 @@ impl ExtensionsModal {
     }
 
     pub fn move_cursor(&mut self, delta: isize, selecting: bool) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.move_horizontal(delta, selecting);
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             move_horizontal(
                 &draft.value,
@@ -491,6 +1095,10 @@ impl ExtensionsModal {
     }
 
     pub fn move_cursor_to(&mut self, offset: usize, selecting: bool) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.move_to(offset, selecting);
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             move_to(
                 &draft.value,
@@ -513,6 +1121,10 @@ impl ExtensionsModal {
     }
 
     pub fn move_cursor_to_edge(&mut self, end: bool, selecting: bool) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.move_to_edge(end, selecting);
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             move_to_edge(
                 &draft.value,
@@ -535,6 +1147,10 @@ impl ExtensionsModal {
     }
 
     pub fn select_all_text(&mut self) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.select_all();
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             select_all(&draft.value, &mut draft.cursor, &mut draft.anchor);
             return;
@@ -545,6 +1161,10 @@ impl ExtensionsModal {
     }
 
     pub fn select_text_range(&mut self, range: std::ops::Range<usize>) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.select_range(range);
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             move_to(
                 &draft.value,
@@ -581,6 +1201,10 @@ impl ExtensionsModal {
     }
 
     pub fn replace_text_range(&mut self, range: std::ops::Range<usize>, text: &str) {
+        if let Some(draft) = &mut self.mcp_draft {
+            draft.replace_range(range, text);
+            return;
+        }
         if let Some(draft) = &mut self.credential_draft {
             let range = selected_range(&draft.value, range.start, range.end);
             draft.value.replace_range(range.clone(), text);
@@ -606,6 +1230,7 @@ impl ExtensionsModal {
                 ExtensionsTab::Extensions => true,
                 ExtensionsTab::Skills => extension.skill_count > 0,
                 ExtensionsTab::Connectors => extension.server_count > 0,
+                ExtensionsTab::Servers => false,
             })
             .filter(|extension| {
                 query.is_empty()
@@ -720,6 +1345,8 @@ impl ExtensionsModal {
                 self.selected = 0;
                 self.searching = false;
                 self.credential_draft = None;
+                self.mcp_draft = None;
+                self.confirm_mcp_remove = None;
                 if matches!(tab, ExtensionsTab::Extensions | ExtensionsTab::Connectors)
                     && !self.discovery_loaded
                 {
@@ -727,14 +1354,102 @@ impl ExtensionsModal {
                     self.clear_feedback();
                     return Some(ExtensionsInteraction::Search);
                 }
+                if tab == ExtensionsTab::Servers && !self.mcp_loaded {
+                    self.busy = true;
+                    self.clear_feedback();
+                    return Some(ExtensionsInteraction::Refresh);
+                }
                 None
             }
+            ExtensionsInteraction::McpAdd => {
+                self.begin_mcp_add();
+                None
+            }
+            ExtensionsInteraction::McpEdit(id) => {
+                self.begin_mcp_edit(&id);
+                None
+            }
+            ExtensionsInteraction::McpRemove(id) => {
+                self.confirm_mcp_remove = Some(id);
+                self.clear_feedback();
+                None
+            }
+            ExtensionsInteraction::McpConfirmRemove(id) => {
+                if self.confirm_mcp_remove.as_deref() != Some(id.as_str()) {
+                    return None;
+                }
+                self.confirm_mcp_remove = None;
+                self.busy = true;
+                self.clear_feedback();
+                Some(ExtensionsInteraction::McpConfirmRemove(id))
+            }
+            ExtensionsInteraction::McpCancelRemove => {
+                self.confirm_mcp_remove = None;
+                None
+            }
+            ExtensionsInteraction::McpSetScope(scope) => {
+                if scope == "project" && self.mcp_project_config_path.is_empty() {
+                    return None;
+                }
+                if let Some(draft) = self.mcp_draft_mut() {
+                    draft.scope = scope;
+                }
+                None
+            }
+            ExtensionsInteraction::McpSetTransport(transport) => {
+                if let Some(draft) = self.mcp_draft_mut() {
+                    draft.transport = transport;
+                    draft.focus_field(McpDraftField::Target);
+                }
+                None
+            }
+            ExtensionsInteraction::McpFocusField(field) => {
+                if let Some(draft) = self.mcp_draft_mut() {
+                    draft.focus_field(field);
+                }
+                None
+            }
+            ExtensionsInteraction::McpSubmit => {
+                let params = match self.mcp_draft.as_ref().map(McpDraft::validate) {
+                    Some(Ok(params)) => params,
+                    Some(Err(message)) => {
+                        self.set_error(message);
+                        return None;
+                    }
+                    None => return None,
+                };
+                // The server id is its name: saving under an existing name
+                // would silently overwrite that server unless it is the one
+                // being edited (or renamed away from).
+                let duplicates = self.mcp_servers.iter().any(|server| {
+                    server.id == params.id
+                        && params.previous_id.as_deref() != Some(server.id.as_str())
+                });
+                if duplicates {
+                    self.set_error(format!(
+                        "A server named “{}” already exists; pick another name.",
+                        params.id
+                    ));
+                    return None;
+                }
+                self.busy = true;
+                self.clear_feedback();
+                Some(ExtensionsInteraction::McpSave(params))
+            }
+            ExtensionsInteraction::McpCancel => {
+                self.mcp_draft = None;
+                self.clear_feedback();
+                None
+            }
+            ExtensionsInteraction::McpSave(_) => Some(interaction),
             ExtensionsInteraction::ToggleInstalled => {
                 self.show_installed = !self.show_installed;
                 self.detail = None;
                 self.selected_id = None;
                 self.selected_marketplace_id = None;
                 self.selected = 0;
+                self.mcp_draft = None;
+                self.confirm_mcp_remove = None;
                 self.clear_feedback();
                 None
             }
@@ -757,6 +1472,9 @@ impl ExtensionsModal {
                 None
             }
             ExtensionsInteraction::FocusSearch => {
+                if self.editing_mcp_server() {
+                    return None;
+                }
                 self.searching = true;
                 None
             }
@@ -831,11 +1549,15 @@ impl ExtensionsModal {
 
     pub fn handle_key(&mut self, key: &str) -> Option<ExtensionsInteraction> {
         if key == "escape" {
-            if let Some(draft) = self.credential_draft.as_mut() {
+            if self.mcp_draft.is_some() {
+                self.mcp_draft = None;
+            } else if let Some(draft) = self.credential_draft.as_mut() {
                 draft.value.clear();
                 draft.cursor = 0;
                 draft.anchor = 0;
                 self.credential_draft = None;
+            } else if self.confirm_mcp_remove.is_some() {
+                self.confirm_mcp_remove = None;
             } else if self.confirm_uninstall.is_some() {
                 self.confirm_uninstall = None;
             } else if self.detail.is_some() {
@@ -859,6 +1581,24 @@ impl ExtensionsModal {
         }
         if self.busy {
             return None;
+        }
+        if self.editing_mcp_server() {
+            return match key {
+                "enter" => Some(ExtensionsInteraction::McpSubmit),
+                "tab" => {
+                    if let Some(draft) = self.mcp_draft_mut() {
+                        draft.cycle_focus(false);
+                    }
+                    None
+                }
+                "shift-tab" => {
+                    if let Some(draft) = self.mcp_draft_mut() {
+                        draft.cycle_focus(true);
+                    }
+                    None
+                }
+                _ => None,
+            };
         }
         if self.editing_credential() {
             return if key == "enter" {
@@ -1089,6 +1829,9 @@ impl ExtensionsModal {
                             on_action,
                         ));
                     }
+                    ExtensionsTab::Servers => {
+                        body = body.child(self.render_servers_view(theme, motion, on_action));
+                    }
                 }
             }
             root = root.child(body);
@@ -1108,6 +1851,7 @@ impl ExtensionsModal {
             (true, _) => "Filter installed extensions…",
             (false, ExtensionsTab::Skills) => "Search skills…",
             (false, ExtensionsTab::Connectors) => "Search connectors & tools…",
+            (false, ExtensionsTab::Servers) => "Search MCP servers…",
             (false, ExtensionsTab::Extensions) => "Search names, descriptions",
         };
         div()
@@ -1266,59 +2010,64 @@ impl ExtensionsModal {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .id("extensions_installed_toggle")
-                            .debug_selector(|| "extensions_installed_toggle".to_string())
-                            .h(px(32.0))
-                            .px(px(11.0))
-                            .rounded(px(8.0))
-                            .bg(if self.show_installed {
-                                theme.mockup_seg_active
-                            } else {
-                                theme.mockup_chip
-                            })
-                            .border_1()
-                            .border_color(if self.show_installed {
-                                theme.accent_blue()
-                            } else {
-                                theme.mockup_border
-                            })
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .flex_none()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.mockup_pill_hover))
-                            .on_click({
-                                let on_action = on_action.clone();
-                                move |event, window, cx| {
-                                    on_action(
-                                        ExtensionsInteraction::ToggleInstalled,
-                                        event,
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            })
-                            .child(
+                    .when(
+                        self.active_tab != ExtensionsTab::Servers || self.show_installed,
+                        |row| {
+                            row.child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if self.show_installed {
-                                        theme.mockup_text_bright
+                                    .id("extensions_installed_toggle")
+                                    .debug_selector(|| "extensions_installed_toggle".to_string())
+                                    .h(px(32.0))
+                                    .px(px(11.0))
+                                    .rounded(px(8.0))
+                                    .bg(if self.show_installed {
+                                        theme.mockup_seg_active
                                     } else {
-                                        theme.mockup_text
+                                        theme.mockup_chip
                                     })
-                                    .child("Installed"),
+                                    .border_1()
+                                    .border_color(if self.show_installed {
+                                        theme.accent_blue()
+                                    } else {
+                                        theme.mockup_border
+                                    })
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.mockup_pill_hover))
+                                    .on_click({
+                                        let on_action = on_action.clone();
+                                        move |event, window, cx| {
+                                            on_action(
+                                                ExtensionsInteraction::ToggleInstalled,
+                                                event,
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if self.show_installed {
+                                                theme.mockup_text_bright
+                                            } else {
+                                                theme.mockup_text
+                                            })
+                                            .child("Installed"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(theme.mockup_text_dim)
+                                            .child(self.extensions.len().to_string()),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(theme.mockup_text_dim)
-                                    .child(self.extensions.len().to_string()),
-                            ),
+                        },
                     )
                     .child(primary_button(
                         theme,
@@ -1429,7 +2178,7 @@ impl ExtensionsModal {
     }
 
     fn text_selection_for_search(&self) -> (String, usize, usize) {
-        if self.editing_credential() {
+        if self.editing_credential() || self.editing_mcp_server() {
             (String::new(), 0, 0)
         } else {
             (self.query.clone(), self.cursor, self.anchor)
@@ -2756,6 +3505,586 @@ impl ExtensionsModal {
         container
     }
 
+    fn render_servers_view(
+        &self,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let live = self
+            .mcp_servers
+            .iter()
+            .filter(|server| server.registered)
+            .count();
+        let total = self.mcp_servers.len();
+        let tools: usize = self.mcp_servers.iter().map(|server| server.tool_count).sum();
+        let mut container = div()
+            .w_full()
+            .min_w_0()
+            .px(px(28.0))
+            .pt(px(20.0))
+            .pb(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.mockup_text_bright)
+                                    .child("Standalone MCP servers"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(format!(
+                                        "{total} configured · {live} live · {tools} tool(s)"
+                                    )),
+                            ),
+                    )
+                    .child(primary_button(
+                        theme,
+                        motion,
+                        "Add Server",
+                        "mcp_add_server",
+                        !self.busy && !self.editing_mcp_server(),
+                        ExtensionsInteraction::McpAdd,
+                        on_action.clone(),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(theme.mockup_text_muted)
+                    .child("Servers listed here come from config.yaml. Extension-owned connectors live in Discover. ENV and header values are stored as plaintext in the config file."),
+            );
+
+        if let Some(error) = self.mcp_error.clone() {
+            container = container.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(9.0))
+                    .bg(theme.mockup_body)
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .text_size(px(11.5))
+                    .text_color(theme.rose_fg)
+                    .child(error),
+            );
+        }
+
+        if self.editing_mcp_server() {
+            container = container.child(self.render_mcp_form(theme, motion, on_action.clone()));
+        }
+
+        let servers = self.filtered_mcp_servers();
+        if servers.is_empty() {
+            if !self.editing_mcp_server() {
+                let filtering = !self.query.trim().is_empty();
+                let mut empty = div()
+                    .w_full()
+                    .py(px(40.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(render_logo_badge(
+                        theme,
+                        None,
+                        Some("mcp"),
+                        "mcp",
+                        "mcp",
+                        38.0,
+                        false,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.mockup_text_bright)
+                            .child(if filtering {
+                                "No servers match this filter"
+                            } else {
+                                "No MCP servers configured"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.mockup_text_muted)
+                            .child(if filtering {
+                                "Clear the search to see the full list."
+                            } else {
+                                "Add a stdio or HTTP server to expose its tools in every chat."
+                            }),
+                    );
+                if !filtering {
+                    empty = empty.child(primary_button(
+                        theme,
+                        motion,
+                        "Add Server",
+                        "mcp_add_server_empty",
+                        !self.busy,
+                        ExtensionsInteraction::McpAdd,
+                        on_action.clone(),
+                    ));
+                }
+                container = container.child(empty);
+            }
+        } else {
+            let mut rows = div().w_full().min_w_0().flex().flex_col().gap(px(8.0));
+            for server in servers {
+                rows = rows.child(self.render_mcp_row(server, theme, motion, on_action.clone()));
+            }
+            container = container.child(rows);
+        }
+
+        let mut paths = div().w_full().flex().flex_col().gap(px(2.0)).child(
+            div()
+                .text_size(px(10.5))
+                .text_color(theme.mockup_text_dim)
+                .child(format!("Global config · {}", self.mcp_config_path)),
+        );
+        if !self.mcp_project_config_path.is_empty() {
+            paths = paths.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.mockup_text_dim)
+                    .child(format!("Project config · {}", self.mcp_project_config_path)),
+            );
+        }
+        container.child(paths)
+    }
+
+    fn render_mcp_form(
+        &self,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        on_action: ExtensionsHandler,
+    ) -> Div {
+        let Some(draft) = &self.mcp_draft else {
+            return div();
+        };
+        let stdio = draft.is_stdio();
+        let title = match &draft.editing {
+            Some(id) => format!("Edit {id}"),
+            None => "Add MCP server".to_string(),
+        };
+        let selection = |field: McpDraftField| {
+            if draft.focus == field {
+                (draft.cursor, draft.anchor)
+            } else {
+                let end = draft.field_value(field).len();
+                (end, end)
+            }
+        };
+        let scope_caption = if draft.scope == "project" {
+            if self.mcp_project_config_path.is_empty() {
+                "No workspace config is available in this session.".to_string()
+            } else {
+                format!("Writes to {}", self.mcp_project_config_path)
+            }
+        } else {
+            format!("Writes to {}", self.mcp_config_path)
+        };
+        let project_scope_enabled = !self.mcp_project_config_path.is_empty() && !self.busy;
+        let transport_group = mcp_segmented(
+            theme,
+            "Transport",
+            &[("stdio", "Stdio"), ("http", "HTTP")],
+            &draft.transport,
+            !self.busy,
+            "mcp_transport",
+            |value| ExtensionsInteraction::McpSetTransport(value.to_string()),
+            &on_action,
+        );
+        let scope_group = mcp_segmented(
+            theme,
+            "Scope",
+            &[("global", "Global"), ("project", "Project")],
+            &draft.scope,
+            !self.busy,
+            "mcp_scope",
+            |value| ExtensionsInteraction::McpSetScope(value.to_string()),
+            &on_action,
+        );
+        let scope_group = if project_scope_enabled || draft.scope == "project" {
+            scope_group
+        } else {
+            scope_group.opacity(0.7)
+        };
+
+        let (name_cursor, name_anchor) = selection(McpDraftField::Name);
+        let name_field = text_field(
+            "Name",
+            &draft.name,
+            name_cursor,
+            name_anchor,
+            "e.g. local-docs",
+            false,
+            draft.focus == McpDraftField::Name && !self.busy,
+            self.busy,
+            theme,
+            Some(field_click(
+                &on_action,
+                ExtensionsInteraction::McpFocusField(McpDraftField::Name),
+            )),
+        );
+        let (target_cursor, target_anchor) = selection(McpDraftField::Target);
+        let target_field = if stdio {
+            text_field(
+                "Command",
+                &draft.command,
+                target_cursor,
+                target_anchor,
+                "npx -y @modelcontextprotocol/server-filesystem ~/docs",
+                false,
+                draft.focus == McpDraftField::Target && !self.busy,
+                self.busy,
+                theme,
+                Some(field_click(
+                    &on_action,
+                    ExtensionsInteraction::McpFocusField(McpDraftField::Target),
+                )),
+            )
+        } else {
+            text_field(
+                "Server URL",
+                &draft.url,
+                target_cursor,
+                target_anchor,
+                "https://example.com/mcp",
+                false,
+                draft.focus == McpDraftField::Target && !self.busy,
+                self.busy,
+                theme,
+                Some(field_click(
+                    &on_action,
+                    ExtensionsInteraction::McpFocusField(McpDraftField::Target),
+                )),
+            )
+        };
+        let (env_cursor, env_anchor) = selection(McpDraftField::Env);
+        let env_field = text_field(
+            if stdio { "Environment" } else { "Headers" },
+            &draft.env,
+            env_cursor,
+            env_anchor,
+            "KEY=VALUE, KEY2=VALUE2",
+            false,
+            draft.focus == McpDraftField::Env && !self.busy,
+            self.busy,
+            theme,
+            Some(field_click(
+                &on_action,
+                ExtensionsInteraction::McpFocusField(McpDraftField::Env),
+            )),
+        );
+
+        div()
+            .w_full()
+            .min_w_0()
+            .p(px(16.0))
+            .rounded(px(12.0))
+            .bg(theme.mockup_body)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.mockup_text_bright)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(px(20.0))
+                    .child(transport_group)
+                    .child(scope_group),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.mockup_text_dim)
+                    .child(scope_caption),
+            )
+            .child(name_field)
+            .child(target_field)
+            .child(env_field)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(primary_button(
+                        theme,
+                        motion,
+                        "Save Server",
+                        "mcp_save_server",
+                        !self.busy && !draft.name.trim().is_empty(),
+                        ExtensionsInteraction::McpSubmit,
+                        on_action.clone(),
+                    ))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Cancel",
+                        "mcp_cancel_edit",
+                        !self.busy,
+                        ExtensionsInteraction::McpCancel,
+                        on_action.clone(),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(10.5))
+                            .text_color(theme.mockup_text_dim)
+                            .child(if stdio {
+                                "Saved to config.yaml and registered on the live runtime."
+                            } else {
+                                "URL userinfo is rejected; pass auth through headers."
+                            }),
+                    ),
+            )
+    }
+
+    fn render_mcp_row(
+        &self,
+        server: &McpServerSummary,
+        theme: &HermesTheme,
+        motion: Option<ModalMotion<'_>>,
+        on_action: ExtensionsHandler,
+    ) -> Stateful<Div> {
+        let id = server.id.clone();
+        let confirming = self.confirm_mcp_remove.as_deref() == Some(server.id.as_str());
+        let editing = self
+            .mcp_draft
+            .as_ref()
+            .and_then(|draft| draft.editing.as_deref())
+            == Some(server.id.as_str());
+        let target = if server.transport == "http" {
+            server.url.clone()
+        } else {
+            join_command_line(&server.command)
+        };
+        let transport = if server.transport == "http" { "HTTP" } else { "Stdio" };
+        let scope = mcp_scope_label(&server.scope);
+        let mut row = div()
+            .id(SharedString::from(format!(
+                "mcp_server_row_{}",
+                safe_id(&server.id)
+            )))
+            .debug_selector(|| format!("mcp_server_row_{}", safe_id(&server.id)))
+            .w_full()
+            .min_w_0()
+            .p(px(12.0))
+            .rounded(px(10.0))
+            .bg(if editing {
+                theme.mockup_hover
+            } else {
+                theme.mockup_body
+            })
+            .border_1()
+            .border_color(if editing {
+                theme.mockup_accent_border
+            } else {
+                theme.mockup_border
+            })
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(render_logo_badge(
+                        theme,
+                        None,
+                        Some(infer_logo_slug(&server.id, &server.id, "mcp")),
+                        &server.id,
+                        "mcp",
+                        32.0,
+                        true,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.mockup_text_bright)
+                                            .child(server.id.clone()),
+                                    )
+                                    .child(mcp_chip(transport, theme.accent_blue()))
+                                    .child(mcp_chip(&scope, theme.mockup_text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(target),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .text_color(if server.error.is_some() {
+                                theme.rose_fg
+                            } else if server.registered {
+                                theme.sage_fg()
+                            } else {
+                                theme.mockup_text_dim
+                            })
+                            .child(if server.error.is_some() {
+                                "Failed to register".to_string()
+                            } else if server.registered {
+                                format!("Live · {} tool(s)", server.tool_count)
+                            } else {
+                                "Not registered".to_string()
+                            }),
+                    ),
+            );
+
+        if !server.tools.is_empty() {
+            let mut names = server.tools.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
+            if server.tools.len() > 4 {
+                names.push_str(&format!(" +{}", server.tools.len() - 4));
+            }
+            row = row.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(theme.mockup_text_muted)
+                    .child(names),
+            );
+        }
+        if let Some(error) = server.error.clone() {
+            row = row.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(10.5))
+                    .text_color(theme.rose_fg)
+                    .child(error),
+            );
+        }
+
+        if confirming {
+            row = row.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.0))
+                            .text_color(theme.rose_fg)
+                            .child("Remove this server from config and unregister its tools?"),
+                    )
+                    .child(danger_button(
+                        theme,
+                        motion,
+                        "Remove",
+                        "mcp_confirm_remove",
+                        !self.busy,
+                        ExtensionsInteraction::McpConfirmRemove(id.clone()),
+                        on_action.clone(),
+                    ))
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Cancel",
+                        "mcp_cancel_remove",
+                        !self.busy,
+                        ExtensionsInteraction::McpCancelRemove,
+                        on_action.clone(),
+                    )),
+            );
+        } else {
+            row = row.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1())
+                    .child(secondary_button(
+                        theme,
+                        motion,
+                        "Edit",
+                        "mcp_edit_server",
+                        !self.busy && !self.editing_mcp_server(),
+                        ExtensionsInteraction::McpEdit(id.clone()),
+                        on_action.clone(),
+                    ))
+                    .child(danger_button(
+                        theme,
+                        motion,
+                        "Remove",
+                        "mcp_remove_server",
+                        !self.busy && !self.editing_mcp_server(),
+                        ExtensionsInteraction::McpRemove(id.clone()),
+                        on_action.clone(),
+                    )),
+            );
+        }
+        row
+    }
+
     fn render_tool_card(
         &self,
         tool: &ToolDefinition,
@@ -3862,6 +5191,103 @@ fn is_mcp_tool(name: &str) -> bool {
     name.starts_with("mcp_") || name.contains("__") || name.contains(':')
 }
 
+fn mcp_chip(label: &str, color: Rgba) -> Div {
+    div()
+        .px(px(7.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .bg(rgba(0xffffff08))
+        .text_size(px(9.5))
+        .text_color(color)
+        .child(label.to_string())
+}
+
+fn mcp_scope_label(scope: &str) -> String {
+    match scope {
+        "global" => "Global".to_string(),
+        "project" => "Project".to_string(),
+        "both" => "Global + Project".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn field_click(on_action: &ExtensionsHandler, action: ExtensionsInteraction) -> ModalClickHandler {
+    let on_action = on_action.clone();
+    std::rc::Rc::new(move |event, window, cx| on_action(action.clone(), event, window, cx))
+}
+
+fn mcp_segmented<F>(
+    theme: &HermesTheme,
+    label: &'static str,
+    options: &[(&'static str, &'static str)],
+    selected: &str,
+    enabled: bool,
+    id_prefix: &'static str,
+    action_of: F,
+    on_action: &ExtensionsHandler,
+) -> Div
+where
+    F: Fn(&str) -> ExtensionsInteraction + Clone + 'static,
+{
+    let chips = options
+        .iter()
+        .map(|(value, option_label)| {
+            let value = *value;
+            let option_label = *option_label;
+            let active = value == selected;
+            let action_of = action_of.clone();
+            let on_action = on_action.clone();
+            div()
+                .id(SharedString::from(format!("{id_prefix}_{value}")))
+                .debug_selector(move || format!("{id_prefix}_{value}"))
+                .h(px(30.0))
+                .px(px(12.0))
+                .rounded(px(8.0))
+                .bg(if active {
+                    theme.mockup_seg_active
+                } else {
+                    theme.mockup_chip
+                })
+                .border_1()
+                .border_color(if active {
+                    theme.accent_blue()
+                } else {
+                    theme.mockup_border
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.5))
+                .text_color(if active {
+                    theme.mockup_text_bright
+                } else {
+                    theme.mockup_text
+                })
+                .when(enabled, |chip| {
+                    chip.cursor_pointer()
+                        .hover(|style| style.bg(theme.mockup_pill_hover))
+                        .on_click(move |event, window, cx| {
+                            on_action(action_of(value), event, window, cx)
+                        })
+                })
+                .when(!enabled, |chip| chip.opacity(0.5))
+                .child(option_label)
+        })
+        .collect::<Vec<_>>();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.mockup_text_muted)
+                .child(label),
+        )
+        .child(div().flex().flex_row().gap(px(6.0)).children(chips))
+}
+
 fn status_chip(theme: &HermesTheme, status: &str) -> Div {
     let (label, color) = match status {
         "active" => ("Active", theme.sage_fg()),
@@ -4179,6 +5605,224 @@ mod tests {
         };
         assert_eq!(credential.as_str(), "super-secret-value");
         assert!(!modal.editing_credential());
+    }
+
+    fn mcp_server(id: &str, scope: &str, registered: bool) -> McpServerSummary {
+        McpServerSummary {
+            id: id.to_string(),
+            transport: "stdio".to_string(),
+            command: vec!["npx".to_string(), "-y".to_string(), "@scope/pkg".to_string()],
+            url: String::new(),
+            env: std::collections::BTreeMap::from([(
+                "API_KEY".to_string(),
+                "secret".to_string(),
+            )]),
+            cwd: None,
+            scope: scope.to_string(),
+            registered,
+            tool_count: if registered { 2 } else { 0 },
+            tools: if registered {
+                vec![
+                    "local_docs__search".to_string(),
+                    "local_docs__read".to_string(),
+                ]
+            } else {
+                Vec::new()
+            },
+            error: None,
+        }
+    }
+
+    fn mcp_listing(servers: Vec<McpServerSummary>) -> McpServersResponse {
+        McpServersResponse {
+            servers,
+            revision: "rev-mcp".to_string(),
+            config_path: "/home/u/.hex/config.yaml".to_string(),
+            project_config_path: "/work/.hex/config.yaml".to_string(),
+            workspace: "/work".to_string(),
+        }
+    }
+
+    #[test]
+    fn mcp_command_line_and_env_round_trip() {
+        let parts = split_command_line("npx -y \"@scope/pkg with space\" --flag='a b'");
+        assert_eq!(
+            parts,
+            vec!["npx", "-y", "@scope/pkg with space", "--flag=a b"]
+        );
+        let joined = join_command_line(&parts);
+        assert_eq!(split_command_line(&joined), parts);
+
+        let env = parse_env_pairs("API_KEY=abc, REGION=us-east-1").unwrap();
+        assert_eq!(env.get("API_KEY").map(String::as_str), Some("abc"));
+        assert_eq!(join_env_pairs(&env), "API_KEY=abc, REGION=us-east-1");
+        assert!(parse_env_pairs("NOVALUE").is_err());
+        assert!(parse_env_pairs("EMPTY=").is_err());
+
+        // Header names may carry hyphens; values may carry commas when quoted.
+        let headers = parse_env_pairs("X-Api-Key=hunter2, ALLOW='a,b'").unwrap();
+        assert_eq!(headers.get("X-Api-Key").map(String::as_str), Some("hunter2"));
+        assert_eq!(headers.get("ALLOW").map(String::as_str), Some("a,b"));
+        assert_eq!(
+            join_env_pairs(&headers),
+            "ALLOW=\"a,b\", X-Api-Key=hunter2"
+        );
+        assert!(parse_env_pairs("bad key=1").is_err());
+        let quoted = parse_env_pairs("QUOTED=\"a,b\"").unwrap();
+        assert_eq!(quoted.get("QUOTED").map(String::as_str), Some("a,b"));
+    }
+
+    #[test]
+    fn mcp_draft_edits_the_focused_field_and_cycles() {
+        let mut modal = ExtensionsModal::new();
+        modal.handle_interaction(ExtensionsInteraction::McpAdd);
+        assert!(modal.editing_mcp_server());
+        assert!(modal.accepts_text_edit());
+        modal.push_char("local-docs");
+        assert_eq!(modal.mcp_draft.as_ref().unwrap().name, "local-docs");
+        modal.handle_key("tab");
+        modal.push_char("npx -y docs-server");
+        assert_eq!(
+            modal.mcp_draft.as_ref().unwrap().command,
+            "npx -y docs-server"
+        );
+        modal.handle_key("shift-tab");
+        assert_eq!(modal.mcp_draft.as_ref().unwrap().focus, McpDraftField::Name);
+        modal.mcp_draft.as_mut().unwrap().env = "TOKEN=hunter2".to_string();
+        let debug = format!("{modal:?}");
+        assert!(!debug.contains("hunter2"));
+        modal.handle_key("escape");
+        assert!(!modal.editing_mcp_server());
+    }
+
+    #[test]
+    fn mcp_http_draft_rejects_url_userinfo_and_path_at_signs() {
+        let mut draft = McpDraft::default();
+        draft.transport = "http".to_string();
+        draft.name = "remote-docs".to_string();
+        draft.url = "https://user:pass@example.com/mcp".to_string();
+        let error = draft.validate().expect_err("userinfo must be rejected");
+        assert!(error.contains("userinfo"), "{error}");
+
+        // An @ in the path is fine; only the authority is checked.
+        draft.url = "https://example.com/@user/mcp".to_string();
+        assert!(draft.validate().is_ok());
+
+        draft.url = "https://user@example.com".to_string();
+        assert!(draft.validate().is_err());
+
+        // Short host without path/query/fragment must not panic.
+        draft.url = "https://mcp.io".to_string();
+        assert!(draft.validate().is_ok());
+
+        // Long host without path/query/fragment still checks entire authority.
+        draft.url = "https://very-long-subdomain.example.org@evil.test".to_string();
+        assert!(draft.validate().is_err());
+    }
+
+    #[test]
+    fn mcp_command_and_env_round_trip_backslashes_and_quotes() {
+        let parts = vec![r"C:\tools\mcp.exe".to_string(), "--flag".to_string()];
+        let joined = join_command_line(&parts);
+        assert_eq!(split_command_line(&joined), parts);
+
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("LABEL".to_string(), "O'Reilly".to_string());
+        env.insert("REGION".to_string(), "us-east-1".to_string());
+        env.insert("ENDPOINTS".to_string(), "https://a,https://b".to_string());
+        env.insert("QUOTED".to_string(), r#"say "hi", ok"#.to_string());
+        let joined_env = join_env_pairs(&env);
+        assert_eq!(parse_env_pairs(&joined_env).expect("parses"), env);
+    }
+
+    #[test]
+    fn mcp_save_and_remove_produce_network_actions() {
+        let mut modal = ExtensionsModal::new();
+        modal.apply_mcp_servers(mcp_listing(vec![mcp_server("local-docs", "global", true)]));
+        assert!(modal.mcp_loaded);
+        modal.active_tab = ExtensionsTab::Servers;
+        assert_eq!(modal.visible_count(), 1);
+        assert_eq!(modal.mcp_servers[0].tool_count, 2);
+
+        modal.handle_interaction(ExtensionsInteraction::McpEdit("local-docs".to_string()));
+        let draft = modal.mcp_draft.as_ref().unwrap();
+        assert_eq!(draft.editing.as_deref(), Some("local-docs"));
+        assert_eq!(draft.command, "npx -y @scope/pkg");
+        assert_eq!(draft.env, "API_KEY=secret");
+
+        let action = modal
+            .handle_key("enter")
+            .and_then(|action| modal.handle_interaction(action))
+            .expect("save action");
+        let ExtensionsInteraction::McpSave(params) = action else {
+            panic!("wrong action");
+        };
+        assert_eq!(params.id, "local-docs");
+        assert_eq!(params.previous_id.as_deref(), Some("local-docs"));
+        assert_eq!(params.command, vec!["npx", "-y", "@scope/pkg"]);
+        assert_eq!(params.env.get("API_KEY").map(String::as_str), Some("secret"));
+        assert!(modal.busy);
+
+        modal.finish_mcp_save(mcp_listing(vec![mcp_server("local-docs", "global", true)]));
+        assert!(!modal.busy);
+        assert!(!modal.editing_mcp_server());
+        assert!(modal
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("local-docs")));
+
+        modal.handle_interaction(ExtensionsInteraction::McpAdd);
+        modal.mcp_draft.as_mut().unwrap().name = "bad name".to_string();
+        assert!(modal
+            .handle_interaction(ExtensionsInteraction::McpSubmit)
+            .is_none());
+        assert!(modal
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("spaces")));
+        assert!(modal.editing_mcp_server());
+
+        modal.handle_interaction(ExtensionsInteraction::McpCancel);
+        modal.handle_interaction(ExtensionsInteraction::McpRemove("local-docs".to_string()));
+        assert_eq!(modal.confirm_mcp_remove.as_deref(), Some("local-docs"));
+        let action = modal
+            .handle_interaction(ExtensionsInteraction::McpConfirmRemove(
+                "local-docs".to_string(),
+            ))
+            .expect("remove action");
+        assert!(matches!(action, ExtensionsInteraction::McpConfirmRemove(id) if id == "local-docs"));
+        assert!(modal.busy);
+        modal.finish_mcp_remove("local-docs", mcp_listing(Vec::new()));
+        assert!(modal.mcp_servers.is_empty());
+        assert_eq!(modal.confirm_mcp_remove, None);
+        assert!(modal
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("Removed")));
+    }
+
+    #[test]
+    fn servers_tab_requests_mcp_inventory_once() {
+        let mut modal = ExtensionsModal::new();
+        assert!(matches!(
+            modal.handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::Servers)),
+            Some(ExtensionsInteraction::Refresh)
+        ));
+        assert!(modal.busy);
+        modal.apply_mcp_servers(McpServersResponse {
+            servers: Vec::new(),
+            revision: "rev".to_string(),
+            config_path: "global.yaml".to_string(),
+            project_config_path: String::new(),
+            workspace: String::new(),
+        });
+        // The companion extension refresh clears the busy flag.
+        modal.busy = false;
+        assert!(modal.mcp_project_config_path.is_empty());
+        assert!(modal
+            .handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::Servers))
+            .is_none());
+        assert_eq!(modal.active_tab, ExtensionsTab::Servers);
     }
 
     #[test]

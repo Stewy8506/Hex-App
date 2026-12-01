@@ -903,6 +903,52 @@ impl AcpBridge {
         client.skills_list(params).await
     }
 
+    pub async fn mcp_servers_list(
+        &self,
+    ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.mcp_servers_list().await
+    }
+
+    pub async fn mcp_server_save(
+        &self,
+        params: hex_protocol::models::McpServerSaveParams,
+    ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.mcp_server_save(params).await
+    }
+
+    pub async fn mcp_server_remove(
+        &self,
+        id: &str,
+    ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.mcp_server_remove(id).await
+    }
+
+    pub async fn cloud_tasks_list(
+        &self,
+    ) -> Result<hex_protocol::models::CloudTasksResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.cloud_tasks_list().await
+    }
+
+    pub async fn cloud_task_submit(
+        &self,
+        params: hex_protocol::models::CloudTaskSubmitParams,
+    ) -> Result<hex_protocol::models::CloudTaskResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.cloud_task_submit(params).await
+    }
+
+    pub async fn cloud_task_cancel(
+        &self,
+        task_id: &str,
+    ) -> Result<hex_protocol::models::CloudTaskResponse, AcpError> {
+        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        client.cloud_task_cancel(task_id).await
+    }
+
     pub async fn get_config(&self) -> Result<hex_protocol::models::ConfigGetResponse, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
@@ -1471,6 +1517,44 @@ impl AcpBridge {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
             client.cloud_update_check().await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Check for updates with an explicit installed set, channel, and platform.
+    pub async fn cloud_update_check_with(
+        &self,
+        params: hex_protocol::models::CloudUpdateCheckParams,
+    ) -> Result<hex_protocol::models::CloudUpdatePlan, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.cloud_update_check_with(params).await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Read whether telemetry is enabled for this signed-in client.
+    pub async fn cloud_telemetry_status(
+        &self,
+    ) -> Result<hex_protocol::models::CloudTelemetryStatus, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.cloud_telemetry_status().await
+        } else {
+            Err(AcpError::ConnectionClosed)
+        }
+    }
+
+    /// Record one anonymous operational telemetry event.
+    pub async fn cloud_telemetry_record(
+        &self,
+        event: hex_protocol::models::CloudTelemetryEvent,
+    ) -> Result<hex_protocol::models::CloudTelemetryReceipt, AcpError> {
+        let client_opt = self.client.lock().await.clone();
+        if let Some(client) = client_opt {
+            client.cloud_telemetry_record(event).await
         } else {
             Err(AcpError::ConnectionClosed)
         }

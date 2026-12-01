@@ -102,6 +102,14 @@ struct MockState {
     processes: StdMutex<Vec<Value>>,
     killed_processes: StdMutex<Vec<Value>>,
     terminal_reads: AtomicUsize,
+    mcp_servers: StdMutex<Vec<Value>>,
+    mcp_list_requests: AtomicUsize,
+    mcp_saves: StdMutex<Vec<Value>>,
+    mcp_removes: StdMutex<Vec<String>>,
+    cloud_tasks: StdMutex<Vec<Value>>,
+    cloud_task_lists: AtomicUsize,
+    cloud_task_submits: StdMutex<Vec<Value>>,
+    cloud_task_cancels: StdMutex<Vec<String>>,
 }
 
 async fn send_line(writer: &Arc<AsyncMutex<DuplexStream>>, value: Value) {
@@ -110,6 +118,35 @@ async fn send_line(writer: &Arc<AsyncMutex<DuplexStream>>, value: Value) {
     let mut w = writer.lock().await;
     w.write_all(line.as_bytes()).await.unwrap();
     w.flush().await.unwrap();
+}
+
+fn mock_mcp_servers_result(state: &MockState, revision: &str) -> Value {
+    json!({
+        "servers": state.mcp_servers.lock().unwrap().clone(),
+        "revision": revision,
+        "configPath": "/home/mock/.hex/config.yaml",
+        "projectConfigPath": "",
+        "workspace": "/workspace"
+    })
+}
+
+fn mock_cloud_task(id: &str, status: &str, updated_at: u64) -> Value {
+    json!({
+        "taskId": id,
+        "status": status,
+        "priority": "standard",
+        "attempts": 1,
+        "tokensUsed": 1024,
+        "createdAt": 1_700_000_000u64,
+        "updatedAt": updated_at,
+        "cancelRequested": false,
+        "encryptedPayloadRef": "r2://hex/queued.bin",
+        "encryptedResultRef": null,
+        "errorCode": null,
+        "maxWallSeconds": 900,
+        "maxTokens": 200_000,
+        "allowNetwork": false
+    })
 }
 
 fn mock_config_result(revision: &str) -> Value {
@@ -478,6 +515,112 @@ async fn handle_request(
                         "revision": "sha256:mock-skills"
                     }
                 }),
+            )
+            .await;
+        }
+        "mcp/servers/list" => {
+            state.mcp_list_requests.fetch_add(1, Ordering::SeqCst);
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": mock_mcp_servers_result(&state, "sha256:mock-mcp")
+                }),
+            )
+            .await;
+        }
+        "mcp/servers/save" => {
+            state.mcp_saves.lock().unwrap().push(params.clone());
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": mock_mcp_servers_result(&state, "sha256:mock-mcp-2")
+                }),
+            )
+            .await;
+        }
+        "mcp/servers/remove" => {
+            if let Some(server_id) = params.get("id").and_then(Value::as_str) {
+                state
+                    .mcp_removes
+                    .lock()
+                    .unwrap()
+                    .push(server_id.to_string());
+            }
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": mock_mcp_servers_result(&state, "sha256:mock-mcp-3")
+                }),
+            )
+            .await;
+        }
+        "cloud/tasks/list" => {
+            state.cloud_task_lists.fetch_add(1, Ordering::SeqCst);
+            send_line(
+                &writer,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tasks": state.cloud_tasks.lock().unwrap().clone() }
+                }),
+            )
+            .await;
+        }
+        "cloud/tasks/submit" => {
+            state.cloud_task_submits.lock().unwrap().push(params.clone());
+            let task_id = {
+                let submits = state.cloud_task_submits.lock().unwrap();
+                format!("tsk_mock_{}", submits.len())
+            };
+            let row = json!({
+                "taskId": task_id,
+                "status": "QUEUED",
+                "priority": params.get("priority").cloned().unwrap_or(json!("standard")),
+                "attempts": 0,
+                "tokensUsed": 0,
+                "createdAt": 1_700_000_100u64,
+                "updatedAt": 1_700_000_100u64,
+                "cancelRequested": false,
+                "encryptedPayloadRef": params.get("encryptedPayloadRef").cloned().unwrap_or(json!("")),
+                "maxWallSeconds": params.get("maxWallSeconds").cloned().unwrap_or(json!(900)),
+                "maxTokens": params.get("maxTokens").cloned().unwrap_or(json!(200_000)),
+                "allowNetwork": params.get("allowNetwork").cloned().unwrap_or(json!(false))
+            });
+            state.cloud_tasks.lock().unwrap().insert(0, row.clone());
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"task": row}}),
+            )
+            .await;
+        }
+        "cloud/tasks/cancel" => {
+            let task_id = params
+                .get("taskId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            state.cloud_task_cancels.lock().unwrap().push(task_id.clone());
+            let row = {
+                let mut tasks = state.cloud_tasks.lock().unwrap();
+                match tasks.iter_mut().find(|task| {
+                    task.get("taskId").and_then(Value::as_str) == Some(task_id.as_str())
+                }) {
+                    Some(task) => {
+                        task["cancelRequested"] = json!(true);
+                        task.clone()
+                    }
+                    None => mock_cloud_task(&task_id, "CANCELLED", 1_700_000_200),
+                }
+            };
+            send_line(
+                &writer,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"task": row}}),
             )
             .await;
         }
@@ -1346,6 +1489,20 @@ fn assert_px_close(actual: Pixels, expected: Pixels) {
     );
 }
 
+/// Session content column: the 760px design width clamped by the main pane's
+/// inner width (the composer wrapper carries 24px gutters on each side).
+fn session_column_width(main_width: f32) -> Pixels {
+    px(
+        hex_desktop::ui::feed::FEED_COLUMN_WIDTH
+            .min((main_width - 2.0 * hex_desktop::ui::feed::FEED_GUTTER).max(0.0)),
+    )
+}
+
+/// Home content column: the 760px design width clamped by the home pane.
+fn home_column_width(content_width: f32) -> Pixels {
+    px(hex_desktop::ui::feed::FEED_COLUMN_WIDTH.min(content_width.max(0.0)))
+}
+
 fn click_debug_element(vc: &mut VisualTestContext, selector: &'static str) {
     let bounds = vc
         .debug_bounds(selector)
@@ -1435,13 +1592,20 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         assert!(v.shell.sidebar.session_list.sessions.is_empty());
     });
 
-    // 1b. Home and Session share the same bounded 560px content column.
-    // The halo overhangs the composer card by the mockup's 2px inset.
+    // 1b. Home and Session share the bounded 760px content column (shrinks
+    // fluidly below the design width). The halo overhangs the composer card
+    // by the mockup's 2px inset.
     clear_glow_probe(vc);
     let paints = glow_paints(vc, &view);
     assert_eq!(paints.len(), 1, "Home must render exactly one glow card: {paints:?}");
-    assert_px_close(paints[0].card.size.width, px(560.0));
-    assert_px_close(paints[0].halo.size.width, px(564.0));
+    assert_px_close(
+        paints[0].card.size.width,
+        home_column_width(1440.0),
+    );
+    assert_px_close(
+        paints[0].halo.size.width,
+        home_column_width(1440.0) + px(4.0),
+    );
     assert_px_close(paints[0].halo.size.height, paints[0].card.size.height + px(4.0));
 
     // 2. Type through the real input system and submit with Enter.
@@ -1491,6 +1655,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
 
     // 2a. Nonfunctional pane navigation segments remain hidden.
     vc.run_until_parked();
+    finish_motion(vc, &view);
     for selector in [
         "segment_chat",
         "segment_files",
@@ -1504,12 +1669,17 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     }
 
     // 2b. Composer parity: the Session screen also renders exactly one glow
-    // card, now at the mockup's 560px session width (fixes D4's missing
-    // session glow).
+    // card, at the shared 760px column (fixes D4's missing session glow).
     clear_glow_probe(vc);
     let paints = glow_paints(vc, &view);
     assert_eq!(paints.len(), 1, "Session must render exactly one glow card");
-    assert_px_close(paints[0].card.size.width, px(560.0));
+    let session_main_default = vc
+        .debug_bounds("session_main_pane")
+        .expect("session main pane geometry");
+    assert_px_close(
+        paints[0].card.size.width,
+        session_column_width(session_main_default.size.width.into()),
+    );
 
     // 2c. Feed parity: the session feed paints the mockup's 28px canvas fade
     // across its top edge, spanning the whole feed area (D7's missing fade).
@@ -1538,7 +1708,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
     assert_px_close(fades[0].size.height, px(28.0));
     assert!(
-        fades[0].size.width >= px(560.0),
+        fades[0].size.width >= px(hex_desktop::ui::feed::FEED_COLUMN_WIDTH),
         "fade must span the feed area, got {:?}",
         fades[0].size.width
     );
@@ -1549,7 +1719,12 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         .debug_bounds("animated_sidebar")
         .expect("sidebar geometry");
     let viewport = vc.update(|window, _| window.viewport_size());
-    assert_px_close(main_bounds.size.width, viewport.width - sidebar_bounds.size.width);
+    assert_px_close(
+        main_bounds.size.width,
+        viewport.width
+            - sidebar_bounds.size.width
+            - px(hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+    );
     assert_px_close(
         paints[0].card.origin.x,
         main_bounds.origin.x + (main_bounds.size.width - paints[0].card.size.width) / 2.0,
@@ -1571,17 +1746,23 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     clear_glow_probe(vc);
     let narrow = glow_paints(vc, &view);
     assert_eq!(narrow.len(), 1);
-    assert_px_close(narrow[0].card.size.width, px(560.0));
     let narrow_main = vc.debug_bounds("session_main_pane").unwrap();
     let narrow_sidebar = vc.debug_bounds("animated_sidebar").unwrap();
     assert_px_close(narrow_sidebar.size.width, px(260.0));
-    assert_px_close(narrow_main.size.width, px(640.0));
+    assert_px_close(
+        narrow_main.size.width,
+        px(900.0 - 260.0 - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+    );
+    assert_px_close(
+        narrow[0].card.size.width,
+        session_column_width(narrow_main.size.width.into()),
+    );
     assert_px_close(
         narrow[0].card.origin.x,
-        narrow_main.origin.x + (narrow_main.size.width - px(560.0)) / 2.0,
+        narrow_main.origin.x + (narrow_main.size.width - narrow[0].card.size.width) / 2.0,
     );
     let feed = vc.debug_bounds("feed_column").unwrap();
-    assert_px_close(feed.size.width, px(560.0));
+    assert_px_close(feed.size.width, narrow[0].card.size.width);
     assert!(feed.left() >= px(16.0));
     assert!(feed.right() <= px(884.0));
 
@@ -1599,7 +1780,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     assert!(vc.debug_bounds("header_toggle").unwrap().left() >= px(80.0));
     assert_px_close(
         vc.debug_bounds("session_main_pane").unwrap().size.width,
-        px(900.0),
+        px(900.0 - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
     );
     click_debug_element(vc, "header_toggle");
     finish_motion(vc, &view);
@@ -1609,15 +1790,16 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
     assert!(vc.debug_bounds("sidebar_new_chat").unwrap().top() >= px(60.0));
 
-    // Home keeps the shared 560px composer at the minimum width, leaves room
-    // for the window controls, and provides a vertical scroll viewport.
+    // Home keeps the shared column at the minimum width (clamped by the
+    // expanded left sidebar), leaves room for the window controls, and
+    // provides a vertical scroll viewport.
     vc.simulate_keystrokes("cmd-n");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("home_center_scroll").is_some());
     clear_glow_probe(vc);
     let home = glow_paints(vc, &view);
     assert_eq!(home.len(), 1);
-    assert_px_close(home[0].card.size.width, px(560.0));
+    assert_px_close(home[0].card.size.width, home_column_width(900.0 - 260.0));
     assert!(vc.debug_bounds("home_sidebar_toggle").unwrap().left() >= px(80.0));
     click_debug_element(vc, "continue_ses_test_1");
     pump_until(vc, &view, "return from Home to first session", |v| {
@@ -2535,7 +2717,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 19 + keyboard_count);
+        assert_eq!(modal.fields.len(), 24 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -2635,7 +2817,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert_eq!(modal.desktop_dirty_count(), 1);
         assert!(modal.validation_error().is_none());
         assert!(matches!(
-            &modal.fields[5],
+            &modal.fields[8],
             SettingField::Keybind { value: Some(value), .. }
                 if value == &hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
         ));
@@ -4367,12 +4549,20 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         clear_glow_probe(vc);
         let home = glow_paints(vc, &view);
         assert_eq!(home.len(), 1, "one Home composer at {width}x{height}");
-        assert_px_close(home[0].card.size.width, px(560.0));
-        assert_px_close(home[0].halo.size.width, px(564.0));
+        assert_px_close(
+            home[0].card.size.width,
+            home_column_width(width - sidebar_width),
+        );
+        assert_px_close(
+            home[0].halo.size.width,
+            home[0].card.size.width + px(4.0),
+        );
         assert!(home[0].card.left() >= px(0.0));
         assert!(home[0].card.right() <= px(width));
         assert!(home[0].halo.left() >= px(0.0));
-        assert!(home[0].halo.right() <= px(width));
+        // At fluid-shrink widths the card fills the pane exactly, so the
+        // halo's 2px inset clips past the window edge; tolerate the clip.
+        assert!(home[0].halo.right() <= px(width) + px(2.0));
         for selector in unfinished {
             assert!(
                 vc.debug_bounds(selector).is_none(),
@@ -4433,9 +4623,12 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
 
         let main = vc.debug_bounds("session_main_pane").unwrap();
         let feed = vc.debug_bounds("feed_column").unwrap();
-        assert_px_close(main.size.width, px(width - sidebar_width));
+        assert_px_close(
+            main.size.width,
+            px(width - sidebar_width - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+        );
         assert_px_close(main.left(), px(sidebar_width));
-        assert_px_close(feed.size.width, px(560.0));
+        assert_px_close(feed.size.width, session_column_width(main.size.width.into()));
         assert!(feed.left() >= main.left() + px(16.0));
         assert!(feed.right() <= main.right() - px(16.0));
         if sidebar_width > 0.0 {
@@ -4446,14 +4639,15 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         let controls = [
             vc.debug_bounds("header_toggle").unwrap(),
             vc.debug_bounds("header_bell").unwrap(),
-            vc.debug_bounds("header_device").unwrap(),
             vc.debug_bounds("header_more").unwrap(),
         ];
         assert!(controls[0].left() >= px(80.0));
         for pair in controls.windows(2) {
             assert!(pair[0].right() <= pair[1].left());
         }
-        assert!(controls.last().unwrap().right() <= main.right() - px(20.0));
+        // The header spans the window (over the right sidebar region), so the
+        // right-edge bound is the window, not the session main pane.
+        assert!(controls.last().unwrap().right() <= px(width) - px(20.0));
 
         let attach = vc.debug_bounds("composer_attach").unwrap();
         let send = vc.debug_bounds("composer_send").unwrap();
@@ -4462,7 +4656,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         clear_glow_probe(vc);
         let paints = glow_paints(vc, &view);
         assert_eq!(paints.len(), 1, "one Session composer at {width}x{height}");
-        assert_px_close(paints[0].card.size.width, px(560.0));
+        assert_px_close(paints[0].card.size.width, feed.size.width);
         assert!(paints[0].card.left() >= main.left());
         assert!(paints[0].card.right() <= main.right());
         assert!(paints[0].card.top() >= px(0.0));
@@ -5263,14 +5457,21 @@ async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut
     finish_motion(&mut vc, &view);
 
     // Tucked-behind context dock overlaps cleanly below the composer bottom edge,
-    // inset past CARD_RADIUS (24px), with project left and branch right.
+    // inset past CARD_RADIUS (24px), spans the composer card, with project left
+    // and branch right.
     let composer = vc.debug_bounds("home_composer_slot").unwrap();
     let dock = vc.debug_bounds("home_context_dock").unwrap();
     let project = vc.debug_bounds("home_project_dock_button").unwrap();
     let branch = vc.debug_bounds("home_branch_dock_button").unwrap();
     assert!(dock.bottom() > composer.bottom());
     assert!(dock.top() < composer.bottom());
-    assert!(dock.size.width <= px(512.0));
+    clear_glow_probe(vc);
+    let dock_cards = glow_paints(vc, &view);
+    assert_eq!(dock_cards.len(), 1, "one Home composer behind the dock");
+    assert_px_close(
+        dock.size.width,
+        dock_cards[0].card.size.width - px(48.0),
+    );
     assert!(branch.left() > project.right());
     assert_px_close(project.center().y, branch.center().y);
     assert!(vc.debug_bounds("home_dock_ab_selector").is_none());
@@ -5498,6 +5699,17 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
         "parameters": {"type": "object"},
         "riskClass": "R2"
     })];
+    *state.mcp_servers.lock().unwrap() = vec![json!({
+        "id": "filesystem",
+        "transport": "stdio",
+        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem"],
+        "url": "",
+        "env": {"ROOT": "/workspace"},
+        "scope": "global",
+        "registered": true,
+        "toolCount": 2,
+        "tools": ["read_file", "write_file"]
+    })];
     click_debug_element(vc, "feature_extensions");
     pump_until(vc, &view, "extensions marketplace loaded", |v| {
         v.show_extensions_for_test() && v.extensions_marketplace_len_for_test() == 1
@@ -5522,7 +5734,21 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("runtime_tool_card_bash").is_some());
 
+    // 3b. Servers tab lists standalone MCP servers from config.yaml and opens the edit form.
+    click_debug_element(vc, "extensions_tab_Servers");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("mcp_server_row_filesystem").is_some());
+    click_debug_element(vc, "mcp_edit_server");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("mcp_save_server").is_some());
+    assert!(vc.debug_bounds("mcp_cancel_edit").is_some());
+    click_debug_element(vc, "mcp_cancel_edit");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("mcp_server_row_filesystem").is_some());
+
     // 4. Installed toggle shows installed view second, and returns cleanly.
+    click_debug_element(vc, "extensions_tab_Extensions");
+    finish_motion(vc, &view);
     click_debug_element(vc, "extensions_installed_toggle");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("extensions_installed_back").is_some());
@@ -5536,6 +5762,150 @@ async fn test_extensions_sidebar_placement_page_and_marketplace_search(cx: &mut 
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| !v.show_extensions_for_test()));
     assert!(snap(vc, &view, |v| !v.shell.sidebar.extensions_active));
+}
+
+#[gpui::test]
+async fn test_cloud_tasks_page_submits_and_cancels(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.start_backend(cx);
+        });
+    });
+    pump_until(vc, &view, "backend connected", |_| {
+        state.list_requests.load(Ordering::SeqCst) >= 1
+    });
+    finish_motion(vc, &view);
+
+    // 1. Tasks row sits below Extensions in the sidebar.
+    let ext_btn = vc.debug_bounds("feature_extensions").expect("Extensions row");
+    let tasks_btn = vc.debug_bounds("feature_tasks").expect("Tasks row");
+    assert!(
+        ext_btn.bottom() <= tasks_btn.top() + px(0.5),
+        "Tasks ({tasks_btn:?}) must sit below Extensions ({ext_btn:?})"
+    );
+
+    // 2. Signed-out page shows the account gate and never fetches the queue.
+    *state.cloud_tasks.lock().unwrap() =
+        vec![mock_cloud_task("tsk_running1", "RUNNING", 1_700_000_000u64)];
+    click_debug_element(vc, "feature_tasks");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| v.show_tasks_for_test()));
+    assert!(snap(vc, &view, |v| v.shell.sidebar.tasks_active));
+    assert!(vc.debug_bounds("modal_button_open_account").is_some());
+    assert_eq!(state.cloud_task_lists.load(Ordering::SeqCst), 0);
+
+    // 3. A signed-in refresh loads the queue and exposes cancel controls.
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.set_tasks_signed_in_for_test(true);
+            view.refresh_tasks_for_test(cx);
+        });
+    });
+    pump_until(vc, &view, "cloud tasks loaded", |v| {
+        v.cloud_tasks_for_test().loaded
+    });
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("task_row_tsk_running1").is_some());
+    assert!(vc.debug_bounds("task_cancel_tsk_running1").is_some());
+
+    // 4. Plain payload URLs are rejected before anything reaches the queue.
+    click_debug_element(vc, "modal_button_new_task");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("modal_field_payload_reference").is_some());
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.type_into_tasks_for_test("https://example.com/plain");
+            cx.notify();
+        });
+    });
+    let payload = snap(vc, &view, |v| {
+        v.cloud_tasks_for_test()
+            .draft
+            .as_ref()
+            .map(|draft| draft.payload_ref.clone())
+    });
+    assert_eq!(payload.as_deref(), Some("https://example.com/plain"));
+    vc.simulate_keystrokes("enter");
+    vc.run_until_parked();
+    assert_eq!(
+        state.cloud_task_submits.lock().unwrap().len(),
+        0,
+        "plain URLs must not reach the queue"
+    );
+    let feedback = snap(vc, &view, |v| {
+        let view = v.cloud_tasks_for_test();
+        (view.error.clone(), view.status.clone())
+    });
+    assert!(
+        feedback.0.is_some(),
+        "expected validation feedback, got {feedback:?}"
+    );
+
+    // 5. An encrypted reference plus presets submits through the ACP bridge.
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            if let Some(draft) = view.cloud_tasks_for_test_mut().draft.as_mut() {
+                draft.payload_ref.clear();
+                draft.cursor = 0;
+            }
+            view.type_into_tasks_for_test("r2://hex/quest.bin");
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+    click_debug_element(vc, "tasks_priority_batch");
+    click_debug_element(vc, "tasks_wall_1800");
+    click_debug_element(vc, "tasks_tokens_500000");
+    click_debug_element(vc, "tasks_network_toggle");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| {
+        let view = v.cloud_tasks_for_test();
+        view.draft.as_ref().is_some_and(|draft| {
+            draft.priority == "batch"
+                && draft.wall_seconds == 1800
+                && draft.max_tokens == 500_000
+                && draft.allow_network
+        })
+    }));
+    vc.simulate_keystrokes("enter");
+    pump_until(vc, &view, "cloud task submitted", |_| {
+        !state.cloud_task_submits.lock().unwrap().is_empty()
+    });
+    finish_motion(vc, &view);
+    let submitted = state.cloud_task_submits.lock().unwrap().clone();
+    assert_eq!(submitted[0]["encryptedPayloadRef"], json!("r2://hex/quest.bin"));
+    assert_eq!(submitted[0]["priority"], json!("batch"));
+    assert_eq!(submitted[0]["maxWallSeconds"], json!(1800));
+    assert_eq!(submitted[0]["maxTokens"], json!(500_000));
+    assert_eq!(submitted[0]["allowNetwork"], json!(true));
+    assert!(snap(vc, &view, |v| v.cloud_tasks_for_test().draft.is_none()));
+    assert!(vc.debug_bounds("task_row_tsk_mock_1").is_some());
+
+    // 6. Cancelling asks for confirmation, then requests cancellation.
+    click_debug_element(vc, "task_cancel_tsk_mock_1");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("task_confirm_cancel_tsk_mock_1").is_some());
+    click_debug_element(vc, "task_confirm_cancel_tsk_mock_1");
+    pump_until(vc, &view, "cloud task cancellation", |_| {
+        !state.cloud_task_cancels.lock().unwrap().is_empty()
+    });
+    finish_motion(vc, &view);
+    assert_eq!(state.cloud_task_cancels.lock().unwrap()[0], "tsk_mock_1");
+    assert!(snap(vc, &view, |v| {
+        v.cloud_tasks_for_test()
+            .tasks
+            .iter()
+            .find(|task| task.task_id == "tsk_mock_1")
+            .is_some_and(|task| task.cancel_requested)
+    }));
+
+    // 7. Escape closes the page and clears the sidebar state.
+    vc.simulate_keystrokes("escape");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| !v.show_tasks_for_test()));
+    assert!(snap(vc, &view, |v| !v.shell.sidebar.tasks_active));
 }
 
 #[gpui::test]

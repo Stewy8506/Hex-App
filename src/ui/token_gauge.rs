@@ -15,8 +15,13 @@ use crate::theme::HermesTheme;
 /// Fallback context window when the runtime does not report one.
 pub const DEFAULT_CONTEXT_LIMIT: usize = 128_000;
 
+/// Default share of the window where the gauge switches to warning styling.
+pub const DEFAULT_WARNING_PERCENT: u8 = 70;
+/// Default share of the window where the gauge switches to critical styling.
+pub const DEFAULT_CRITICAL_PERCENT: u8 = 90;
+
 /// Threshold level for context window consumption.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GaugeThreshold {
     /// Safe usage (< 70%).
     Normal,
@@ -74,6 +79,10 @@ pub struct TokenGaugeWidget {
     pub current_tokens: usize,
     pub max_tokens: usize,
     pub bar_width: usize,
+    /// Share of the window where the gauge turns amber.
+    pub warning_percent: u8,
+    /// Share of the window where the gauge turns rose.
+    pub critical_percent: u8,
 }
 
 impl Default for TokenGaugeWidget {
@@ -88,6 +97,8 @@ impl TokenGaugeWidget {
             current_tokens,
             max_tokens: max_tokens.max(1),
             bar_width: 16,
+            warning_percent: DEFAULT_WARNING_PERCENT,
+            critical_percent: DEFAULT_CRITICAL_PERCENT,
         }
     }
 
@@ -96,9 +107,21 @@ impl TokenGaugeWidget {
         self
     }
 
+    pub fn with_thresholds(mut self, warning_percent: u8, critical_percent: u8) -> Self {
+        self.set_thresholds(warning_percent, critical_percent);
+        self
+    }
+
     pub fn set_tokens(&mut self, current: usize, max: usize) {
         self.current_tokens = current;
         self.max_tokens = max.max(1);
+    }
+
+    /// Clamps the warning share to 50–95 and keeps critical above it.
+    pub fn set_thresholds(&mut self, warning_percent: u8, critical_percent: u8) {
+        let warning = warning_percent.clamp(50, 95);
+        self.warning_percent = warning;
+        self.critical_percent = critical_percent.clamp(warning.saturating_add(1), 100);
     }
 
     pub fn percentage(&self) -> f64 {
@@ -111,9 +134,9 @@ impl TokenGaugeWidget {
 
     pub fn threshold(&self) -> GaugeThreshold {
         let pct = self.percentage();
-        if pct < 70.0 {
+        if pct < self.warning_percent as f64 {
             GaugeThreshold::Normal
-        } else if pct <= 90.0 {
+        } else if pct < self.critical_percent as f64 {
             GaugeThreshold::Warning
         } else {
             GaugeThreshold::Critical
@@ -224,5 +247,23 @@ mod tests {
         gauge.set_tokens(95_000, 100_000);
         assert_eq!(gauge.threshold(), GaugeThreshold::Critical);
         assert_eq!(gauge.threshold_color(&theme), theme.rose_fg());
+    }
+
+    #[test]
+    fn test_custom_thresholds_drive_the_band() {
+        let mut gauge = TokenGaugeWidget::new(60_000, 100_000).with_thresholds(80, 95);
+        assert_eq!(gauge.threshold(), GaugeThreshold::Normal);
+
+        gauge.set_tokens(82_000, 100_000);
+        assert_eq!(gauge.threshold(), GaugeThreshold::Warning);
+
+        gauge.set_tokens(95_000, 100_000);
+        assert_eq!(gauge.threshold(), GaugeThreshold::Critical);
+
+        // Out-of-order thresholds are normalized instead of inverting the bands.
+        gauge.set_thresholds(99, 10);
+        assert_eq!(gauge.warning_percent, 95);
+        assert_eq!(gauge.critical_percent, 96);
+        assert_eq!(gauge.threshold(), GaugeThreshold::Warning);
     }
 }

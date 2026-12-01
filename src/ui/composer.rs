@@ -14,7 +14,7 @@ use gpui::*;
 use hex_protocol::models::SessionMode;
 
 use crate::theme::HermesTheme;
-use crate::ui::token_gauge::TokenGaugeWidget;
+use crate::ui::token_gauge::{GaugeThreshold, TokenGaugeWidget};
 
 /// One-shot glow entrance duration in milliseconds.
 pub const GLOW_ENTRANCE_DURATION_MS: u64 = 600;
@@ -348,11 +348,16 @@ pub fn context_label(fraction: f64) -> String {
     format!("Context {}% full", (fraction * 100.0).round() as i64)
 }
 
-/// Session-only context bar: 88×4 track (radius 2, `#2a2a2a`) with a `#cfcfcf`
-/// fill and the 13px `#9a9a9a` "Context N% full" label, 560px wide with 6px
-/// left padding.
-pub fn context_bar(fraction: f64, theme: &HermesTheme) -> Div {
+/// Session-only context bar: 88×4 track (radius 2, `#2a2a2a`) with a band
+/// colored fill and the 13px `#9a9a9a` "Context N% full" label, 560px wide
+/// with 6px left padding.
+pub fn context_bar(fraction: f64, band: GaugeThreshold, theme: &HermesTheme) -> Div {
     let fill = fraction.clamp(0.0, 1.0) as f32;
+    let fill_color = match band {
+        GaugeThreshold::Normal => rgb(0xcfcfcf),
+        GaugeThreshold::Warning => theme.warning_amber(),
+        GaugeThreshold::Critical => theme.rose_fg(),
+    };
     div()
         .w_full()
         .max_w(px(CONTEXT_BAR_WIDTH))
@@ -374,7 +379,7 @@ pub fn context_bar(fraction: f64, theme: &HermesTheme) -> Div {
                         .h_full()
                         .w(relative(fill))
                         .rounded(px(CONTEXT_TRACK_RADIUS))
-                        .bg(rgb(0xcfcfcf)),
+                        .bg(fill_color),
                 ),
         )
         .child(context_label(fraction))

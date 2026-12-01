@@ -1,13 +1,14 @@
 //! Collapsible right session-context sidebar for HEX Desktop.
 //!
-//! Renders up to seven live, self-hiding sections in vertical order:
-//! 1. `Environment` (diff `+N / -M`, `Local` vs `Cloud`, git branch; no commit/push)
-//! 2. `Background processes` (runtime PTYs with live status; opens the tail view)
-//! 3. `Subagents` (hidden unless at least one subagent was sanctioned in chat)
-//! 4. `Skills & Tools` (skills and tools used during the chat)
-//! 5. `Websites` (all websites visited or returned by web tools)
-//! 6. `Artifacts` (created documents: plans and `write_file` outputs)
-//! 7. `Sources` (user-uploaded attachments: images, documents, files)
+//! Renders up to eight live, self-hiding sections in vertical order:
+//! 1. `Context usage` (tokens consumed against the window, threshold colored)
+//! 2. `Environment` (diff `+N / -M`, `Local` vs `Cloud`, git branch; no commit/push)
+//! 3. `Background processes` (runtime PTYs with live status; opens the tail view)
+//! 4. `Subagents` (hidden unless at least one subagent was sanctioned in chat)
+//! 5. `Skills & Tools` (skills and tools used during the chat)
+//! 6. `Websites` (all websites visited or returned by web tools)
+//! 7. `Artifacts` (created documents: plans and `write_file` outputs)
+//! 8. `Sources` (user-uploaded attachments: images, documents, files)
 //!
 //! Empty sections are never rendered.
 
@@ -22,6 +23,7 @@ use serde_json::Value;
 use crate::theme::HermesTheme;
 use crate::ui::feed::{MessageFeed, MessageItem};
 use crate::ui::icon_svg;
+use crate::ui::token_gauge::format_token_number;
 use crate::ui::tool_card::{tool_icon, ToolCallCard, ToolStatus};
 
 pub const RIGHT_SIDEBAR_WIDTH: f32 = 264.0;
@@ -68,6 +70,47 @@ pub struct RightProcessEntry {
     pub id: String,
     pub command: String,
     pub status: RightProcessStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightContextStatus {
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl RightContextStatus {
+    pub fn for_usage(
+        used_tokens: usize,
+        max_tokens: usize,
+        warning_percent: u8,
+        critical_percent: u8,
+    ) -> Self {
+        let max_tokens = max_tokens.max(1);
+        let percentage = used_tokens as f64 / max_tokens as f64 * 100.0;
+        if percentage >= critical_percent as f64 {
+            Self::Critical
+        } else if percentage >= warning_percent as f64 {
+            Self::Warning
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightContextInfo {
+    pub used_tokens: usize,
+    pub max_tokens: usize,
+    /// Output tokens of the most recent completed turn.
+    pub last_output_tokens: usize,
+    pub status: RightContextStatus,
+}
+
+impl RightContextInfo {
+    pub fn percentage(&self) -> f64 {
+        (self.used_tokens as f64 / self.max_tokens.max(1) as f64 * 100.0).clamp(0.0, 100.0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +170,7 @@ pub struct RightSourceEntry {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RightSidebarData {
+    pub context: Option<RightContextInfo>,
     pub environment: Option<RightEnvironmentInfo>,
     pub processes: Vec<RightProcessEntry>,
     pub subagents: Vec<RightSubagentEntry>,
@@ -138,7 +182,8 @@ pub struct RightSidebarData {
 
 impl RightSidebarData {
     pub fn is_empty(&self) -> bool {
-        self.environment.is_none()
+        self.context.is_none()
+            && self.environment.is_none()
             && self.processes.is_empty()
             && self.subagents.is_empty()
             && self.skills_and_tools.is_empty()
@@ -150,7 +195,8 @@ impl RightSidebarData {
     /// Environment is supporting context. The rail earns permanent screen
     /// space only after the turn has produced something to inspect.
     pub fn has_activity(&self) -> bool {
-        !self.processes.is_empty()
+        self.context.is_some()
+            || !self.processes.is_empty()
             || !self.subagents.is_empty()
             || !self.skills_and_tools.is_empty()
             || !self.websites.is_empty()
@@ -285,6 +331,7 @@ impl RightSidebarData {
         }
 
         Self {
+            context: None,
             environment,
             processes: Vec::new(),
             subagents,
@@ -673,12 +720,17 @@ impl RightSidebarView {
             .flex_col()
             .gap(px(18.0));
 
-        // 1. Environment (branch, diff stats, review entry point)
+        // 1. Context usage (window consumption; hidden until the runtime reports it)
+        if let Some(context) = &data.context {
+            scroll = scroll.child(render_context_usage_section(theme, context));
+        }
+
+        // 2. Environment (branch, diff stats, review entry point)
         if let Some(env) = &data.environment {
             scroll = scroll.child(render_environment_section(theme, env, handlers));
         }
 
-        // 2. Background processes (runtime PTYs; hidden if empty)
+        // 3. Background processes (runtime PTYs; hidden if empty)
         if !data.processes.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -691,7 +743,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 3. Subagents (hidden if empty)
+        // 4. Subagents (hidden if empty)
         if !data.subagents.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -704,7 +756,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 4. Skills & Tools (hidden if empty)
+        // 5. Skills & Tools (hidden if empty)
         if !data.skills_and_tools.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -717,7 +769,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 5. Websites (hidden if empty)
+        // 6. Websites (hidden if empty)
         if !data.websites.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -730,7 +782,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 6. Artifacts (created documents; hidden if empty)
+        // 7. Artifacts (created documents; hidden if empty)
         if !data.artifacts.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -743,7 +795,7 @@ impl RightSidebarView {
             ));
         }
 
-        // 7. Sources (user uploaded files; hidden if empty)
+        // 8. Sources (user uploaded files; hidden if empty)
         if !data.sources.is_empty() {
             let expanded = self
                 .expanded_sections
@@ -855,6 +907,82 @@ fn show_more_row(
             })
             .child(label),
     )
+}
+
+fn render_context_usage_section(theme: &HermesTheme, info: &RightContextInfo) -> Div {
+    let fraction = (info.used_tokens as f64 / info.max_tokens.max(1) as f64).clamp(0.0, 1.0) as f32;
+    let emphasis = match info.status {
+        RightContextStatus::Normal => theme.mockup_text_dim,
+        RightContextStatus::Warning => theme.warning_amber(),
+        RightContextStatus::Critical => theme.rose_fg(),
+    };
+    let fill = match info.status {
+        RightContextStatus::Normal => theme.mockup_text_muted,
+        RightContextStatus::Warning => theme.warning_amber(),
+        RightContextStatus::Critical => theme.rose_fg(),
+    };
+    let mut detail = div()
+        .w_full()
+        .px(px(ROW_PAD_X))
+        .py(px(ROW_PAD_Y))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .w_full()
+                .h(px(4.0))
+                .rounded(px(2.0))
+                .bg(theme.mockup_track)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(fraction))
+                        .rounded(px(2.0))
+                        .bg(fill),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .text_size(px(11.5))
+                .child(
+                    div()
+                        .text_color(theme.mockup_text)
+                        .child(SharedString::from(format!(
+                            "{} / {}",
+                            format_token_number(info.used_tokens),
+                            format_token_number(info.max_tokens)
+                        ))),
+                )
+                .child(div().text_color(emphasis).child(SharedString::from(format!(
+                    "{}%",
+                    info.percentage().round() as u32
+                )))),
+        );
+    if info.last_output_tokens > 0 {
+        detail = detail.child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.mockup_text_dim)
+                .child(SharedString::from(format!(
+                    "Last reply · {} tokens",
+                    format_token_number(info.last_output_tokens)
+                ))),
+        );
+    }
+    div()
+        .debug_selector(|| "right_sidebar_context".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_header(theme, "Context usage"))
+        .child(detail)
 }
 
 fn render_environment_section(
@@ -1563,5 +1691,36 @@ mod tests {
         assert!(!data.is_empty());
         assert!(data.has_activity());
         assert_eq!(data.processes.len(), 1);
+    }
+
+    #[test]
+    fn context_usage_keeps_the_rail_alive_and_bands_by_threshold() {
+        let mut data = RightSidebarData::default();
+        assert!(data.is_empty());
+
+        data.context = Some(RightContextInfo {
+            used_tokens: 46_000,
+            max_tokens: 128_000,
+            last_output_tokens: 1_200,
+            status: RightContextStatus::for_usage(46_000, 128_000, 70, 90),
+        });
+
+        assert!(!data.is_empty());
+        assert!(data.has_activity());
+        let context = data.context.as_ref().unwrap();
+        assert_eq!(context.status, RightContextStatus::Normal);
+        assert!((context.percentage() - 35.9375).abs() < 1e-4);
+        assert_eq!(
+            RightContextStatus::for_usage(90_000, 128_000, 70, 90),
+            RightContextStatus::Warning
+        );
+        assert_eq!(
+            RightContextStatus::for_usage(120_000, 128_000, 70, 90),
+            RightContextStatus::Critical
+        );
+        assert_eq!(
+            RightContextStatus::for_usage(80_000, 100_000, 80, 95),
+            RightContextStatus::Warning
+        );
     }
 }

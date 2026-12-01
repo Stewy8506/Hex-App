@@ -37,6 +37,8 @@ impl ChatView {
         self.shell.sidebar.team_active = false;
         self.show_extensions = false;
         self.shell.sidebar.extensions_active = false;
+        self.show_tasks = false;
+        self.shell.sidebar.tasks_active = false;
         self.show_home = false;
         self.show_notebooks = true;
         self.shell.sidebar.notebooks_active = true;

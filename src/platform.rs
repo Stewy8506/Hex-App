@@ -37,6 +37,72 @@ pub fn on_titlebar_mouse_down(event: &MouseDownEvent, window: &mut Window, cx: &
 #[cfg(target_os = "macos")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/branding/AppIcon.png");
 
+/// Opens a local file with the OS default handler (preview/editor app).
+pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(path);
+        command
+    };
+    // explorer.exe takes the path as a plain argv entry and applies the file
+    // association itself; routing through `cmd /C start` would let cmd
+    // reinterpret shell metacharacters inside filenames. For script/HTML
+    // extensions whose default Windows handler executes their contents (e.g.
+    // WSH on .js), launch notepad.exe explicitly instead of Explorer.
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let is_executable_text = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "js" | "mjs"
+                        | "cjs"
+                        | "jsx"
+                        | "ts"
+                        | "tsx"
+                        | "html"
+                        | "htm"
+                        | "hta"
+                        | "sh"
+                        | "bat"
+                        | "cmd"
+                        | "ps1"
+                        | "vbs"
+                        | "vbe"
+                        | "wsf"
+                        | "wsh"
+                        | "py"
+                        | "rb"
+                        | "pl"
+                )
+            });
+        let mut command = if is_executable_text {
+            Command::new("notepad.exe")
+        } else {
+            Command::new("explorer")
+        };
+        command.arg(path);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
 /// Install the embedded HEX Desktop icon onto `NSApplication` so `cargo run`
 /// shows the proper brand icon in the macOS Dock and Cmd+Tab switcher even
 /// without an `.app` bundle wrapper.
@@ -101,15 +167,13 @@ pub fn request_attention() {
 pub fn post_notification(identifier: &str, title: &str, body: &str) {
     #[cfg(target_os = "macos")]
     {
-        use std::sync::Once;
         use objc2::MainThreadMarker;
+        use objc2::runtime::Bool;
         use objc2_foundation::{NSBundle, NSError, NSString};
         use objc2_user_notifications::{
             UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
             UNUserNotificationCenter,
         };
-
-        static AUTHORIZATION: Once = Once::new();
 
         if NSBundle::mainBundle().bundleIdentifier().is_none() {
             return;
@@ -118,23 +182,33 @@ pub fn post_notification(identifier: &str, title: &str, body: &str) {
             return;
         };
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        AUTHORIZATION.call_once(|| {
-            let completion: block2::RcBlock<dyn Fn(objc2::runtime::Bool, *mut NSError)> =
-                block2::RcBlock::new(|_granted, _error| {});
-            center.requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
-                &completion,
-            );
-        });
-        let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(title));
-        content.setBody(&NSString::from_str(body));
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-            &NSString::from_str(identifier),
-            &content,
-            None,
+        let deliver_center = center.clone();
+        let identifier = identifier.to_string();
+        let title = title.to_string();
+        let body = body.to_string();
+        // Every call re-requests authorization (already-granted requests
+        // complete immediately). Posting must happen from the completion
+        // handler, otherwise the first notification races the permission
+        // prompt and is dropped.
+        let completion: block2::RcBlock<dyn Fn(Bool, *mut NSError)> =
+            block2::RcBlock::new(move |granted: Bool, _error: *mut NSError| {
+                if !granted.as_bool() {
+                    return;
+                }
+                let content = UNMutableNotificationContent::new();
+                content.setTitle(&NSString::from_str(&title));
+                content.setBody(&NSString::from_str(&body));
+                let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+                    &NSString::from_str(&identifier),
+                    &content,
+                    None,
+                );
+                deliver_center.addNotificationRequest_withCompletionHandler(&request, None);
+            });
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            &completion,
         );
-        center.addNotificationRequest_withCompletionHandler(&request, None);
     }
     #[cfg(not(target_os = "macos"))]
     {

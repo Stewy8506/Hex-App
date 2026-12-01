@@ -231,6 +231,8 @@ pub struct SidebarHandlers {
     pub on_teams: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Open the Extensions workspace (below Teams).
     pub on_extensions: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Open the Cloud Tasks workspace (below Extensions).
+    pub on_tasks: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_search: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_settings: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_toggle_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -293,6 +295,8 @@ pub struct SidebarView {
     pub extensions_active: bool,
     /// Number of installed extensions.
     pub extensions_count: usize,
+    /// Whether the Cloud Tasks workspace is the active destination.
+    pub tasks_active: bool,
 }
 
 impl Default for SidebarView {
@@ -326,6 +330,7 @@ impl SidebarView {
             team_active: false,
             extensions_active: false,
             extensions_count: 0,
+            tasks_active: false,
         }
     }
 
@@ -356,6 +361,7 @@ impl SidebarView {
             team_active: false,
             extensions_active: false,
             extensions_count: 0,
+            tasks_active: false,
         }
     }
 
@@ -1063,6 +1069,18 @@ impl SidebarView {
                 row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
             });
 
+        let tasks = self
+            .feature_row(
+                theme,
+                "tasks",
+                "Tasks",
+                "bolt",
+                handlers.on_tasks.clone(),
+            )
+            .when(self.tasks_active, |row| {
+                row.bg(theme.mockup_seg_active).text_color(theme.mockup_text)
+            });
+
         div()
             .w_full()
             .flex()
@@ -1090,6 +1108,7 @@ impl SidebarView {
                 }),
             )
             .child(extensions)
+            .child(tasks)
     }
 
     /// One standard feature `.row`: icon 16 `#9a9a9a` · label 14.5 `#cfcfcf`

@@ -11,6 +11,7 @@ pub mod feed;
 pub mod find;
 pub mod interaction;
 pub mod markdown;
+pub mod mermaid;
 pub mod message;
 pub mod modals;
 pub mod model_pill;
@@ -25,7 +26,9 @@ pub mod selectable_text;
 pub mod session_list;
 pub mod shell;
 pub mod sidebar;
+pub mod tasks;
 pub mod teams;
+pub mod tex;
 pub mod token_gauge;
 pub mod tool_card;
 

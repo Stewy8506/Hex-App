@@ -182,6 +182,7 @@ pub fn render_modal_container(
     scrim_progress: f32,
     viewport_height: Pixels,
     instance: u64,
+    on_dismiss: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 ) -> Div {
     let card_progress = card_progress.clamp(0.0, 1.0);
     let scrim_progress = scrim_progress.clamp(0.0, 1.0);
@@ -190,11 +191,20 @@ pub fn render_modal_container(
     let gutter = px(MODAL_VIEWPORT_GUTTER);
     let max_height = (viewport_height - gutter * 2.0).max(px(1.0));
 
+    let mut backdrop = div()
+        .id(SharedString::from(format!("modal_scrim_{instance}")))
+        .absolute()
+        .inset_0()
+        .bg(scrim);
+    if let Some(on_dismiss) = on_dismiss {
+        backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
+    }
+
     div()
         .absolute()
         .inset_0()
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .child(div().absolute().inset_0().bg(scrim))
+        .child(backdrop)
         .child(
             div()
                 .absolute()
@@ -219,6 +229,7 @@ pub fn render_modal_container(
                                 .max_w_full()
                                 .overflow_y_scroll()
                                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                .on_click(|_, _, cx| cx.stop_propagation())
                                 .bg(theme.mockup_surface)
                                 .border_1()
                                 .border_color(theme.mockup_border_strong)

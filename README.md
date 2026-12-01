@@ -48,9 +48,12 @@ The application is currently distributed as a source build. Prebuilt release bin
 
 - Lossless inbound ACP events with 16ms UI coalescing for token and thought deltas.
 - Rich Markdown with headings, lists, blockquotes, fenced code, tables, and sanitized links.
+- Display and inline math (`$...$`, `$$...$$`) rendered through a built-in TeX subset; unsupported commands stay legible as text.
+- Mermaid `graph`/`flowchart` diagrams rendered as a compact laid-out tree; other Mermaid diagrams fall back to the source block.
 - Collapsible reasoning with live elapsed time.
 - Tool execution cards with status, duration, expandable input/output, and unified diffs.
-- File attachments through native dialogs or drag-and-drop.
+- File attachments through native dialogs or drag-and-drop; PDF attachments open in the OS default viewer.
+- Copy and Open actions on fenced code snippets, plus selectable math and diagram labels.
 - Canonical final-turn recovery and paged session history after reconnect.
 - Markdown transcript export to `.hex/exports/`.
 
@@ -97,6 +100,8 @@ The application is currently distributed as a source build. Prebuilt release bin
 - Shared task offers and claims for distributing work across enrolled peers.
 - Provider-key vault status, authenticated peer push/pull, and activation.
 - Cloud account login/registration, enrolled-device management, revocation, and update checks.
+- Update channel selection (`stable`, `beta`, `nightly`); the verified banner lists component versions and can re-check on demand. Applying updates still runs through `hex update`, since the backend exposes no download/apply endpoint to the desktop app.
+- Opt-in operational telemetry (cold start, turn latency, success flags) through `cloud/telemetry/record`; prompts, responses, code, and paths are never sent.
 
 Teams are peer-executed and Coordinator-sequenced. The backend remains authoritative for membership, role, and handoff authorization. See [Teams Architecture](docs/teams-architecture.md) for the delivered trust and replication model.
 

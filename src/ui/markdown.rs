@@ -20,6 +20,8 @@ pub enum MarkdownBlock {
         headers: Vec<String>,
         rows: Vec<Vec<String>>,
     },
+    /// Display math (`$$ ... $$` or `\[ ... \]`), rendered through the TeX subset.
+    Math(String),
     Rule,
 }
 
@@ -86,6 +88,32 @@ pub fn parse_markdown_with_offsets(input: &str) -> (Vec<MarkdownBlock>, Vec<usiz
                 language,
                 code: code_lines.join("\n"),
             });
+            block_offsets.push(block_start);
+            continue;
+        }
+
+        if let Some((fence, rest)) = math_open(line) {
+            let mut content = Vec::new();
+            if let Some(inner) = math_close(fence, rest) {
+                content.push(inner);
+                index += 1;
+            } else {
+                if !rest.trim().is_empty() {
+                    content.push(rest.trim().to_string());
+                }
+                index += 1;
+                while index < lines.len() {
+                    let candidate = lines[index];
+                    if let Some(inner) = math_close(fence, candidate) {
+                        content.push(inner);
+                        index += 1;
+                        break;
+                    }
+                    content.push(candidate.to_string());
+                    index += 1;
+                }
+            }
+            blocks.push(MarkdownBlock::Math(content.join("\n").trim().to_string()));
             block_offsets.push(block_start);
             continue;
         }
@@ -203,6 +231,7 @@ pub fn parse_markdown_with_offsets(input: &str) -> (Vec<MarkdownBlock>, Vec<usiz
 fn starts_block(lines: &[&str], index: usize) -> bool {
     let line = lines[index];
     fence_open(line).is_some()
+        || math_open(line).is_some()
         || heading(line).is_some()
         || is_rule(line)
         || line.trim_start().starts_with('>')
@@ -210,6 +239,29 @@ fn starts_block(lines: &[&str], index: usize) -> bool {
         || (index + 1 < lines.len()
             && line.contains('|')
             && table_delimiter(lines[index + 1]).is_some())
+}
+
+/// Display-math fence style: `$$` or `\[`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MathFence {
+    Dollar,
+    Bracket,
+}
+
+fn math_open(line: &str) -> Option<(MathFence, &str)> {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("$$") {
+        return Some((MathFence::Dollar, rest));
+    }
+    trimmed.strip_prefix("\\[").map(|rest| (MathFence::Bracket, rest))
+}
+
+fn math_close(fence: MathFence, text: &str) -> Option<String> {
+    let closer = match fence {
+        MathFence::Dollar => "$$",
+        MathFence::Bracket => "\\]",
+    };
+    text.find(closer).map(|at| text[..at].to_string())
 }
 
 fn fence_open(line: &str) -> Option<(char, usize, String)> {
@@ -413,6 +465,22 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                     link: None,
                 });
                 index += end + width;
+                continue;
+            }
+        }
+
+        if rest.starts_with('$') && !rest.starts_with("$$") {
+            if let Some(close) = inline_math_close(&rest[1..]) {
+                flush_plain();
+                let inner = &rest[1..1 + close];
+                tokens.push(InlineToken {
+                    text: crate::ui::tex::to_unicode(inner),
+                    bold,
+                    italic,
+                    code: true,
+                    link: None,
+                });
+                index += close + 2;
                 continue;
             }
         }
@@ -632,6 +700,31 @@ fn link_at(input: &str) -> Option<(usize, &str, String, bool)> {
     None
 }
 
+/// Returns the byte offset of the closing `$` for inline math starting after an
+/// opening `$`, rejecting empty spans and spans padded with whitespace.
+fn inline_math_close(input: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(relative) = input[offset..].find('$') {
+        let found = offset + relative;
+        let mut backslashes = 0;
+        let mut cursor = found;
+        while cursor > 0 && input.as_bytes()[cursor - 1] == b'\\' {
+            backslashes += 1;
+            cursor -= 1;
+        }
+        if backslashes % 2 == 0 {
+            let inner = &input[..found];
+            let trimmed = inner.trim();
+            if !trimmed.is_empty() && trimmed.len() == inner.len() {
+                return Some(found);
+            }
+            return None;
+        }
+        offset = found + 1;
+    }
+    None
+}
+
 fn find_unescaped(input: &str, marker: &str) -> Option<usize> {
     let mut offset = 0;
     while let Some(relative) = input[offset..].find(marker) {
@@ -806,5 +899,38 @@ mod tests {
         assert!(nested
             .iter()
             .any(|t| t.text == "double" && t.bold && !t.italic));
+    }
+
+    #[test]
+    fn display_math_parses_single_line_and_multiline_fences() {
+        let blocks = parse_markdown("$$x^2$$\n\n$$\n\\frac{a}{b}\n$$");
+        assert!(matches!(blocks[0], MarkdownBlock::Math(ref body) if body == "x^2"));
+        assert!(
+            matches!(blocks[1], MarkdownBlock::Math(ref body) if body == "\\frac{a}{b}")
+        );
+
+        let bracket = parse_markdown("\\[ \\sqrt{2} \\]");
+        assert!(matches!(bracket[0], MarkdownBlock::Math(ref body) if body == "\\sqrt{2}"));
+    }
+
+    #[test]
+    fn inline_math_converts_through_the_tex_subset() {
+        let tokens = parse_inline("energy $E = mc^2$ and $\\alpha$ stay readable");
+        let joined: String = tokens.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(joined, "energy E = mc² and α stay readable");
+        assert!(tokens.iter().any(|t| t.text == "E = mc²" && t.code));
+        assert!(tokens
+            .iter()
+            .any(|t| t.text == "α" && t.code && !t.bold));
+    }
+
+    #[test]
+    fn prices_and_unclosed_dollars_stay_literal() {
+        for sample in ["costs $5 and $6", "only $5 here", "$ 5 $"] {
+            let tokens = parse_inline(sample);
+            let joined: String = tokens.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(joined, sample);
+            assert!(tokens.iter().all(|t| !t.code));
+        }
     }
 }

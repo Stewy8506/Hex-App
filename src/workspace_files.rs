@@ -78,7 +78,10 @@ pub fn mention_token(content: &str, cursor: usize) -> Option<(usize, String)> {
         return None;
     }
     let at = start - 1;
-    if !content[at..].starts_with('@') {
+    // `at` can land inside a multibyte character when a non-token char (emoji,
+    // smart quote) directly precedes the token; only an ASCII `@` can start a
+    // mention, so a non-boundary byte means there is none here.
+    if !content.is_char_boundary(at) || !content[at..].starts_with('@') {
         return None;
     }
     if at > 0 && !content[..at].ends_with(char::is_whitespace) {
@@ -192,6 +195,13 @@ mod tests {
         // `@` inside a word is not a mention.
         assert_eq!(mention_token("mail@host", 9), None);
         assert_eq!(mention_token("plain", 5), None);
+        // Multibyte characters before the token must not slice mid-character.
+        let emoji = "👍x";
+        assert_eq!(mention_token(emoji, emoji.len()), None);
+        let quote = "“x";
+        assert_eq!(mention_token(quote, quote.len()), None);
+        assert_eq!(mention_token("👍 @x", 6), Some((5, String::new())));
+        assert_eq!(mention_token("👍 @x", 7), Some((5, "x".into())));
     }
 
     #[test]

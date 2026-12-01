@@ -110,14 +110,19 @@ use crate::ui::planning::{
     ClarificationHandlers, ClarifyCard, ClarifyOutcome, PlanAction, PlanActionHandler,
     PlanArtifactCard, PlanningState,
 };
-use crate::ui::right_sidebar::{RightProcessEntry, RightProcessStatus};
+use crate::ui::right_sidebar::{
+    RightContextInfo, RightContextStatus, RightProcessEntry, RightProcessStatus,
+};
 use crate::ui::session_list::SessionItem;
 use crate::ui::shell::AppShell;
 use crate::ui::sidebar::{ProviderState, SidebarHandlers, SidebarProject, SIDEBAR_WIDTH};
 use crate::ui::teams::{
     SetupField, TeamAction, TeamActionHandler, TeamCommandResult, TeamFieldHandler, TeamWorkspace,
 };
-use crate::ui::token_gauge::{format_token_number, DEFAULT_CONTEXT_LIMIT};
+use crate::ui::tasks::{
+    CloudTasksView, TaskAction, TaskActionHandler, TaskField, TaskFieldHandler,
+};
+use crate::ui::token_gauge::{format_token_number, GaugeThreshold};
 use crate::ui::tool_card::ToolCallCard;
 use crate::window::WindowConfig;
 
@@ -291,6 +296,9 @@ const ACTION_BAR_HANDLER_CACHE_CAP: usize = 256;
 /// locally. Entries drain when their session is adopted; once a turn ends the
 /// snapshot is dead weight unless the user opens that session again.
 const PENDING_PLANNING_CAP: usize = 32;
+/// How long the `@`-mention file index stays fresh before the next popover
+/// use triggers a background rescan.
+const MENTION_RESCAN_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct KeybindCaptureTarget(Option<WeakEntity<ChatView>>);
@@ -497,6 +505,15 @@ fn truncate_minimap_text(text: &str, max_chars: usize) -> String {
     } else {
         head
     }
+}
+
+/// Release platform tag sent to `cloud/update/check`, e.g. `darwin-arm64`.
+fn platform_tag() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    format!("{os}-{}", std::env::consts::ARCH)
 }
 
 fn session_title_from_prompt(text: &str) -> String {
@@ -724,6 +741,7 @@ enum NavTarget {
     Notebooks,
     Teams,
     Extensions,
+    Tasks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -808,6 +826,9 @@ pub struct ChatView {
     extensions_request: u64,
     /// Guards late quick-ask session creation against a closed/reopened overlay.
     quick_ask_generation: u64,
+    /// Quick-ask sessions whose runtime records could not be deleted because
+    /// the bridge was offline; flushed on the next reconnect.
+    pending_session_discards: Vec<String>,
     /// Guards process panel results against a closed/reopened supervisor.
     processes_generation: u64,
     /// Latest process list mirrored into the right rail (survives modal close).
@@ -816,6 +837,11 @@ pub struct ChatView {
     sidebar_process_poll_active: bool,
     /// Process highlighted once the supervisor's first list arrives.
     pending_process_selection: Option<String>,
+    /// Latest reported context usage for one session, mirrored into the rail.
+    context_usage: Option<(String, RightContextInfo)>,
+    context_usage_rev: u64,
+    /// Highest context threshold already announced in the feed per session.
+    context_notice: HashMap<String, GaugeThreshold>,
     extension_presentation: ExtensionPresentation,
     applied_extension_theme: Option<(String, String)>,
     session_title_revisions: HashMap<String, u64>,
@@ -867,10 +893,19 @@ pub struct ChatView {
     right_sidebar: crate::ui::RightSidebarView,
     /// Cached data snapshot for the right sidebar.
     right_sidebar_data: crate::ui::RightSidebarData,
-    /// Cache key `(session_id, feed_revision, is_cloud, branch, diff_stats, subagent_version)`
-    /// to avoid re-scanning the feed every frame.
-    right_sidebar_cache_key:
-        Option<(Option<String>, u64, bool, String, Option<(usize, usize)>, u64, u64)>,
+    /// Cache key `(session_id, feed_revision, is_cloud, branch, diff_stats,
+    /// subagent_version, processes_version, context_version)` to avoid
+    /// re-scanning the feed every frame.
+    right_sidebar_cache_key: Option<(
+        Option<String>,
+        u64,
+        bool,
+        String,
+        Option<(usize, usize)>,
+        u64,
+        u64,
+        u64,
+    )>,
     /// Optional user-dragged right sidebar width override in logical pixels.
     right_sidebar_width_override: Option<f32>,
     /// Active `(start_mouse_x, start_width)` while dragging the right sidebar divider.
@@ -897,11 +932,27 @@ pub struct ChatView {
     show_extensions: bool,
     extensions_page: ExtensionsModal,
     extensions_search_request: u64,
+    /// Full-page Cloud Tasks destination below Extensions in the sidebar.
+    show_tasks: bool,
+    cloud_tasks: CloudTasksView,
+    cloud_tasks_generation: u64,
+    cloud_tasks_poll_active: bool,
     composer_bloom_gen: u64,
     /// Latest verified update plan from `cloud/update/check` (signed in only).
     cloud_update: Option<CloudUpdatePlan>,
     /// Current or exiting banner content kept mounted until its springs settle.
     update_banner_visual: Option<UpdateBannerVisual>,
+    /// Optional update line the user dismissed; a new version line re-shows it.
+    update_banner_dismissed: Option<String>,
+    /// Start instant of the current process, used for the cold-start metric.
+    started_at: Instant,
+    /// One-shot guard so an opt-in telemetry cold start is reported only once.
+    telemetry_cold_start_sent: bool,
+    /// Per-session turn start instants feeding the client-health metric.
+    turn_started: HashMap<String, Instant>,
+    /// Set once an oversize draft is reported so the notice does not repeat
+    /// on every keystroke while the draft stays over the persist limit.
+    draft_oversize_warned: bool,
     /// Scroll state of the bottom-anchored message list; owned here because
     /// `AppShell` derives Debug/Clone/PartialEq and `ListState` cannot.
     feed_list: ListState,
@@ -929,6 +980,9 @@ pub struct ChatView {
     dock_badge_count: usize,
     /// In-conversation find bar state (Cmd+F).
     find: ConversationFind,
+    /// Feed revision the find matches were last computed against, so live
+    /// feed mutations re-run the search instead of jumping to stale rows.
+    find_feed_revision: u64,
     /// Prompts queued per session while a turn is running.
     queued_prompts: HashMap<String, PromptQueue>,
     /// Workspace files indexed for composer `@`-mentions.
@@ -941,8 +995,14 @@ pub struct ChatView {
     mention_scan_workspace: Option<PathBuf>,
     /// True while a workspace scan is running.
     mention_scan_started: bool,
+    /// When the last workspace scan completed; the index rescan after a TTL.
+    mention_scanned_at: Option<Instant>,
     /// Highlighted row in the mention popover.
     mention_selected: usize,
+    /// Scroll handle for the mention popover so keyboard selection stays visible.
+    mention_scroll: gpui::ScrollHandle,
+    /// Popover child index per mention row (section headers shift row offsets).
+    mention_child_indices: Vec<usize>,
     /// `@` byte offset dismissed with Escape, kept hidden until leaving that token.
     mention_dismissed: Option<usize>,
     /// Currently hovered turn index in the right-edge turn minimap.
@@ -1066,6 +1126,14 @@ impl ChatView {
         persist_preferences: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        // ⌘Q and other quit paths never reach on_close_window; persist drafts
+        // (and queued prompts folded into them) before the process exits.
+        cx.on_app_quit(|view, _cx| {
+            view.fold_queues_into_drafts();
+            view.flush_drafts();
+            async {}
+        })
+        .detach();
         let has_workspace = !workspace.as_os_str().is_empty();
         let workspace_name = if has_workspace {
             workspace
@@ -1139,13 +1207,17 @@ impl ChatView {
             unread_completions: 0,
             dock_badge_count: 0,
             find: ConversationFind::default(),
+            find_feed_revision: 0,
             queued_prompts: HashMap::new(),
             mention_files: Vec::new(),
             mention_folders: Vec::new(),
             mention_scope: None,
             mention_scan_workspace: None,
             mention_scan_started: false,
+            mention_scanned_at: None,
             mention_selected: 0,
+            mention_scroll: gpui::ScrollHandle::new(),
+            mention_child_indices: Vec::new(),
             mention_dismissed: None,
             hovered_turn_ix: None,
             last_hovered_turn_ix: None,
@@ -1180,11 +1252,15 @@ impl ChatView {
             extensions_generation: 0,
             extensions_request: 0,
             quick_ask_generation: 0,
+            pending_session_discards: Vec::new(),
             processes_generation: 0,
             sidebar_processes: Vec::new(),
             sidebar_processes_rev: 0,
             sidebar_process_poll_active: false,
             pending_process_selection: None,
+            context_usage: None,
+            context_usage_rev: 0,
+            context_notice: HashMap::new(),
             extension_presentation: ExtensionPresentation::default(),
             applied_extension_theme: None,
             session_title_revisions: HashMap::new(),
@@ -1240,9 +1316,18 @@ impl ChatView {
             show_extensions: false,
             extensions_page: ExtensionsModal::new(),
             extensions_search_request: 0,
+            show_tasks: false,
+            cloud_tasks: CloudTasksView::new(),
+            cloud_tasks_generation: 0,
+            cloud_tasks_poll_active: false,
             composer_bloom_gen: 0,
             cloud_update: None,
             update_banner_visual: None,
+            update_banner_dismissed: None,
+            started_at: Instant::now(),
+            telemetry_cold_start_sent: false,
+            turn_started: HashMap::new(),
+            draft_oversize_warned: false,
             feed_list,
             outgoing_feed_list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             feed_synced_count: 0,
@@ -1281,6 +1366,7 @@ impl ChatView {
             transition_session_height: Rc::new(std::cell::Cell::new(None)),
             right_sidebar_force_open: false,
         };
+        view.sync_context_thresholds();
         view.start_event_pump(cx);
         view.start_git_branch_lookup(cx);
         view.preload_notebooks_store(cx);
@@ -1377,9 +1463,103 @@ impl ChatView {
             );
             self.shell
                 .set_sidebar_collapsed(self.preferences.sidebar_collapsed);
+            self.sync_context_thresholds();
         }
         cx.notify();
         result
+    }
+
+    /// Applies the configured warning/critical bands to the gauge and the rail,
+    /// then re-bands the last reported usage under the new thresholds.
+    fn sync_context_thresholds(&mut self) {
+        let (warning, critical) = self.preferences.context_thresholds();
+        self.shell
+            .composer
+            .token_gauge
+            .set_thresholds(warning, critical);
+        if let Some((_, info)) = self.context_usage.as_mut() {
+            info.status =
+                RightContextStatus::for_usage(info.used_tokens, info.max_tokens, warning, critical);
+        }
+        self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
+        // New bands change what deserves a notice; re-arm every session.
+        self.context_notice.clear();
+    }
+
+    fn reset_context_usage(&mut self) {
+        self.shell
+            .composer
+            .token_gauge
+            .set_tokens(0, self.preferences.context_limit());
+        self.context_usage = None;
+        self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
+    }
+
+    /// Mirrors a completed turn's usage into the composer gauge and the rail.
+    fn record_turn_usage(
+        &mut self,
+        session_id: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        context_limit: Option<u64>,
+    ) {
+        if self.shell.active_session_id.as_deref() != Some(session_id) {
+            return;
+        }
+        let (warning, critical) = self.preferences.context_thresholds();
+        let limit = context_limit
+            .filter(|limit| *limit > 0)
+            .map(|limit| limit as usize)
+            .unwrap_or_else(|| self.preferences.context_limit());
+        let used = input_tokens as usize;
+        let output = output_tokens as usize;
+        self.shell
+            .composer
+            .token_gauge
+            .set_thresholds(warning, critical);
+        self.shell.composer.token_gauge.set_tokens(used, limit);
+        self.context_usage = Some((
+            session_id.to_string(),
+            RightContextInfo {
+                used_tokens: used,
+                max_tokens: limit,
+                last_output_tokens: output,
+                status: RightContextStatus::for_usage(used, limit, warning, critical),
+            },
+        ));
+        self.context_usage_rev = self.context_usage_rev.wrapping_add(1);
+        self.announce_context_threshold(session_id, used, limit);
+    }
+
+    /// Announces crossing into a new band once per session; a drop back below
+    /// a band (for example after runtime compaction) re-arms it.
+    fn announce_context_threshold(&mut self, session_id: &str, used: usize, limit: usize) {
+        let level = self.shell.composer.token_gauge.threshold();
+        let previous = self
+            .context_notice
+            .get(session_id)
+            .copied()
+            .unwrap_or(GaugeThreshold::Normal);
+        if level <= previous {
+            self.context_notice.insert(session_id.to_string(), level);
+            return;
+        }
+        let percentage = (used as f64 / limit.max(1) as f64 * 100.0).round() as u32;
+        let message = if level == GaugeThreshold::Critical {
+            format!(
+                "Context {percentage}% full ({} / {}) — consider starting a fresh session.",
+                format_token_number(used),
+                format_token_number(limit)
+            )
+        } else {
+            format!(
+                "Context {percentage}% full ({} / {}).",
+                format_token_number(used),
+                format_token_number(limit)
+            )
+        };
+        self.shell.feed.add_system_notice(message);
+        self.context_notice.insert(session_id.to_string(), level);
     }
 
     fn toggle_sidebar_and_save(&mut self, cx: &mut Context<Self>) {
@@ -1714,6 +1894,10 @@ impl ChatView {
             self.show_extensions = false;
             self.shell.sidebar.extensions_active = false;
         }
+        if self.show_tasks {
+            self.show_tasks = false;
+            self.shell.sidebar.tasks_active = false;
+        }
         self.show_teams = true;
         self.show_home = false;
         self.shell.sidebar.team_active = true;
@@ -1744,6 +1928,10 @@ impl ChatView {
             self.persist_team_selection();
             self.show_teams = false;
             self.shell.sidebar.team_active = false;
+        }
+        if self.show_tasks {
+            self.show_tasks = false;
+            self.shell.sidebar.tasks_active = false;
         }
         self.shell.dismiss_modal();
         self.clear_modal_history();
@@ -1780,13 +1968,352 @@ impl ChatView {
         self.show_extensions
     }
 
+    pub fn open_tasks(&mut self, cx: &mut Context<Self>) {
+        if self.show_notebooks {
+            self.persist_active_notebook();
+            self.show_notebooks = false;
+            self.shell.sidebar.notebooks_active = false;
+        }
+        if self.show_teams {
+            self.persist_team_selection();
+            self.show_teams = false;
+            self.shell.sidebar.team_active = false;
+        }
+        if self.show_extensions {
+            self.close_extensions(cx);
+        }
+        self.shell.dismiss_modal();
+        self.clear_modal_history();
+        self.show_home = false;
+        self.show_tasks = true;
+        self.shell.sidebar.tasks_active = true;
+        self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        let account = self.cloud_account_key();
+        let account_changed = self.cloud_tasks.set_account(account);
+        if account_changed {
+            self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        }
+        if !self.cloud_tasks.signed_in {
+            self.cloud_tasks.clear_feedback();
+        } else if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to inspect cloud tasks.".to_string(),
+            );
+        } else {
+            self.cloud_tasks.clear_feedback();
+            self.refresh_cloud_tasks(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_tasks(&mut self, cx: &mut Context<Self>) {
+        self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        self.show_tasks = false;
+        self.shell.sidebar.tasks_active = false;
+        self.show_home = self.shell.active_session_id.is_none();
+        cx.notify();
+    }
+
+    #[doc(hidden)]
+    pub fn show_tasks_for_test(&self) -> bool {
+        self.show_tasks
+    }
+
+    #[doc(hidden)]
+    pub fn cloud_tasks_for_test(&self) -> &CloudTasksView {
+        &self.cloud_tasks
+    }
+
+    #[doc(hidden)]
+    pub fn cloud_tasks_for_test_mut(&mut self) -> &mut CloudTasksView {
+        &mut self.cloud_tasks
+    }
+
+    #[doc(hidden)]
+    pub fn set_tasks_signed_in_for_test(&mut self, signed_in: bool) {
+        self.cloud_tasks.set_signed_in(signed_in);
+    }
+
+    #[doc(hidden)]
+    pub fn refresh_tasks_for_test(&mut self, cx: &mut Context<Self>) {
+        self.refresh_cloud_tasks(cx);
+    }
+
+    #[doc(hidden)]
+    pub fn type_into_tasks_for_test(&mut self, text: &str) {
+        self.cloud_tasks.insert_text(text);
+    }
+
+    fn refresh_cloud_tasks(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to inspect cloud tasks.".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        let generation = self.cloud_tasks_generation.wrapping_add(1);
+        self.cloud_tasks_generation = generation;
+        let expected_account = self.cloud_tasks.account_key.clone();
+        self.cloud_tasks.begin_load();
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_tasks_list().await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks_generation != generation
+                    || !view.show_tasks
+                    || view.cloud_tasks.account_key != expected_account
+                {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => {
+                        view.cloud_tasks.finish_load(response.tasks);
+                        view.ensure_cloud_tasks_poll(cx);
+                    }
+                    Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
+                    Err(error) => {
+                        view.cloud_tasks.fail(format!("Cloud task fetch aborted: {error}"))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn should_poll_cloud_tasks(&self) -> bool {
+        self.show_tasks
+            && self.bridge.is_connected()
+            && self.cloud_tasks.signed_in
+            && crate::ui::tasks::any_active(&self.cloud_tasks.tasks)
+    }
+
+    /// Polls the task queue every few seconds while any listed task can still
+    /// change state, so statuses settle without a manual refresh.
+    fn ensure_cloud_tasks_poll(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_tasks_poll_active || !self.should_poll_cloud_tasks() {
+            return;
+        }
+        self.cloud_tasks_poll_active = true;
+        cx.spawn(async move |this, cx| loop {
+            let keep = this
+                .update(cx, |view, cx| {
+                    if !view.should_poll_cloud_tasks() {
+                        view.cloud_tasks_poll_active = false;
+                        return false;
+                    }
+                    view.poll_cloud_tasks(cx);
+                    true
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_secs(5))
+                .await;
+        })
+        .detach();
+    }
+
+    /// One quiet queue refresh: no busy spinner, no offline error banner.
+    fn poll_cloud_tasks(&mut self, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            return;
+        }
+        let generation = self.cloud_tasks_generation;
+        let expected_account = self.cloud_tasks.account_key.clone();
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_tasks_list().await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks_generation != generation
+                    || !view.show_tasks
+                    || view.cloud_tasks.account_key != expected_account
+                {
+                    return;
+                }
+                if let Ok(Ok(response)) = result {
+                    view.cloud_tasks.finish_quiet_load(response.tasks);
+                }
+                view.ensure_cloud_tasks_poll(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn submit_cloud_task(&mut self, cx: &mut Context<Self>) {
+        if !self.show_tasks || self.shell.active_modal.is_open() {
+            return;
+        }
+        // Enter with no draft open is a no-op, not an error banner.
+        if self.cloud_tasks.draft.is_none() {
+            return;
+        }
+        let params = match self.cloud_tasks.draft_params() {
+            Ok(params) => params,
+            Err(message) => {
+                self.cloud_tasks.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to queue cloud tasks.".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        if !self.cloud_tasks.begin_submit() {
+            return;
+        }
+        let generation = self.cloud_tasks_generation;
+        let expected_account = self.cloud_tasks.account_key.clone();
+        let submitted_draft_id = self.cloud_tasks.draft_id;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_task_submit(params).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks.account_key != expected_account {
+                    return;
+                }
+                let same_view_session =
+                    view.cloud_tasks_generation == generation && view.show_tasks;
+                match result {
+                    Ok(Ok(response)) => {
+                        view.cloud_tasks.finish_submit_for_draft(
+                            submitted_draft_id,
+                            response.task,
+                            same_view_session,
+                        );
+                        if view.show_tasks {
+                            view.ensure_cloud_tasks_poll(cx);
+                        }
+                    }
+                    Ok(Err(error)) if same_view_session => {
+                        view.cloud_tasks.fail(error.to_string());
+                    }
+                    Err(error) if same_view_session => view
+                        .cloud_tasks
+                        .fail(format!("Cloud task submit aborted: {error}")),
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn cancel_cloud_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if !self.show_tasks || self.shell.active_modal.is_open() || self.cloud_tasks.busy {
+            return;
+        }
+        if !self.bridge.is_connected() {
+            self.cloud_tasks.fail(
+                "Runtime offline — connect HEX to cancel cloud tasks.".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        self.cloud_tasks.confirm_cancel = None;
+        self.cloud_tasks.begin_cancel(&task_id);
+        let generation = self.cloud_tasks_generation;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.cloud_task_cancel(&task_id).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.cloud_tasks_generation != generation || !view.show_tasks {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => {
+                        view.cloud_tasks.finish_cancel(response.task);
+                        view.ensure_cloud_tasks_poll(cx);
+                    }
+                    Ok(Err(error)) => view.cloud_tasks.fail(error.to_string()),
+                    Err(error) => view
+                        .cloud_tasks
+                        .fail(format!("Cloud task cancel aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn execute_task_action(&mut self, action: TaskAction, cx: &mut Context<Self>) {
+        match action {
+            TaskAction::Refresh => self.refresh_cloud_tasks(cx),
+            TaskAction::OpenAccount => self.open_account_modal(cx),
+            TaskAction::BeginSubmit => {
+                self.cloud_tasks.open_draft();
+                cx.notify();
+            }
+            TaskAction::CancelDraft => {
+                self.cloud_tasks.close_draft();
+                cx.notify();
+            }
+            TaskAction::Submit => self.submit_cloud_task(cx),
+            TaskAction::SetPriority(priority) => {
+                self.cloud_tasks.set_priority(&priority);
+                cx.notify();
+            }
+            TaskAction::SetWall(seconds) => {
+                self.cloud_tasks.set_wall(seconds);
+                cx.notify();
+            }
+            TaskAction::SetTokens(tokens) => {
+                self.cloud_tasks.set_tokens(tokens);
+                cx.notify();
+            }
+            TaskAction::ToggleNetwork => {
+                self.cloud_tasks.toggle_network();
+                cx.notify();
+            }
+            TaskAction::CancelTask(task_id) => {
+                self.cloud_tasks.request_cancel(task_id);
+                cx.notify();
+            }
+            TaskAction::ConfirmCancel => {
+                if let Some(task_id) = self.cloud_tasks.confirm_cancel.clone() {
+                    self.cancel_cloud_task(task_id, cx);
+                }
+            }
+            TaskAction::DismissCancel => {
+                self.cloud_tasks.dismiss_confirm();
+                cx.notify();
+            }
+        }
+    }
+
     #[doc(hidden)]
     pub fn extensions_marketplace_len_for_test(&self) -> usize {
         self.extensions_page.marketplace.len()
     }
 
     fn current_nav_target(&self) -> NavTarget {
-        if self.show_extensions {
+        if self.show_tasks {
+            NavTarget::Tasks
+        } else if self.show_extensions {
             NavTarget::Extensions
         } else if self.show_teams {
             NavTarget::Teams
@@ -1842,6 +2369,8 @@ impl ChatView {
                 self.shell.sidebar.notebooks_active = false;
                 self.show_extensions = false;
                 self.shell.sidebar.extensions_active = false;
+                self.show_tasks = false;
+                self.shell.sidebar.tasks_active = false;
                 self.request_new_chat(cx);
                 self.navigating_history = false;
             }
@@ -1857,6 +2386,10 @@ impl ChatView {
                 self.open_extensions(cx);
                 self.navigating_history = false;
             }
+            NavTarget::Tasks => {
+                self.open_tasks(cx);
+                self.navigating_history = false;
+            }
             NavTarget::Session(id) => {
                 self.show_teams = false;
                 self.shell.sidebar.team_active = false;
@@ -1864,6 +2397,8 @@ impl ChatView {
                 self.shell.sidebar.notebooks_active = false;
                 self.show_extensions = false;
                 self.shell.sidebar.extensions_active = false;
+                self.show_tasks = false;
+                self.shell.sidebar.tasks_active = false;
                 self.switch_session(id, cx);
                 if matches!(self.current_nav_target(), NavTarget::Session(_))
                     && self.nav_history.get(self.nav_index) == Some(&self.current_nav_target())
@@ -1924,7 +2459,42 @@ impl ChatView {
             .to_string();
     }
 
+    fn cloud_account_key(&self) -> Option<String> {
+        let status = self.cloud_status.as_ref()?;
+        if !status.logged_in {
+            return None;
+        }
+        Some(
+            status
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .unwrap_or("__signed_in__")
+                .to_string(),
+        )
+    }
+
     /// Fetch the local cloud account/device status for the footer + device chip.
+    /// Mirrors the current cloud sign-in state into the Tasks page so an
+    /// in-app sign-out (or sign-in) can't leave it showing the stale state.
+    fn sync_tasks_signed_in(&mut self, cx: &mut Context<Self>) {
+        let account = self.cloud_account_key();
+        let account_changed = self.cloud_tasks.set_account(account);
+        if account_changed {
+            self.cloud_tasks_generation = self.cloud_tasks_generation.wrapping_add(1);
+        }
+        if !self.cloud_tasks.signed_in {
+            self.cloud_tasks.clear_feedback();
+        } else if self.show_tasks
+            && self.bridge.is_connected()
+            && !self.cloud_tasks.loaded
+            && !self.cloud_tasks.busy
+        {
+            self.refresh_cloud_tasks(cx);
+        }
+    }
+
     fn refresh_cloud_status(&mut self, cx: &mut Context<Self>) {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
@@ -1935,12 +2505,14 @@ impl ChatView {
             this.update(cx, |view, cx| {
                 if let Ok(Ok(status)) = res {
                     view.cloud_status = Some(status.clone());
+                    view.sync_tasks_signed_in(cx);
                     if status.logged_in {
                         view.shell.sidebar.set_account_status(
                             status.email.clone().unwrap_or_else(|| "Account".into()),
                             "Cloud connected",
                         );
                         view.refresh_cloud_update(cx);
+                        view.maybe_record_cold_start(cx);
                     } else {
                         view.shell
                             .sidebar
@@ -1959,9 +2531,18 @@ impl ChatView {
     fn refresh_cloud_update(&mut self, cx: &mut Context<Self>) {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
+        let channel = self.preferences.update_channel.clone();
         cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::CloudUpdateCheckParams {
+                installed_versions: std::collections::BTreeMap::from([(
+                    "hex-desktop".to_string(),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                )]),
+                channel: Some(channel),
+                platform: Some(platform_tag()),
+            };
             let res = rt
-                .spawn(async move { bridge.cloud_update_check().await })
+                .spawn(async move { bridge.cloud_update_check_with(params).await })
                 .await;
             this.update(cx, |view, cx| {
                 view.cloud_update = match res {
@@ -1973,6 +2554,58 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    /// Fire-and-forget telemetry gated on the opt-in preference. Metrics never
+    /// carry prompts, responses, code, or paths.
+    fn record_telemetry(
+        &self,
+        event: hex_protocol::models::CloudTelemetryEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preferences.telemetry_opt_in {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |_this, _cx| {
+            let _ = rt
+                .spawn(async move { bridge.cloud_telemetry_record(event).await })
+                .await;
+        })
+        .detach();
+    }
+
+    fn telemetry_event(
+        kind: &str,
+        metrics: std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> hex_protocol::models::CloudTelemetryEvent {
+        hex_protocol::models::CloudTelemetryEvent {
+            kind: kind.to_string(),
+            metrics,
+            component: Some("hex-desktop".to_string()),
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            os: Some(platform_tag()),
+            enabled: Some(true),
+        }
+    }
+
+    /// Reports a single cold-start duration per process once signed in with
+    /// telemetry enabled.
+    fn maybe_record_cold_start(&mut self, cx: &mut Context<Self>) {
+        if !self.preferences.telemetry_opt_in || self.telemetry_cold_start_sent {
+            return;
+        }
+        self.telemetry_cold_start_sent = true;
+        let duration_ms = self.started_at.elapsed().as_millis() as u64;
+        let event = Self::telemetry_event(
+            "cold_start",
+            std::collections::BTreeMap::from([(
+                "duration_ms".to_string(),
+                serde_json::json!(duration_ms),
+            )]),
+        );
+        self.record_telemetry(event, cx);
     }
 
     /// Pending approval modals (active + queued), mirroring the render badge.
@@ -1997,8 +2630,14 @@ impl ChatView {
     }
 
     /// Mirrors pending approvals plus unseen finished turns onto the Dock tile.
+    /// Honors the approval-badge preference, matching the bell badge.
     fn sync_dock_badge(&mut self) {
-        let total = self.unread_completions + self.pending_approval_count();
+        let approvals = if self.preferences.approval_badges {
+            self.pending_approval_count()
+        } else {
+            0
+        };
+        let total = self.unread_completions + approvals;
         if total == self.dock_badge_count {
             return;
         }
@@ -2360,8 +2999,8 @@ impl ChatView {
         }) else {
             return;
         };
-        let content = match self.shell.feed.messages[index].as_ref() {
-            MessageItem::User(card) => card.content.clone(),
+        let (content, attachments) = match self.shell.feed.messages[index].as_ref() {
+            MessageItem::User(card) => (card.content.clone(), card.attachments.clone()),
             _ => return,
         };
         let items: Vec<Rc<MessageItem>> = self.shell.feed.messages[..index].to_vec();
@@ -2373,9 +3012,18 @@ impl ChatView {
             turns,
             title,
         });
+        if !self.content.trim().is_empty() {
+            // The edited prompt replaces whatever is in the composer; flush
+            // the previous draft first so the user knows it is overwritten.
+            self.sync_draft(true, cx);
+            self.shell
+                .feed
+                .add_system_notice("The edited prompt replaces your unsent composer draft.");
+        }
+        self.attachments = attachments;
         self.set_editor_content(content, cx);
         self.shell.feed.add_system_notice(
-            "Editing an earlier prompt — sending forks this chat from here.",
+            "Editing an earlier prompt — sending forks this chat from here. Press Esc to cancel.",
         );
         cx.notify();
     }
@@ -2405,6 +3053,7 @@ impl ChatView {
         let rt = self.rt.clone();
         let cwd = self.workspace.to_string_lossy().to_string();
         let model = self.model_id.clone();
+        let prompt_for_restore = prompt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move { bridge.new_session_full(Some(&cwd), model.as_deref()).await })
@@ -2422,12 +3071,24 @@ impl ChatView {
                         view.shell
                             .feed
                             .add_system_notice(format!("Could not fork the chat: {err}"));
+                        // The composer was already cleared; give the prompt
+                        // back so the typed text is not lost.
+                        if let Some((text, attachments)) = prompt_for_restore {
+                            view.attachments = attachments;
+                            view.set_editor_content(text, cx);
+                            view.sync_draft(false, cx);
+                        }
                         cx.notify();
                     }
                     Err(err) => {
                         view.shell
                             .feed
                             .add_system_notice(format!("Fork task aborted: {err}"));
+                        if let Some((text, attachments)) = prompt_for_restore {
+                            view.attachments = attachments;
+                            view.set_editor_content(text, cx);
+                            view.sync_draft(false, cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -2465,6 +3126,7 @@ impl ChatView {
             .sidebar
             .add_session(SessionItem::new(id.clone(), title.clone()).with_model(resp.model.clone()));
         self.shell.select_session(id.clone());
+        self.reset_context_usage();
         let provider =
             self.provider_for_model(&resp.model, resp.provider.clone().unwrap_or_default());
         self.update_model_identity(resp.model.clone(), provider);
@@ -2736,6 +3398,7 @@ impl ChatView {
             .sidebar
             .add_session(SessionItem::new(session_id.clone(), title).with_model(model.clone()));
         self.shell.select_session(session_id.clone());
+        self.reset_context_usage();
         self.update_model_identity(model, state.current_provider.clone());
         self.session_mode = state.mode;
         self.home_connection_error = None;
@@ -2764,6 +3427,7 @@ impl ChatView {
 
     fn discard_runtime_session(&mut self, session_id: String, cancel: bool, cx: &mut Context<Self>) {
         if !self.bridge.is_connected() {
+            self.pending_session_discards.push(session_id);
             return;
         }
         let bridge = self.bridge.clone();
@@ -2926,6 +3590,7 @@ impl ChatView {
             self.sidebar_processes = rail;
             self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
         }
+        self.ensure_sidebar_process_poll(cx);
 
         if !matches!(self.shell.active_modal, ActiveModal::Processes(_)) {
             self.pending_process_selection = None;
@@ -3087,7 +3752,8 @@ impl ChatView {
                 .await;
             let keep_polling = this
                 .update(cx, |view, cx| {
-                    let open = view.processes_generation == generation
+                    let open = view.bridge.is_connected()
+                        && view.processes_generation == generation
                         && matches!(view.shell.active_modal, ActiveModal::Processes(_));
                     let busy = matches!(
                         &view.shell.active_modal,
@@ -3179,13 +3845,20 @@ impl ChatView {
                 self.reload_processes(cx);
                 cx.notify();
             }
-            ProcessesInteraction::Kill(id) => self.kill_background_process(id, cx),
-            ProcessesInteraction::Close => {
-                if let ActiveModal::Processes(modal) = &self.shell.active_modal {
-                    if modal.busy {
-                        return;
+            ProcessesInteraction::Arm(id) => {
+                if let ActiveModal::Processes(modal) = &mut self.shell.active_modal {
+                    if !modal.busy
+                        && modal
+                            .selected_process()
+                            .is_some_and(|entry| entry.id == id && entry.state.running())
+                    {
+                        modal.confirm = Some(id);
                     }
                 }
+                cx.notify();
+            }
+            ProcessesInteraction::Kill(id) => self.kill_background_process(id, cx),
+            ProcessesInteraction::Close => {
                 self.dismiss_processes_modal(cx);
             }
         }
@@ -3296,6 +3969,12 @@ impl ChatView {
                 }
                 cx.notify();
             }
+            ChangesInteraction::Toggle(index) => {
+                if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+                    modal.toggle_included(index);
+                }
+                cx.notify();
+            }
             ChangesInteraction::Commit => self.commit_changes(cx),
             ChangesInteraction::Close => {
                 if let ActiveModal::Changes(modal) = &self.shell.active_modal {
@@ -3388,20 +4067,18 @@ impl ChatView {
             .unwrap_or_else(|| "workspace".to_string())
     }
 
-    /// Snapshots the work tree before each turn so the turn can be rolled back.
-    fn capture_turn_checkpoint(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+    /// Snapshots the work tree before each turn so the turn can be rolled
+    /// back. Awaited inside the turn's spawn so the agent's first writes
+    /// cannot race the capture.
+    async fn capture_turn_checkpoint(session_id: &str, workspace: &std::path::Path, rt: Handle) {
+        if workspace.as_os_str().is_empty() || !workspace.is_dir() {
             return;
         }
-        let ws = self.workspace.clone();
-        let rt = self.rt.clone();
+        let ws = workspace.to_path_buf();
         let session = session_id.to_string();
-        cx.spawn(async move |_this, _cx| {
-            let _ = rt
-                .spawn_blocking(move || git_checkpoints::capture(&ws, &session, "Before turn"))
-                .await;
-        })
-        .detach();
+        let _ = rt
+            .spawn_blocking(move || git_checkpoints::capture(&ws, &session, "Before turn"))
+            .await;
     }
 
     fn open_checkpoints_modal(&mut self, cx: &mut Context<Self>) {
@@ -3489,6 +4166,13 @@ impl ChatView {
     }
 
     fn restore_checkpoint(&mut self, commit: String, cx: &mut Context<Self>) {
+        if self.active_turn_running() {
+            self.shell.feed.add_system_notice(
+                "Wait for the current turn to finish before restoring a checkpoint.",
+            );
+            cx.notify();
+            return;
+        }
         let session = match &mut self.shell.active_modal {
             ActiveModal::Checkpoints(modal) => {
                 if modal.busy {
@@ -4070,6 +4754,8 @@ impl ChatView {
         self.shell.sidebar.team_active = false;
         self.show_extensions = false;
         self.shell.sidebar.extensions_active = false;
+        self.show_tasks = false;
+        self.shell.sidebar.tasks_active = false;
     }
 
     fn switch_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {
@@ -4610,6 +5296,7 @@ impl ChatView {
         if let AcpEvent::TurnUsage {
             session_id,
             input_tokens,
+            output_tokens,
             context_limit,
             ..
         } = &event
@@ -4617,13 +5304,7 @@ impl ChatView {
             if self.notebooks_workspace.owns_acp_session(session_id) {
                 return;
             }
-            if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
-                let limit = context_limit.unwrap_or(DEFAULT_CONTEXT_LIMIT as u64);
-                self.shell
-                    .composer
-                    .token_gauge
-                    .set_tokens(*input_tokens as usize, limit as usize);
-            }
+            self.record_turn_usage(session_id, *input_tokens, *output_tokens, *context_limit);
             return;
         }
 
@@ -4655,11 +5336,30 @@ impl ChatView {
                 if !self.extensions_page.discovery_loaded {
                     self.search_extensions(false, cx);
                 }
+                // Sessions discarded while offline could not be deleted at the
+                // runtime; clean them up now that the bridge is back.
+                let pending_discards = std::mem::take(&mut self.pending_session_discards);
+                for session_id in pending_discards {
+                    self.discard_runtime_session(session_id, false, cx);
+                }
+                // Processes created before this window opened (or while it was
+                // disconnected) must reach the rail without a running turn.
+                self.reload_processes(cx);
+                self.ensure_sidebar_process_poll(cx);
+                if self.show_tasks
+                    && self.cloud_tasks.signed_in
+                    && !self.cloud_tasks.loaded
+                    && !self.cloud_tasks.busy
+                {
+                    self.refresh_cloud_tasks(cx);
+                }
             }
             if let AcpEvent::Disconnected { reason } = &event {
                 self.shell.feed.add_system_notice(format!(
                     "Connection to the HEX runtime was lost ({reason}); reconnecting…"
                 ));
+                self.sidebar_processes.clear();
+                self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
                 self.shell.handle_acp_event(event);
                 self.begin_supervision(cx);
                 return;
@@ -4679,9 +5379,10 @@ impl ChatView {
             return;
         };
 
-        // Approvals surface as a modal regardless of which session is active,
-        // and mirror into that session's feed so the stream shows what was
-        // asked and how it resolved.
+        // Approvals belong to the window that owns their session. The bridge
+        // broadcasts every event to every window, so other windows must not
+        // surface a modal (or notification) for a session they never hosted;
+        // those windows just keep streaming normally.
         if let AcpEvent::ApprovalRequest {
             approval_id,
             session_id,
@@ -4692,6 +5393,14 @@ impl ChatView {
             ..
         } = event
         {
+            let owns_request = self.shell.active_session_id.as_deref() == Some(session_id.as_str())
+                || self.sessions.peek(&session_id).is_some();
+            if !owns_request {
+                // Forwarding would let the shell open its own approval modal;
+                // the owning window handles this request instead.
+                self.sync_transport_state();
+                return;
+            }
             let mut modal = ToolApprovalModal::new(
                 approval_id.clone(),
                 tool_name.clone(),
@@ -4723,8 +5432,9 @@ impl ChatView {
                     match self.sessions.get_mut(&session_id) {
                         Some(state) => &mut state.feed,
                         None => {
-                            // The modal still carries the request even when no
-                            // feed exists yet for this session.
+                            // Defensive: an owned request always has a feed
+                            // (the active feed or a saved session), so this
+                            // arm should not be reachable.
                             self.sync_transport_state();
                             return;
                         }
@@ -5109,6 +5819,8 @@ impl ChatView {
         self.shell.sidebar.notebooks_active = false;
         self.show_extensions = false;
         self.shell.sidebar.extensions_active = false;
+        self.show_tasks = false;
+        self.shell.sidebar.tasks_active = false;
         self.session_load_generation = self.session_load_generation.wrapping_add(1);
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
@@ -5455,6 +6167,7 @@ impl ChatView {
         item.message_count = item.message_count.max(load.page.history_count);
         self.shell.sidebar.add_session(item);
         self.shell.select_session(id.clone());
+        self.reset_context_usage();
         self.restore_draft(&id, cx);
         if needs_inferred_title {
             if let Some(inferred_title) = prompted_title {
@@ -5489,6 +6202,9 @@ impl ChatView {
             }
             if self.show_extensions {
                 self.close_extensions(cx);
+            }
+            if self.show_tasks {
+                self.close_tasks(cx);
             }
             return;
         }
@@ -5561,6 +6277,7 @@ impl ChatView {
                 self.current_provider.clone(),
             );
             self.shell.select_session(id.clone());
+            self.reset_context_usage();
             self.restore_draft(&id, cx);
             self.drain_prompt_queue(&id, cx);
             self.sync_transport_state();
@@ -6553,8 +7270,18 @@ impl ChatView {
             self.queue_prompt(text, cx);
             return;
         }
+        if self.route_slash_command(&text, cx) {
+            return;
+        }
         if let Some(plan) = self.pending_edit_resend.clone() {
             if self.shell.active_session_id.as_deref() == Some(plan.session_id.as_str()) {
+                if self.creating_session {
+                    self.shell
+                        .feed
+                        .add_system_notice("Already creating a session — try again in a moment.");
+                    cx.notify();
+                    return;
+                }
                 if !self.bridge.is_connected() {
                     self.shell.feed.add_system_notice(
                         "Not connected to the HEX runtime — cannot fork the chat.",
@@ -6568,9 +7295,6 @@ impl ChatView {
                 return;
             }
             self.pending_edit_resend = None;
-        }
-        if self.route_slash_command(&text, cx) {
-            return;
         }
         if self.show_home {
             self.create_session_for_prompt(text, cx);
@@ -6607,6 +7331,10 @@ impl ChatView {
     /// existing no-op treatment mid-turn.
     fn queue_prompt(&mut self, text: String, cx: &mut Context<Self>) {
         if text.trim_start().starts_with('/') {
+            self.shell.feed.add_system_notice(
+                "Slash commands run at the start of a turn — send it when the current turn finishes.",
+            );
+            cx.notify();
             return;
         }
         if text.trim().is_empty() && self.attachments.is_empty() {
@@ -6615,18 +7343,34 @@ impl ChatView {
         let Some(session_id) = self.shell.active_session_id.clone() else {
             return;
         };
+        // A queued send must never silently fork: cancel any armed
+        // edit-and-resend so the queued prompt sends as a normal turn.
+        if let Some(plan) = &self.pending_edit_resend {
+            if plan.session_id == session_id {
+                self.pending_edit_resend = None;
+                self.shell.feed.add_system_notice(
+                    "Edit-and-resend cancelled — the queued prompt will send as a normal turn.",
+                );
+            }
+        }
         let text_chars = text.chars().count();
-        if !self
-            .queued_prompts
-            .get(&session_id)
-            .is_none_or(|queue| queue.can_push(text_chars))
-        {
-            self.shell.feed.add_system_notice(format!(
-                "Prompt queue is full ({} prompts); send this one after the turn finishes.",
-                crate::prompt_queue::MAX_QUEUED_PROMPTS
-            ));
-            cx.notify();
-            return;
+        if let Some(queue) = self.queued_prompts.get(&session_id) {
+            if queue.at_prompt_cap() {
+                self.shell.feed.add_system_notice(format!(
+                    "Prompt queue is full ({} prompts); send this one after the turn finishes.",
+                    crate::prompt_queue::MAX_QUEUED_PROMPTS
+                ));
+                cx.notify();
+                return;
+            }
+            if queue.at_char_cap(text_chars) {
+                self.shell.feed.add_system_notice(format!(
+                    "Queued prompts would exceed the {}-character budget; send this one after the turn finishes.",
+                    crate::prompt_queue::MAX_QUEUED_CHARS
+                ));
+                cx.notify();
+                return;
+            }
         }
         let attachments = self.take_composer_input(&session_id, cx);
         self.queued_prompts
@@ -6659,6 +7403,15 @@ impl ChatView {
             .is_some_and(PromptQueue::is_empty)
         {
             self.queued_prompts.remove(session_id);
+        }
+        // A queued send must never silently fork over an armed edit.
+        if let Some(plan) = &self.pending_edit_resend {
+            if plan.session_id == session_id {
+                self.pending_edit_resend = None;
+                self.shell.feed.add_system_notice(
+                    "Edit-and-resend cancelled — the queued prompt sends as a normal turn.",
+                );
+            }
         }
         self.trigger_composer_bloom();
         self.start_turn(session_id.to_string(), next.text, next.attachments, cx);
@@ -6973,20 +7726,31 @@ impl ChatView {
             && (self.mention_scope.is_some() || !self.mention_entries().is_empty())
     }
 
-    /// Indexes the workspace on first use and re-indexes after a workspace
-    /// switch.
+    /// Indexes the workspace on first use, re-indexes after a workspace
+    /// switch, and rescans in the background once the index goes stale so
+    /// files created mid-session appear in `@`-mentions.
     fn ensure_mention_files(&mut self, cx: &mut Context<Self>) {
-        if self.mention_scan_started
-            || self.mention_scan_workspace.as_deref() == Some(self.workspace.as_path())
+        if self.mention_scan_started {
+            return;
+        }
+        let same_workspace = self.mention_scan_workspace.as_deref() == Some(self.workspace.as_path());
+        if same_workspace
+            && self
+                .mention_scanned_at
+                .is_some_and(|scanned| scanned.elapsed() < MENTION_RESCAN_TTL)
         {
             return;
         }
         self.mention_scan_started = true;
         self.mention_scan_workspace = Some(self.workspace.clone());
-        self.mention_files.clear();
-        self.mention_folders.clear();
-        self.mention_selected = 0;
+        if !same_workspace {
+            self.mention_files.clear();
+            self.mention_folders.clear();
+            self.mention_selected = 0;
+            self.mention_scanned_at = None;
+        }
         let workspace = self.workspace.clone();
+        let scanned = workspace.clone();
         cx.spawn(async move |this, cx| {
             let (files, folders) = cx
                 .background_executor()
@@ -6998,8 +7762,13 @@ impl ChatView {
                 .await;
             this.update(cx, |view, cx| {
                 view.mention_scan_started = false;
-                view.mention_files = files;
-                view.mention_folders = folders;
+                // A workspace switch may have started a different scan; only
+                // the scan for the current workspace may update the index.
+                if view.mention_scan_workspace.as_deref() == Some(scanned.as_path()) {
+                    view.mention_files = files;
+                    view.mention_folders = folders;
+                    view.mention_scanned_at = Some(Instant::now());
+                }
                 cx.notify();
             })
             .ok();
@@ -7014,6 +7783,9 @@ impl ChatView {
         }
         self.mention_selected =
             (self.mention_selected as isize + delta).rem_euclid(count as isize) as usize;
+        if let Some(&child) = self.mention_child_indices.get(self.mention_selected) {
+            self.mention_scroll.scroll_to_item(child);
+        }
         cx.notify();
     }
 
@@ -7153,7 +7925,6 @@ impl ChatView {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        self.capture_turn_checkpoint(&session_id, cx);
         self.shell
             .feed
             .add_user_message_with_attachments(text.clone(), attachments.clone());
@@ -7190,12 +7961,14 @@ impl ChatView {
         }
 
         self.running_turns.insert(session_id.clone());
+        self.turn_started.insert(session_id.clone(), Instant::now());
         self.ensure_sidebar_process_poll(cx);
         self.sync_transport_state();
         cx.notify();
 
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
+        let workspace = self.workspace.clone();
         // A forked session carries the source transcript as a prompt prefix on
         // its first turn only; the bubble keeps the operator's own text.
         let prompt_text = match self.fork_context.remove(&session_id) {
@@ -7204,6 +7977,9 @@ impl ChatView {
         };
         let params = self.prompt_params(&session_id, &prompt_text, attachments);
         cx.spawn(async move |this, cx| {
+            // The snapshot must land before the prompt reaches the agent, or
+            // the agent's first file writes race it and rollback is incomplete.
+            Self::capture_turn_checkpoint(&session_id, &workspace, rt.clone()).await;
             let result = rt
                 .spawn(async move { bridge.send_prompt_params(params).await })
                 .await;
@@ -7225,6 +8001,22 @@ impl ChatView {
             "Turn ended before the clarification was answered.".to_string(),
         );
         self.notify_turn_finished(session_id);
+        if let Some(duration_ms) = self
+            .turn_started
+            .remove(session_id)
+            .map(|started| started.elapsed().as_millis() as u64)
+        {
+            let succeeded = matches!(&result, Ok(Ok(resp)) if resp.is_completed());
+            let event = Self::telemetry_event(
+                "client_health",
+                std::collections::BTreeMap::from([
+                    ("duration_ms".to_string(), serde_json::json!(duration_ms)),
+                    ("count".to_string(), serde_json::json!(1)),
+                    ("success".to_string(), serde_json::json!(succeeded)),
+                ]),
+            );
+            self.record_telemetry(event, cx);
+        }
         let is_active = self.shell.active_session_id.as_deref() == Some(session_id);
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
@@ -8020,6 +8812,7 @@ impl ChatView {
                         Ok(Ok(status)) => {
                             modal.status = Some(status.clone());
                             view.cloud_status = Some(status);
+                            view.sync_tasks_signed_in(cx);
                         }
                         Ok(Err(err)) => modal.error = Some(format!("{err}")),
                         Err(err) => {
@@ -8108,6 +8901,7 @@ impl ChatView {
                                 }
                             }
                         }
+                        view.sync_tasks_signed_in(cx);
                         view.refresh_cloud_status(cx);
                         if refresh_modal {
                             view.refresh_account_modal_data(cx);
@@ -8319,7 +9113,7 @@ impl ChatView {
         if matches!(key, "backspace" | "delete") {
             let credential_edit = matches!(
                 &self.shell.active_modal,
-                ActiveModal::Extensions(modal) if modal.editing_credential()
+                ActiveModal::Extensions(modal) if modal.editing_credential() || modal.editing_mcp_server()
             );
             if !credential_edit {
                 self.record_modal_edit(TextEditKind::Delete);
@@ -8478,7 +9272,9 @@ impl ChatView {
             let busy = match &self.shell.active_modal {
                 ActiveModal::Account(modal) => modal.busy,
                 ActiveModal::SessionAction(modal) => modal.busy,
-                ActiveModal::Extensions(modal) => modal.busy || modal.editing_credential(),
+                ActiveModal::Extensions(modal) => {
+                    modal.busy || modal.editing_credential() || modal.editing_mcp_server()
+                }
                 ActiveModal::Settings(modal) => modal.busy,
                 _ => false,
             };
@@ -8850,9 +9646,9 @@ impl ChatView {
                 let busy = modal.busy;
                 match modal.handle_key(key) {
                     ProcessesKey::Dismiss => {
-                        if !busy {
-                            self.dismiss_processes_modal(cx);
-                        }
+                        // A stop request keeps running in the background; the
+                        // modal can close while it is in flight.
+                        self.dismiss_processes_modal(cx);
                         true
                     }
                     ProcessesKey::Refresh => {
@@ -9020,6 +9816,7 @@ impl ChatView {
     // ------------------------------------------------------------------
 
     fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+        self.fold_queues_into_drafts();
         self.flush_drafts();
         window.remove_window();
     }
@@ -9032,6 +9829,14 @@ impl ChatView {
     fn on_submit(&mut self, _: &shortcuts::SubmitPrompt, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_teams {
             self.run_team_action("start", cx);
+            return;
+        }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if let Some(task_id) = self.cloud_tasks.confirm_cancel.clone() {
+                self.cancel_cloud_task(task_id, cx);
+                return;
+            }
+            self.submit_cloud_task(cx);
             return;
         }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
@@ -9049,6 +9854,13 @@ impl ChatView {
         if self.handle_modal_key("enter", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            if let Some(index) = self.find.step(1) {
+                self.feed_list.scroll_to_reveal_item(index);
+            }
+            cx.notify();
+            return;
+        }
         if self.mention_popover_open() && self.accept_mention(window, cx) {
             return;
         }
@@ -9063,9 +9875,11 @@ impl ChatView {
     ) {
         if self.active_turn_running()
             || self.shell.active_modal.is_open()
+            || self.find.is_open()
             || self.show_teams
             || self.show_notebooks
             || self.show_extensions
+            || self.show_tasks
         {
             return;
         }
@@ -9137,6 +9951,7 @@ impl ChatView {
 
     fn refresh_find(&mut self, cx: &mut Context<Self>) {
         self.find.recompute(&self.shell.feed.messages);
+        self.find_feed_revision = self.shell.feed.revision();
         if let Some(index) = self.find.current() {
             self.feed_list.scroll_to_reveal_item(index);
         }
@@ -9218,14 +10033,25 @@ impl ChatView {
             || self.show_teams
             || self.show_notebooks
             || self.show_extensions
+            || self.show_tasks
         {
             return;
+        }
+        // Drop registrations that no longer repaint so a stale block from an
+        // old session or layout cannot be swept into the quote.
+        if cx.has_global::<crate::ui::TextSelectionGlobal>() {
+            cx.global_mut::<crate::ui::TextSelectionGlobal>()
+                .prune_stale_blocks(std::time::Duration::from_secs(60));
         }
         let Some(selected) = cx
             .try_global::<crate::ui::TextSelectionGlobal>()
             .and_then(|global| global.selected_text())
             .filter(|text| !text.trim().is_empty())
         else {
+            self.shell.feed.add_system_notice(
+                "Nothing is selected — highlight text in the conversation, then quote it.",
+            );
+            cx.notify();
             return;
         };
         let quoted = selected
@@ -9290,6 +10116,14 @@ impl ChatView {
             self.close_teams(cx);
             return;
         }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if !self.cloud_tasks.dismiss_confirm() && !self.cloud_tasks.close_draft() {
+                self.close_tasks(cx);
+            } else {
+                cx.notify();
+            }
+            return;
+        }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             self.handle_notebook_escape(cx);
             return;
@@ -9303,6 +10137,19 @@ impl ChatView {
             return;
         }
         if self.handle_modal_key("escape", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.pending_edit_resend.is_some() {
+            self.pending_edit_resend = None;
+            self.shell
+                .feed
+                .add_system_notice("Edit-and-resend cancelled.");
+            cx.notify();
+            return;
+        }
+        if self.find.is_open() {
+            self.find.reset();
+            cx.notify();
             return;
         }
         self.cancel_turn(cx);
@@ -9326,6 +10173,16 @@ impl ChatView {
         if self.handle_modal_key("cmd-c", cx) {
             return;
         }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if let Some(draft) = &self.cloud_tasks.draft {
+                if !draft.payload_ref.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        draft.payload_ref.clone(),
+                    ));
+                }
+            }
+            return;
+        }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             let selected = self.notebooks_workspace.selected_text();
             if !selected.is_empty() {
@@ -9345,18 +10202,29 @@ impl ChatView {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
-        } else if let Some(selected) = cx
-            .try_global::<crate::ui::TextSelectionGlobal>()
-            .and_then(|g| g.selected_text())
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected));
-        } else if let Some(text) = self.last_assistant_content() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        } else {
+            let selected = if cx.has_global::<crate::ui::TextSelectionGlobal>() {
+                let global = cx.global_mut::<crate::ui::TextSelectionGlobal>();
+                global.prune_stale_blocks(std::time::Duration::from_secs(60));
+                global
+                    .selected_text()
+                    .filter(|text| !text.trim().is_empty())
+            } else {
+                None
+            };
+            if let Some(selected) = selected {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            } else if let Some(text) = self.last_assistant_content() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
         }
     }
 
     fn on_cut(&mut self, _: &shortcuts::Cut, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("cmd-x", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.show_tasks {
             return;
         }
         if self.show_notebooks {
@@ -9389,6 +10257,13 @@ impl ChatView {
         if self.handle_modal_key("cmd-v", cx) {
             return;
         }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.cloud_tasks.insert_text(&text);
+                cx.notify();
+            }
+            return;
+        }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.notebooks_workspace.insert_text(&text);
@@ -9402,6 +10277,15 @@ impl ChatView {
                     self.extensions_page.push_char(&text);
                     cx.notify();
                 }
+            }
+            return;
+        }
+        if self.find.is_open() && !self.shell.active_modal.is_open() {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                for ch in text.chars() {
+                    self.find.push_char(ch);
+                }
+                self.refresh_find(cx);
             }
             return;
         }
@@ -9422,6 +10306,9 @@ impl ChatView {
 
     fn on_select_all(&mut self, _: &shortcuts::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("cmd-a", cx) {
+            return;
+        }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
             return;
         }
         if self.show_notebooks && !self.shell.active_modal.is_open() {
@@ -9461,6 +10348,12 @@ impl ChatView {
         if self.handle_modal_key("backspace", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            if self.find.pop_char() {
+                self.refresh_find(cx);
+            }
+            return;
+        }
         if self.show_notebooks {
             self.notebooks_workspace.backspace();
             cx.notify();
@@ -9474,6 +10367,10 @@ impl ChatView {
 
     fn on_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("delete", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.find.is_open() {
+            // The find query has no cursor; delete-forward is a no-op.
             return;
         }
         if self.show_notebooks {
@@ -9491,6 +10388,11 @@ impl ChatView {
         if self.handle_modal_key("left", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            // The find query has no cursor; arrows would only move the
+            // composer's off-screen caret.
+            return;
+        }
         if self.show_notebooks {
             self.notebooks_workspace.move_cursor(-1, false);
             cx.notify();
@@ -9505,6 +10407,9 @@ impl ChatView {
 
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("right", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.find.is_open() {
             return;
         }
         if self.show_notebooks {
@@ -9604,6 +10509,13 @@ impl ChatView {
         if self.handle_modal_key("up", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.find.is_open() {
+            if let Some(index) = self.find.step(-1) {
+                self.feed_list.scroll_to_reveal_item(index);
+            }
+            cx.notify();
+            return;
+        }
         if !matching_slash_commands(&self.content).is_empty() {
             self.move_slash_selection(-1, cx);
             return;
@@ -9613,6 +10525,13 @@ impl ChatView {
 
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
         if self.handle_modal_key("down", cx) || self.shell.active_modal.is_open() {
+            return;
+        }
+        if self.find.is_open() {
+            if let Some(index) = self.find.step(1) {
+                self.feed_list.scroll_to_reveal_item(index);
+            }
+            cx.notify();
             return;
         }
         if !matching_slash_commands(&self.content).is_empty() {
@@ -9705,6 +10624,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_extensions
+            && !self.show_tasks
             && !self.shell.active_modal.is_open()
         {
             if self.handle_find_key(event, cx) {
@@ -9716,6 +10636,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_extensions
+            && !self.show_tasks
             && !self.shell.active_modal.is_open()
             && self.mention_popover_open()
         {
@@ -9733,6 +10654,27 @@ impl ChatView {
                 let action = self.team_workspace.enter_action();
                 self.run_team_command(action, cx);
             } else if self.team_workspace.handle_key(key, text.as_deref()) {
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            let key = event.keystroke.key.as_str();
+            let text = event.keystroke.key_char.clone();
+            if key == "escape" {
+                if !self.cloud_tasks.dismiss_confirm() && !self.cloud_tasks.close_draft() {
+                    self.close_tasks(cx);
+                } else {
+                    cx.notify();
+                }
+            } else if key == "enter" {
+                if let Some(task_id) = self.cloud_tasks.confirm_cancel.clone() {
+                    self.cancel_cloud_task(task_id, cx);
+                } else {
+                    self.submit_cloud_task(cx);
+                }
+            } else if self.cloud_tasks.handle_key(key, text.as_deref()) {
                 cx.notify();
             }
             cx.stop_propagation();
@@ -9947,29 +10889,43 @@ impl ChatView {
         let Some(session_id) = self.shell.active_session_id.clone() else {
             return;
         };
-        if !allow_clear && self.content.trim().is_empty() {
+        if !allow_clear && self.content.trim().is_empty() && self.attachments.is_empty() {
             return;
         }
-        if !self.drafts.set(&session_id, &self.content) {
-            return;
+        let oversize = self.content.len() > crate::drafts::persist_limit();
+        if !self
+            .drafts
+            .set_with_attachments(&session_id, &self.content, &self.attachments)
+        {
+            if oversize && !self.draft_oversize_warned {
+                self.draft_oversize_warned = true;
+                self.shell.feed.add_system_notice(format!(
+                    "This draft is larger than the {} that can be saved across restarts — it will be lost if the app closes. Copy it somewhere safe if you need it.",
+                    crate::drafts::persist_limit_display()
+                ));
+                cx.notify();
+            }
+        } else {
+            self.draft_oversize_warned = false;
         }
-        if !self.persist_preferences || self.draft_flush_pending {
-            return;
-        }
-        self.draft_flush_pending = true;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1200))
-                .await;
-            this.update(cx, |view, _cx| {
-                view.draft_flush_pending = false;
-                if let Err(error) = view.drafts.flush() {
-                    log::warn!("failed to persist drafts: {error}");
-                }
+        // An oversize draft removes any previously persisted entry; the flush
+        // must still run so that removal reaches disk.
+        if self.drafts.is_dirty() && !self.draft_flush_pending {
+            self.draft_flush_pending = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+                this.update(cx, |view, _cx| {
+                    view.draft_flush_pending = false;
+                    if let Err(error) = view.drafts.flush() {
+                        log::warn!("failed to persist drafts: {error}");
+                    }
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
 
     fn flush_drafts(&mut self) {
@@ -9981,14 +10937,66 @@ impl ChatView {
         }
     }
 
-    /// Restores a persisted draft when the composer is blank for `session_id`.
-    fn restore_draft(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        if !self.content.trim().is_empty() {
+    /// Folds queued prompts into their sessions' drafts ahead of a window
+    /// close or quit. Queues live only in memory, so without this a held
+    /// prompt dies with the window.
+    fn fold_queues_into_drafts(&mut self) {
+        if !self.persist_preferences {
             return;
         }
-        let Some(text) = self.drafts.get(session_id).map(str::to_owned) else {
+        let queues: Vec<(String, Vec<String>, Vec<String>)> = self
+            .queued_prompts
+            .iter()
+            .map(|(session, queue)| {
+                let mut texts = Vec::new();
+                let mut attachments = Vec::new();
+                for prompt in queue.iter() {
+                    if !prompt.text.trim().is_empty() {
+                        texts.push(prompt.text.clone());
+                    }
+                    for path in &prompt.attachments {
+                        if !attachments.contains(path) {
+                            attachments.push(path.clone());
+                        }
+                    }
+                }
+                (session.clone(), texts, attachments)
+            })
+            .collect();
+        for (session, texts, queued_attachments) in queues {
+            if texts.is_empty() && queued_attachments.is_empty() {
+                continue;
+            }
+            let queued = texts.join("\n\n");
+            let merged = match self.drafts.get(&session) {
+                Some(existing) if !existing.trim().is_empty() && !queued.is_empty() => {
+                    format!("{queued}\n\n{existing}")
+                }
+                Some(existing) if !existing.trim().is_empty() => existing.to_string(),
+                _ => queued,
+            };
+            let mut merged_attachments = queued_attachments;
+            for path in self.drafts.get_attachments(&session) {
+                if !merged_attachments.contains(path) {
+                    merged_attachments.push(path.clone());
+                }
+            }
+            self.drafts
+                .set_with_attachments(&session, &merged, &merged_attachments);
+        }
+    }
+
+    /// Restores a persisted draft when the composer is blank for `session_id`.
+    fn restore_draft(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if !self.content.trim().is_empty() || !self.attachments.is_empty() {
             return;
-        };
+        }
+        let text = self.drafts.get(session_id).unwrap_or("").to_string();
+        let attachments = self.drafts.get_attachments(session_id).to_vec();
+        if text.is_empty() && attachments.is_empty() {
+            return;
+        }
+        self.attachments = attachments;
         self.set_editor_content(text, cx);
     }
 
@@ -10490,7 +11498,7 @@ impl ChatView {
             ActiveModal::Settings(modal) if modal.is_editing_provider()
         ) || matches!(
             &self.shell.active_modal,
-            ActiveModal::Extensions(modal) if modal.editing_credential()
+            ActiveModal::Extensions(modal) if modal.editing_credential() || modal.editing_mcp_server()
         ) {
             return;
         }
@@ -10619,7 +11627,12 @@ impl ChatView {
             return;
         }
         let stamp = chrono::Utc::now().timestamp_millis();
-        let path = dir.join(format!("pasted-{stamp}.{extension}"));
+        let mut path = dir.join(format!("pasted-{stamp}.{extension}"));
+        let mut bump = 1;
+        while path.exists() {
+            bump += 1;
+            path = dir.join(format!("pasted-{stamp}-{bump}.{extension}"));
+        }
         if let Err(error) = std::fs::write(&path, bytes) {
             self.shell.feed.add_system_notice(format!(
                 "Could not save the pasted image: {error}"
@@ -10627,7 +11640,40 @@ impl ChatView {
             cx.notify();
             return;
         }
+        Self::prune_stale_pasted_images(&dir, 30);
         self.stage_attachment(path.to_string_lossy().to_string(), window, cx);
+    }
+
+    /// Removes pasted-image spool files older than the retention window so
+    /// the attachments folder does not grow without bound. Best-effort: any
+    /// failure just leaves the file for the next paste.
+    fn prune_stale_pasted_images(dir: &std::path::Path, keep_days: u64) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let cutoff = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|age| age.saturating_sub(std::time::Duration::from_secs(keep_days * 24 * 3600)))
+            .unwrap_or_default();
+        for entry in entries.flatten() {
+            if !entry.file_name().to_string_lossy().starts_with("pasted-") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                continue;
+            }
+            if meta
+                .modified()
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|age| age < cutoff)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn remove_attachment(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -11163,12 +12209,19 @@ impl ChatView {
         };
 
         let mut chips_row = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(8.0));
+        // A path can land in both lists while an exit animation is still
+        // running (fork/edit-restore re-assigns `attachments`); render it once
+        // and keep the duplicate element id out of the same row.
+        let mut staged_paths = std::collections::HashSet::new();
         for path in self
             .attachments
             .iter()
             .chain(self.outgoing_attachments.iter())
         {
             let path = path.clone();
+            if !staged_paths.insert(path.clone()) {
+                continue;
+            }
             let outgoing = self.outgoing_attachments.contains(&path);
             let reveal = self.attachment_reveal(cx, &path);
             if !outgoing {
@@ -11715,6 +12768,7 @@ impl ChatView {
                 .max_w_full()
                 .max_h(px(320.0))
                 .overflow_y_scroll()
+                .track_scroll(&self.mention_scroll)
                 .p_1()
                 .rounded(px(crate::theme::RadiusTokens::PANEL))
                 .bg(theme.mockup_surface_raised)
@@ -11728,6 +12782,7 @@ impl ChatView {
                 }])
                 .debug_selector(|| "composer_mention_files".into());
 
+            let mut popover_children = 0usize;
             if let Some(scope) = self.mention_scope {
                 let scope_label = match scope {
                     MentionScope::Files => "Files",
@@ -11774,6 +12829,7 @@ impl ChatView {
                                 .child(scope_label),
                         ),
                 );
+                popover_children += 1;
             }
 
             if mention_entries.is_empty() {
@@ -11788,6 +12844,7 @@ impl ChatView {
                 );
             } else {
                 let mut last_section: Option<&'static str> = None;
+                let mut mention_child_indices = Vec::new();
                 for (index, entry) in mention_entries.into_iter().enumerate() {
                     if self.mention_scope.is_none() && last_section != Some(entry.section) {
                         last_section = Some(entry.section);
@@ -11801,8 +12858,10 @@ impl ChatView {
                                 .text_color(theme.mockup_text_dim)
                                 .child(entry.section),
                         );
+                        popover_children += 1;
                     }
                     let is_selected = index == selected;
+                    mention_child_indices.push(popover_children);
                     let row_id = SharedString::from(format!("mention_{index}"));
                     popover = popover.child(
                         div()
@@ -11868,6 +12927,7 @@ impl ChatView {
                             }),
                     );
                 }
+                self.mention_child_indices = mention_child_indices;
             }
             popover
         });
@@ -11918,6 +12978,7 @@ impl ChatView {
                 .when(self.shell.composer.token_gauge.current_tokens > 0, |c| {
                     c.child(context_bar(
                         self.shell.composer.token_gauge.fraction(),
+                        self.shell.composer.token_gauge.threshold(),
                         theme,
                     ))
                 })
@@ -12205,6 +13266,13 @@ impl ChatView {
         let item_count = self.shell.feed.len();
         let feed_revision = self.shell.feed.revision();
         let streaming_row = self.shell.feed.streaming_row_index();
+        // The find bar stores feed row indices; live mutations (streamed
+        // deltas, placeholder removal) would otherwise leave it pointing at
+        // rows that no longer hold the match.
+        if self.find.is_open() && self.find_feed_revision != feed_revision {
+            self.find.recompute_preserving_active(&self.shell.feed.messages);
+            self.find_feed_revision = feed_revision;
+        }
         let same_session = self.feed_synced_session_id == self.shell.active_session_id;
         if !same_session {
             self.feed_list.reset(item_count);
@@ -13187,6 +14255,31 @@ impl ChatView {
         }
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
+        let mcp_bridge = self.bridge.clone();
+        let mcp_rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = mcp_rt
+                .spawn(async move { mcp_bridge.mcp_servers_list().await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                match result {
+                    Ok(Ok(response)) => view.extensions_target_mut().apply_mcp_servers(response),
+                    Ok(Err(error)) => view.extensions_target_mut().apply_mcp_error(format!(
+                        "Could not load MCP servers: {}",
+                        extension_error("load MCP servers", &error)
+                    )),
+                    Err(error) => view
+                        .extensions_target_mut()
+                        .apply_mcp_error(format!("MCP server inventory task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let result = rt
                 .spawn(async move {
@@ -13311,6 +14404,9 @@ impl ChatView {
             &interaction,
             ExtensionsInteraction::BeginCredential { .. }
                 | ExtensionsInteraction::CancelCredential
+                | ExtensionsInteraction::McpAdd
+                | ExtensionsInteraction::McpEdit(_)
+                | ExtensionsInteraction::McpCancel
                 | ExtensionsInteraction::Close
         );
         let Some(action) = self
@@ -13429,9 +14525,20 @@ impl ChatView {
             | ExtensionsInteraction::SetCategory(_)
             | ExtensionsInteraction::FocusSearch
             | ExtensionsInteraction::ClearSearch
-            | ExtensionsInteraction::CancelUninstall => unreachable!("local extension interaction"),
+            | ExtensionsInteraction::CancelUninstall
+            | ExtensionsInteraction::McpAdd
+            | ExtensionsInteraction::McpEdit(_)
+            | ExtensionsInteraction::McpRemove(_)
+            | ExtensionsInteraction::McpCancelRemove
+            | ExtensionsInteraction::McpSetScope(_)
+            | ExtensionsInteraction::McpSetTransport(_)
+            | ExtensionsInteraction::McpFocusField(_)
+            | ExtensionsInteraction::McpCancel => unreachable!("local extension interaction"),
             ExtensionsInteraction::BeginCredential { .. } | ExtensionsInteraction::CancelCredential => {}
             ExtensionsInteraction::SubmitCredential => unreachable!("credential submission must produce a save"),
+            ExtensionsInteraction::McpSubmit => unreachable!("MCP submission must produce a save"),
+            ExtensionsInteraction::McpSave(params) => self.save_mcp_server(params, cx),
+            ExtensionsInteraction::McpConfirmRemove(id) => self.remove_mcp_server(id, cx),
         }
         cx.notify();
     }
@@ -13930,6 +15037,91 @@ impl ChatView {
                     }
                     Ok(Err(error)) => modal.set_error(format!("Credential delete failed: {}", extension_error("delete credential", &error))),
                     Err(error) => modal.set_error(format!("Credential delete task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn save_mcp_server(
+        &mut self,
+        params: hex_protocol::models::McpServerSaveParams,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot save an MCP server.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.mcp_server_save(params).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let Some(modal) = view.active_extensions_mut() else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => {
+                        modal.finish_mcp_save(response);
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!(
+                        "MCP server save failed: {}",
+                        extension_error("save MCP server", &error)
+                    )),
+                    Err(error) => modal.set_error(format!("MCP server save task aborted: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_mcp_server(&mut self, server_id: String, cx: &mut Context<Self>) {
+        if !self.bridge.is_connected() {
+            self.set_extensions_error("Runtime offline — cannot remove an MCP server.");
+            return;
+        }
+        let generation = self.extensions_generation;
+        self.extensions_request = self.extensions_request.wrapping_add(1);
+        let request = self.extensions_request;
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let removed_id = server_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { bridge.mcp_server_remove(&removed_id).await })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.extensions_generation != generation || view.extensions_request != request {
+                    return;
+                }
+                let Some(modal) = view.active_extensions_mut() else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(response)) => {
+                        modal.finish_mcp_remove(&server_id, response);
+                        view.refresh_extensions(cx);
+                    }
+                    Ok(Err(error)) => modal.set_error(format!(
+                        "MCP server removal failed: {}",
+                        extension_error("remove MCP server", &error)
+                    )),
+                    Err(error) => {
+                        modal.set_error(format!("MCP server removal task aborted: {error}"))
+                    }
                 }
                 cx.notify();
             })
@@ -14689,6 +15881,7 @@ impl ChatView {
             }
             (modal.dirty_updates(), modal.changed_desktop_preferences())
         };
+        let previous_channel = self.preferences.update_channel.clone();
         let mut desktop_saved = false;
         if let Some(preferences) = changed_desktop {
             self.preferences = preferences.clone();
@@ -14707,6 +15900,14 @@ impl ChatView {
                 modal.error = None;
                 modal.status = Some("Desktop preferences saved on this device.".to_string());
             }
+        }
+        if previous_channel != self.preferences.update_channel
+            && self
+                .cloud_status
+                .as_ref()
+                .is_some_and(|status| status.logged_in)
+        {
+            self.refresh_cloud_update(cx);
         }
         if !updates.as_object().is_some_and(|m| !m.is_empty()) {
             if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
@@ -14969,10 +16170,19 @@ impl ChatView {
         }
         let rt = self.rt.clone();
         let sid = session_id.to_string();
+        let workspace = self.workspace.clone();
         cx.spawn(async move |this, cx| {
+            let deleted = sid.clone();
             let res = rt
                 .spawn(async move { bridge.delete_session(&sid).await })
                 .await;
+            if matches!(res, Ok(Ok(_))) && !workspace.as_os_str().is_empty() {
+                // Checkpoint refs are per-session; remove them only after the
+                // runtime confirms the session was deleted.
+                let _ = rt
+                    .spawn_blocking(move || git_checkpoints::delete_refs(&workspace, &deleted))
+                    .await;
+            }
             this.update(cx, |view, cx| {
                 match res {
                     Ok(Ok(_)) => {}
@@ -15519,10 +16729,18 @@ impl ChatView {
         )
     }
 
+    /// The update line the banner shows right now, honoring dismissal of
+    /// optional notices (mandatory ones ignore dismissal).
+    fn banner_visible_line(&self) -> Option<(String, bool)> {
+        self.update_banner_line().filter(|(line, mandatory)| {
+            *mandatory || self.update_banner_dismissed.as_deref() != Some(line.as_str())
+        })
+    }
+
     fn sync_update_banner_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (spatial, opacity) = self.update_banner_keys(cx);
         let current = self
-            .update_banner_line()
+            .banner_visible_line()
             .map(|(line, mandatory)| UpdateBannerVisual { line, mandatory });
         if let Some(visual) = current {
             if self.update_banner_visual.as_ref() != Some(&visual) {
@@ -15563,31 +16781,97 @@ impl ChatView {
         } else {
             (theme.mockup_diff_add_bg, theme.mockup_diff_add_fg)
         };
+        let channel_note = self
+            .cloud_update
+            .as_ref()
+            .and_then(|plan| plan.channel.as_deref())
+            .filter(|channel| *channel != "stable")
+            .map(|channel| format!(" ({channel} channel)"))
+            .unwrap_or_default();
+        let message = if visual.mandatory {
+            format!(
+                "Update required — {}. Run `hex update`, then restart.{channel_note}",
+                visual.line
+            )
+        } else {
+            format!(
+                "Update available — {}. Run `hex update` to apply.{channel_note}",
+                visual.line
+            )
+        };
+        let notes = self
+            .cloud_update
+            .as_ref()
+            .and_then(|plan| plan.updates.as_ref())
+            .map(|updates| {
+                updates
+                    .iter()
+                    .filter_map(|item| item.release_notes.as_deref())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .filter(|notes| !notes.is_empty());
+        let mut pill = div()
+            .id("update_banner_pill")
+            .rounded(px(8.0))
+            .bg(bg)
+            .px_3()
+            .py(px(6.0))
+            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .text_color(fg)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(SharedString::from(message)),
+            )
+            .child(
+                div()
+                    .id("update_banner_recheck")
+                    .debug_selector(|| "update_banner_recheck".to_string())
+                    .cursor_pointer()
+                    .underline()
+                    .hover(|style| style.text_color(theme.mockup_text_bright))
+                    .tooltip(text_tooltip("Check the release channel again"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_cloud_update(cx);
+                        cx.notify();
+                    }))
+                    .child("Check again"),
+            );
+        if !visual.mandatory {
+            pill = pill.child(
+                div()
+                    .id("update_banner_dismiss")
+                    .debug_selector(|| "update_banner_dismiss".to_string())
+                    .cursor_pointer()
+                    .underline()
+                    .hover(|style| style.text_color(theme.mockup_text_bright))
+                    .tooltip(text_tooltip(
+                        "Hide this notice until a new version ships",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some((line, _)) = this.update_banner_line() {
+                            this.update_banner_dismissed = Some(line);
+                        }
+                        cx.notify();
+                    }))
+                    .child("Dismiss"),
+            );
+        }
+        if let Some(notes) = notes {
+            pill = pill.tooltip(text_tooltip(notes));
+        }
         Some(
             div()
                 .mx(px(crate::ui::shell::HEADER_PADDING_X))
                 .mt(px(6.0 + rise))
                 .opacity(alpha)
-                .child(
-                    div()
-                        .rounded(px(8.0))
-                        .bg(bg)
-                        .px_3()
-                        .py(px(6.0))
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
-                        .text_color(fg)
-                        .child(SharedString::from(if visual.mandatory {
-                            format!(
-                                "Update required — {}. Run `hex update`, then restart.",
-                                visual.line
-                            )
-                        } else {
-                            format!(
-                                "Update available — {}. Run `hex update` to apply.",
-                                visual.line
-                            )
-                        })),
-                )
+                .child(pill)
                 .into_any_element(),
         )
     }
@@ -15717,6 +17001,7 @@ impl ChatView {
         let diff_stats = self.git_diff_stats;
         let subagent_ver = self.right_sidebar_subagent_version;
         let processes_rev = self.sidebar_processes_rev;
+        let context_rev = self.context_usage_rev;
         let key = (
             sid.clone(),
             feed_rev,
@@ -15725,6 +17010,7 @@ impl ChatView {
             diff_stats,
             subagent_ver,
             processes_rev,
+            context_rev,
         );
         if self.right_sidebar_cache_key.as_ref() == Some(&key) {
             return;
@@ -15749,6 +17035,11 @@ impl ChatView {
             now_epoch,
         );
         self.right_sidebar_data.processes = self.sidebar_processes.clone();
+        self.right_sidebar_data.context = self
+            .context_usage
+            .as_ref()
+            .filter(|(usage_session, _)| sid.as_deref() == Some(usage_session.as_str()))
+            .map(|(_, info)| info.clone());
         self.right_sidebar_cache_key = Some(key);
     }
 
@@ -15758,6 +17049,7 @@ impl ChatView {
             && !self.show_extensions
             && !self.show_teams
             && !self.show_notebooks
+            && !self.show_tasks
             && self.is_right_sidebar_visible();
         let target = f32::from(visible);
         if !motion::MotionSystem::has(&*cx, width) {
@@ -15783,6 +17075,7 @@ impl ChatView {
         let show_right_rail = !self.show_extensions
             && !self.show_teams
             && !self.show_notebooks
+            && !self.show_tasks
             && !self.show_home
             && (self.is_right_sidebar_visible()
                 || right_progress > 0.0
@@ -15868,7 +17161,7 @@ impl ChatView {
                     ws.join(p)
                 };
                 if resolved.exists() {
-                    let _ = std::process::Command::new("open").arg(&resolved).spawn();
+                    let _ = crate::platform::open_path(&resolved);
                 }
             })),
             on_toggle_section: Some(Rc::new(move |section, _window, cx| {
@@ -15970,6 +17263,7 @@ impl Render for ChatView {
             self.shell
                 .sidebar
                 .set_pending_approvals(pending, self.preferences.approval_badges);
+            self.sync_dock_badge();
         }
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
@@ -16007,6 +17301,8 @@ impl Render for ChatView {
             Rc::new(cx.listener(|this, _, _, cx| this.open_teams(cx)));
         let on_extensions: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_extensions(cx)));
+        let on_tasks: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| this.open_tasks(cx)));
         let on_search: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
             Rc::new(cx.listener(|this, _, _, cx| this.open_session_search(cx)));
         let on_settings: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
@@ -16072,6 +17368,7 @@ impl Render for ChatView {
             on_notebooks: Some(on_notebooks),
             on_teams: Some(on_teams),
             on_extensions: Some(on_extensions),
+            on_tasks: Some(on_tasks),
             on_search: Some(on_search),
             on_settings: Some(on_settings),
             on_toggle_project: Some(on_toggle_project),
@@ -16228,6 +17525,15 @@ impl Render for ChatView {
 
         if self.show_extensions {
             workspace_row = workspace_row.child(self.render_extensions(&theme, window, cx));
+        } else if self.show_tasks {
+            workspace_row = workspace_row.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .h_full()
+                    .track_focus(&self.focus_handle)
+                    .child(self.render_tasks(&theme, cx)),
+            );
         } else if self.show_teams {
             workspace_row = workspace_row.child(self.render_teams(&theme, cx));
         } else if self.show_notebooks {
@@ -16381,6 +17687,27 @@ impl ChatView {
         );
         self.extensions_page
             .render_workspace(theme, viewport_width.max(480.0), on_action)
+    }
+
+    fn render_tasks(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let weak = cx.entity().downgrade();
+        let on_action: TaskActionHandler = Rc::new(
+            move |action: TaskAction, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| this.execute_task_action(action, cx))
+                    .ok();
+            },
+        );
+        let weak = cx.entity().downgrade();
+        let on_field: TaskFieldHandler = Rc::new(
+            move |_field: TaskField, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| {
+                    this.cloud_tasks.focus();
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
+        self.cloud_tasks.render(theme, on_action, on_field)
     }
 
     fn modal_spring_keys(
@@ -16963,6 +18290,25 @@ impl ChatView {
                     Some(on_dismiss),
                 ));
             } else {
+                // Quick ask is a throwaway overlay: clicking the scrim dismisses
+                // it (same as Esc), discarding the runtime session. Destructive
+                // or form-heavy modals keep the scrim inert.
+                let on_dismiss = if matches!(active, ActiveModal::QuickAsk(_)) {
+                    let dismiss_view = cx.entity().downgrade();
+                    Some(std::rc::Rc::new(
+                        move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                            dismiss_view
+                                .update(cx, |this, cx| {
+                                    if matches!(this.shell.active_modal, ActiveModal::QuickAsk(_)) {
+                                        this.dismiss_quick_ask(cx);
+                                    }
+                                })
+                                .ok();
+                        },
+                    ) as std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>)
+                } else {
+                    None
+                };
                 stack = stack.child(render_modal_container(
                     content,
                     theme,
@@ -16970,6 +18316,7 @@ impl ChatView {
                     scrim_progress,
                     window.viewport_size().height,
                     instance,
+                    on_dismiss,
                 ));
             }
         }
@@ -17154,6 +18501,22 @@ impl EntityInputHandler for ChatView {
             }
             return;
         }
+        if self.show_tasks && !self.shell.active_modal.is_open() {
+            if !new_text.is_empty() {
+                self.cloud_tasks.insert_text(new_text);
+                cx.notify();
+            }
+            return;
+        }
+        if self.find.is_open() {
+            // IME composition and programmatic edits bypass keydown routing;
+            // send their text into the find query instead of the composer.
+            for ch in new_text.chars() {
+                self.find.push_char(ch);
+            }
+            self.refresh_find(cx);
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -17189,7 +18552,7 @@ impl EntityInputHandler for ChatView {
             };
             let credential_edit = matches!(
                 &self.shell.active_modal,
-                ActiveModal::Extensions(modal) if modal.editing_credential()
+                ActiveModal::Extensions(modal) if modal.editing_credential() || modal.editing_mcp_server()
             );
             if self.modal_ime_snapshot.is_none() {
                 self.record_modal_edit(TextEditKind::Replace);
@@ -17696,6 +19059,32 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
+    fn prune_stale_pasted_images_only_removes_expired_spool_files() {
+        let dir = std::env::temp_dir().join(format!("hex-prune-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create spool dir");
+        let old = dir.join("pasted-123.png");
+        let fresh = dir.join("pasted-456.png");
+        let keeper = dir.join("notes.txt");
+        std::fs::write(&old, b"x").expect("write old");
+        std::fs::write(&fresh, b"x").expect("write fresh");
+        std::fs::write(&keeper, b"x").expect("write keeper");
+        let stale = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(40 * 24 * 3600);
+        let handle = std::fs::File::options().write(true).open(&old).expect("open old");
+        handle
+            .set_times(std::fs::FileTimes::new().set_modified(stale))
+            .expect("backdate old");
+        drop(handle);
+
+        ChatView::prune_stale_pasted_images(&dir, 30);
+
+        assert!(!old.exists(), "expired spool file should be removed");
+        assert!(fresh.exists(), "recent spool file should be kept");
+        assert!(keeper.exists(), "non-spool files must be left alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sidebar_process_rows_flatten_commands_and_keep_status() {
         let entry = ProcessEntry {
             id: "proc-1".to_string(),
@@ -17712,6 +19101,16 @@ mod tests {
         assert_eq!(row.id, "proc-1");
         assert_eq!(row.command, "sleep 45; tail -c 2000 log");
         assert_eq!(row.status, RightProcessStatus::Running);
+    }
+
+    #[test]
+    fn platform_tag_names_the_release_target() {
+        let tag = platform_tag();
+        assert!(tag.contains('-'), "expected os-arch tag, got {tag}");
+        assert!(tag.starts_with(match std::env::consts::OS {
+            "macos" => "darwin",
+            other => other,
+        }));
     }
 
     fn modal_test_view<'a>(
@@ -17811,6 +19210,77 @@ mod tests {
                 assert_eq!(view.team_workspace.project_session_id, "project-alpha");
                 assert!(view.persist_preferences);
             })
+        });
+    }
+
+    #[gpui::test]
+    fn turn_usage_drives_gauge_rail_and_threshold_notices(cx: &mut TestAppContext) {
+        fn notice_count(view: &ChatView) -> usize {
+            view.shell
+                .feed
+                .messages
+                .iter()
+                .filter(|message| matches!(message.as_ref(), MessageItem::SystemNotice(_)))
+                .count()
+        }
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                view.shell.active_session_id = Some("sess_ctx".into());
+
+                view.record_turn_usage("sess_ctx", 96_000, 1_500, Some(128_000));
+                assert_eq!(view.shell.composer.token_gauge.current_tokens, 96_000);
+                assert_eq!(view.shell.composer.token_gauge.max_tokens, 128_000);
+                assert_eq!(
+                    view.shell.composer.token_gauge.threshold(),
+                    GaugeThreshold::Warning
+                );
+                assert_eq!(notice_count(view), 1);
+
+                // Staying inside the band does not repeat the notice.
+                view.record_turn_usage("sess_ctx", 97_000, 900, Some(128_000));
+                assert_eq!(notice_count(view), 1);
+
+                view.record_turn_usage("sess_ctx", 120_000, 700, Some(128_000));
+                assert_eq!(
+                    view.shell.composer.token_gauge.threshold(),
+                    GaugeThreshold::Critical
+                );
+                assert_eq!(notice_count(view), 2);
+
+                view.sync_right_sidebar_data();
+                let context = view
+                    .right_sidebar_data
+                    .context
+                    .as_ref()
+                    .expect("rail mirrors the active session usage");
+                assert_eq!(context.used_tokens, 120_000);
+                assert_eq!(context.last_output_tokens, 700);
+                assert_eq!(context.status, RightContextStatus::Critical);
+
+                // Usage from another session never moves the active gauge.
+                view.record_turn_usage("sess_other", 10_000, 10, Some(128_000));
+                assert_eq!(view.shell.composer.token_gauge.current_tokens, 120_000);
+
+                // New bands re-band the stored usage without a new turn.
+                view.preferences.context_warning_percent = 80;
+                view.preferences.context_critical_percent = 95;
+                view.sync_context_thresholds();
+                view.sync_right_sidebar_data();
+                assert_eq!(
+                    view.right_sidebar_data
+                        .context
+                        .as_ref()
+                        .expect("usage survives a band change")
+                        .status,
+                    RightContextStatus::Warning
+                );
+
+                view.reset_context_usage();
+                view.sync_right_sidebar_data();
+                assert!(view.right_sidebar_data.context.is_none());
+                assert_eq!(view.shell.composer.token_gauge.current_tokens, 0);
+            });
         });
     }
 
@@ -18368,6 +19838,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn attachment_chips_render_once_when_staging_overlaps_an_exit(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.stage_attachment("/tmp/dup.txt".to_string(), window, cx);
+            });
+            view.update(app, |view, cx| {
+                view.remove_attachment("/tmp/dup.txt", window, cx);
+            });
+            // Fork/edit-restore assigns `attachments` wholesale while the
+            // exit animation is still running; the duplicate must not render
+            // twice under one element id.
+            view.update(app, |view, cx| {
+                view.attachments = vec!["/tmp/dup.txt".to_string()];
+                cx.notify();
+            });
+        });
+        vc.run_until_parked();
+        let selector: &'static str = Box::leak(
+            format!(
+                "attach_chip_{}",
+                motion::slot("attachment_reveal:/tmp/dup.txt")
+            )
+            .into_boxed_str(),
+        );
+        assert!(
+            vc.debug_bounds(selector).is_some(),
+            "re-staged chip must render exactly once: {selector}"
+        );
+    }
+
+    #[gpui::test]
     fn approval_retarget_samples_the_current_color(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, false);
         vc.update(|window, app| {
@@ -18716,6 +20218,11 @@ mod tests {
                 view.preferences.approval_badges = false;
                 assert_eq!(view.pending_approval_count(), 1);
                 assert_eq!(view.notification_count(), 1);
+                view.sync_dock_badge();
+                assert_eq!(
+                    view.dock_badge_count, 0,
+                    "Dock badge must honor the approval-badge preference"
+                );
 
                 view.preferences.update_badges = true;
                 view.preferences.update_banners = false;
@@ -18731,6 +20238,40 @@ mod tests {
 
                 view.cloud_update.as_mut().unwrap().apply_allowed = Some(false);
                 assert_eq!(view.update_banner_line().unwrap().1, true);
+
+                view.preferences.approval_badges = true;
+                view.sync_dock_badge();
+                assert_eq!(view.dock_badge_count, 1);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn dismissed_update_banner_returns_when_the_version_changes(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, _| {
+                view.cloud_update = Some(update_plan());
+                assert!(view.banner_visible_line().is_some());
+
+                view.update_banner_dismissed =
+                    Some(view.update_banner_line().unwrap().0);
+                assert!(view.banner_visible_line().is_none());
+
+                view.cloud_update.as_mut().unwrap().mandatory_upgrade_required = Some(true);
+                assert!(
+                    view.banner_visible_line().is_some(),
+                    "mandatory updates ignore dismissal"
+                );
+
+                view.cloud_update.as_mut().unwrap().mandatory_upgrade_required = Some(false);
+                let mut next = update_plan();
+                next.updates.as_mut().unwrap()[0].target_version = Some("1.2.0".to_string());
+                view.cloud_update = Some(next);
+                assert!(
+                    view.banner_visible_line().is_some(),
+                    "a new version line re-shows the banner"
+                );
             });
         });
     }
@@ -20238,6 +21779,23 @@ mod tests {
                 view.set_editor_content("Explain: ".to_string(), cx);
                 view.on_quote_selection(&shortcuts::QuoteSelection, window, cx);
                 assert!(view.content.starts_with("Explain: \n> one\n> two\n\n"), "{}", view.content);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn quote_selection_without_a_selection_notices_the_user(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            app.set_global(crate::ui::TextSelectionGlobal::default());
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.on_quote_selection(&shortcuts::QuoteSelection, window, cx);
+                assert!(view.content.is_empty());
+                assert!(view.shell.feed.messages.iter().any(|message| matches!(
+                    message.as_ref(),
+                    MessageItem::SystemNotice(notice) if notice.contains("Nothing is selected"),
+                )));
             });
         });
     }

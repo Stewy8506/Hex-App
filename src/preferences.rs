@@ -16,6 +16,13 @@ use crate::theme::{InterfaceDensity, InterfaceTextSize, ThemePreset};
 use crate::ui::modals::ModelEntry;
 use crate::ui::motion::MotionPreference;
 
+/// Default share of the context window where the gauge turns amber.
+pub const DEFAULT_CONTEXT_WARNING_PERCENT: u8 = 70;
+/// Default share of the context window where the gauge turns rose.
+pub const DEFAULT_CONTEXT_CRITICAL_PERCENT: u8 = 90;
+/// Token window assumed when the runtime does not report one.
+pub const DEFAULT_CONTEXT_LIMIT_TOKENS: u64 = 128_000;
+
 /// Local user preferences persisted outside the HEX runtime config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,6 +57,10 @@ pub struct DesktopPreferences {
     pub update_badges: bool,
     /// Whether optional cloud update banners render above the active pane.
     pub update_banners: bool,
+    /// Signed release channel checked for updates (`stable`, `beta`, or `nightly`).
+    pub update_channel: String,
+    /// Opt-in to anonymous operational telemetry (latency, cold starts, tool failures).
+    pub telemetry_opt_in: bool,
     /// Last selected Teams team identifier.
     pub team_id: String,
     /// Last selected Teams project session identifier.
@@ -62,6 +73,12 @@ pub struct DesktopPreferences {
     pub favorite_models: Vec<String>,
     /// Last verified model catalog persisted across launches for instant popover open.
     pub cached_models: Vec<ModelEntry>,
+    /// Share of the context window where the gauge and rail turn amber.
+    pub context_warning_percent: u8,
+    /// Share of the context window where the gauge turns rose and a notice fires.
+    pub context_critical_percent: u8,
+    /// Token window used when the runtime reports no context limit.
+    pub context_limit_tokens: u64,
 }
 
 impl Default for DesktopPreferences {
@@ -79,12 +96,17 @@ impl Default for DesktopPreferences {
             approval_badges: true,
             update_badges: true,
             update_banners: true,
+            update_channel: "stable".to_string(),
+            telemetry_opt_in: false,
             team_id: String::new(),
             project_session_id: String::new(),
             active_workspace: String::new(),
             recent_projects: Vec::new(),
             favorite_models: Vec::new(),
             cached_models: Vec::new(),
+            context_warning_percent: DEFAULT_CONTEXT_WARNING_PERCENT,
+            context_critical_percent: DEFAULT_CONTEXT_CRITICAL_PERCENT,
+            context_limit_tokens: DEFAULT_CONTEXT_LIMIT_TOKENS,
         }
     }
 }
@@ -140,6 +162,28 @@ where
 }
 
 impl DesktopPreferences {
+    /// Sanitized `(warning, critical)` gauge thresholds. Warning stays inside
+    /// 50–95 and critical always sits at least one point above it.
+    pub fn context_thresholds(&self) -> (u8, u8) {
+        let warning = self.context_warning_percent.clamp(50, 95);
+        let critical = self
+            .context_critical_percent
+            .clamp(warning.saturating_add(1), 100);
+        (warning, critical)
+    }
+
+    /// Context-window denominator used when the runtime reports none. Values
+    /// outside the settings UI's 8k–1m range fall back to the default, so a
+    /// hand-edited `preferences.json` cannot shrink or balloon the gauge.
+    pub fn context_limit(&self) -> usize {
+        let tokens = usize::try_from(self.context_limit_tokens).unwrap_or(0);
+        if tokens < 8_000 {
+            DEFAULT_CONTEXT_LIMIT_TOKENS as usize
+        } else {
+            tokens.min(1_000_000)
+        }
+    }
+
     /// Loads preferences from the OS-specific `preferences.json` path, returning defaults if absent.
     pub fn load() -> Result<Self, String> {
         let Some(path) = default_path() else {
@@ -302,6 +346,48 @@ mod tests {
         assert!(preferences.update_banners);
         assert!(preferences.team_id.is_empty());
         assert!(preferences.project_session_id.is_empty());
+        assert_eq!(
+            preferences.context_warning_percent,
+            DEFAULT_CONTEXT_WARNING_PERCENT
+        );
+        assert_eq!(
+            preferences.context_critical_percent,
+            DEFAULT_CONTEXT_CRITICAL_PERCENT
+        );
+        assert_eq!(
+            preferences.context_limit_tokens,
+            DEFAULT_CONTEXT_LIMIT_TOKENS
+        );
+    }
+
+    #[test]
+    fn context_budget_preferences_are_sanitized() {
+        let preferences = DesktopPreferences {
+            context_warning_percent: 96,
+            context_critical_percent: 40,
+            context_limit_tokens: 1_024,
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(preferences.context_thresholds(), (95, 96));
+        assert_eq!(
+            preferences.context_limit(),
+            DEFAULT_CONTEXT_LIMIT_TOKENS as usize
+        );
+
+        let preferences = DesktopPreferences {
+            context_warning_percent: 80,
+            context_critical_percent: 95,
+            context_limit_tokens: 200_000,
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(preferences.context_thresholds(), (80, 95));
+        assert_eq!(preferences.context_limit(), 200_000);
+
+        let preferences = DesktopPreferences {
+            context_limit_tokens: 999_999_999,
+            ..DesktopPreferences::default()
+        };
+        assert_eq!(preferences.context_limit(), 1_000_000);
     }
 
     #[test]

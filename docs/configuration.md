@@ -39,6 +39,8 @@ Changes to local preferences apply immediately. Runtime settings are applied thr
   "approval_badges": true,
   "update_badges": true,
   "update_banners": true,
+  "update_channel": "stable",
+  "telemetry_opt_in": false,
   "team_id": "",
   "project_session_id": "",
   "active_workspace": "",
@@ -54,6 +56,10 @@ Changes to local preferences apply immediately. Runtime settings are applied thr
 **Backward compatibility:** Legacy `"reduce_motion": true|false|null` entries auto-migrate to `"motion": "reduced"|"full"|"system"`.
 
 **Explicitly unbound shortcuts:** Storing `""` for a shortcut ID inside `"keybindings"` disables that shortcut while preserving other custom overrides.
+
+**Update channel:** `"update_channel"` accepts `"stable"` (default), `"beta"`, or `"nightly"` and is sent with every `cloud/update/check` request. The desktop app only checks and displays verified plans; applying a plan requires `hex update`.
+
+**Telemetry opt-in:** `"telemetry_opt_in"` defaults to `false`. When enabled, the desktop app records operational events (`cold_start` with `duration_ms`, `client_health` with `duration_ms`, `count`, and `success`) through `cloud/telemetry/record`. Prompts, responses, code, and file paths are never included.
 
 ---
 

@@ -36,6 +36,12 @@ When Reduced is active:
 
 Concrete timing constants live in [`docs/motion-architecture.md`](file:///Users/anv./Development/Hex-App/docs/motion-architecture.md).
 
+## Labeled controls and selectable content
+
+Icon-only and glyph actions carry hover tooltips that state their purpose: copy/open on fenced code blocks, open on PDF attachments, and "Check again" on the update banner. Each of these controls also has a stable `debug_selector` id (`payload_copy_*`, `code_open_*`, `attachment_pdf_*`, `update_banner_recheck`) so automated layout tests can find them.
+
+Math and Mermaid diagrams render as ordinary text: math is converted to Unicode by the TeX subset, and flowcharts become a stacked label list, so both remain selectable and copyable. Content that cannot be parsed stays visible as a source code block rather than disappearing.
+
 ## Contrast and typography
 
 The shipped palettes (`Hermes`, `Midnight`, and `Mono`) pair color with icons and text labels — no state is conveyed by hue alone. Interactive states (`hover`, `press`, `focus`, `disabled`, `loading`, `success`, `error`, `selected`) and standardized corner radii (`6px` controls, `10px` rows, `14px` panels, `18px` composer) live in `src/ui/interaction.rs` and `RadiusTokens` (`src/theme.rs`). Focus outlines use each theme's `focus_ring` token.

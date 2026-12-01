@@ -80,6 +80,16 @@ impl ConversationFind {
         }
     }
 
+    /// Recomputes matches after a feed mutation while keeping the user's
+    /// position in the result set, clamped to the new result count.
+    pub fn recompute_preserving_active(&mut self, messages: &[Rc<MessageItem>]) {
+        let active = self.active;
+        self.recompute(messages);
+        if !self.matches.is_empty() {
+            self.active = active.min(self.matches.len() - 1);
+        }
+    }
+
     /// Moves the active match by `delta`, wrapping around the match set.
     pub fn step(&mut self, delta: isize) -> Option<usize> {
         if self.matches.is_empty() {
@@ -152,6 +162,13 @@ impl ConversationFind {
                     .font_family(theme.font_mono()[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child(self.status()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.5))
+                    .text_color(theme.mockup_text_dim)
+                    .child("Esc closes"),
             )
             .child(
                 div()
@@ -248,5 +265,31 @@ mod tests {
         find.recompute(&messages);
         assert_eq!(find.current(), None);
         assert_eq!(find.status(), "Find in conversation");
+    }
+
+    #[test]
+    fn feed_changes_keep_the_active_match_position() {
+        let messages = feed(vec![
+            MessageItem::User(UserMessageCard::new("u1", "alpha target")),
+            MessageItem::User(UserMessageCard::new("u2", "bravo target")),
+            MessageItem::User(UserMessageCard::new("u3", "charlie target")),
+        ]);
+        let mut find = ConversationFind::default();
+        find.query.push_str("target");
+        find.recompute(&messages);
+        assert_eq!(find.step(1), Some(1));
+
+        // A new notice shifts row indices; the active match must stay second.
+        let mut grown = vec![MessageItem::SystemNotice("hi".to_string())];
+        grown.extend(messages.iter().map(|item| (**item).clone()));
+        let grown_refs: Vec<Rc<MessageItem>> =
+            grown.iter().map(|item| Rc::new(item.clone())).collect();
+        find.recompute_preserving_active(&grown_refs);
+        assert_eq!(find.current(), Some(2));
+
+        // Removing matches clamps instead of panicking.
+        let shrunk = feed(vec![MessageItem::User(UserMessageCard::new("u1", "target"))]);
+        find.recompute_preserving_active(&shrunk);
+        assert_eq!(find.current(), Some(0));
     }
 }

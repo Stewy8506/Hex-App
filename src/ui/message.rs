@@ -926,7 +926,21 @@ fn render_markdown_block(
                 on_link,
             )),
         MarkdownBlock::Code { language, code } => {
+            if language.trim().eq_ignore_ascii_case("mermaid") {
+                if let Some(chart) = crate::ui::mermaid::parse_flowchart(code) {
+                    return render_mermaid_block(
+                        &chart,
+                        code,
+                        &format!("mmd_{id_prefix}"),
+                        theme,
+                        on_copy,
+                    );
+                }
+            }
             render_code_block(code, language, &format!("code_{id_prefix}"), theme, on_copy)
+        }
+        MarkdownBlock::Math(text) => {
+            render_math_block(text, &format!("math_{id_prefix}"), theme, on_copy)
         }
         MarkdownBlock::Table { headers, rows } => {
             render_markdown_table(headers, rows, theme, id_prefix, on_link)
@@ -996,6 +1010,41 @@ fn render_code_block(
     } else {
         language
     };
+    let open_selector = format!("code_open_{id}");
+    let open_snippet = code.to_string();
+    let open_filename = format!(
+        "hex-snippet-{}.{}",
+        sanitize_snippet_id(id),
+        snippet_extension(language)
+    );
+    let mut actions = div().flex().flex_row().items_center().gap(px(6.0));
+    if !code.trim().is_empty() {
+        actions = actions.child(
+            div()
+                .id(SharedString::from(open_selector.clone()))
+                .debug_selector(move || open_selector)
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(6.0))
+                .py(px(3.0))
+                .rounded(px(5.0))
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .cursor_pointer()
+                .hover(|this| this.bg(theme.mockup_hover).text_color(theme.mockup_text))
+                .on_click(move |event, _, cx| {
+                    cx.stop_propagation();
+                    let _ = event;
+                    open_code_snippet(&open_snippet, &open_filename);
+                })
+                .child(crate::ui::icon_svg("file", 12.0).text_color(theme.mockup_text_dim))
+                .child("Open"),
+        );
+    }
+    actions = actions.child(copy_button(id, code, on_copy, theme));
     let mut block = div()
         .w_full()
         .min_w_0()
@@ -1021,7 +1070,7 @@ fn render_code_block(
                 .text_size(px(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child(div().min_w_0().truncate().child(label.to_string()))
-                .child(copy_button(id, code, on_copy, theme)),
+                .child(actions),
         )
         .child(
             div()
@@ -1047,6 +1096,205 @@ fn render_code_block(
         block = block.child(preview_notice(theme));
     }
     block
+}
+
+/// Display math rendered through the TeX-to-Unicode subset in `ui::tex`, with
+/// a header affordance for copying the raw TeX source.
+fn render_math_block(
+    source: &str,
+    id: &str,
+    theme: &HermesTheme,
+    on_copy: Option<&TextCopyHandler>,
+) -> Div {
+    let text = crate::ui::tex::to_unicode(source);
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.mockup_border)
+        .bg(theme.mockup_sidebar)
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(10.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .child(div().min_w_0().truncate().child("math"))
+                .child(copy_button(id, source, on_copy, theme)),
+        )
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(10.0))
+                .font_family(theme.font_mono()[0].clone())
+                .text_size(px(MockupTypeScale::DIFF_SIZE))
+                .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
+                .text_color(theme.mockup_text_bright)
+                .child(crate::ui::SelectableText::new(
+                    format!("sel_math_{id}"),
+                    text,
+                    None,
+                    rgba(0x7aa7ff40).into(),
+                )),
+        )
+}
+
+/// A parsed Mermaid flowchart rendered as indented node rows with edge labels.
+fn render_mermaid_block(
+    chart: &crate::ui::mermaid::Flowchart,
+    source: &str,
+    id: &str,
+    theme: &HermesTheme,
+    on_copy: Option<&TextCopyHandler>,
+) -> Div {
+    let rows = crate::ui::mermaid::layout(chart);
+    let mut tree_edges = std::collections::BTreeSet::new();
+    let mut body = div()
+        .id(SharedString::from(format!("mermaid_body_{id}")))
+        .w_full()
+        .min_w_0()
+        .max_h(px(420.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .px(px(12.0))
+        .py(px(10.0));
+
+    for row in &rows {
+        let node = &chart.nodes[row.node];
+        let mut line = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .pl(px((row.depth.min(8) as f32) * 18.0));
+        if let Some(edge_index) = row.via {
+            tree_edges.insert(edge_index);
+            line = line.child(
+                div()
+                    .flex_none()
+                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_color(theme.mockup_text_dim)
+                    .child("↳"),
+            );
+            if let Some(label) = chart.edges[edge_index].label.as_ref() {
+                line = line.child(
+                    div()
+                        .flex_none()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                        .bg(theme.mockup_inline_code_bg)
+                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .child(SharedString::from(label.clone())),
+                );
+            }
+        }
+        let radius = match node.shape {
+            crate::ui::mermaid::NodeShape::Circle => 999.0,
+            crate::ui::mermaid::NodeShape::Decision => 4.0,
+            _ => 6.0,
+        };
+        let border = if node.shape == crate::ui::mermaid::NodeShape::Decision {
+            theme.accent_blue()
+        } else {
+            theme.mockup_border
+        };
+        line = line.child(
+            div()
+                .flex_none()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(radius))
+                .border_1()
+                .border_color(border)
+                .bg(theme.mockup_seg_active)
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text)
+                .child(SharedString::from(node.label.clone())),
+        );
+        body = body.child(line);
+    }
+
+    let mut extras = Vec::new();
+    for (index, edge) in chart.edges.iter().enumerate() {
+        if tree_edges.contains(&index) {
+            continue;
+        }
+        let label = edge
+            .label
+            .as_ref()
+            .map(|label| format!(" ({label})"))
+            .unwrap_or_default();
+        let connector = if edge.arrow { "→" } else { "—" };
+        extras.push(format!(
+            "{} {} {}{}",
+            chart.nodes[edge.from].label, connector, chart.nodes[edge.to].label, label
+        ));
+    }
+    if !extras.is_empty() {
+        let mut footer = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .mt(px(4.0))
+            .pt(px(6.0))
+            .border_t_1()
+            .border_color(theme.mockup_border)
+            .text_size(px(MockupTypeScale::CHIP_SIZE))
+            .text_color(theme.mockup_text_dim);
+        for extra in extras {
+            footer = footer.child(div().min_w_0().truncate().child(extra));
+        }
+        body = body.child(footer);
+    }
+
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.mockup_border)
+        .bg(theme.mockup_sidebar)
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(10.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .child(div().min_w_0().truncate().child("mermaid diagram"))
+                .child(copy_button(id, source, on_copy, theme)),
+        )
+        .child(body)
 }
 
 // --------------------------------------------------------------------------
@@ -1252,21 +1500,98 @@ impl UserMessageCard {
         if !self.attachments.is_empty() {
             let mut previews = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
             let mut has_preview = false;
-            for name in &self.attachments {
+            for (index, name) in self.attachments.iter().enumerate() {
                 if !is_image_attachment(name) || !std::path::Path::new(name).is_file() {
                     continue;
                 }
                 has_preview = true;
+                let path = name.clone();
+                let selector = SharedString::from(format!("attachment_image_{}_{index}", self.id));
                 previews = previews.child(
                     img(ImageSource::from(std::path::PathBuf::from(name)))
                         .max_w(px(240.0))
                         .max_h(px(180.0))
                         .rounded(px(8.0))
-                        .object_fit(ObjectFit::Contain),
+                        .object_fit(ObjectFit::Contain)
+                        .cursor_pointer()
+                        .hover(|this| this.opacity(0.85))
+                        .id(selector)
+                        .on_click(move |_, _, _| {
+                            if let Err(error) =
+                                crate::platform::open_path(std::path::Path::new(&path))
+                            {
+                                log::warn!("failed to open attachment: {error}");
+                            }
+                        }),
                 );
             }
             if has_preview {
                 bubble = bubble.child(previews);
+            }
+            let mut documents = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
+            let mut has_document = false;
+            for (index, name) in self.attachments.iter().enumerate() {
+                if !is_pdf_attachment(name) || !std::path::Path::new(name).is_file() {
+                    continue;
+                }
+                has_document = true;
+                let path = name.clone();
+                let size = std::fs::metadata(name).map(|meta| meta.len()).unwrap_or(0);
+                let selector = format!("attachment_pdf_{}_{index}", self.id);
+                documents = documents.child(
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(theme.mockup_border)
+                        .bg(theme.mockup_sidebar)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.mockup_hover))
+                        .on_click(move |_, _, _| {
+                            if let Err(error) =
+                                crate::platform::open_path(std::path::Path::new(&path))
+                            {
+                                log::warn!("failed to open attachment: {error}");
+                            }
+                        })
+                        .child(crate::ui::icon_svg("file", 14.0).text_color(theme.rose_fg()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .max_w(px(220.0))
+                                        .truncate()
+                                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                                        .text_color(theme.mockup_text)
+                                        .child(file_display_name(name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                                        .text_color(theme.mockup_text_dim)
+                                        .child(format!("PDF · {}", format_file_size(size))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(MockupTypeScale::CHIP_SIZE))
+                                .text_color(theme.accent_blue())
+                                .child("Open"),
+                        ),
+                );
+            }
+            if has_document {
+                bubble = bubble.child(documents);
             }
             let mut chips = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
             for name in &self.attachments {
@@ -1368,6 +1693,123 @@ fn is_image_attachment(path: &str) -> bool {
     )
 }
 
+fn is_pdf_attachment(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let bytes = bytes as f64;
+    if bytes < KB {
+        format!("{bytes:.0} B")
+    } else if bytes < KB * KB {
+        format!("{:.1} KB", bytes / KB)
+    } else {
+        format!("{:.1} MB", bytes / (KB * KB))
+    }
+}
+
+/// Picks a temp-file extension for "open in editor" on a fenced code block.
+fn snippet_extension(language: &str) -> &'static str {
+    match language.trim().to_ascii_lowercase().as_str() {
+        "rust" | "rs" => "rs",
+        "python" | "py" => "py",
+        "javascript" | "js" | "jsx" => "js",
+        "typescript" | "ts" | "tsx" => "ts",
+        "shell" | "sh" | "bash" | "zsh" | "console" => "sh",
+        "json" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yml",
+        "html" => "html",
+        "css" => "css",
+        "sql" => "sql",
+        "swift" => "swift",
+        "c" => "c",
+        "cpp" | "c++" => "cpp",
+        "go" => "go",
+        "java" => "java",
+        "md" | "markdown" => "md",
+        _ => "txt",
+    }
+}
+
+fn sanitize_snippet_id(id: &str) -> String {
+    let sanitized: String = id
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    if sanitized.is_empty() {
+        "snippet".to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// Writes a code block to a temp file and hands it to the OS default handler.
+///
+/// Each snippet lands in its own uniquely-suffixed directory (pid +
+/// nanosecond timestamp): predictable shared temp paths are a symlink/clobber
+/// risk in a multi-user `/tmp`, and unix files are created 0600 inside a 0700
+/// directory.
+fn open_code_snippet(code: &str, filename: &str) {
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    );
+    let dir = std::env::temp_dir().join("hex-snippets").join(&unique);
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir_all(&dir);
+    if let Err(error) = created {
+        log::warn!("failed to create snippet directory: {error}");
+        return;
+    }
+    let path = dir.join(filename);
+    let written = write_snippet_file(&path, code);
+    if let Err(error) = written {
+        log::warn!("failed to write snippet: {error}");
+        return;
+    }
+    if let Err(error) = crate::platform::open_path(&path) {
+        log::warn!("failed to open snippet: {error}");
+    }
+}
+
+#[cfg(unix)]
+fn write_snippet_file(path: &std::path::Path, code: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(code.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_snippet_file(path: &std::path::Path, code: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(code.as_bytes())
+}
 /// Chronological item inside an assistant turn's collapsible Working timeline.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkStep {
@@ -2865,5 +3307,19 @@ mod tests {
         assert!(restored.work_steps.is_empty());
         assert_eq!(restored.work_duration_secs, Some(42.0));
         let _ = restored.render(&HermesTheme::default());
+    }
+
+    #[test]
+    fn attachment_helpers_cover_pdf_sizes_and_snippet_names() {
+        assert!(is_pdf_attachment("notes/design.PDF"));
+        assert!(!is_pdf_attachment("notes/design.png"));
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(1536), "1.5 KB");
+        assert_eq!(format_file_size(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(snippet_extension("rust"), "rs");
+        assert_eq!(snippet_extension("TypeScript"), "ts");
+        assert_eq!(snippet_extension("brainfuck"), "txt");
+        assert_eq!(sanitize_snippet_id("code_feed_3/0"), "code_feed_3_0");
+        assert_eq!(sanitize_snippet_id(""), "snippet");
     }
 }
