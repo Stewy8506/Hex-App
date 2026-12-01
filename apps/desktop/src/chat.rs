@@ -91,8 +91,8 @@ use crate::ui::modals::session_actions::{
     SessionActionOutcome, SessionSearchModal,
 };
 use crate::ui::modals::settings::{
-    tool_policy_wire_mode, SettingsAction, SettingsHandler, SettingsInteraction, SettingsModal,
-    SKILLS_SESSION_REQUIRED,
+    tool_policy_wire_mode, SettingField, SettingsAction, SettingsHandler, SettingsInteraction,
+    SettingsModal, SKILLS_SESSION_REQUIRED,
 };
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
@@ -1873,6 +1873,7 @@ impl ChatView {
                         view.team_workspace.error = Some(error.to_string());
                     }
                 }
+                view.populate_agent_settings_rows();
                 cx.notify();
             })
             .ok();
@@ -15644,6 +15645,7 @@ impl ChatView {
             modal
                 .set_providers_error("Runtime offline — connect HEX to load provider connections.");
             self.shell.active_modal = ActiveModal::Settings(modal);
+            self.populate_agent_settings_rows();
             cx.notify();
             return;
         }
@@ -15735,6 +15737,7 @@ impl ChatView {
         self.refresh_settings_providers(cx);
         self.request_storage_breakdown(generation, cx);
         self.shell.active_modal = ActiveModal::Settings(modal);
+        self.populate_agent_settings_rows();
         cx.notify();
     }
 
@@ -15794,7 +15797,82 @@ impl ChatView {
         .detach();
     }
 
+    /// Fill the Agents settings rows with each backend's current state. Called
+    /// whenever the modal (re)builds its fields, since `apply_view` resets them.
+    fn populate_agent_settings_rows(&mut self) {
+        const AGENT_ROWS: [(&str, &str); 7] = [
+            ("desktop.action.agent.hex", "hex"),
+            ("desktop.action.agent.claude-acp", "claude-acp"),
+            ("desktop.action.agent.gemini", "gemini"),
+            ("desktop.action.agent.kiro", "kiro"),
+            ("desktop.action.agent.opencode", "opencode"),
+            ("desktop.action.agent.uvx-agent", "uvx-agent"),
+            ("desktop.action.agent.codex", "codex"),
+        ];
+        let active = self.harness.active_id().as_str().to_string();
+        let rows: Vec<(&'static str, &'static str)> = AGENT_ROWS
+            .iter()
+            .map(|(key, instance_id)| {
+                let badge = if active == *instance_id {
+                    "Active"
+                } else if self.harness.contains(instance_id) {
+                    "Use"
+                } else {
+                    "Install"
+                };
+                (*key, badge)
+            })
+            .collect();
+        let ActiveModal::Settings(modal) = &mut self.shell.active_modal else {
+            return;
+        };
+        for field in &mut modal.fields {
+            let SettingField::Action { key, value, .. } = field else {
+                continue;
+            };
+            if let Some((_, badge)) = rows.iter().find(|(row_key, _)| row_key == key) {
+                *value = (*badge).to_string();
+            }
+        }
+    }
+
+    /// Activate a backend from the Agents settings section, or rescan when the
+    /// row is `refresh`; uninstalled backends report their install hint.
+    fn activate_agent_backend(&mut self, instance_id: &str, cx: &mut Context<Self>) {
+        if instance_id == "refresh" {
+            let installed = self.harness.refresh_discovery();
+            self.populate_agent_settings_rows();
+            self.shell.feed.add_system_notice(format!(
+                "Rescanned agent backends: {installed} installed."
+            ));
+            cx.notify();
+            return;
+        }
+        if self.harness.contains(instance_id) {
+            self.set_active_harness(instance_id, cx);
+            self.shell.dismiss_modal();
+            cx.notify();
+            return;
+        }
+        let hint = self
+            .harness
+            .discovery()
+            .iter()
+            .find(|candidate| candidate.id == instance_id)
+            .map(|candidate| candidate.install_hint.clone())
+            .unwrap_or_else(|| format!("`{instance_id}` is not installed"));
+        self.shell
+            .feed
+            .add_system_notice(format!("Agent backend not installed — {hint}"));
+        cx.notify();
+    }
+
     fn activate_settings_action(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        if let Some(instance_id) = key.strip_prefix("desktop.action.agent.") {
+            let instance_id = instance_id.to_string();
+            self.activate_agent_backend(&instance_id, cx);
+            return;
+        }
         if key == "model.cloudBaseUrl" {
             if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
                 modal.reveal_setting(key);

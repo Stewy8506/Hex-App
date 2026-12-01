@@ -34,6 +34,7 @@ pub enum SettingsSection {
     Cloud,
     Tools,
     Skills,
+    Agents,
     Providers,
     Runtime,
     WebSearch,
@@ -46,13 +47,14 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Model,
         Self::Context,
         Self::Sessions,
         Self::Cloud,
         Self::Tools,
         Self::Skills,
+        Self::Agents,
         Self::Providers,
         Self::Runtime,
         Self::WebSearch,
@@ -72,6 +74,7 @@ impl SettingsSection {
             Self::Cloud => "Cloud",
             Self::Tools => "Tools",
             Self::Skills => "Skills",
+            Self::Agents => "Agents",
             Self::Providers => "Providers",
             Self::Runtime => "Runtime",
             Self::WebSearch => "Web search",
@@ -92,6 +95,7 @@ impl SettingsSection {
             Self::Cloud => "Manage the HEX cloud account and enrolled devices.",
             Self::Tools => "Inspect live tools and choose whether each may run, asks for approval, or is denied.",
             Self::Skills => "Inspect skills registered with the active runtime session.",
+            Self::Agents => "Choose the agent backend for new sessions and rescan for installed harnesses.",
             Self::Providers => "Manage provider credentials and inspect connection metadata.",
             Self::Runtime => "Control how long an agent turn may run.",
             Self::WebSearch => "Configure the provider used for web lookups.",
@@ -114,6 +118,7 @@ impl SettingsSection {
             Self::Cloud => "cloud",
             Self::Tools => "tools",
             Self::Skills => "skills",
+            Self::Agents => "agents",
             Self::Providers => "providers",
             Self::Runtime => "runtime",
             Self::WebSearch => "web_search",
@@ -233,7 +238,8 @@ impl SettingsNavGroup {
             SettingsSection::Runtime
             | SettingsSection::Learning
             | SettingsSection::Tools
-            | SettingsSection::Skills => Self::Agent,
+            | SettingsSection::Skills
+            | SettingsSection::Agents => Self::Agent,
             SettingsSection::Retention | SettingsSection::Sessions => Self::Storage,
             SettingsSection::Cloud => Self::Cloud,
             SettingsSection::Keyboard => Self::Shortcuts,
@@ -304,7 +310,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 52] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 60] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -639,6 +645,62 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 52] = [
         description: "Write-only API credentials from the registered provider catalog.",
         kind: SettingKind::Info,
     },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.hex",
+        label: "HEX Agent",
+        description: "Use the built-in HEX Agent for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.claude-acp",
+        label: "Claude Code (ACP)",
+        description: "Use Claude Code through its ACP adapter for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.gemini",
+        label: "Gemini CLI",
+        description: "Use Gemini CLI through its ACP mode for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.kiro",
+        label: "Kiro",
+        description: "Use Kiro CLI through its ACP mode for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.opencode",
+        label: "OpenCode",
+        description: "Use OpenCode through its ACP mode for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.uvx-agent",
+        label: "Python ACP agent (uvx)",
+        description: "Use a uvx-distributed ACP agent for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.codex",
+        label: "Codex",
+        description: "Use the Codex app-server for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.refresh",
+        label: "Rescan agent backends",
+        description: "Re-scan PATH and the cached ACP registry document for new agent backends.",
+        kind: SettingKind::Action,
+    },
 ];
 
 impl SettingDescriptor {
@@ -668,6 +730,8 @@ fn action_badge_label(key: &str) -> &'static str {
         "desktop.action.gcPreview" => "Dry-run",
         "desktop.action.gcRun" => "Prune",
         "desktop.action.cleanArtifacts" => "Clean",
+        "desktop.action.agent.refresh" => "Rescan",
+        key if key.starts_with("desktop.action.agent.") => "Use",
         _ => "Open",
     }
 }
@@ -3591,6 +3655,7 @@ impl SettingsModal {
         !matches!(
             field,
             SettingField::Info { .. }
+                | SettingField::Action { .. }
                 | SettingField::Provider { .. }
                 | SettingField::ToolPolicy { .. }
                 | SettingField::Skill { .. }
@@ -5611,8 +5676,8 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 40 + keyboard_count);
-        assert_eq!(SettingsSection::ALL.len(), 15);
+        assert_eq!(modal.fields.len(), 48 + keyboard_count);
+        assert_eq!(SettingsSection::ALL.len(), 16);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
         assert_eq!(modal.fields[12].key(), "retention.casTtl");

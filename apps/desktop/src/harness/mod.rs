@@ -34,6 +34,9 @@ pub struct HarnessRegistry {
     catalog_error: Arc<Mutex<Option<String>>>,
     active: HarnessInstanceId,
     hex: Arc<HexAdapter>,
+    /// Every harness this machine could launch, installed or not. Kept so the
+    /// settings surface can offer install hints without re-scanning `PATH`.
+    discovery: Vec<launch::HarnessCandidate>,
 }
 
 impl std::fmt::Debug for HarnessRegistry {
@@ -73,6 +76,7 @@ impl HarnessRegistry {
             catalog_error: Arc::new(Mutex::new(None)),
             active: HarnessInstanceId::hex(),
             hex,
+            discovery: Vec::new(),
         };
         registry.install(registry.hex.clone());
         registry.install_discovered();
@@ -82,10 +86,36 @@ impl HarnessRegistry {
     /// Install an adapter for every harness discovered on this machine. Nothing
     /// is spawned until the operator picks one and connects.
     fn install_discovered(&mut self) {
-        let mut candidates = launch::builtin_candidates();
+        self.refresh_discovery();
+    }
+
+    /// Re-scan `PATH` and the cached ACP registry document, installing an
+    /// adapter for every agent that became available. Already-installed
+    /// adapters keep their live connections; the return value counts them.
+    pub fn refresh_discovery(&mut self) -> usize {
         let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut candidates = launch::builtin_candidates();
         candidates.push(launch::codex_candidate(&path));
-        for candidate in candidates.into_iter().filter(|candidate| candidate.available) {
+        // A cached copy of the published ACP registry document (`acp_registry.json`
+        // beside `preferences.json`) widens discovery without a network client.
+        if let Some(document) = cached_registry_document() {
+            if let Ok(extra) = launch::candidates_from_registry(&document, &path) {
+                for candidate in extra {
+                    if !candidates.iter().any(|known| known.id == candidate.id) {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+        self.discovery = candidates;
+        let missing: Vec<launch::HarnessCandidate> = self
+            .discovery
+            .iter()
+            .filter(|candidate| candidate.available)
+            .filter(|candidate| !self.instances.contains_key(&HarnessInstanceId::new(&candidate.id)))
+            .cloned()
+            .collect();
+        for candidate in missing {
             let instance = candidate.into_instance();
             let adapter: Arc<dyn HarnessAdapter> = match instance.kind {
                 HarnessKind::Acp => Arc::new(AcpAdapter::new(instance)),
@@ -94,6 +124,23 @@ impl HarnessRegistry {
             };
             self.install(adapter);
         }
+        self.instances.len()
+    }
+
+    /// Every harness this machine could launch, installed or not.
+    pub fn discovery(&self) -> &[launch::HarnessCandidate] {
+        &self.discovery
+    }
+
+    /// The instance the operator last chose.
+    pub fn active_id(&self) -> &HarnessInstanceId {
+        &self.active
+    }
+
+    /// Whether an adapter is installed for `instance_id`.
+    pub fn contains(&self, instance_id: &str) -> bool {
+        self.instances
+            .contains_key(&HarnessInstanceId::new(instance_id))
     }
 
     /// The built-in HEX adapter (its bridge also exposes hex-only RPCs that the
@@ -351,6 +398,29 @@ mod tests {
     }
 
     #[test]
+    fn discovery_lists_every_backend_and_marks_availability() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = registry(&dir);
+        let before = registry.refresh_discovery();
+        assert_eq!(before, registry.adapters().len());
+        assert!(registry.discovery().iter().any(|c| c.id == "claude-acp"));
+        assert!(registry.discovery().iter().any(|c| c.id == "codex"));
+        assert!(registry.contains("hex"));
+        assert!(!registry.contains("does-not-exist"));
+        assert_eq!(registry.active_id().as_str(), "hex");
+        // Discovered-but-unavailable backends are listed with an install hint.
+        for candidate in registry.discovery() {
+            if !candidate.available {
+                assert!(!candidate.install_hint.is_empty(), "{}", candidate.id);
+            }
+        }
+        // A second rescan keeps existing adapters and is stable.
+        let id = registry.adapters().first().unwrap().instance().id.clone();
+        assert_eq!(registry.refresh_discovery(), before);
+        assert!(registry.contains(id.as_str()));
+    }
+
+    #[test]
     fn hex_is_always_installed_and_active() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(&dir);
@@ -424,4 +494,10 @@ mod tests {
         assert_eq!(registry.active_instance_id(), HarnessInstanceId::hex());
         assert!(registry.set_active(&HarnessInstanceId::hex()));
     }
+}
+
+/// Read the cached ACP registry document, when the operator has one.
+fn cached_registry_document() -> Option<String> {
+    let dir = crate::preferences::default_config_dir()?;
+    std::fs::read_to_string(dir.join("acp_registry.json")).ok()
 }

@@ -161,9 +161,20 @@ the next begins.
 - **P3 — Codex adapter (done).** `crates/codex-client` for `codex app-server`; map
   thread/turn/items, approval policies, and review mode into `HarnessEvent`.
   Reference: `packages/effect-codex-app-server` and `CodexAdapterV2.ts`.
-- **P4 — Harness management UX.** Settings panel: discovered harnesses, install
-  hints (npx/binary), login state, per-instance defaults; registry.json refresh;
-  per-session model picker fed by the adapter.
+- **P4 — Harness management UX (done: management surface).** Settings → Agents
+  lists every backend this machine could launch (HEX, ACP agents, Codex) with
+  its state (`Active` / `Use` / `Install`), activates one for new sessions, and
+  reports the install hint when a backend is missing. "Rescan agent backends"
+  re-walks `PATH` and merges a cached `acp_registry.json` document from the
+  config dir. Deviations, recorded so the next pass is explicit:
+  - Registry refresh reads the cached document instead of fetching it; the
+    desktop has no HTTP client and adding one is out of scope for this phase.
+  - Per-instance defaults (model/mode per backend) and the adapter-fed
+    per-session model picker are not wired yet; adapters expose `list_models`
+    and Codex honors a per-turn model, so the picker can be added without
+    protocol work. HEX keeps its existing model picker.
+  - Login state is HEX-specific today (`/cloud` status), so the Agents section
+    does not surface it for ACP/Codex backends.
 - **P5 — Native Claude adapter (optional, deferred).** Only if the ACP path
   proves lossy for Claude-specific features (subagents, hooks). T3 needed a
   native SDK adapter; in Rust the equivalent is the CLI's `--output-format
