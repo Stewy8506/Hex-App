@@ -7398,8 +7398,8 @@ impl ChatView {
         // `+ x more` / `Show less` toggle for the rest), synced with running
         // and Review state by sync_sidebar_live_state each frame.
         let now = chrono::Utc::now();
-        let workspace = self.shell.sidebar.workspace_name.clone();
-        let pending_sessions = self.shell.sidebar.review_sessions.clone();
+        let workspace = self.shell.sidebar.workspace_name.as_str();
+        let pending_sessions = &self.shell.sidebar.review_sessions;
         let (rows, total_recent, hidden_recent) = {
             let mut recent: Vec<_> = self
                 .shell
@@ -7409,18 +7409,25 @@ impl ChatView {
                 .iter()
                 .filter(|s| !s.is_archived)
                 .collect();
-            recent.sort_by(|a, b| {
-                b.is_pinned
-                    .cmp(&a.is_pinned)
-                    .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
             let total = recent.len();
             let limit = if self.home_continue_expanded {
                 total
             } else {
                 home::CONTINUE_DEFAULT_LIMIT
             };
+            let cmp_session = |a: &&crate::ui::session_list::SessionItem,
+                               b: &&crate::ui::session_list::SessionItem| {
+                b.is_pinned
+                    .cmp(&a.is_pinned)
+                    .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
+                    .then_with(|| a.id.cmp(&b.id))
+            };
+            if limit < total && limit > 0 {
+                recent.select_nth_unstable_by(limit, cmp_session);
+                recent[..limit].sort_by(cmp_session);
+            } else {
+                recent.sort_by(cmp_session);
+            }
             let hidden = total.saturating_sub(limit);
             let rows: Vec<ContinueRow> = recent
                 .into_iter()
@@ -7437,7 +7444,7 @@ impl ChatView {
                             if s.cwd.as_deref().unwrap_or("").trim().is_empty() {
                                 "Chat".to_string()
                             } else {
-                                workspace.clone()
+                                workspace.to_string()
                             }
                         }),
                     running: self.running_turns.contains(&s.id),
@@ -20166,7 +20173,7 @@ impl Render for ChatView {
                         &theme,
                         &sidebar_handlers,
                         sidebar_width,
-                        motion::MotionSystem::is_reduced(cx),
+                        motion::MotionSystem::is_reduced(cx) || !self.window_is_active,
                     )),
             );
         }
