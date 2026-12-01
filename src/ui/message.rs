@@ -1072,12 +1072,13 @@ fn render_code_block(
                 .child(div().min_w_0().truncate().child(label.to_string()))
                 .child(actions),
         )
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .max_h(px(PAYLOAD_MAX_HEIGHT))
-                .scroll_both(&format!("code_{id}_scroll"))
+        .child({
+            let line_count = preview.lines().count().max(1);
+            let estimated_height =
+                (line_count as f32) * MockupTypeScale::DIFF_LINE_HEIGHT + 20.0;
+            let scroll_id = format!("code_{id}_scroll");
+            let body = div().w_full().min_w_0();
+            let body = body
                 .px(px(12.0))
                 .py(px(10.0))
                 .font_family(theme.font_mono()[0].clone())
@@ -1090,8 +1091,15 @@ fn render_code_block(
                     preview,
                     None,
                     rgba(0x7aa7ff40).into(),
-                )),
-        );
+                ));
+            if estimated_height > PAYLOAD_MAX_HEIGHT {
+                body.max_h(px(PAYLOAD_MAX_HEIGHT))
+                    .scroll_both(&scroll_id)
+                    .into_any_element()
+            } else {
+                body.scroll_x(&scroll_id).into_any_element()
+            }
+        });
     if truncated {
         block = block.child(preview_notice(theme));
     }
@@ -1162,11 +1170,10 @@ fn render_mermaid_block(
     let rows = crate::ui::mermaid::layout(chart);
     let mut tree_edges = std::collections::BTreeSet::new();
     let mut body = div()
-        .id(SharedString::from(format!("mermaid_body_{id}")))
         .w_full()
         .min_w_0()
         .max_h(px(420.0))
-        .overflow_y_scroll()
+        .scroll_y(&format!("mermaid_body_{id}"))
         .flex()
         .flex_col()
         .gap(px(5.0))

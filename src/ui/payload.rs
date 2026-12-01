@@ -16,9 +16,9 @@ pub trait ScrollablePayload {
     /// Enables horizontal scroll overflow on `self` using element identity `id`.
     fn scroll_x(self, id: &str) -> Self;
     /// Enables vertical scroll overflow on `self` using element identity `id`.
-    fn scroll_y(self, id: &str) -> Self;
+    fn scroll_y(self, id: &str) -> Stateful<Div>;
     /// Enables both horizontal and vertical scroll overflow on `self`.
-    fn scroll_both(self, id: &str) -> Self;
+    fn scroll_both(self, id: &str) -> Stateful<Div>;
 }
 
 impl ScrollablePayload for Div {
@@ -28,17 +28,110 @@ impl ScrollablePayload for Div {
         self
     }
 
-    fn scroll_y(mut self, id: &str) -> Self {
-        self.interactivity().element_id = Some(ElementId::Name(SharedString::from(id.to_owned())));
+    fn scroll_y(mut self, id: &str) -> Stateful<Div> {
+        let handle = scroll_handle_for(id);
         self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
-        self
+        self.id(SharedString::from(id.to_owned()))
+            .track_scroll(&handle)
+            .on_scroll_wheel(move |event, _, cx| {
+                let delta = event.delta.pixel_delta(px(20.0));
+                if should_stop_scroll_propagation(
+                    handle.offset(),
+                    handle.max_offset(),
+                    delta,
+                    false,
+                    true,
+                ) {
+                    cx.stop_propagation();
+                }
+            })
     }
 
-    fn scroll_both(mut self, id: &str) -> Self {
-        self.interactivity().element_id = Some(ElementId::Name(SharedString::from(id.to_owned())));
+    fn scroll_both(mut self, id: &str) -> Stateful<Div> {
+        let handle = scroll_handle_for(id);
         self.interactivity().base_style.overflow.x = Some(Overflow::Scroll);
         self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
-        self
+        self.id(SharedString::from(id.to_owned()))
+            .track_scroll(&handle)
+            .on_scroll_wheel(move |event, _, cx| {
+                let delta = event.delta.pixel_delta(px(20.0));
+                if should_stop_scroll_propagation(
+                    handle.offset(),
+                    handle.max_offset(),
+                    delta,
+                    true,
+                    true,
+                ) {
+                    cx.stop_propagation();
+                }
+            })
+    }
+}
+
+const SCROLL_HANDLE_CAP: usize = 512;
+
+thread_local! {
+    static SCROLL_HANDLES: RefCell<VecDeque<(String, ScrollHandle)>> =
+        RefCell::new(VecDeque::with_capacity(SCROLL_HANDLE_CAP));
+}
+
+fn scroll_handle_for(id: &str) -> ScrollHandle {
+    SCROLL_HANDLES.with(|handles| {
+        let mut handles = handles.borrow_mut();
+        if let Some(pos) = handles.iter().position(|(key, _)| key == id) {
+            let entry = handles.remove(pos).expect("valid handle position");
+            let handle = entry.1.clone();
+            handles.push_back(entry);
+            return handle;
+        }
+        if handles.len() >= SCROLL_HANDLE_CAP {
+            handles.pop_front();
+        }
+        let handle = ScrollHandle::new();
+        handles.push_back((id.to_owned(), handle.clone()));
+        handle
+    })
+}
+
+/// Returns true only when the container has overflow along the dominant scroll
+/// axis and has not yet reached the edge in that scroll direction, so unused
+/// wheel events bubble to the outer chat feed.
+fn should_stop_scroll_propagation(
+    offset: Point<Pixels>,
+    max_offset: Size<Pixels>,
+    delta: Point<Pixels>,
+    allow_x: bool,
+    allow_y: bool,
+) -> bool {
+    const EPSILON: f32 = 0.5;
+    let dx = f32::from(delta.x);
+    let dy = f32::from(delta.y);
+    if dy.abs() >= dx.abs() {
+        if !allow_y || f32::from(max_offset.height) <= EPSILON {
+            return false;
+        }
+        let oy = f32::from(offset.y);
+        let max_y = f32::from(max_offset.height);
+        if dy < 0.0 {
+            oy > -max_y + EPSILON
+        } else if dy > 0.0 {
+            oy < -EPSILON
+        } else {
+            false
+        }
+    } else {
+        if !allow_x || f32::from(max_offset.width) <= EPSILON {
+            return false;
+        }
+        let ox = f32::from(offset.x);
+        let max_x = f32::from(max_offset.width);
+        if dx < 0.0 {
+            ox > -max_x + EPSILON
+        } else if dx > 0.0 {
+            ox < -EPSILON
+        } else {
+            false
+        }
     }
 }
 
@@ -310,5 +403,50 @@ mod tests {
             cache.push(value, |_| 1);
         }
         assert_eq!(cache.entries.iter().copied().collect::<Vec<_>>(), vec![4, 5]);
+    }
+
+    #[test]
+    fn scroll_propagation_only_stops_when_container_can_scroll_in_direction() {
+        let no_overflow = size(px(0.0), px(0.0));
+        assert!(!should_stop_scroll_propagation(
+            point(px(0.0), px(0.0)),
+            no_overflow,
+            point(px(0.0), px(-20.0)),
+            true,
+            true,
+        ));
+
+        let y_overflow = size(px(0.0), px(120.0));
+        // At top: scrolling up bubbles, scrolling down stops propagation.
+        assert!(!should_stop_scroll_propagation(
+            point(px(0.0), px(0.0)),
+            y_overflow,
+            point(px(0.0), px(20.0)),
+            true,
+            true,
+        ));
+        assert!(should_stop_scroll_propagation(
+            point(px(0.0), px(0.0)),
+            y_overflow,
+            point(px(0.0), px(-20.0)),
+            true,
+            true,
+        ));
+
+        // At bottom: scrolling down bubbles, scrolling up stops propagation.
+        assert!(!should_stop_scroll_propagation(
+            point(px(0.0), px(-120.0)),
+            y_overflow,
+            point(px(0.0), px(-20.0)),
+            true,
+            true,
+        ));
+        assert!(should_stop_scroll_propagation(
+            point(px(0.0), px(-120.0)),
+            y_overflow,
+            point(px(0.0), px(20.0)),
+            true,
+            true,
+        ));
     }
 }

@@ -300,8 +300,8 @@ impl DiffView {
         } else {
             total_lines
         };
-        let mut body = self.render_file_body(file, visible_lines, total_lines, theme);
-        body = body
+        let body = self
+            .render_file_body(file, visible_lines, total_lines, theme)
             .max_h(px(PAYLOAD_MAX_HEIGHT))
             .scroll_both(&format!("diff_{id_prefix}_{index}_scroll"));
 

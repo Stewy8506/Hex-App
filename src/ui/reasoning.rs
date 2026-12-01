@@ -228,7 +228,7 @@ impl ThinkingDisclosure {
                 .as_ref()
                 .map(|_| preview_text(&self.thought_text, 400))
                 .unwrap_or_else(|| (self.thought_text.clone(), false));
-            let mut body = div()
+            let body = div()
                 .w_full()
                 .max_h(px(PAYLOAD_MAX_HEIGHT))
                 .scroll_y(&format!("reasoning_{copy_id}_scroll"))
@@ -244,9 +244,11 @@ impl ThinkingDisclosure {
                 .whitespace_normal()
                 .text_color(theme.mockup_text_muted)
                 .child(preview);
-            if let (Some((reveal, _)), Some(values)) = (reveal, reveal_values) {
-                body = reveal.collapsible(body, values);
-            }
+            let body = if let (Some((reveal, _)), Some(values)) = (reveal, reveal_values) {
+                reveal.collapsible(body, values).into_any_element()
+            } else {
+                body.into_any_element()
+            };
             container = container.child(body);
             if truncated {
                 container = container.child(preview_notice(theme));

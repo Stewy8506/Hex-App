@@ -91,7 +91,7 @@ impl RevealMotion {
 
     /// Wraps a collapsible body so both opening and closing smoothly animate
     /// height (`0 <-> measured_height`) and opacity (`0 <-> 1`) symmetrically.
-    pub fn collapsible(&self, body: Div, values: RevealValues) -> Div {
+    pub fn collapsible(&self, body: impl gpui::IntoElement, values: RevealValues) -> Div {
         let key = self.spatial;
         let spatial = values.spatial.clamp(0.0, 1.0);
         let opacity = values.opacity.clamp(0.0, 1.0);

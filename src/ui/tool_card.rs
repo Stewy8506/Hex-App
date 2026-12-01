@@ -659,10 +659,12 @@ impl ToolCallCard {
 
         let values = reveal.map(|(reveal, cx)| reveal.values(cx));
         if values.map_or(self.input_expanded, RevealValues::is_visible) {
-            let mut body = self.render_mono_block(theme, false);
-            if let (Some((reveal, _)), Some(values)) = (reveal, values) {
-                body = reveal.collapsible(body, values);
-            }
+            let body = self.render_mono_block(theme, false);
+            let body = if let (Some((reveal, _)), Some(values)) = (reveal, values) {
+                reveal.collapsible(body, values).into_any_element()
+            } else {
+                body.into_any_element()
+            };
             section = section.child(body);
         }
 
@@ -692,10 +694,12 @@ impl ToolCallCard {
 
         let values = reveal.map(|(reveal, cx)| reveal.values(cx));
         if values.map_or(self.output_expanded, RevealValues::is_visible) {
-            let mut body = self.render_mono_block(theme, true);
-            if let (Some((reveal, _)), Some(values)) = (reveal, values) {
-                body = reveal.collapsible(body, values);
-            }
+            let body = self.render_mono_block(theme, true);
+            let body = if let (Some((reveal, _)), Some(values)) = (reveal, values) {
+                reveal.collapsible(body, values).into_any_element()
+            } else {
+                body.into_any_element()
+            };
             section = section.child(body);
         }
 
@@ -703,7 +707,7 @@ impl ToolCallCard {
     }
 
     /// Renders a payload block from the card's memoized fold preview.
-    fn render_mono_block(&self, theme: &HermesTheme, is_output: bool) -> Div {
+    fn render_mono_block(&self, theme: &HermesTheme, is_output: bool) -> Stateful<Div> {
         let (preview, truncated) = if is_output {
             self.output_preview.clone().unwrap_or_default()
         } else {

@@ -548,9 +548,11 @@ pub fn render_todo_stack_collapsible(
                     ),
             );
         }
-        if let (Some((reveal, _)), Some(values)) = (reveal, values) {
-            rows = reveal.collapsible(rows, values);
-        }
+        let rows = if let (Some((reveal, _)), Some(values)) = (reveal, values) {
+            reveal.collapsible(rows, values).into_any_element()
+        } else {
+            rows.into_any_element()
+        };
         card = card.child(rows);
     }
 

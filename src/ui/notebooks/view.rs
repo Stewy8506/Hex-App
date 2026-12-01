@@ -660,7 +660,7 @@ impl NotebookWorkspace {
         active: &Notebook,
         theme: &HermesTheme,
         on_action: &NotebookActionHandler,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let mut menu = div()
             .debug_selector(|| "nb_switcher_dropdown".to_string())
             .absolute()
