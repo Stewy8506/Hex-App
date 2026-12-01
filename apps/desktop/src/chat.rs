@@ -1090,6 +1090,8 @@ pub struct ChatView {
     model_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Latest painted bounds of the sidebar agent switcher for anchoring the top-left popover.
     agent_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Pre-built sidebar click callbacks reused across frames without per-render Rc allocations.
+    cached_sidebar_handlers: SidebarHandlers,
     /// Latest painted bounds of the effort scrubber tray for pointer drag-to-scrub.
     effort_track_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// True while dragging along the reasoning effort scrubber tray.
@@ -1250,6 +1252,152 @@ impl ChatView {
         }
 
         let active_harness_id = shell.sidebar.active_agent_id.clone();
+        let agent_pill_bounds = Rc::new(std::cell::Cell::new(None));
+        let cached_sidebar_handlers = {
+            let weak = cx.entity().downgrade();
+            SidebarHandlers {
+                on_open_agent_picker: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_agent_picker(cx)).ok();
+                    })
+                }),
+                agent_pill_bounds: Some(Rc::clone(&agent_pill_bounds)),
+                on_new_chat: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.request_new_chat(cx)).ok();
+                    })
+                }),
+                on_select_session: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |id, _, _, cx| {
+                        weak.update(cx, |this, cx| this.switch_session(id, cx)).ok();
+                    })
+                }),
+                on_needs_you: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_first_pending_approval(cx))
+                            .ok();
+                    })
+                }),
+                on_notebooks: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_notebooks(cx)).ok();
+                    })
+                }),
+                on_teams: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_teams(cx)).ok();
+                    })
+                }),
+                on_extensions: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_extensions(cx)).ok();
+                    })
+                }),
+                on_tasks: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_tasks(cx)).ok();
+                    })
+                }),
+                on_search: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_session_search(cx)).ok();
+                    })
+                }),
+                on_settings: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.on_open_settings(&shortcuts::OpenSettings, window, cx);
+                        })
+                        .ok();
+                    })
+                }),
+                on_toggle_project: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.shell.sidebar.projects_collapsed =
+                                !this.shell.sidebar.projects_collapsed;
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                }),
+                on_toggle_project_group: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |key, _, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            if !this.shell.sidebar.collapsed_projects.remove(&key) {
+                                this.shell.sidebar.collapsed_projects.insert(key);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                }),
+                on_toggle_projects_list: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.shell.sidebar.projects_list_expanded =
+                                !this.shell.sidebar.projects_list_expanded;
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                }),
+                on_toggle_project_chats: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |key, _, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            if !this.shell.sidebar.expanded_project_chats.remove(&key) {
+                                this.shell.sidebar.expanded_project_chats.insert(key);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                }),
+                on_add_project: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.add_project_via_picker(cx))
+                            .ok();
+                    })
+                }),
+                on_select_project: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |path, _, _, cx| {
+                        weak.update(cx, |this, cx| this.switch_project(path, cx)).ok();
+                    })
+                }),
+                on_remove_project: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |path, _, _, cx| {
+                        weak.update(cx, |this, cx| this.remove_project(path, cx)).ok();
+                    })
+                }),
+                on_account: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_account_modal(cx)).ok();
+                    })
+                }),
+                on_session_actions: Some(Rc::new(move |id, _, _, cx| {
+                    weak.update(cx, |this, cx| this.open_session_actions(id, cx))
+                        .ok();
+                })),
+            }
+        };
         let mut view = Self {
             shell,
             focus_handle: cx.focus_handle(),
@@ -1427,7 +1575,8 @@ impl ChatView {
             thought_starts: HashMap::new(),
             server_version: None,
             model_pill_bounds: Rc::new(std::cell::Cell::new(None)),
-            agent_pill_bounds: Rc::new(std::cell::Cell::new(None)),
+            agent_pill_bounds,
+            cached_sidebar_handlers,
             effort_track_bounds: Rc::new(std::cell::Cell::new(None)),
             effort_drag_active: false,
             effort_drag_t: None,
@@ -19891,115 +20040,7 @@ impl Render for ChatView {
         }
         self.sync_approval_motion(window, cx);
         let theme = self.sync_harness_transition_motion(window, cx);
-
-        let on_new_chat: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.request_new_chat(cx)));
-        let on_needs_you: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.open_first_pending_approval(cx)));
-        let on_select_session: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
-            let weak = cx.entity().downgrade();
-            Rc::new(move |id, _event, _window, cx| {
-                weak.update(cx, |this, cx| this.switch_session(id, cx)).ok();
-            })
-        };
-        let on_notebooks: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.open_notebooks(cx)));
-        let on_teams: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.open_teams(cx)));
-        let on_extensions: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.open_extensions(cx)));
-        let on_tasks: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.open_tasks(cx)));
-        let on_search: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.open_session_search(cx)));
-        let on_settings: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, window, cx| {
-                this.on_open_settings(&shortcuts::OpenSettings, window, cx);
-            }));
-        let on_toggle_project: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| {
-                this.shell.sidebar.projects_collapsed = !this.shell.sidebar.projects_collapsed;
-                cx.notify();
-            }));
-        let on_toggle_project_group: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
-            let weak = cx.entity().downgrade();
-            Rc::new(move |key, _event, _window, cx| {
-                weak.update(cx, |this, cx| {
-                    if !this.shell.sidebar.collapsed_projects.remove(&key) {
-                        this.shell.sidebar.collapsed_projects.insert(key);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-        };
-        let on_toggle_projects_list: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| {
-                this.shell.sidebar.projects_list_expanded =
-                    !this.shell.sidebar.projects_list_expanded;
-                cx.notify();
-            }));
-        let on_toggle_project_chats: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
-            let weak = cx.entity().downgrade();
-            Rc::new(move |key, _event, _window, cx| {
-                weak.update(cx, |this, cx| {
-                    if !this.shell.sidebar.expanded_project_chats.remove(&key) {
-                        this.shell.sidebar.expanded_project_chats.insert(key);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-        };
-        let on_add_project: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| {
-                this.add_project_via_picker(cx);
-            }));
-        let on_select_project: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
-            let weak = cx.entity().downgrade();
-            Rc::new(move |path, _event, _window, cx| {
-                weak.update(cx, |this, cx| this.switch_project(path, cx)).ok();
-            })
-        };
-        let on_remove_project: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
-            let weak = cx.entity().downgrade();
-            Rc::new(move |path, _event, _window, cx| {
-                weak.update(cx, |this, cx| this.remove_project(path, cx)).ok();
-            })
-        };
-        let on_session_actions: Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)> = {
-            let weak = cx.entity().downgrade();
-            Rc::new(move |id, _event, _window, cx| {
-                weak.update(cx, |this, cx| this.open_session_actions(id, cx))
-                    .ok();
-            })
-        };
-        let on_open_agent_picker: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
-            Rc::new(cx.listener(|this, _, _, cx| this.open_agent_picker(cx)));
-        let sidebar_handlers = SidebarHandlers {
-            on_open_agent_picker: Some(on_open_agent_picker),
-            agent_pill_bounds: Some(Rc::clone(&self.agent_pill_bounds)),
-            on_new_chat: Some(on_new_chat),
-            on_select_session: Some(on_select_session),
-            on_needs_you: Some(on_needs_you),
-            on_notebooks: Some(on_notebooks),
-            on_teams: Some(on_teams),
-            on_extensions: Some(on_extensions),
-            on_tasks: Some(on_tasks),
-            on_search: Some(on_search),
-            on_settings: Some(on_settings),
-            on_toggle_project: Some(on_toggle_project),
-            on_toggle_project_group: Some(on_toggle_project_group),
-            on_toggle_projects_list: Some(on_toggle_projects_list),
-            on_toggle_project_chats: Some(on_toggle_project_chats),
-            on_add_project: Some(on_add_project),
-            on_select_project: Some(on_select_project),
-            on_remove_project: Some(on_remove_project),
-            on_account: Some(Rc::new(cx.listener(|this, _, _, cx| {
-                this.open_account_modal(cx);
-            }))),
-            on_session_actions: Some(on_session_actions),
-        };
+        let sidebar_handlers = self.cached_sidebar_handlers.clone();
 
         let mut root = div()
             .relative()

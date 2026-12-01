@@ -228,7 +228,7 @@ pub struct SidebarProject {
 }
 
 /// Click handlers wired by `ChatView` to real backend operations.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SidebarHandlers {
     pub on_open_agent_picker: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Populated on pre-paint with the screen bounds of the agent switcher trigger.
@@ -1443,6 +1443,29 @@ impl SidebarView {
         width: f32,
         reduced: bool,
     ) -> Div {
+        let mut root = div()
+            .debug_selector(|| "sidebar_content".to_string())
+            .w(px(if self.is_chats_mode() {
+                width
+            } else {
+                SIDEBAR_RAIL_WIDTH
+            }))
+            .h_full()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .overflow_hidden()
+            .bg(theme.mockup_sidebar)
+            .border_r_1()
+            .border_color(theme.mockup_border)
+            .font_family(theme.font_sans()[0].clone())
+            .child(self.render_icon_rail(theme, handlers));
+
+        if !self.is_chats_mode() {
+            return root;
+        }
+
         // Active rows honor the live search query and exclude archived
         // sessions (both driven by SessionListView::filter_sessions).
         let mut ordered: Vec<&SessionItem> = self.session_list.filter_sessions();
@@ -1452,12 +1475,16 @@ impl SidebarView {
                 .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        let archived: Vec<&SessionItem> = self
-            .session_list
-            .sessions
-            .iter()
-            .filter(|s| s.is_archived)
-            .collect();
+        let archived: Vec<&SessionItem> = if self.session_list.sessions.iter().any(|s| s.is_archived)
+        {
+            self.session_list
+                .sessions
+                .iter()
+                .filter(|s| s.is_archived)
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let mut project_list = div()
             .id("sidebar_project_list")
@@ -1473,28 +1500,32 @@ impl SidebarView {
         let mut recents: Vec<&SessionItem> = Vec::new();
         if !self.projects.is_empty() {
             let active_path = self.active_project_path.as_deref();
-            let mut matched_session_ids: HashSet<&str> = HashSet::new();
+            fn norm_path(p: &str) -> &str {
+                let t = p.trim();
+                let s = t.trim_end_matches('/');
+                if s.is_empty() && !t.is_empty() { "/" } else { s }
+            }
+            let mut path_to_idx: HashMap<&str, usize> =
+                HashMap::with_capacity(self.projects.len());
             let mut grouped: Vec<(&SidebarProject, bool, Vec<&SessionItem>)> =
                 Vec::with_capacity(self.projects.len());
 
-            for project in &self.projects {
+            for (idx, project) in self.projects.iter().enumerate() {
                 let is_active = active_path == Some(project.path.as_str())
                     || (active_path.is_none() && project.name == self.workspace_name);
-                let proj_path = std::path::Path::new(&project.path);
+                path_to_idx.insert(norm_path(&project.path), idx);
+                grouped.push((project, is_active, Vec::new()));
+            }
 
-                let project_sessions: Vec<&SessionItem> = ordered
-                    .iter()
-                    .copied()
-                    .filter(|s| {
-                        let cwd = s.cwd.as_deref().unwrap_or("").trim();
-                        let matches = !cwd.is_empty() && std::path::Path::new(cwd) == proj_path;
-                        if matches {
-                            matched_session_ids.insert(s.id.as_str());
-                        }
-                        matches
-                    })
-                    .collect();
-                grouped.push((project, is_active, project_sessions));
+            for s in ordered {
+                let cwd = norm_path(s.cwd.as_deref().unwrap_or(""));
+                if !cwd.is_empty() {
+                    if let Some(&idx) = path_to_idx.get(cwd) {
+                        grouped[idx].2.push(s);
+                        continue;
+                    }
+                }
+                recents.push(s);
             }
 
             let visible_projects = if self.projects_list_expanded {
@@ -1587,12 +1618,6 @@ impl SidebarView {
                 }
                 project_list = project_list.child(more_projects);
             }
-
-            recents = ordered
-                .iter()
-                .copied()
-                .filter(|s| !matched_session_ids.contains(s.id.as_str()))
-                .collect();
         } else if !self.has_active_project {
             project_list = project_list.child(self.render_no_project_row(theme, handlers));
             recents = ordered;
@@ -1701,40 +1726,19 @@ impl SidebarView {
             project_list = project_list.child(archived_block);
         }
 
-        let mut root = div()
-            .debug_selector(|| "sidebar_content".to_string())
-            .w(px(if self.is_chats_mode() {
-                width
-            } else {
-                SIDEBAR_RAIL_WIDTH
-            }))
-            .h_full()
+        let drawer = div()
+            .flex_1()
             .min_w_0()
+            .h_full()
             .flex()
-            .flex_row()
-            .flex_none()
-            .overflow_hidden()
-            .bg(theme.mockup_sidebar)
-            .border_r_1()
-            .border_color(theme.mockup_border)
-            .font_family(theme.font_sans()[0].clone())
-            .child(self.render_icon_rail(theme, handlers));
-
-        if self.is_chats_mode() {
-            let drawer = div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .pt(theme.space(SIDEBAR_PADDING_TOP))
-                .px(theme.space(SIDEBAR_PADDING_X))
-                .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
-                .child(self.render_top_header(theme, handlers))
-                .child(project_list)
-                .child(self.render_account_footer(theme, handlers));
-            root = root.child(drawer);
-        }
+            .flex_col()
+            .pt(theme.space(SIDEBAR_PADDING_TOP))
+            .px(theme.space(SIDEBAR_PADDING_X))
+            .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
+            .child(self.render_top_header(theme, handlers))
+            .child(project_list)
+            .child(self.render_account_footer(theme, handlers));
+        root = root.child(drawer);
 
         root
     }
