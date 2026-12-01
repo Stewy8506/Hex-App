@@ -434,3 +434,54 @@ async fn without_partial_messages_full_text_is_emitted() {
         }
     );
 }
+
+#[tokio::test]
+async fn init_accepts_object_shaped_mcp_servers() {
+    let (client_read, mut server_write) = tokio::io::duplex(8192);
+    let (_server_read, client_write) = tokio::io::duplex(8192);
+    tokio::spawn(async move {
+        let line = serde_json::to_string(&json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "sess_mcp",
+            "model": "claude-sonnet-4-5",
+            "permissionMode": "default",
+            "cwd": "/tmp/ws",
+            "tools": ["Bash", "Read"],
+            "mcp_servers": [
+                { "name": "github", "status": "connected" },
+                "legacy-server"
+            ],
+            "claude_code_version": "2.1.314"
+        }))
+        .unwrap();
+        server_write
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        server_write.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let client = ClaudeClient::from_streams(client_read, client_write, ClaudeClientConfig::default());
+    let mut events = client.subscribe_events();
+    let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match event {
+        ServerEvent::SessionStarted(init) => {
+            assert_eq!(init.session_id, "sess_mcp");
+            assert_eq!(
+                init.mcp_servers,
+                vec![
+                    claude_client::McpServerStatus::Entry {
+                        name: "github".to_string(),
+                        status: Some("connected".to_string()),
+                    },
+                    claude_client::McpServerStatus::Name("legacy-server".to_string()),
+                ]
+            );
+        }
+        other => panic!("expected SessionStarted, got {other:?}"),
+    }
+}

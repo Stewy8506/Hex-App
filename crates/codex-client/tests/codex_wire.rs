@@ -318,11 +318,12 @@ async fn turn_streams_items_and_waits_for_the_operator_decision() {
             .unwrap()
             .unwrap();
         match event {
-            ServerEvent::ItemCompleted { item, .. } => {
-                if let ThreadItem::AgentMessage { text, .. } = item {
-                    assert_eq!(text, "done");
-                    saw_message = true;
-                }
+            ServerEvent::ItemCompleted {
+                item: ThreadItem::AgentMessage { text, .. },
+                ..
+            } => {
+                assert_eq!(text, "done");
+                saw_message = true;
             }
             ServerEvent::TurnCompleted(completed) => {
                 assert_eq!(completed.status, "completed");

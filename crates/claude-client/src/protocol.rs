@@ -6,6 +6,20 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+/// One configured MCP server entry in Claude Code's `system/init` handshake.
+/// Older builds emitted bare server names; current builds emit objects with
+/// `name` and `status`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum McpServerStatus {
+    Name(String),
+    Entry {
+        name: String,
+        #[serde(default)]
+        status: Option<String>,
+    },
+}
+
 /// `system` / `subtype: "init"`: the session handshake.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInit {
@@ -20,7 +34,7 @@ pub struct SessionInit {
     #[serde(default)]
     pub tools: Vec<String>,
     #[serde(default)]
-    pub mcp_servers: Vec<String>,
+    pub mcp_servers: Vec<McpServerStatus>,
     #[serde(default, rename = "claude_code_version")]
     pub version: Option<String>,
 }

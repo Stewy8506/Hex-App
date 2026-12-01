@@ -230,6 +230,7 @@ pub struct SidebarProject {
 /// Click handlers wired by `ChatView` to real backend operations.
 #[derive(Default)]
 pub struct SidebarHandlers {
+    pub on_open_agent_picker: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_new_chat: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_select_session: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     pub on_needs_you: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -277,6 +278,9 @@ pub struct SidebarView {
     pub has_active_project: bool,
     pub session_list: SessionListView,
     pub provider_status: ProviderStatus,
+    /// Active coding-agent harness displayed on the sidebar Agent pill.
+    pub active_agent_name: String,
+    pub active_agent_id: String,
     /// Number of unresolved approvals waiting for the user.
     pub pending_approvals: usize,
     /// Whether the pending approval count is shown.
@@ -330,6 +334,8 @@ impl SidebarView {
             has_active_project: true,
             session_list: SessionListView::new(),
             provider_status: ProviderStatus::default(),
+            active_agent_name: "HEX Agent".to_string(),
+            active_agent_id: "hex".to_string(),
             pending_approvals: 0,
             pending_approvals_visible: true,
             running_sessions: HashSet::new(),
@@ -363,6 +369,8 @@ impl SidebarView {
             has_active_project: true,
             session_list: SessionListView::new(),
             provider_status: ProviderStatus::default(),
+            active_agent_name: "HEX Agent".to_string(),
+            active_agent_id: "hex".to_string(),
             pending_approvals: 0,
             pending_approvals_visible: true,
             running_sessions: HashSet::new(),
@@ -497,8 +505,68 @@ impl SidebarView {
         )
     }
 
-    /// Compact top bar: New chat on the left, subtle search icon on the right.
+    /// Compact top bar: Agent pill (with Hex logo) above New chat + Search.
     fn render_top_header(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Div {
+        let mut agent_pill = div()
+            .id("sidebar_agent_pill")
+            .debug_selector(|| "sidebar_agent_pill".to_string())
+            .w_full()
+            .h(px(30.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .rounded_full()
+            .bg(theme.mockup_pill)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .hover(|s| s.bg(theme.mockup_pill_hover))
+            .cursor_pointer()
+            .tooltip(crate::ui::pill::text_tooltip("Switch active agent"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(Self::tinted_icon("hex", 14.5, theme.accent_blue))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(theme.font(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text_bright)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(self.active_agent_name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(self.provider_status.state.dot_color(theme)),
+                    )
+                    .child(Self::tinted_icon("chevron-down", 11.5, theme.mockup_text_dim)),
+            );
+        if let Some(on_open_agent_picker) = &handlers.on_open_agent_picker {
+            let on_open_agent_picker = on_open_agent_picker.clone();
+            agent_pill = agent_pill
+                .on_click(move |event, window, cx| on_open_agent_picker(event, window, cx));
+        }
+
         let mut new_chat = div()
             .id("sidebar_new_chat")
             .debug_selector(|| "sidebar_new_chat".to_string())
@@ -548,12 +616,20 @@ impl SidebarView {
         div()
             .w_full()
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
+            .flex_col()
+            .gap(px(6.0))
             .mb(theme.space(SEARCH_MARGIN_BOTTOM))
-            .child(new_chat)
-            .child(search_btn)
+            .child(agent_pill)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(new_chat)
+                    .child(search_btn),
+            )
     }
 
     /// Projects header: compact muted label + `+` button to add a project directory.

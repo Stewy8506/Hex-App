@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 
 use crate::error::AcpClientError;
 use crate::protocol::{
@@ -32,8 +32,11 @@ const METHOD_NOT_FOUND: i64 = -32601;
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub client_info: Implementation,
-    /// Per-request ceiling. A hung agent must not hang the cockpit.
+    /// Per-request ceiling for handshake and session metadata RPCs, and the
+    /// inactivity ceiling between streaming updates on `session/prompt`.
     pub request_timeout: Duration,
+    /// Absolute ceiling for a single `session/prompt` turn.
+    pub turn_timeout: Duration,
     /// How many stderr lines to retain for diagnostics.
     pub stderr_tail_lines: usize,
 }
@@ -46,6 +49,7 @@ impl Default for ClientConfig {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
             request_timeout: Duration::from_secs(120),
+            turn_timeout: Duration::from_secs(30 * 60),
             stderr_tail_lines: 64,
         }
     }
@@ -85,6 +89,8 @@ struct Inner {
     stderr: StderrTail,
     child: StdMutex<Option<tokio::process::Child>>,
     timeout: Duration,
+    turn_timeout: Duration,
+    activity: Notify,
     client_info: Implementation,
 }
 
@@ -158,6 +164,8 @@ impl AcpClient {
             stderr: stderr_tail.clone(),
             child: StdMutex::new(None),
             timeout: config.request_timeout,
+            turn_timeout: config.turn_timeout.max(config.request_timeout),
+            activity: Notify::new(),
             client_info: config.client_info.clone(),
         });
 
@@ -204,6 +212,60 @@ impl AcpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, AcpClientError> {
+        let (id, rx) = self.send_request(method, params)?;
+        match tokio::time::timeout(self.inner.timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(AcpClientError::Closed),
+            Err(_) => {
+                self.inner.pending.lock().unwrap().remove(&id);
+                Err(AcpClientError::Timeout(method.to_string()))
+            }
+        }
+    }
+
+    async fn request_prompt(&self, params: Value) -> Result<Value, AcpClientError> {
+        let (id, mut rx) = self.send_request("session/prompt", params)?;
+        let absolute_deadline = tokio::time::Instant::now() + self.inner.turn_timeout;
+        let idle_duration = self.inner.timeout;
+        loop {
+            let notified = self.inner.activity.notified();
+            let now = tokio::time::Instant::now();
+            if now >= absolute_deadline {
+                self.inner.pending.lock().unwrap().remove(&id);
+                return Err(AcpClientError::Timeout("session/prompt".to_string()));
+            }
+            let idle_deadline = (now + idle_duration).min(absolute_deadline);
+            tokio::select! {
+                res = &mut rx => {
+                    return match res {
+                        Ok(result) => result,
+                        Err(_) => Err(AcpClientError::Closed),
+                    };
+                }
+                _ = notified => {
+                    // Streaming updates or permission replies reset the idle budget.
+                    continue;
+                }
+                _ = tokio::time::sleep_until(idle_deadline) => {
+                    // Do not time out the agent while waiting on the operator to
+                    // answer a pending permission request.
+                    if !self.inner.pending_permissions.lock().unwrap().is_empty()
+                        && tokio::time::Instant::now() < absolute_deadline
+                    {
+                        continue;
+                    }
+                    self.inner.pending.lock().unwrap().remove(&id);
+                    return Err(AcpClientError::Timeout("session/prompt".to_string()));
+                }
+            }
+        }
+    }
+
+    fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(u64, oneshot::Receiver<Result<Value, AcpClientError>>), AcpClientError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.inner
@@ -221,14 +283,7 @@ impl AcpClient {
             self.inner.pending.lock().unwrap().remove(&id);
             return Err(err);
         }
-        match tokio::time::timeout(self.inner.timeout, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(AcpClientError::Closed),
-            Err(_) => {
-                self.inner.pending.lock().unwrap().remove(&id);
-                Err(AcpClientError::Timeout(method.to_string()))
-            }
-        }
+        Ok((id, rx))
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<(), AcpClientError> {
@@ -344,7 +399,7 @@ impl AcpClient {
             prompt,
         };
         let value = self
-            .request("session/prompt", serde_json::to_value(&request)?)
+            .request_prompt(serde_json::to_value(&request)?)
             .await?;
         Ok(serde_json::from_value(value).unwrap_or(PromptResponse { stop_reason: None }))
     }
@@ -381,6 +436,7 @@ impl AcpClient {
                 "permission request {request_id} is not pending"
             )));
         }
+        self.inner.activity.notify_waiters();
         self.send(json!({
             "jsonrpc": "2.0",
             "id": request_id,
@@ -491,6 +547,7 @@ fn dispatch_frame(inner: &Arc<Inner>, value: Value) {
                             tool_call: request.tool_call,
                             options: request.options,
                         });
+                        inner.activity.notify_waiters();
                     }
                     Err(_) => {
                         // Malformed permission request: answer cancelled so the
@@ -531,6 +588,7 @@ fn dispatch_frame(inner: &Arc<Inner>, value: Value) {
                 session_id,
                 update: crate::protocol::SessionUpdate::parse(update),
             });
+            inner.activity.notify_waiters();
         }
         // Response to one of our requests.
         (None, Some(id)) => {

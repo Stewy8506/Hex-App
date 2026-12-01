@@ -89,6 +89,31 @@ impl AcpAdapter {
             .ok_or_else(|| HarnessError::Io("no workspace for ACP session".to_string()))
     }
 
+    fn record_session_modes(
+        &self,
+        session_id: &str,
+        modes: Option<acp_client::SessionModeState>,
+    ) {
+        let Some(modes) = modes else {
+            return;
+        };
+        if !modes.available_modes.is_empty() {
+            self.capabilities.lock().unwrap().modes = true;
+        }
+        self.bus.send(HarnessEvent::ModeOptions {
+            session_id: session_id.to_string(),
+            modes: modes
+                .available_modes
+                .into_iter()
+                .map(|mode| hex_harness::ModeOption {
+                    id: mode.id,
+                    name: mode.name,
+                    description: mode.description,
+                })
+                .collect(),
+        });
+    }
+
     /// Forward parsed updates into the harness event bus.
     fn forward_updates(&self, mut rx: tokio::sync::mpsc::UnboundedReceiver<acp_client::SessionNotification>) {
         let bus = self.bus.clone();
@@ -372,20 +397,7 @@ impl HarnessAdapter for AcpAdapter {
             .new_session(&cwd)
             .await
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
-        if let Some(modes) = response.modes {
-            self.bus.send(HarnessEvent::ModeOptions {
-                session_id: response.session_id.clone(),
-                modes: modes
-                    .available_modes
-                    .into_iter()
-                    .map(|mode| hex_harness::ModeOption {
-                        id: mode.id,
-                        name: mode.name,
-                        description: mode.description,
-                    })
-                    .collect(),
-            });
-        }
+        self.record_session_modes(&response.session_id, response.modes);
         if let Some(mode) = req.mode.filter(|mode| !mode.trim().is_empty()) {
             // A stale mode id must not abort session creation: report it instead.
             if let Err(err) = client.set_mode(&response.session_id, &mode).await {
@@ -427,6 +439,7 @@ impl HarnessAdapter for AcpAdapter {
             .load_session(id, &cwd)
             .await
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
+        self.record_session_modes(&response.session_id, response.modes);
         Ok(SessionRef::new(self.instance.id.clone(), response.session_id))
     }
 

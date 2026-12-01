@@ -64,6 +64,9 @@ use crate::ui::feed::{ApprovalCard, ApprovalCardState, ApprovalVisual, MessageFe
 use crate::ui::find::{ConversationFind, FindAction, FindHandler};
 use crate::ui::message::{ActionBarHandlers, AssistantMessageView};
 use crate::ui::modals::account::{AccountAction, AccountHandler};
+use crate::ui::modals::agent_picker::{
+    AgentPickerHandler, AgentPickerInteraction, AgentPickerModal, AgentPickerRow,
+};
 use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
 };
@@ -787,6 +790,14 @@ struct AdapterModelPicker {
     instance_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BrowserTab {
+    /// A Home / New Tab surface bound to a specific harness instance.
+    NewTab { id: u64, harness_id: String },
+    /// An open conversation session tab (runs in parallel with other tabs).
+    Session { session_id: String },
+}
+
 pub struct ChatView {
     pub shell: AppShell,
     focus_handle: FocusHandle,
@@ -829,6 +840,13 @@ pub struct ChatView {
     persist_preferences: bool,
 
     sessions: lru::LruCache<String, SessionState>,
+    /// Open background tabs kept pinned outside the LRU so parallel agents
+    /// never lose feed/streaming state regardless of tab count.
+    tab_sessions: HashMap<String, SessionState>,
+    tabs: Vec<BrowserTab>,
+    active_tab_index: usize,
+    next_tab_id: u64,
+    unread_tabs: HashSet<String>,
     session_load_generation: u64,
     session_list_generation: u64,
     model_picker_generation: u64,
@@ -883,6 +901,8 @@ pub struct ChatView {
     planning: PlanningState,
     todos_expanded: bool,
     pending_planning: HashMap<String, DeferredPlanning>,
+    session_mode_options: HashMap<String, Vec<hex_harness::ModeOption>>,
+    harness_diagnostics: HashMap<hex_harness::HarnessKind, Vec<String>>,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
     reasoning_effort: String,
@@ -1185,6 +1205,8 @@ impl ChatView {
         // Honest identity until the runtime reports the real provider/model.
         shell.sidebar.provider_status.provider_name = String::new();
         shell.sidebar.provider_status.model_name = String::new();
+        shell.sidebar.active_agent_name = harness.active_instance_name();
+        shell.sidebar.active_agent_id = harness.active_id().as_str().to_string();
         shell.composer.model_pill.set_loading();
 
         let cached_models = preferences.cached_models.clone();
@@ -1206,6 +1228,7 @@ impl ChatView {
             });
         }
 
+        let active_harness_id = shell.sidebar.active_agent_id.clone();
         let mut view = Self {
             shell,
             focus_handle: cx.focus_handle(),
@@ -1267,6 +1290,14 @@ impl ChatView {
                 NonZeroUsize::new(SESSION_CACHE_CAPACITY)
                     .expect("session cache capacity must be non-zero"),
             ),
+            tab_sessions: HashMap::new(),
+            tabs: vec![BrowserTab::NewTab {
+                id: 1,
+                harness_id: active_harness_id,
+            }],
+            active_tab_index: 0,
+            next_tab_id: 2,
+            unread_tabs: HashSet::new(),
             session_load_generation: 0,
             session_list_generation: 0,
             model_picker_generation: 0,
@@ -1308,6 +1339,8 @@ impl ChatView {
             planning: PlanningState::default(),
             todos_expanded: true,
             pending_planning: HashMap::new(),
+            session_mode_options: HashMap::new(),
+            harness_diagnostics: HashMap::new(),
             model_id: None,
             model_catalog: cached_models,
             reasoning_effort: String::new(),
@@ -1470,6 +1503,9 @@ impl ChatView {
         };
         update_feed(&mut self.shell.feed);
         for (_, session) in self.sessions.iter_mut() {
+            update_feed(&mut session.feed);
+        }
+        for (_, session) in self.tab_sessions.iter_mut() {
             update_feed(&mut session.feed);
         }
         cx.notify();
@@ -3065,6 +3101,108 @@ impl ChatView {
         if self.creating_session {
             return;
         }
+        let source_session_id = self.shell.active_session_id.clone();
+        let source_adapter = source_session_id
+            .as_deref()
+            .map(|id| self.harness.adapter_for_session(id))
+            .unwrap_or_else(|| self.harness.active_adapter());
+        if source_adapter.kind() != hex_harness::HarnessKind::Hex {
+            let Some(source_id) = source_session_id else {
+                return;
+            };
+            if !source_adapter.capabilities().session_fork {
+                self.shell.feed.add_system_notice(format!(
+                    "{} does not support conversation forking.",
+                    source_adapter.instance().name
+                ));
+                cx.notify();
+                return;
+            }
+            let native_id = self
+                .harness
+                .resume_target(&source_id)
+                .map(|entry| entry.native_session_id)
+                .unwrap_or_else(|| source_id.clone());
+            let instance_id = source_adapter.instance().id.clone();
+            let instance_name = source_adapter.instance().name.clone();
+            let can_resume = source_adapter.capabilities().session_resume;
+            let seed = session_fork::build_seed(&turns, session_fork::SEED_BODY_LIMIT);
+            self.creating_session = true;
+            let generation = self.begin_session_navigation();
+            let rt = self.rt.clone();
+            let workspace = self.workspace.clone();
+            let cwd = workspace.to_string_lossy().to_string();
+            let prompt_for_restore = prompt.clone();
+            cx.spawn(async move |this, cx| {
+                let res = rt
+                    .spawn(async move {
+                        if !source_adapter.is_connected() {
+                            source_adapter.connect(&workspace).await?;
+                        }
+                        let target = hex_harness::SessionRef::new(instance_id.clone(), native_id);
+                        source_adapter
+                            .fork_session(&target)
+                            .await
+                            .map(|forked| (instance_id, forked))
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    view.creating_session = false;
+                    if view.session_load_generation != generation {
+                        return;
+                    }
+                    match res {
+                        Ok(Ok((instance_id, forked))) => {
+                            let forked_id = forked.native_session_id.clone();
+                            view.harness.record_session_on(
+                                &instance_id,
+                                &forked_id,
+                                &forked_id,
+                                can_resume,
+                            );
+                            let resp = SessionNewResponse {
+                                session_id: forked_id,
+                                cwd,
+                                model: String::new(),
+                                mode: None,
+                                provider: Some(instance_name),
+                                tools_count: None,
+                                skills_count: None,
+                                cow_backend: None,
+                                splash_text: None,
+                            };
+                            view.adopt_forked_session(resp, items, seed, prompt, title, cx);
+                        }
+                        Ok(Err(err)) => {
+                            view.shell.feed.add_system_notice(format!(
+                                "Could not fork the chat: {}",
+                                err.detail()
+                            ));
+                            if let Some((text, attachments)) = prompt_for_restore {
+                                view.attachments = attachments;
+                                view.set_editor_content(text, cx);
+                                view.sync_draft(false, cx);
+                            }
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            view.shell
+                                .feed
+                                .add_system_notice(format!("Fork task aborted: {err}"));
+                            if let Some((text, attachments)) = prompt_for_restore {
+                                view.attachments = attachments;
+                                view.set_editor_content(text, cx);
+                                view.sync_draft(false, cx);
+                            }
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         if !self.bridge.is_connected() {
             self.shell
                 .feed
@@ -3151,6 +3289,7 @@ impl ChatView {
         self.shell
             .sidebar
             .add_session(SessionItem::new(id.clone(), title.clone()).with_model(resp.model.clone()));
+        self.upsert_session_tab(id.clone(), true);
         self.shell.select_session(id.clone());
         self.reset_context_usage();
         let provider =
@@ -3231,7 +3370,7 @@ impl ChatView {
             return (String::new(), false, None);
         };
         let streaming = self.running_turns.contains(session_id);
-        let Some(state) = self.sessions.peek(session_id) else {
+        let Some(state) = self.cached_session_peek(session_id) else {
             return (String::new(), streaming, None);
         };
         let answer = state
@@ -3269,7 +3408,7 @@ impl ChatView {
             ActiveModal::QuickAsk(modal) => modal
                 .session_id
                 .as_deref()
-                .and_then(|id| self.sessions.peek(id))
+                .and_then(|id| self.cached_session_peek(id))
                 .map(|state| state.feed.revision())
                 .unwrap_or(0),
             _ => 0,
@@ -3389,7 +3528,7 @@ impl ChatView {
         let Some(session_id) = session_id else {
             return;
         };
-        let Some(state) = self.sessions.pop(&session_id) else {
+        let Some(state) = self.pop_cached_session(&session_id) else {
             self.shell.dismiss_modal();
             cx.notify();
             return;
@@ -3424,6 +3563,7 @@ impl ChatView {
             .sidebar
             .add_session(SessionItem::new(session_id.clone(), title).with_model(model.clone()));
         self.shell.select_session(session_id.clone());
+        self.upsert_session_tab(session_id, false);
         self.reset_context_usage();
         self.update_model_identity(model, state.current_provider.clone());
         self.session_mode = state.mode;
@@ -3444,7 +3584,7 @@ impl ChatView {
         self.shell.dismiss_modal();
         if let Some(id) = session_id {
             let was_running = self.running_turns.remove(&id);
-            self.sessions.pop(&id);
+            self.pop_cached_session(&id);
             self.turn_assistants.remove(&id);
             self.discard_runtime_session(id, was_running, cx);
         }
@@ -4773,6 +4913,15 @@ impl ChatView {
         self.begin_session_navigation();
         self.clear_session_transition(cx);
         self.sessions.clear();
+        self.tab_sessions.clear();
+        self.unread_tabs.clear();
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs = vec![BrowserTab::NewTab {
+            id: tab_id,
+            harness_id: self.harness.active_id().as_str().to_string(),
+        }];
+        self.active_tab_index = 0;
         self.pending_planning.clear();
         self.planning = PlanningState::default();
         self.todos_expanded = true;
@@ -4984,6 +5133,24 @@ impl ChatView {
                         }
                     }
                 }
+                // Preserve non-HEX sessions (Claude, Codex, ACP) that the HEX
+                // runtime's `session/list` does not know about.
+                let existing_non_hex: Vec<SessionItem> = view
+                    .shell
+                    .sidebar
+                    .session_list
+                    .sessions
+                    .iter()
+                    .filter(|session| {
+                        !listed_ids.contains(&session.id)
+                            && !view.harness.is_hex_session(&session.id)
+                    })
+                    .cloned()
+                    .collect();
+                for session in existing_non_hex {
+                    listed_ids.insert(session.id.clone());
+                    sessions.push(session);
+                }
                 sessions.sort_by(|a, b| {
                     b.is_pinned
                         .cmp(&a.is_pinned)
@@ -4999,7 +5166,9 @@ impl ChatView {
                 let stale: Vec<String> = view
                     .sessions
                     .iter()
-                    .filter(|(id, _)| !listed_ids.contains(*id))
+                    .filter(|(id, _)| {
+                        !listed_ids.contains(*id) && view.harness.is_hex_session(id)
+                    })
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in stale {
@@ -5361,7 +5530,11 @@ impl ChatView {
             | AcpEvent::TurnComplete { session_id }
             | AcpEvent::ToolCall { session_id, .. }
             | AcpEvent::ToolResult { session_id, .. }
+            | AcpEvent::PermissionRequest { session_id, .. }
             | AcpEvent::ApprovalRequest { session_id, .. }
+            | AcpEvent::PlanEntries { session_id, .. }
+            | AcpEvent::ModeOptions { session_id, .. }
+            | AcpEvent::CurrentMode { session_id, .. }
             | AcpEvent::ModeChanged { session_id, .. }
             | AcpEvent::SessionTitleUpdated { session_id, .. }
             | AcpEvent::TodosUpdated { session_id, .. }
@@ -5374,11 +5547,18 @@ impl ChatView {
 
         let Some(sid) = session_id else {
             if let AcpEvent::Connected {
+                kind,
                 server_name,
                 server_version,
                 ..
             } = &event
             {
+                if *kind != hex_harness::HarnessKind::Hex {
+                    self.shell.sidebar.provider_status.provider_name = server_name.clone();
+                    self.shell.handle_acp_event(event);
+                    self.sync_transport_state();
+                    return;
+                }
                 self.server_version = Some(format!("{server_name} {server_version}"));
                 self.refresh_extensions(cx);
                 if !self.extensions_page.discovery_loaded {
@@ -5402,14 +5582,52 @@ impl ChatView {
                     self.refresh_cloud_tasks(cx);
                 }
             }
-            if let AcpEvent::Disconnected { reason, .. } = &event {
-                self.shell.feed.add_system_notice(format!(
-                    "Connection to the HEX runtime was lost ({reason}); reconnecting…"
-                ));
-                self.sidebar_processes.clear();
-                self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
-                self.shell.handle_acp_event(event);
-                self.begin_supervision(cx);
+            if let AcpEvent::Disconnected { kind, reason } = &event {
+                if *kind == hex_harness::HarnessKind::Hex {
+                    self.shell.feed.add_system_notice(format!(
+                        "Connection to the HEX runtime was lost ({reason}); reconnecting…"
+                    ));
+                    self.sidebar_processes.clear();
+                    self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
+                    self.shell.handle_acp_event(event);
+                    self.begin_supervision(cx);
+                } else {
+                    self.settle_harness_disconnect(*kind, reason, cx);
+                }
+                return;
+            }
+            if let AcpEvent::Diagnostic { kind, line } = &event {
+                let history = self.harness_diagnostics.entry(*kind).or_default();
+                history.push(line.clone());
+                if history.len() > 64 {
+                    let overflow = history.len() - 64;
+                    history.drain(..overflow);
+                }
+                if *kind != hex_harness::HarnessKind::Hex
+                    && (line.starts_with("Could not ")
+                        || line.starts_with("unreadable ")
+                        || line.contains("error")
+                        || line.contains("Error"))
+                {
+                    self.shell.feed.add_system_notice(format!(
+                        "{}: {line}",
+                        kind.display_name()
+                    ));
+                    cx.notify();
+                }
+                return;
+            }
+            if let AcpEvent::Auth(state) = &event {
+                if !state.signed_in {
+                    if let Some(detail) = &state.detail {
+                        self.shell.feed.add_system_notice(format!(
+                            "{} authentication required: {detail}",
+                            state.provider
+                        ));
+                    }
+                }
+                self.sync_transport_state();
+                cx.notify();
                 return;
             }
             if let AcpEvent::ExtensionsChanged { .. } = &event {
@@ -5441,60 +5659,106 @@ impl ChatView {
             ..
         } = event
         {
-            let owns_request = self.shell.active_session_id.as_deref() == Some(session_id.as_str())
-                || self.sessions.peek(&session_id).is_some();
-            if !owns_request {
-                // Forwarding would let the shell open its own approval modal;
-                // the owning window handles this request instead.
-                self.sync_transport_state();
-                return;
-            }
-            let mut modal = ToolApprovalModal::new(
-                approval_id.clone(),
-                tool_name.clone(),
-                command.clone(),
-                risk_level.clone(),
-            );
-            modal.session_id = Some(session_id.clone());
-            if let Some(desc) = description.clone() {
-                modal = modal.with_description(desc);
-            }
-            self.shell.open_approval(modal);
-            self.notify_approval_needed(&tool_name, &command, description.as_deref());
-
-            let summary_source = if command.trim().is_empty() {
-                description.as_deref().unwrap_or_default()
-            } else {
-                command.as_str()
-            };
-            let summary: String = summary_source.chars().take(200).collect();
-            let summary = if summary.trim().is_empty() {
-                tool_name.clone()
-            } else {
-                summary
-            };
-            let feed: &mut MessageFeed =
-                if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
-                    &mut self.shell.feed
-                } else {
-                    match self.sessions.get_mut(&session_id) {
-                        Some(state) => &mut state.feed,
-                        None => {
-                            // Defensive: an owned request always has a feed
-                            // (the active feed or a saved session), so this
-                            // arm should not be reachable.
-                            self.sync_transport_state();
-                            return;
-                        }
-                    }
-                };
-            feed.add_approval_card(ApprovalCard::new(
+            self.open_harness_approval(
+                session_id,
                 approval_id,
                 tool_name,
-                summary,
                 risk_level,
-            ));
+                command,
+                description,
+            );
+            return;
+        }
+
+        if let AcpEvent::PermissionRequest {
+            session_id,
+            request_id,
+            title,
+            detail,
+            options,
+        } = event
+        {
+            let command = detail.clone().unwrap_or_else(|| title.clone());
+            let description = if options.is_empty() {
+                detail
+            } else {
+                let labels = options
+                    .iter()
+                    .map(|option| option.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                Some(match detail {
+                    Some(text) if !text.is_empty() => format!("{text}\nOptions: {labels}"),
+                    _ => format!("Options: {labels}"),
+                })
+            };
+            self.open_harness_approval(
+                session_id,
+                request_id,
+                title,
+                "R3".to_string(),
+                command,
+                description,
+            );
+            return;
+        }
+
+        if let AcpEvent::ModeOptions { session_id, modes } = event {
+            self.session_mode_options.insert(session_id, modes);
             self.sync_transport_state();
+            cx.notify();
+            return;
+        }
+
+        if let AcpEvent::CurrentMode {
+            session_id,
+            mode_id,
+        } = event
+        {
+            let mapped = match mode_id.as_str() {
+                "plan" => SessionMode::Plan,
+                "code" => SessionMode::Code,
+                "chat" => SessionMode::Chat,
+                _ => SessionMode::Agent,
+            };
+            self.apply_session_mode(&session_id, mapped);
+            self.sync_transport_state();
+            cx.notify();
+            return;
+        }
+
+        if let AcpEvent::PlanEntries {
+            session_id,
+            entries,
+        } = event
+        {
+            let todos = entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| TodoItem {
+                    id: format!("plan_{index}"),
+                    content: entry.content,
+                    status: match entry.status {
+                        hex_harness::PlanEntryStatus::Pending => {
+                            hex_protocol::models::TodoStatus::Pending
+                        }
+                        hex_harness::PlanEntryStatus::InProgress => {
+                            hex_protocol::models::TodoStatus::InProgress
+                        }
+                        hex_harness::PlanEntryStatus::Completed => {
+                            hex_protocol::models::TodoStatus::Completed
+                        }
+                        hex_harness::PlanEntryStatus::Failed => {
+                            hex_protocol::models::TodoStatus::Cancelled
+                        }
+                    },
+                    parent: None,
+                    updated_at: None,
+                })
+                .collect();
+            self.apply_todo_snapshot(&session_id, todos);
+            self.sync_transport_state();
+            cx.notify();
             return;
         }
 
@@ -5602,7 +5866,9 @@ impl ChatView {
         {
             let feed: &mut MessageFeed = if is_active {
                 &mut self.shell.feed
-            } else if let Some(state) = self.sessions.get_mut(&sid) {
+            } else if let Some(state) =
+                Self::cached_session_mut_parts(&mut self.tab_sessions, &mut self.sessions, &sid)
+            {
                 &mut state.feed
             } else {
                 self.sync_transport_state();
@@ -5732,7 +5998,7 @@ impl ChatView {
             if was_empty || was_complete != now_complete {
                 self.todos_expanded = !now_complete;
             }
-        } else if let Some(state) = self.sessions.get_mut(session_id) {
+        } else if let Some(state) = self.cached_session_mut(session_id) {
             state.planning.todos = todos;
         } else {
             self.deferred_planning(session_id).state.todos = todos;
@@ -5744,7 +6010,7 @@ impl ChatView {
             self.shell
                 .feed
                 .add_plan_artifact(PlanArtifactCard::new(plan));
-        } else if let Some(state) = self.sessions.get_mut(session_id) {
+        } else if let Some(state) = self.cached_session_mut(session_id) {
             state.feed.add_plan_artifact(PlanArtifactCard::new(plan));
         } else {
             self.deferred_planning(session_id).plans.push(plan);
@@ -5755,7 +6021,7 @@ impl ChatView {
         let session_id = request.session_id.clone();
         let replaced = if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
             self.planning.request_clarification(request)
-        } else if let Some(state) = self.sessions.get_mut(&session_id) {
+        } else if let Some(state) = self.cached_session_mut(&session_id) {
             state.planning.request_clarification(request)
         } else {
             self.deferred_planning(&session_id)
@@ -5778,7 +6044,7 @@ impl ChatView {
     fn record_clarify_outcome(&mut self, session_id: &str, card: ClarifyCard) {
         if self.shell.active_session_id.as_deref() == Some(session_id) {
             self.shell.feed.add_clarify_card(card);
-        } else if let Some(state) = self.sessions.get_mut(session_id) {
+        } else if let Some(state) = self.cached_session_mut(session_id) {
             state.feed.add_clarify_card(card);
         } else {
             self.deferred_planning(session_id)
@@ -5790,7 +6056,7 @@ impl ChatView {
     fn finish_clarification(&mut self, session_id: &str, clarify_id: &str) -> bool {
         if self.shell.active_session_id.as_deref() == Some(session_id) {
             self.planning.finish_clarification(clarify_id)
-        } else if let Some(state) = self.sessions.get_mut(session_id) {
+        } else if let Some(state) = self.cached_session_mut(session_id) {
             state.planning.finish_clarification(clarify_id)
         } else {
             self.pending_planning
@@ -5805,7 +6071,7 @@ impl ChatView {
                 .clarification
                 .take()
                 .map(|state| state.request)
-        } else if let Some(state) = self.sessions.get_mut(session_id) {
+        } else if let Some(state) = self.cached_session_mut(session_id) {
             state
                 .planning
                 .clarification
@@ -5831,15 +6097,146 @@ impl ChatView {
     fn sync_transport_state(&mut self) {
         let running = self.active_turn_running();
         self.shell.composer.set_streaming(running);
-        self.shell.sidebar.provider_status.state = if self.supervisor_active {
+        let adapter_connected = match self.shell.active_session_id.as_deref() {
+            Some(sid) if !self.harness.is_hex_session(sid) => {
+                self.harness.adapter_for_session(sid).is_connected()
+            }
+            _ if !self.harness.is_hex_active() => self.harness.active_adapter().is_connected(),
+            _ => self.bridge.is_connected(),
+        };
+        let is_hex_context = match self.shell.active_session_id.as_deref() {
+            Some(sid) => self.harness.is_hex_session(sid),
+            None => self.harness.is_hex_active(),
+        };
+        self.shell.sidebar.provider_status.state = if is_hex_context && self.supervisor_active {
             ProviderState::Reconnecting
-        } else if !self.bridge.is_connected() {
+        } else if !adapter_connected {
             ProviderState::Offline
         } else if running {
             ProviderState::Generating
         } else {
             ProviderState::Connected
         };
+    }
+
+    fn open_harness_approval(
+        &mut self,
+        session_id: String,
+        approval_id: String,
+        tool_name: String,
+        risk_level: String,
+        command: String,
+        description: Option<String>,
+    ) {
+        let owns_request = self.shell.active_session_id.as_deref() == Some(session_id.as_str())
+            || self.cached_session_exists(&session_id);
+        if !owns_request {
+            self.sync_transport_state();
+            return;
+        }
+        let mut modal = ToolApprovalModal::new(
+            approval_id.clone(),
+            tool_name.clone(),
+            command.clone(),
+            risk_level.clone(),
+        );
+        modal.session_id = Some(session_id.clone());
+        if let Some(desc) = description.clone() {
+            modal = modal.with_description(desc);
+        }
+        self.shell.open_approval(modal);
+        self.notify_approval_needed(&tool_name, &command, description.as_deref());
+
+        let summary_source = if command.trim().is_empty() {
+            description.as_deref().unwrap_or_default()
+        } else {
+            command.as_str()
+        };
+        let summary: String = summary_source.chars().take(200).collect();
+        let summary = if summary.trim().is_empty() {
+            tool_name.clone()
+        } else {
+            summary
+        };
+        let feed: &mut MessageFeed =
+            if self.shell.active_session_id.as_deref() == Some(session_id.as_str()) {
+                &mut self.shell.feed
+            } else {
+                match self.cached_session_mut(&session_id) {
+                    Some(state) => &mut state.feed,
+                    None => {
+                        self.sync_transport_state();
+                        return;
+                    }
+                }
+            };
+        feed.add_approval_card(ApprovalCard::new(
+            approval_id,
+            tool_name,
+            summary,
+            risk_level,
+        ));
+        self.sync_transport_state();
+    }
+
+    fn settle_harness_disconnect(
+        &mut self,
+        kind: hex_harness::HarnessKind,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let affected_turns: Vec<String> = self
+            .running_turns
+            .iter()
+            .filter(|sid| self.harness.kind_for_session(sid) == kind)
+            .cloned()
+            .collect();
+        for sid in &affected_turns {
+            self.running_turns.remove(sid);
+            self.turn_started.remove(sid);
+            let elapsed = self
+                .thought_starts
+                .remove(sid)
+                .map(|start| start.elapsed().as_secs_f64());
+            let assistant_id = self.turn_assistants.remove(sid);
+            let dismissed = self.shell.dismiss_approvals_for_session(sid);
+            if self.shell.active_session_id.as_deref() == Some(sid.as_str()) {
+                self.shell.feed.finish_streaming();
+                if let Some(assistant) = assistant_id
+                    .as_deref()
+                    .and_then(|id| find_assistant_mut(&mut self.shell.feed, id))
+                {
+                    assistant.finish_work(elapsed);
+                    self.shell.feed.mark_changed();
+                }
+                for approval_id in dismissed {
+                    self.shell
+                        .feed
+                        .update_approval_state(&approval_id, ApprovalCardState::Denied);
+                }
+            } else if let Some(state) = self.cached_session_mut(sid) {
+                state.feed.finish_streaming();
+                if let Some(assistant) = assistant_id
+                    .as_deref()
+                    .and_then(|id| find_assistant_mut(&mut state.feed, id))
+                {
+                    assistant.finish_work(elapsed);
+                    state.feed.mark_changed();
+                }
+                for approval_id in dismissed {
+                    state
+                        .feed
+                        .update_approval_state(&approval_id, ApprovalCardState::Denied);
+                }
+            }
+            self.close_clarification(sid, format!("{} disconnected.", kind.display_name()));
+        }
+        self.shell.feed.add_system_notice(format!(
+            "{} disconnected ({reason}).",
+            kind.display_name()
+        ));
+        self.sync_transport_state();
+        cx.notify();
     }
 
     fn active_turn_running(&self) -> bool {
@@ -6056,24 +6453,104 @@ impl ChatView {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
+    fn session_is_tab_open(&self, session_id: &str) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| matches!(tab, BrowserTab::Session { session_id: id } if id == session_id))
+    }
+
+    fn cached_session_exists(&self, session_id: &str) -> bool {
+        self.tab_sessions.contains_key(session_id) || self.sessions.peek(session_id).is_some()
+    }
+
+    fn cached_session_peek(&self, session_id: &str) -> Option<&SessionState> {
+        self.tab_sessions
+            .get(session_id)
+            .or_else(|| self.sessions.peek(session_id))
+    }
+
+    fn cached_session_mut_parts<'a>(
+        tab_sessions: &'a mut HashMap<String, SessionState>,
+        sessions: &'a mut lru::LruCache<String, SessionState>,
+        session_id: &str,
+    ) -> Option<&'a mut SessionState> {
+        if let Some(state) = tab_sessions.get_mut(session_id) {
+            Some(state)
+        } else {
+            sessions.get_mut(session_id)
+        }
+    }
+
+    fn cached_session_mut(&mut self, session_id: &str) -> Option<&mut SessionState> {
+        Self::cached_session_mut_parts(&mut self.tab_sessions, &mut self.sessions, session_id)
+    }
+
+    fn pop_cached_session(&mut self, session_id: &str) -> Option<SessionState> {
+        self.tab_sessions
+            .remove(session_id)
+            .or_else(|| self.sessions.pop(session_id))
+    }
+
+    fn sync_sidebar_agent_pill(&mut self) {
+        self.shell.sidebar.active_agent_name = self.harness.active_instance_name();
+        self.shell.sidebar.active_agent_id = self.harness.active_id().as_str().to_string();
+    }
+
+    fn upsert_session_tab(&mut self, session_id: String, force_new_tab: bool) {
+        if let Some(existing) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, BrowserTab::Session { session_id: id } if id == &session_id))
+        {
+            self.active_tab_index = existing;
+            self.unread_tabs.remove(&session_id);
+            return;
+        }
+        if !force_new_tab {
+            if let Some(BrowserTab::NewTab { .. }) = self.tabs.get(self.active_tab_index) {
+                self.tabs[self.active_tab_index] = BrowserTab::Session {
+                    session_id: session_id.clone(),
+                };
+                self.unread_tabs.remove(&session_id);
+                return;
+            }
+        }
+        let insert_at = if self.tabs.is_empty() {
+            0
+        } else {
+            (self.active_tab_index + 1).min(self.tabs.len())
+        };
+        self.tabs.insert(
+            insert_at,
+            BrowserTab::Session {
+                session_id: session_id.clone(),
+            },
+        );
+        self.active_tab_index = insert_at;
+        self.unread_tabs.remove(&session_id);
+    }
+
     fn save_active_session(&mut self) {
         if let Some(current) = self.shell.active_session_id.clone() {
             let feed = std::mem::replace(&mut self.shell.feed, MessageFeed::new());
             let draft = self.content.clone();
             let attachments = self.attachments.clone();
-            self.sessions.put(
-                current,
-                SessionState {
-                    feed,
-                    draft,
-                    attachments,
-                    model_id: self.model_id.clone(),
-                    current_model: self.current_model.clone(),
-                    current_provider: self.current_provider.clone(),
-                    mode: self.session_mode,
-                    planning: std::mem::take(&mut self.planning),
-                },
-            );
+            let state = SessionState {
+                feed,
+                draft,
+                attachments,
+                model_id: self.model_id.clone(),
+                current_model: self.current_model.clone(),
+                current_provider: self.current_provider.clone(),
+                mode: self.session_mode,
+                planning: std::mem::take(&mut self.planning),
+            };
+            if self.session_is_tab_open(&current) {
+                self.sessions.pop(&current);
+                self.tab_sessions.insert(current, state);
+            } else {
+                self.sessions.put(current, state);
+            }
         }
     }
 
@@ -6120,8 +6597,10 @@ impl ChatView {
         let id = resp.session_id.clone();
         // Route this UI session to the harness instance that owns it; only
         // harnesses that advertise resume may claim it.
-        let resume = self.harness.active_capabilities().session_resume;
-        self.harness.record_session(&id, &id, resume);
+        if self.harness.resume_target(&id).is_none() {
+            let resume = self.harness.active_capabilities().session_resume;
+            self.harness.record_session(&id, &id, resume);
+        }
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
         self.adopt_planning_updates(&id);
@@ -6131,6 +6610,9 @@ impl ChatView {
                 .with_model(resp.model.clone())
                 .with_cwd(resp.cwd.clone()),
         );
+        if opens_view {
+            self.upsert_session_tab(id.clone(), false);
+        }
         self.shell.select_session(id);
         let provider =
             self.provider_for_model(&resp.model, resp.provider.clone().unwrap_or_default());
@@ -6183,7 +6665,9 @@ impl ChatView {
         self.save_active_session();
         let id = load.session_id.clone();
         // A resumed session keeps its routing entry on its owning harness.
-        self.harness.record_session(&id, &id, true);
+        if self.harness.resume_target(&id).is_none() {
+            self.harness.record_session(&id, &id, true);
+        }
         self.running_turns.remove(&id);
         self.turn_assistants.remove(&id);
         self.shell.feed = feed;
@@ -6236,6 +6720,7 @@ impl ChatView {
         };
         item.message_count = item.message_count.max(load.page.history_count);
         self.shell.sidebar.add_session(item);
+        self.upsert_session_tab(id.clone(), false);
         self.shell.select_session(id.clone());
         let loaded_cwd = (!load.cwd.trim().is_empty()).then_some(load.cwd.as_str());
         self.shell.sidebar.collapse_projects_except(loaded_cwd);
@@ -6332,7 +6817,7 @@ impl ChatView {
             current_provider,
             mode,
             planning,
-        }) = self.sessions.pop(&id)
+        }) = self.pop_cached_session(&id)
         {
             if was_home {
                 self.trigger_home_to_chat_transition();
@@ -6354,6 +6839,7 @@ impl ChatView {
                 self.current_model.clone(),
                 self.current_provider.clone(),
             );
+            self.upsert_session_tab(id.clone(), false);
             self.shell.select_session(id.clone());
             self.reset_context_usage();
             self.restore_draft(&id, cx);
@@ -6363,7 +6849,84 @@ impl ChatView {
             cx.notify();
             return;
         }
-        // Never hydrated in this process: resume from durable backend history.
+        // Never hydrated in this process: resume from durable backend history
+        // or the owning non-HEX harness adapter.
+        if !self.harness.is_hex_session(&id) {
+            let adapter = self.harness.adapter_for_session(&id);
+            if !adapter.capabilities().session_resume || self.harness.needs_transcript_replay(&id) {
+                self.show_home = was_home;
+                self.shell.feed.add_system_notice(format!(
+                    "{} cannot resume this session after restart — start a new session to continue.",
+                    adapter.instance().name
+                ));
+                cx.notify();
+                return;
+            }
+            let native_id = self
+                .harness
+                .resume_target(&id)
+                .map(|entry| entry.native_session_id)
+                .unwrap_or_else(|| id.clone());
+            if was_home {
+                self.trigger_home_to_chat_transition();
+            }
+            self.deferred_session_transition = Some(transition);
+            let rt = self.rt.clone();
+            let workspace = self.workspace.clone();
+            let instance_name = adapter.instance().name.clone();
+            let ui_id = id.clone();
+            cx.spawn(async move |this, cx| {
+                let res = rt
+                    .spawn(async move {
+                        if !adapter.is_connected() {
+                            adapter.connect(&workspace).await?;
+                        }
+                        adapter.load_session(&native_id).await
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    if view.session_load_generation != generation {
+                        return;
+                    }
+                    match res {
+                        Ok(Ok(_session)) => {
+                            view.deferred_session_transition = None;
+                            view.save_active_session();
+                            view.shell.feed = MessageFeed::new();
+                            view.force_feed_resync();
+                            view.adopt_planning_updates(&ui_id);
+                            view.reset_editor(cx);
+                            view.upsert_session_tab(ui_id.clone(), false);
+                            view.shell.select_session(ui_id.clone());
+                            view.reset_context_usage();
+                            view.update_model_identity(String::new(), instance_name);
+                            view.restore_draft(&ui_id, cx);
+                            view.show_home = false;
+                            view.sync_transport_state();
+                            cx.notify();
+                        }
+                        Ok(Err(err)) => {
+                            view.deferred_session_transition = None;
+                            view.shell.feed.add_system_notice(format!(
+                                "Could not resume session {ui_id}: {}",
+                                err.detail()
+                            ));
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            view.deferred_session_transition = None;
+                            view.shell.feed.add_system_notice(format!(
+                                "Could not resume session {ui_id}: {err}"
+                            ));
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         if !self.bridge.is_connected() {
             self.show_home = was_home;
             let message =
@@ -6859,13 +7422,22 @@ impl ChatView {
         self.render_composer(theme, window, cx, ComposerVariant::Home)
     }
 
-    fn request_new_chat(&mut self, cx: &mut Context<Self>) {
-        if self.creating_session {
-            return;
+    fn clear_feature_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.show_teams {
+            self.close_teams(cx);
         }
-        self.begin_session_navigation();
-        self.clear_session_transition(cx);
-        self.save_active_session();
+        if self.show_notebooks {
+            self.close_notebooks(cx);
+        }
+        if self.show_extensions {
+            self.close_extensions(cx);
+        }
+        if self.show_tasks {
+            self.close_tasks(cx);
+        }
+    }
+
+    fn reset_home_surface(&mut self, cx: &mut Context<Self>) {
         self.pending_edit_resend = None;
         self.shell.active_session_id = None;
         self.shell.sidebar.session_list.selected_session_id = None;
@@ -6896,6 +7468,487 @@ impl ChatView {
         }
         self.sync_transport_state();
         cx.notify();
+    }
+
+    fn activate_tab_harness(&mut self, harness_id: &str, cx: &mut Context<Self>) {
+        if harness_id.is_empty()
+            || harness_id == self.harness.active_id().as_str()
+            || !self.harness.contains(harness_id)
+        {
+            return;
+        }
+        let id = hex_harness::HarnessInstanceId::new(harness_id);
+        self.harness.set_active(&id);
+        self.preferences.harness_instance = harness_id.to_string();
+        self.sync_sidebar_agent_pill();
+        self.apply_harness_gating(cx);
+        self.start_backend(cx);
+    }
+
+    fn request_new_chat(&mut self, cx: &mut Context<Self>) {
+        if self.creating_session {
+            return;
+        }
+        self.begin_session_navigation();
+        self.clear_session_transition(cx);
+        self.save_active_session();
+        if !matches!(
+            self.tabs.get(self.active_tab_index),
+            Some(BrowserTab::NewTab { .. })
+        ) {
+            if let Some(existing_new) = self
+                .tabs
+                .iter()
+                .position(|tab| matches!(tab, BrowserTab::NewTab { .. }))
+            {
+                self.active_tab_index = existing_new;
+                if let Some(BrowserTab::NewTab { harness_id, .. }) =
+                    self.tabs.get_mut(self.active_tab_index)
+                {
+                    *harness_id = self.harness.active_id().as_str().to_string();
+                }
+            } else {
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                let insert_at = if self.tabs.is_empty() {
+                    0
+                } else {
+                    (self.active_tab_index + 1).min(self.tabs.len())
+                };
+                self.tabs.insert(
+                    insert_at,
+                    BrowserTab::NewTab {
+                        id,
+                        harness_id: self.harness.active_id().as_str().to_string(),
+                    },
+                );
+                self.active_tab_index = insert_at;
+            }
+        }
+        self.reset_home_surface(cx);
+    }
+
+    fn open_new_tab(&mut self, cx: &mut Context<Self>) {
+        if self.creating_session {
+            return;
+        }
+        self.clear_feature_overlays(cx);
+        self.begin_session_navigation();
+        self.clear_session_transition(cx);
+        self.save_active_session();
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let insert_at = if self.tabs.is_empty() {
+            0
+        } else {
+            (self.active_tab_index + 1).min(self.tabs.len())
+        };
+        self.tabs.insert(
+            insert_at,
+            BrowserTab::NewTab {
+                id,
+                harness_id: self.harness.active_id().as_str().to_string(),
+            },
+        );
+        self.active_tab_index = insert_at;
+        self.reset_home_surface(cx);
+    }
+
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() || self.creating_session {
+            return;
+        }
+        self.clear_feature_overlays(cx);
+        match self.tabs[index].clone() {
+            BrowserTab::Session { session_id } => {
+                self.active_tab_index = index;
+                self.unread_tabs.remove(&session_id);
+                if self.shell.active_session_id.as_deref() == Some(session_id.as_str())
+                    && self.show_home
+                {
+                    self.show_home = false;
+                    cx.notify();
+                } else {
+                    self.switch_session(session_id, cx);
+                }
+            }
+            BrowserTab::NewTab { harness_id, .. } => {
+                if index == self.active_tab_index
+                    && self.show_home
+                    && self.shell.active_session_id.is_none()
+                {
+                    cx.notify();
+                    return;
+                }
+                self.begin_session_navigation();
+                self.clear_session_transition(cx);
+                self.save_active_session();
+                self.active_tab_index = index;
+                self.activate_tab_harness(&harness_id, cx);
+                self.reset_home_surface(cx);
+            }
+        }
+    }
+
+    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() || self.creating_session {
+            return;
+        }
+        let was_active = index == self.active_tab_index;
+        let removed = self.tabs.remove(index);
+        if let BrowserTab::Session { ref session_id } = removed {
+            self.unread_tabs.remove(session_id);
+            if was_active {
+                self.save_active_session();
+            } else if let Some(state) = self.tab_sessions.remove(session_id) {
+                self.sessions.put(session_id.clone(), state);
+            }
+        }
+        if self.tabs.is_empty() {
+            if !was_active {
+                self.save_active_session();
+            }
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            self.tabs.push(BrowserTab::NewTab {
+                id,
+                harness_id: self.harness.active_id().as_str().to_string(),
+            });
+            self.active_tab_index = 0;
+            self.reset_home_surface(cx);
+            return;
+        }
+        if index < self.active_tab_index {
+            self.active_tab_index -= 1;
+            cx.notify();
+            return;
+        }
+        if !was_active {
+            cx.notify();
+            return;
+        }
+        let next_index = index.min(self.tabs.len() - 1);
+        match self.tabs[next_index].clone() {
+            BrowserTab::Session { session_id } => {
+                self.active_tab_index = next_index;
+                self.unread_tabs.remove(&session_id);
+                self.switch_session(session_id, cx);
+            }
+            BrowserTab::NewTab { harness_id, .. } => {
+                self.begin_session_navigation();
+                self.clear_session_transition(cx);
+                self.active_tab_index = next_index;
+                self.activate_tab_harness(&harness_id, cx);
+                self.reset_home_surface(cx);
+            }
+        }
+    }
+
+    fn cycle_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let len = self.tabs.len() as isize;
+        let target = (self.active_tab_index as isize + delta).rem_euclid(len) as usize;
+        self.select_tab(target, cx);
+    }
+
+    fn session_has_pending_approval(&self, session_id: &str) -> bool {
+        let matches_modal = |modal: &ActiveModal| match modal {
+            ActiveModal::Approval(approval) => approval.session_id.as_deref() == Some(session_id),
+            _ => false,
+        };
+        matches_modal(&self.shell.active_modal) || self.shell.modal_queue.iter().any(matches_modal)
+    }
+
+    fn harness_kind_icon(kind: hex_harness::HarnessKind) -> &'static str {
+        match kind {
+            hex_harness::HarnessKind::Hex => "hex",
+            hex_harness::HarnessKind::Claude => "sparkles",
+            hex_harness::HarnessKind::Codex => "terminal",
+            hex_harness::HarnessKind::Acp => "bolt",
+        }
+    }
+
+    fn short_agent_label(name: &str) -> &str {
+        if name.len() <= 8 {
+            name
+        } else {
+            name.split_whitespace().next().unwrap_or(name)
+        }
+    }
+
+    fn render_tab_strip(
+        &self,
+        theme: &HermesTheme,
+        drag_selector: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let show_close = self.tabs.len() > 1
+            || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
+        let reduced_motion = motion::MotionSystem::is_reduced(cx);
+        let mut row = div()
+            .debug_selector(|| "browser_tab_strip".to_string())
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .pl(px(6.0))
+            .pr(px(4.0))
+            .overflow_hidden();
+
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let is_active = idx == self.active_tab_index
+                && !self.show_teams
+                && !self.show_notebooks
+                && !self.show_extensions
+                && !self.show_tasks;
+            let (title, icon_name, agent_tag, running, needs_approval, unread, tooltip_text) =
+                match tab {
+                    BrowserTab::Session { session_id } => {
+                        let title = self
+                            .shell
+                            .sidebar
+                            .session_list
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == *session_id)
+                            .map(|s| s.title.clone())
+                            .unwrap_or_else(|| "New thread".to_string());
+                        let adapter = self.harness.adapter_for_session(session_id);
+                        let inst = adapter.instance();
+                        let kind = inst.kind;
+                        let tag = (kind != hex_harness::HarnessKind::Hex)
+                            .then(|| Self::short_agent_label(&inst.name).to_string());
+                        let tip = format!("{} · {}", title, inst.name);
+                        (
+                            title,
+                            Self::harness_kind_icon(kind),
+                            tag,
+                            self.running_turns.contains(session_id),
+                            self.session_has_pending_approval(session_id),
+                            self.unread_tabs.contains(session_id),
+                            tip,
+                        )
+                    }
+                    BrowserTab::NewTab { harness_id, .. } => {
+                        let inst = self
+                            .harness
+                            .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
+                            .map(|a| a.instance().clone());
+                        let (kind, name) = inst
+                            .map(|i| (i.kind, i.name))
+                            .unwrap_or((hex_harness::HarnessKind::Hex, "HEX Agent".to_string()));
+                        let title = if kind == hex_harness::HarnessKind::Hex {
+                            "New chat".to_string()
+                        } else {
+                            format!("New · {}", Self::short_agent_label(&name))
+                        };
+                        (
+                            title,
+                            Self::harness_kind_icon(kind),
+                            None,
+                            false,
+                            false,
+                            false,
+                            format!("New tab · {name}"),
+                        )
+                    }
+                };
+
+            let status_indicator: AnyElement = if running {
+                if reduced_motion {
+                    div()
+                        .flex_none()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .text_color(theme.accent_blue)
+                        .child(motion::spinner_frame(Duration::ZERO).to_string())
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .text_color(theme.accent_blue)
+                        .with_animation(
+                            SharedString::from(format!("tab_spin_{idx}")),
+                            Animation::new(motion::SPIN_PERIOD).repeat(),
+                            |el, phase| {
+                                let elapsed = Duration::from_secs_f32(
+                                    phase * motion::SPIN_PERIOD.as_secs_f32(),
+                                );
+                                el.child(motion::spinner_frame(elapsed).to_string())
+                            },
+                        )
+                        .into_any_element()
+                }
+            } else if needs_approval {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.5)).rounded_full().bg(theme.warning_amber))
+                    .into_any_element()
+            } else if unread {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.5)).rounded_full().bg(theme.accent_blue))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ui::icon_svg(icon_name, 12.0).text_color(if is_active {
+                        theme.accent_blue
+                    } else {
+                        theme.mockup_text_dim
+                    }))
+                    .into_any_element()
+            };
+
+            let mut tab_el = div()
+                .id(SharedString::from(format!("browser_tab_{idx}")))
+                .debug_selector(move || format!("browser_tab_{idx}"))
+                .flex_1()
+                .min_w(px(72.0))
+                .max_w(px(188.0))
+                .h(px(28.0))
+                .px(px(8.0))
+                .rounded(px(8.0))
+                .border_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .overflow_hidden()
+                .tooltip(text_tooltip(tooltip_text))
+                .when(is_active, |el| {
+                    el.bg(theme.mockup_surface)
+                        .border_color(theme.mockup_border_strong)
+                        .text_color(theme.mockup_text_bright)
+                })
+                .when(!is_active, |el| {
+                    el.border_color(gpui::transparent_black())
+                        .text_color(theme.mockup_text_muted)
+                        .hover(|s| {
+                            s.bg(theme.mockup_row_hover)
+                                .text_color(theme.mockup_text)
+                        })
+                })
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(idx, cx);
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_tab(idx, cx);
+                }))
+                .child(status_indicator)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.font(12.0))
+                        .font_weight(if is_active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(title),
+                );
+
+            if let Some(tag) = agent_tag {
+                tab_el = tab_el.child(
+                    div()
+                        .flex_none()
+                        .px(px(4.5))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(theme.mockup_pill)
+                        .text_size(theme.font(9.5))
+                        .text_color(theme.mockup_text_dim)
+                        .child(tag),
+                );
+            }
+
+            if show_close {
+                tab_el = tab_el.child(
+                    div()
+                        .id(SharedString::from(format!("browser_tab_close_{idx}")))
+                        .debug_selector(move || format!("browser_tab_close_{idx}"))
+                        .flex_none()
+                        .size(px(16.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.mockup_text_dim)
+                        .hover(|s| {
+                            s.bg(theme.mockup_pill_hover)
+                                .text_color(theme.mockup_text_bright)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(idx, cx);
+                        }))
+                        .child(crate::ui::icon_svg("x", 10.5)),
+                );
+            }
+
+            row = row.child(tab_el);
+        }
+
+        let new_tab_btn = div()
+            .id("browser_new_tab")
+            .debug_selector(|| "browser_new_tab".to_string())
+            .flex_none()
+            .size(px(26.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(theme.mockup_text_muted)
+            .hover(|s| {
+                s.bg(theme.mockup_row_hover)
+                    .text_color(theme.mockup_text_bright)
+            })
+            .tooltip(text_tooltip("New tab (\u{2318}T)"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_new_tab(cx)))
+            .child(crate::ui::icon_svg("plus", 13.0));
+
+        row.child(new_tab_btn).child(
+            platform::titlebar_drag_region(drag_selector)
+                .flex_1()
+                .h_full()
+                .min_w(px(28.0)),
+        )
     }
 
     fn create_session_for_prompt(&mut self, text: String, cx: &mut Context<Self>) {
@@ -6996,7 +8049,7 @@ impl ChatView {
             if mode != SessionMode::Chat {
                 self.last_project_mode = mode;
             }
-        } else if let Some(state) = self.sessions.get_mut(session_id) {
+        } else if let Some(state) = self.cached_session_mut(session_id) {
             state.mode = mode;
         }
     }
@@ -8228,10 +9281,13 @@ impl ChatView {
             self.record_telemetry(event, cx);
         }
         let is_active = self.shell.active_session_id.as_deref() == Some(session_id);
+        if !is_active && self.session_is_tab_open(session_id) {
+            self.unread_tabs.insert(session_id.to_string());
+        }
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
         } else {
-            match self.sessions.get_mut(session_id) {
+            match Self::cached_session_mut_parts(&mut self.tab_sessions, &mut self.sessions, session_id) {
                 Some(state) => &mut state.feed,
                 None => {
                     self.sync_transport_state();
@@ -8344,7 +9400,7 @@ impl ChatView {
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
         } else {
-            match self.sessions.get_mut(session_id) {
+            match Self::cached_session_mut_parts(&mut self.tab_sessions, &mut self.sessions, session_id) {
                 Some(state) => &mut state.feed,
                 None => {
                     cx.notify();
@@ -8461,6 +9517,12 @@ impl ChatView {
         };
         self.harness.set_active(&id);
         self.preferences.harness_instance = instance_id.to_string();
+        if let Some(BrowserTab::NewTab { harness_id, .. }) =
+            self.tabs.get_mut(self.active_tab_index)
+        {
+            *harness_id = instance_id.to_string();
+        }
+        self.sync_sidebar_agent_pill();
         if let Err(err) = self.save_desktop_preferences() {
             self.shell
                 .feed
@@ -8474,6 +9536,129 @@ impl ChatView {
         self.apply_harness_gating(cx);
         self.start_backend(cx);
         cx.notify();
+    }
+
+    fn build_agent_picker_rows(&self) -> Vec<AgentPickerRow> {
+        let active_id = self.harness.active_instance_id();
+        let active_str = active_id.as_str();
+        let discovery = self.harness.discovery();
+        let mut rows: Vec<AgentPickerRow> = self
+            .harness
+            .picker_rows()
+            .into_iter()
+            .map(|(inst, caps)| {
+                let id_str = inst.id.as_str().to_string();
+                let install_hint = discovery
+                    .iter()
+                    .find(|candidate| candidate.id == id_str)
+                    .map(|candidate| candidate.install_hint.clone())
+                    .unwrap_or_default();
+                AgentPickerRow {
+                    id: id_str,
+                    name: inst.name,
+                    kind_label: inst.kind.display_name().to_string(),
+                    available: true,
+                    active: inst.id == active_id,
+                    install_hint,
+                    capabilities: Some(caps),
+                }
+            })
+            .collect();
+        // Put built-in HEX Agent at the top, followed by installed adapters.
+        if let Some(hex_pos) = rows.iter().position(|row| row.id == "hex") {
+            rows.swap(0, hex_pos);
+        }
+        for candidate in discovery {
+            if !rows.iter().any(|row| row.id == candidate.id) {
+                rows.push(AgentPickerRow::from_candidate(candidate, active_str, None));
+            }
+        }
+        rows
+    }
+
+    fn open_agent_picker(&mut self, cx: &mut Context<Self>) {
+        let modal = AgentPickerModal::new(self.build_agent_picker_rows());
+        self.shell.open_agent_picker(modal);
+        cx.notify();
+    }
+
+    fn execute_agent_picker_interaction(
+        &mut self,
+        interaction: AgentPickerInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        match interaction {
+            AgentPickerInteraction::Select(id) => {
+                if self.harness.contains(&id) {
+                    self.shell.dismiss_modal();
+                    self.set_active_harness(&id, cx);
+                } else {
+                    let info = self
+                        .harness
+                        .discovery()
+                        .iter()
+                        .find(|candidate| candidate.id == id)
+                        .map(|candidate| (candidate.name.clone(), candidate.install_hint.clone()))
+                        .or_else(|| {
+                            if let ActiveModal::AgentPicker(modal) = &self.shell.active_modal {
+                                modal
+                                    .rows
+                                    .iter()
+                                    .find(|row| row.id == id)
+                                    .map(|row| (row.name.clone(), row.install_hint.clone()))
+                            } else {
+                                None
+                            }
+                        });
+                    if let ActiveModal::AgentPicker(modal) = &mut self.shell.active_modal {
+                        if let Some(pos) = modal.rows.iter().position(|row| row.id == id) {
+                            modal.selected_index = pos;
+                        }
+                        modal.status_banner = None;
+                        modal.install_banner = info;
+                    }
+                    cx.notify();
+                }
+            }
+            AgentPickerInteraction::Rescan => {
+                let installed = self.harness.refresh_discovery();
+                let rows = self.build_agent_picker_rows();
+                if let ActiveModal::AgentPicker(modal) = &mut self.shell.active_modal {
+                    let selected_id = modal.selected_id().map(str::to_string);
+                    modal.rows = rows;
+                    modal.selected_index = selected_id
+                        .and_then(|id| modal.rows.iter().position(|row| row.id == id))
+                        .or_else(|| modal.rows.iter().position(|row| row.active))
+                        .unwrap_or(0);
+                    modal.install_banner = None;
+                    modal.status_banner = Some(format!(
+                        "Rescanned agent backends: {installed} installed."
+                    ));
+                }
+                cx.notify();
+            }
+            AgentPickerInteraction::OpenSettings => {
+                self.shell.dismiss_modal();
+                self.open_settings_modal(cx);
+                if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
+                    modal.select_group(crate::ui::modals::SettingsNavGroup::Agent);
+                    modal.select_section(crate::ui::modals::SettingsSection::Agents);
+                }
+                self.populate_agent_settings_rows();
+                cx.notify();
+            }
+            AgentPickerInteraction::CopyInstallHint(hint) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(hint.clone()));
+                if let ActiveModal::AgentPicker(modal) = &mut self.shell.active_modal {
+                    modal.status_banner = Some(format!("Copied command: {hint}"));
+                }
+                cx.notify();
+            }
+            AgentPickerInteraction::Dismiss => {
+                self.shell.dismiss_modal();
+                cx.notify();
+            }
+        }
     }
 
     /// Hide HEX-only destinations for harnesses that cannot serve them. Views
@@ -8831,7 +10016,7 @@ impl ChatView {
         if let Some(sid) = session_id {
             if self.shell.active_session_id.as_deref() == Some(sid) {
                 touched |= self.shell.feed.update_approval_state(approval_id, state);
-            } else if let Some(session) = self.sessions.get_mut(sid) {
+            } else if let Some(session) = self.cached_session_mut(sid) {
                 touched |= session.feed.update_approval_state(approval_id, state);
             }
         }
@@ -9535,9 +10720,17 @@ impl ChatView {
         self.shell.show_model_picker(picker);
 
         let rt = self.rt.clone();
+        let workspace = self.workspace.clone();
         let model_name = instance_name.clone();
         cx.spawn(async move |this, cx| {
-            let res = rt.spawn(async move { adapter.list_models(None).await }).await;
+            let res = rt
+                .spawn(async move {
+                    if !adapter.is_connected() {
+                        adapter.connect(&workspace).await?;
+                    }
+                    adapter.list_models(None).await
+                })
+                .await;
             this.update(cx, |view, cx| {
                 if view
                     .adapter_model_picker
@@ -10308,6 +11501,33 @@ impl ChatView {
                     false
                 }
             }
+            ActiveModal::AgentPicker(modal) => match key {
+                "escape" => {
+                    self.shell.dismiss_modal();
+                    cx.notify();
+                    true
+                }
+                "up" | "arrowup" => {
+                    modal.move_selection(-1);
+                    cx.notify();
+                    true
+                }
+                "down" | "arrowdown" => {
+                    modal.move_selection(1);
+                    cx.notify();
+                    true
+                }
+                "enter" => {
+                    if let Some(id) = modal.selected_id().map(str::to_string) {
+                        self.execute_agent_picker_interaction(
+                            AgentPickerInteraction::Select(id),
+                            cx,
+                        );
+                    }
+                    true
+                }
+                _ => false,
+            },
             ActiveModal::Settings(modal) => {
                 if modal.busy {
                     return true;
@@ -10506,6 +11726,22 @@ impl ChatView {
 
     fn on_new_chat(&mut self, _: &shortcuts::NewChat, _: &mut Window, cx: &mut Context<Self>) {
         self.request_new_chat(cx);
+    }
+
+    fn on_new_tab(&mut self, _: &shortcuts::NewTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_tab(cx);
+    }
+
+    fn on_next_tab(&mut self, _: &shortcuts::NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(1, cx);
+    }
+
+    fn on_prev_tab(&mut self, _: &shortcuts::PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(-1, cx);
+    }
+
+    fn on_close_tab(&mut self, _: &shortcuts::CloseTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(self.active_tab_index, cx);
     }
 
     fn on_toggle_palette(
@@ -14661,15 +15897,7 @@ impl ChatView {
                             )
                         }),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .min_w_0()
-                        .debug_selector(|| "home_top_bar_drag".to_string())
-                        .window_control_area(WindowControlArea::Drag)
-                        .on_mouse_down(MouseButton::Left, platform::on_titlebar_mouse_down),
-                )
+                .child(self.render_tab_strip(theme, "home_top_bar_drag", cx))
                 .child(
                     div()
                         .flex()
@@ -14723,11 +15951,7 @@ impl ChatView {
                     .w(px(12.0))
                     .flex_none(),
             )
-            .child(
-                platform::titlebar_drag_region("header_drag_region")
-                    .flex_1()
-                    .min_w_0(),
-            )
+            .child(self.render_tab_strip(theme, "header_drag_region", cx))
             .child(
                 div()
                     .w(px(crate::ui::shell::HEADER_ACTIONS_WIDTH))
@@ -16044,9 +17268,12 @@ impl ChatView {
         if instance_id == "refresh" {
             let installed = self.harness.refresh_discovery();
             self.populate_agent_settings_rows();
-            self.shell.feed.add_system_notice(format!(
-                "Rescanned agent backends: {installed} installed."
-            ));
+            if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
+                modal.error = None;
+                modal.status = Some(format!(
+                    "Rescanned agent backends: {installed} installed."
+                ));
+            }
             cx.notify();
             return;
         }
@@ -16063,9 +17290,13 @@ impl ChatView {
             .find(|candidate| candidate.id == instance_id)
             .map(|candidate| candidate.install_hint.clone())
             .unwrap_or_else(|| format!("`{instance_id}` is not installed"));
-        self.shell
-            .feed
-            .add_system_notice(format!("Agent backend not installed — {hint}"));
+        if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
+            modal.status = Some(format!("Not installed — {hint}"));
+        } else {
+            self.shell
+                .feed
+                .add_system_notice(format!("Agent backend not installed — {hint}"));
+        }
         cx.notify();
     }
 
@@ -16849,6 +18080,10 @@ impl ChatView {
             .rename_session(session_id, title);
         let bridge = self.bridge.clone();
         let sid = session_id.to_string();
+        if !self.harness.is_hex_session(&sid) {
+            cx.notify();
+            return;
+        }
         let title_owned = title.to_string();
         let revert = old_title;
         let sid_revert = sid.clone();
@@ -16919,6 +18154,28 @@ impl ChatView {
             self.flush_drafts();
         }
         self.sessions.pop(session_id);
+        self.tab_sessions.remove(session_id);
+        self.unread_tabs.remove(session_id);
+        if let Some(tab_idx) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, BrowserTab::Session { session_id: id } if id == session_id))
+        {
+            self.tabs.remove(tab_idx);
+            if self.tabs.is_empty() {
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                self.tabs.push(BrowserTab::NewTab {
+                    id,
+                    harness_id: self.harness.active_id().as_str().to_string(),
+                });
+                self.active_tab_index = 0;
+            } else if tab_idx < self.active_tab_index {
+                self.active_tab_index -= 1;
+            } else if self.active_tab_index >= self.tabs.len() {
+                self.active_tab_index = self.tabs.len() - 1;
+            }
+        }
         self.shell.sidebar.session_list.delete_session(session_id);
         if was_active {
             self.begin_session_navigation();
@@ -16927,6 +18184,10 @@ impl ChatView {
             self.feed_synced_count = 0;
             self.feed_synced_revision = 0;
             self.sync_transport_state();
+        }
+        if !self.harness.is_hex_session(session_id) {
+            cx.notify();
+            return;
         }
         let bridge = self.bridge.clone();
         if !bridge.is_connected() {
@@ -17023,6 +18284,10 @@ impl ChatView {
         label: &'static str,
         kind: &'static str,
     ) {
+        if !self.harness.is_hex_session(session_id) {
+            cx.notify();
+            return;
+        }
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         let sid = session_id.to_string();
@@ -18208,7 +19473,10 @@ impl Render for ChatView {
                     .ok();
             })
         };
+        let on_open_agent_picker: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Rc::new(cx.listener(|this, _, _, cx| this.open_agent_picker(cx)));
         let sidebar_handlers = SidebarHandlers {
+            on_open_agent_picker: Some(on_open_agent_picker),
             on_new_chat: Some(on_new_chat),
             on_select_session: Some(on_select_session),
             on_needs_you: Some(on_needs_you),
@@ -18243,6 +19511,10 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_cycle_session_mode))
             .on_action(cx.listener(Self::on_new_chat))
+            .on_action(cx.listener(Self::on_new_tab))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_open_quick_ask))
             .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_close_window))
@@ -19100,6 +20372,19 @@ impl ChatView {
                 let ws = (!self.workspace.as_os_str().is_empty())
                     .then(|| self.workspace.to_string_lossy().to_string());
                 render_about_with_context(theme, ws.as_deref(), self.server_version.as_deref())
+            }
+            ActiveModal::AgentPicker(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: AgentPickerHandler =
+                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::AgentPicker(_)) {
+                                this.execute_agent_picker_interaction(interaction, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                div().child(modal.render(theme, motion, &on_action))
             }
             ActiveModal::SessionSearch(_) => unreachable!("handled above"),
         }
@@ -22776,6 +24061,258 @@ mod tests {
                 assert!(view.shell.sidebar.projects_collapsed);
                 assert!(view.shell.sidebar.collapsed_projects.contains("/tmp/Hex-App"));
                 assert_eq!(view.session_mode, SessionMode::Chat);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn non_hex_events_surface_permissions_plans_modes_and_settle_disconnect(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                let instance_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let instance = hex_harness::HarnessInstance::new(
+                    instance_id.clone(),
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        instance,
+                    )));
+                let sid = "ses_claude_1".to_string();
+                view.harness.record_session_on(&instance_id, &sid, &sid, true);
+                view.show_home = false;
+                view.shell.active_session_id = Some(sid.clone());
+                view.running_turns.insert(sid.clone());
+                view.shell.feed.start_assistant_streaming();
+
+                // 1. PermissionRequest opens an approval modal and feed card.
+                view.route_event(
+                    AcpEvent::PermissionRequest {
+                        session_id: sid.clone(),
+                        request_id: "perm_9".to_string(),
+                        title: "Bash".to_string(),
+                        detail: Some("cargo test".to_string()),
+                        options: vec![hex_harness::PermissionOption {
+                            option_id: "allow-once".to_string(),
+                            name: "Allow once".to_string(),
+                            kind: "allow_once".to_string(),
+                        }],
+                    },
+                    cx,
+                );
+                assert!(matches!(
+                    &view.shell.active_modal,
+                    ActiveModal::Approval(modal) if modal.request_id == "perm_9"
+                ));
+
+                // 2. PlanEntries populates planning todos.
+                view.route_event(
+                    AcpEvent::PlanEntries {
+                        session_id: sid.clone(),
+                        entries: vec![hex_harness::PlanEntry {
+                            content: "Verify patch".to_string(),
+                            status: hex_harness::PlanEntryStatus::InProgress,
+                            priority: None,
+                        }],
+                    },
+                    cx,
+                );
+                assert_eq!(view.planning.todos.len(), 1);
+                assert_eq!(view.planning.todos[0].content, "Verify patch");
+
+                // 3. CurrentMode updates active session mode.
+                view.route_event(
+                    AcpEvent::CurrentMode {
+                        session_id: sid.clone(),
+                        mode_id: "plan".to_string(),
+                    },
+                    cx,
+                );
+                assert_eq!(view.session_mode, SessionMode::Plan);
+
+                // 4. Non-HEX Disconnected settles running turn & approvals without HEX supervision.
+                view.route_event(
+                    AcpEvent::Disconnected {
+                        kind: hex_harness::HarnessKind::Claude,
+                        reason: "exited".to_string(),
+                    },
+                    cx,
+                );
+                assert!(!view.running_turns.contains(&sid));
+                assert!(!view.shell.feed.is_streaming);
+                assert!(!view.supervisor_active);
+                assert!(matches!(view.shell.active_modal, ActiveModal::None));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn sidebar_agent_pill_opens_agent_picker_and_switches_harness(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                assert_eq!(view.shell.sidebar.active_agent_name, "HEX Agent");
+                assert_eq!(view.shell.sidebar.active_agent_id, "hex");
+
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id,
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                view.open_agent_picker(cx);
+                let ActiveModal::AgentPicker(modal) = &view.shell.active_modal else {
+                    panic!("expected AgentPicker modal");
+                };
+                assert!(modal.rows.iter().any(|r| r.id == "hex" && r.active));
+
+                view.execute_agent_picker_interaction(
+                    AgentPickerInteraction::Select("claude-native".to_string()),
+                    cx,
+                );
+                assert!(matches!(view.shell.active_modal, ActiveModal::None));
+                assert_eq!(view.harness.active_id().as_str(), "claude-native");
+                assert_eq!(view.shell.sidebar.active_agent_name, "Claude Code");
+                assert!(matches!(
+                    view.tabs.get(view.active_tab_index),
+                    Some(BrowserTab::NewTab { harness_id, .. }) if harness_id == "claude-native"
+                ));
+
+                // Opening settings from the agent picker lands on Agent & Tools -> Agents.
+                view.open_agent_picker(cx);
+                view.execute_agent_picker_interaction(AgentPickerInteraction::OpenSettings, cx);
+                let ActiveModal::Settings(settings) = &view.shell.active_modal else {
+                    panic!("expected Settings modal");
+                };
+                assert_eq!(
+                    settings.active_section,
+                    crate::ui::modals::SettingsSection::Agents
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn chrome_tabs_run_parallel_agents_track_unread_and_close_cleanly(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                assert_eq!(view.tabs.len(), 1);
+                assert!(matches!(view.tabs[0], BrowserTab::NewTab { .. }));
+
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id.clone(),
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_hex_tab", "Fix compiler error"));
+                view.sessions.put(
+                    "ses_hex_tab".to_string(),
+                    SessionState {
+                        feed: MessageFeed::new(),
+                        draft: "hex draft".to_string(),
+                        attachments: Vec::new(),
+                        model_id: None,
+                        current_model: "gpt-5".to_string(),
+                        current_provider: "openai".to_string(),
+                        mode: SessionMode::Agent,
+                        planning: PlanningState::default(),
+                    },
+                );
+
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_claude_tab", "Audit tests"));
+                view.harness
+                    .record_session_on(&claude_id, "ses_claude_tab", "ses_claude_tab", true);
+                view.sessions.put(
+                    "ses_claude_tab".to_string(),
+                    SessionState {
+                        feed: MessageFeed::new(),
+                        draft: "claude draft".to_string(),
+                        attachments: Vec::new(),
+                        model_id: None,
+                        current_model: "claude-sonnet".to_string(),
+                        current_provider: "agent".to_string(),
+                        mode: SessionMode::Agent,
+                        planning: PlanningState::default(),
+                    },
+                );
+
+                // Tab 0 opens HEX session, then Tab 1 opens NewTab -> Claude session.
+                view.switch_session("ses_hex_tab".to_string(), cx);
+                assert_eq!(view.tabs.len(), 1);
+                assert_eq!(view.active_tab_index, 0);
+
+                view.open_new_tab(cx);
+                assert_eq!(view.tabs.len(), 2);
+                assert_eq!(view.active_tab_index, 1);
+                assert!(view.show_home);
+                assert!(view.tab_sessions.contains_key("ses_hex_tab"));
+
+                view.switch_session("ses_claude_tab".to_string(), cx);
+                assert_eq!(view.tabs.len(), 2);
+                assert_eq!(view.active_tab_index, 1);
+
+                // Both turns running simultaneously across tabs; switch to tab 0.
+                view.running_turns.insert("ses_hex_tab".to_string());
+                view.running_turns.insert("ses_claude_tab".to_string());
+                view.select_tab(0, cx);
+                assert_eq!(view.active_tab_index, 0);
+                assert_eq!(view.shell.active_session_id.as_deref(), Some("ses_hex_tab"));
+                assert!(view.tab_sessions.contains_key("ses_claude_tab"));
+
+                // Background tab finishes -> marks unread dot until visited.
+                view.finish_turn(
+                    "ses_claude_tab",
+                    Ok(Ok(SessionPromptResponse {
+                        session_id: "ses_claude_tab".to_string(),
+                        status: "completed".to_string(),
+                        content: Vec::new(),
+                        task_id: None,
+                        response_chars: None,
+                        turn_index: None,
+                    })),
+                    cx,
+                );
+                assert!(view.unread_tabs.contains("ses_claude_tab"));
+
+                view.cycle_tab(1, cx);
+                assert_eq!(view.active_tab_index, 1);
+                assert!(!view.unread_tabs.contains("ses_claude_tab"));
+                assert_eq!(view.composer_text(), "claude draft");
+
+                // Closing tab 1 returns to tab 0; closing tab 0 leaves one NewTab.
+                view.close_tab(1, cx);
+                assert_eq!(view.tabs.len(), 1);
+                assert_eq!(view.shell.active_session_id.as_deref(), Some("ses_hex_tab"));
+
+                view.close_tab(0, cx);
+                assert_eq!(view.tabs.len(), 1);
+                assert!(matches!(view.tabs[0], BrowserTab::NewTab { .. }));
+                assert!(view.show_home);
             });
         });
     }

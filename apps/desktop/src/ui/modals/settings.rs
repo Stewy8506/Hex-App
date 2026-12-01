@@ -135,6 +135,7 @@ impl SettingsSection {
         matches!(
             self,
             Self::Context
+                | Self::Agents
                 | Self::Appearance
                 | Self::MotionDisplay
                 | Self::Keyboard
@@ -215,6 +216,7 @@ impl SettingsNavGroup {
                 SettingsSection::Learning,
                 SettingsSection::Tools,
                 SettingsSection::Skills,
+                SettingsSection::Agents,
             ],
             Self::Storage => &[SettingsSection::Retention, SettingsSection::Sessions],
             Self::Cloud => &[SettingsSection::Cloud],
@@ -247,7 +249,10 @@ impl SettingsNavGroup {
     }
 
     pub const fn has_local_settings(self) -> bool {
-        matches!(self, Self::General | Self::Models | Self::Storage | Self::Shortcuts)
+        matches!(
+            self,
+            Self::General | Self::Models | Self::Agent | Self::Storage | Self::Shortcuts
+        )
     }
 
     fn adjacent(self, delta: isize) -> Self {
@@ -5399,7 +5404,7 @@ fn render_setting_row(
             .text_size(px(MockupTypeScale::HINT_SIZE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.accent_blue)
-            .child(format!("{value} →"))
+            .child(value.clone())
             .into_any_element(),
         SettingField::Info { value, .. } => div()
             .px(px(8.0))
@@ -7482,5 +7487,18 @@ mod tests {
         modal.discard();
         assert_eq!(modal.dirty_count(), 0);
         assert!(!modal.editing);
+    }
+
+    #[test]
+    fn agent_nav_group_exposes_agents_section_and_local_settings() {
+        let sections = SettingsNavGroup::Agent.sections();
+        assert!(sections.contains(&SettingsSection::Agents));
+        assert!(SettingsSection::Agents.is_local());
+        assert!(SettingsNavGroup::Agent.has_local_settings());
+        let modal = SettingsModal::loading();
+        assert!(modal
+            .fields
+            .iter()
+            .any(|field| field.key() == "desktop.action.agent.claude-native"));
     }
 }

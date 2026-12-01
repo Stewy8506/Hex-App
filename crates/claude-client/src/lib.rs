@@ -16,7 +16,7 @@ pub mod protocol;
 
 pub use client::{ClaudeClient, ClaudeClientConfig, PermissionDecision};
 pub use protocol::{
-    ClaudePermissionRequest, ClaudeResult, ContentBlock, ServerEvent, SessionInit,
+    ClaudePermissionRequest, ClaudeResult, ContentBlock, McpServerStatus, ServerEvent, SessionInit,
 };
 
 /// Reuse the shared transport error shape; the framing is the same.

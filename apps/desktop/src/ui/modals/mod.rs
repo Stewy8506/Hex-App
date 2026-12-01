@@ -12,6 +12,7 @@
 //! - About (`render_about`): Application identity and version dialog.
 
 pub mod account;
+pub mod agent_picker;
 pub mod approval;
 pub mod branch_picker;
 pub mod changes;
@@ -26,6 +27,9 @@ pub mod settings;
 pub mod text_input;
 
 pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModal, AccountMode};
+pub use agent_picker::{
+    AgentPickerHandler, AgentPickerInteraction, AgentPickerModal, AgentPickerRow,
+};
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
 pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
 pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
@@ -95,6 +99,8 @@ pub enum ActiveModal {
     Settings(SettingsModal),
     /// Application identity and version information.
     About,
+    /// Agent / harness switcher modal.
+    AgentPicker(AgentPickerModal),
 }
 
 impl ActiveModal {

@@ -114,6 +114,13 @@ impl AppShell {
         self.push_modal(ActiveModal::Palette(palette));
     }
 
+    /// Open (or replace) the Agent / Harness picker modal.
+    pub fn open_agent_picker(&mut self, modal: crate::ui::modals::AgentPickerModal) {
+        self.modal_queue
+            .retain(|queued| !matches!(queued, ActiveModal::AgentPicker(_)));
+        self.push_modal(ActiveModal::AgentPicker(modal));
+    }
+
     /// Open the git branch picker modal from the Home dock.
     pub fn open_branch_picker(&mut self, modal: crate::ui::modals::BranchPickerModal) {
         self.push_modal(ActiveModal::BranchPicker(modal));
@@ -211,6 +218,28 @@ impl AppShell {
     pub fn dismiss_modal(&mut self) {
         self.active_modal.close();
         self.active_modal = self.modal_queue.pop_front().unwrap_or(ActiveModal::None);
+    }
+
+    /// Dismiss any active or queued approval modals belonging to `session_id`
+    /// and return their request IDs so feed cards can settle cleanly.
+    pub fn dismiss_approvals_for_session(&mut self, session_id: &str) -> Vec<String> {
+        let mut dismissed = Vec::new();
+        self.modal_queue.retain(|modal| match modal {
+            ActiveModal::Approval(approval)
+                if approval.session_id.as_deref() == Some(session_id) =>
+            {
+                dismissed.push(approval.request_id.clone());
+                false
+            }
+            _ => true,
+        });
+        if let ActiveModal::Approval(approval) = &self.active_modal {
+            if approval.session_id.as_deref() == Some(session_id) {
+                dismissed.push(approval.request_id.clone());
+                self.dismiss_modal();
+            }
+        }
+        dismissed
     }
 
     /// Handle high-level events incoming from ACP bridge.

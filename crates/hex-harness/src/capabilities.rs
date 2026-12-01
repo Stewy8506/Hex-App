@@ -124,7 +124,8 @@ impl HarnessCapabilities {
     }
 
     /// Codex `app-server`: threads/turns/items, approvals, resume, fork, model
-    /// catalog. No review turn, no live model switch, no thread listing.
+    /// catalog. No review turn, no live model switch, no thread listing, no
+    /// live mode switching, and no auth status stream yet.
     pub fn codex() -> Self {
         Self {
             streaming_text: true,
@@ -133,7 +134,7 @@ impl HarnessCapabilities {
             diffs: true,
             approvals: true,
             approval_lease: false,
-            modes: true,
+            modes: false,
             plan_artifacts: false,
             todos: true,
             clarification: false,
@@ -148,7 +149,7 @@ impl HarnessCapabilities {
             vault: false,
             cloud: false,
             review_mode: false,
-            auth_status: true,
+            auth_status: false,
         }
     }
 
@@ -262,8 +263,14 @@ mod tests {
     fn codex_claims_only_what_the_adapter_implements() {
         let caps = HarnessCapabilities::for_kind(HarnessKind::Codex);
         assert!(caps.session_resume && caps.session_fork && caps.model_listing);
-        // No review turn, no live model switch, no thread listing.
-        assert!(!caps.review_mode && !caps.model_switching && !caps.session_list);
+        // No review turn, no live model switch, no thread listing, no live mode switch, no auth status.
+        assert!(
+            !caps.review_mode
+                && !caps.model_switching
+                && !caps.session_list
+                && !caps.modes
+                && !caps.auth_status
+        );
         assert!(!caps.teams);
     }
 }

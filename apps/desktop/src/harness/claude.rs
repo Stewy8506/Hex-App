@@ -50,16 +50,20 @@ fn permission_modes() -> Vec<ModeOption> {
 }
 
 /// Adapter for one configured Claude Code instance.
+///
+/// Each active conversation runs in its own `ClaudeClient` subprocess keyed by
+/// `session_id`, so multiple Claude tabs can run in parallel.
 pub struct ClaudeAdapter {
     instance: HarnessInstance,
-    client: Mutex<Option<ClaudeClient>>,
+    /// Active CLI processes keyed by native `session_id`.
+    clients: Arc<Mutex<HashMap<String, ClaudeClient>>>,
+    /// Optional preflight process spawned by `connect()` before a session id exists.
+    warm_client: Mutex<Option<ClaudeClient>>,
     workspace: Mutex<Option<PathBuf>>,
     capabilities: HarnessCapabilities,
     bus: HarnessEventBus,
-    /// The native session the live process is bound to.
-    session: Mutex<Option<String>>,
-    /// Permission requests by id, for the operator's answer.
-    permissions: Arc<Mutex<HashMap<String, ClaudePermissionRequest>>>,
+    /// Permission requests by id → `(session_id, request)` for targeted replies.
+    permissions: Arc<Mutex<HashMap<String, (String, ClaudePermissionRequest)>>>,
 }
 
 impl std::fmt::Debug for ClaudeAdapter {
@@ -67,7 +71,7 @@ impl std::fmt::Debug for ClaudeAdapter {
         f.debug_struct("ClaudeAdapter")
             .field("instance", &self.instance.id)
             .field("connected", &self.is_connected())
-            .field("session", &self.session_id())
+            .field("active_sessions", &self.clients.lock().unwrap().len())
             .finish()
     }
 }
@@ -76,33 +80,35 @@ impl ClaudeAdapter {
     pub fn new(instance: HarnessInstance) -> Self {
         Self {
             instance,
-            client: Mutex::new(None),
+            clients: Arc::new(Mutex::new(HashMap::new())),
+            warm_client: Mutex::new(None),
             workspace: Mutex::new(None),
             capabilities: HarnessCapabilities::claude(),
             bus: HarnessEventBus::default(),
-            session: Mutex::new(None),
             permissions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub fn stderr_tail(&self) -> Vec<String> {
-        self.client
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|client| client.stderr_tail())
-            .unwrap_or_default()
+        let mut lines = Vec::new();
+        for client in self.clients.lock().unwrap().values() {
+            lines.extend(client.stderr_tail());
+        }
+        if lines.is_empty() {
+            if let Some(client) = self.warm_client.lock().unwrap().as_ref() {
+                lines.extend(client.stderr_tail());
+            }
+        }
+        lines
     }
 
-    fn session_id(&self) -> Option<String> {
-        self.session.lock().unwrap().clone()
-    }
-
-    fn client(&self) -> Result<ClaudeClient, HarnessError> {
-        self.client
+    fn client_for(&self, session_id: &str) -> Result<ClaudeClient, HarnessError> {
+        self.clients
             .lock()
             .unwrap()
-            .clone()
+            .get(session_id)
+            .filter(|client| !client.is_closed())
+            .cloned()
             .ok_or(HarnessError::NotConnected)
     }
 
@@ -132,14 +138,15 @@ impl ClaudeAdapter {
         Ok(args)
     }
 
-    /// Replace the live process, binding it to `session_id`.
-    fn restart(
+    /// Spawn a dedicated process bound to `session_id` without disturbing other
+    /// live Claude sessions.
+    fn spawn_session_client(
         &self,
-        session_id: Option<&str>,
+        session_id: &str,
         resume: bool,
         model: Option<&str>,
         mode: Option<&str>,
-    ) -> Result<(), HarnessError> {
+    ) -> Result<ClaudeClient, HarnessError> {
         let workspace = self
             .workspace
             .lock()
@@ -147,7 +154,7 @@ impl ClaudeAdapter {
             .clone()
             .ok_or_else(|| HarnessError::Io("no workspace for Claude session".to_string()))?;
         let spec = self.instance.launch_spec()?;
-        let args = self.launch_args(session_id, resume, model, mode)?;
+        let args = self.launch_args(Some(session_id), resume, model, mode)?;
         let env: Vec<(String, String)> = spec
             .env
             .iter()
@@ -162,38 +169,62 @@ impl ClaudeAdapter {
         )
         .map_err(|err| HarnessError::Transport(err.to_string()))?;
 
-        self.forward_events(client.subscribe_events());
-        self.forward_permissions(client.subscribe_permissions());
+        let session_slot = Arc::new(Mutex::new(Some(session_id.to_string())));
+        self.forward_events(client.subscribe_events(), Arc::clone(&session_slot));
+        self.forward_permissions(client.subscribe_permissions(), Arc::clone(&session_slot));
 
         let bus = self.bus.clone();
+        let clients_ref = Arc::clone(&self.clients);
+        let sid_owned = session_id.to_string();
         let mut closed = client.subscribe_closed();
         app_runtime().spawn(async move {
             let _ = closed.recv().await;
-            bus.send(HarnessEvent::Disconnected {
-                kind: HarnessKind::Claude,
-                reason: "Claude Code exited".to_string(),
-            });
+            let all_closed = {
+                let mut map = clients_ref.lock().unwrap();
+                if map
+                    .get(&sid_owned)
+                    .is_some_and(|entry| entry.is_closed())
+                {
+                    map.remove(&sid_owned);
+                }
+                map.values().all(|entry| entry.is_closed())
+            };
+            if all_closed {
+                bus.send(HarnessEvent::Disconnected {
+                    kind: HarnessKind::Claude,
+                    reason: "Claude Code exited".to_string(),
+                });
+            }
         });
 
-        // Stop the previous process only once the replacement is live so a
-        // failed restart keeps the old conversation usable.
-        if let Some(previous) = self.client.lock().unwrap().replace(client) {
+        // Retire any unused preflight client once a real session starts.
+        if let Some(warm) = self.warm_client.lock().unwrap().take() {
+            app_runtime().spawn(async move { warm.shutdown().await });
+        }
+        if let Some(previous) = self
+            .clients
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), client.clone())
+        {
             app_runtime().spawn(async move { previous.shutdown().await });
         }
-        *self.session.lock().unwrap() = session_id.map(str::to_string);
-        Ok(())
+        Ok(client)
     }
 
-    fn forward_events(&self, mut events: tokio::sync::mpsc::UnboundedReceiver<ServerEvent>) {
+    fn forward_events(
+        &self,
+        mut events: tokio::sync::mpsc::UnboundedReceiver<ServerEvent>,
+        session_slot: Arc<Mutex<Option<String>>>,
+    ) {
         let bus = self.bus.clone();
-        let session = Arc::new(Mutex::new(None::<String>));
-        let self_session = Arc::clone(&session);
         app_runtime().spawn(async move {
             while let Some(event) = events.recv().await {
                 if let ServerEvent::SessionStarted(init) = &event {
-                    *self_session.lock().unwrap() = Some(init.session_id.clone());
+                    *session_slot.lock().unwrap() = Some(init.session_id.clone());
                 }
-                for forwarded in translate_event(event) {
+                let active_session = session_slot.lock().unwrap().clone().unwrap_or_default();
+                for forwarded in translate_event(event, &active_session) {
                     bus.send(forwarded);
                 }
             }
@@ -203,6 +234,7 @@ impl ClaudeAdapter {
     fn forward_permissions(
         &self,
         mut permissions: tokio::sync::mpsc::UnboundedReceiver<ClaudePermissionRequest>,
+        session_slot: Arc<Mutex<Option<String>>>,
     ) {
         let bus = self.bus.clone();
         let registry = Arc::clone(&self.permissions);
@@ -210,12 +242,13 @@ impl ClaudeAdapter {
             while let Some(request) = permissions.recv().await {
                 let approval_id = request.request_id.clone();
                 let summary = request.summary();
+                let session_id = session_slot.lock().unwrap().clone().unwrap_or_default();
                 registry
                     .lock()
                     .unwrap()
-                    .insert(approval_id.clone(), request.clone());
+                    .insert(approval_id.clone(), (session_id.clone(), request.clone()));
                 bus.send(HarnessEvent::ApprovalRequest {
-                    session_id: String::new(),
+                    session_id,
                     approval_id,
                     tool_name: request.tool_name.clone(),
                     risk_level: "R3".to_string(),
@@ -228,7 +261,7 @@ impl ClaudeAdapter {
 }
 
 /// Map one CLI event onto normalized harness events.
-fn translate_event(event: ServerEvent) -> Vec<HarnessEvent> {
+fn translate_event(event: ServerEvent, session_id: &str) -> Vec<HarnessEvent> {
     match event {
         ServerEvent::SessionStarted(init) => {
             let mut events = vec![HarnessEvent::ModeOptions {
@@ -256,22 +289,22 @@ fn translate_event(event: ServerEvent) -> Vec<HarnessEvent> {
         }
         ServerEvent::TextDelta { text } | ServerEvent::AssistantText { text } => {
             vec![HarnessEvent::TokenChunk {
-                session_id: String::new(),
+                session_id: session_id.to_string(),
                 text,
             }]
         }
         ServerEvent::ThinkingDelta { text } | ServerEvent::AssistantThinking { text } => {
             vec![HarnessEvent::ThoughtChunk {
-                session_id: String::new(),
+                session_id: session_id.to_string(),
                 text,
             }]
         }
         ServerEvent::ToolUse { id, name, input } => {
             if name == "TodoWrite" {
-                return translate_todos(&input);
+                return translate_todos(&input, session_id);
             }
             vec![HarnessEvent::ToolCall {
-                session_id: String::new(),
+                session_id: session_id.to_string(),
                 call_id: id,
                 tool_name: name,
                 arguments_json: input.to_string(),
@@ -282,15 +315,20 @@ fn translate_event(event: ServerEvent) -> Vec<HarnessEvent> {
             content,
             is_error,
         } => vec![HarnessEvent::ToolResult {
-            session_id: String::new(),
+            session_id: session_id.to_string(),
             call_id: tool_use_id,
             output_text: claude_client::ContentBlock::tool_result_text(&content),
             is_error,
             diff: None,
         }],
         ServerEvent::Result(result) => {
+            let resolved_session = result
+                .session_id
+                .clone()
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| session_id.to_string());
             let mut events = vec![HarnessEvent::TurnComplete {
-                session_id: result.session_id.clone().unwrap_or_default(),
+                session_id: resolved_session,
             }];
             if let Some(error) = result.error_text() {
                 events.push(HarnessEvent::Diagnostic {
@@ -310,7 +348,7 @@ fn translate_event(event: ServerEvent) -> Vec<HarnessEvent> {
 }
 
 /// Claude's TodoWrite tool carries the plan checklist.
-fn translate_todos(input: &serde_json::Value) -> Vec<HarnessEvent> {
+fn translate_todos(input: &serde_json::Value, session_id: &str) -> Vec<HarnessEvent> {
     let Some(todos) = input.get("todos").and_then(|todos| todos.as_array()) else {
         return Vec::new();
     };
@@ -331,7 +369,7 @@ fn translate_todos(input: &serde_json::Value) -> Vec<HarnessEvent> {
         })
         .collect::<Vec<_>>();
     vec![HarnessEvent::PlanEntries {
-        session_id: String::new(),
+        session_id: session_id.to_string(),
         entries,
     }]
 }
@@ -381,34 +419,44 @@ impl HarnessAdapter for ClaudeAdapter {
             ClaudeClientConfig::default(),
         )
         .map_err(|err| HarnessError::Transport(err.to_string()))?;
-        self.forward_events(client.subscribe_events());
-        self.forward_permissions(client.subscribe_permissions());
+        let session_slot = Arc::new(Mutex::new(None));
+        self.forward_events(client.subscribe_events(), Arc::clone(&session_slot));
+        self.forward_permissions(client.subscribe_permissions(), Arc::clone(&session_slot));
         let bus = self.bus.clone();
+        let clients_ref = Arc::clone(&self.clients);
         let mut closed = client.subscribe_closed();
         app_runtime().spawn(async move {
             let _ = closed.recv().await;
-            bus.send(HarnessEvent::Disconnected {
-                kind: HarnessKind::Claude,
-                reason: "Claude Code exited".to_string(),
-            });
+            if clients_ref.lock().unwrap().values().all(|c| c.is_closed()) {
+                bus.send(HarnessEvent::Disconnected {
+                    kind: HarnessKind::Claude,
+                    reason: "Claude Code exited".to_string(),
+                });
+            }
         });
         self.bus.send(HarnessEvent::Connected {
             kind: HarnessKind::Claude,
             server_name: "Claude Code".to_string(),
             server_version: String::new(),
         });
-        *self.client.lock().unwrap() = Some(client);
-        *self.session.lock().unwrap() = None;
+        if let Some(previous) = self.warm_client.lock().unwrap().replace(client) {
+            app_runtime().spawn(async move { previous.shutdown().await });
+        }
         Ok(())
     }
 
     fn is_connected(&self) -> bool {
-        self.client
+        self.clients
             .lock()
             .unwrap()
-            .as_ref()
-            .map(|client| !client.is_closed())
-            .unwrap_or(false)
+            .values()
+            .any(|client| !client.is_closed())
+            || self
+                .warm_client
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|client| !client.is_closed())
     }
 
     async fn new_session(&self, req: NewSession) -> Result<SessionRef, HarnessError> {
@@ -422,8 +470,8 @@ impl HarnessAdapter for ClaudeAdapter {
         // The CLI accepts a caller-chosen id, which keeps the catalog stable
         // before the first turn starts.
         let session_id = uuid::Uuid::new_v4().to_string();
-        self.restart(
-            Some(&session_id),
+        self.spawn_session_client(
+            &session_id,
             false,
             req.model.as_deref(),
             req.mode.as_deref(),
@@ -432,7 +480,9 @@ impl HarnessAdapter for ClaudeAdapter {
     }
 
     async fn load_session(&self, id: &str) -> Result<SessionRef, HarnessError> {
-        self.restart(Some(id), true, None, None)?;
+        if self.client_for(id).is_err() {
+            self.spawn_session_client(id, true, None, None)?;
+        }
         Ok(SessionRef::new(self.instance.id.clone(), id))
     }
 
@@ -442,11 +492,12 @@ impl HarnessAdapter for ClaudeAdapter {
     }
 
     async fn prompt(&self, session: &SessionRef, req: PromptRequest) -> Result<(), HarnessError> {
-        // Adopting an existing session starts a fresh process bound to it.
-        if self.session_id().as_deref() != Some(session.native_session_id.as_str()) {
-            self.restart(Some(&session.native_session_id), true, None, None)?;
-        }
-        let client = self.client()?;
+        let client = match self.client_for(&session.native_session_id) {
+            Ok(client) => client,
+            Err(_) => {
+                self.spawn_session_client(&session.native_session_id, true, None, None)?
+            }
+        };
         let mut results = client.subscribe_results();
         let mut text = req.text;
         if !req.attachments.is_empty() {
@@ -488,8 +539,8 @@ impl HarnessAdapter for ClaudeAdapter {
         }
     }
 
-    async fn cancel(&self, _session: &SessionRef) -> Result<(), HarnessError> {
-        self.client()?
+    async fn cancel(&self, session: &SessionRef) -> Result<(), HarnessError> {
+        self.client_for(&session.native_session_id)?
             .interrupt()
             .await
             .map_err(|err| HarnessError::Transport(err.to_string()))
@@ -504,15 +555,13 @@ impl HarnessAdapter for ClaudeAdapter {
                 "Claude permission mode `{mode}`"
             )));
         }
-        if self.session_id().as_deref() == Some(session.native_session_id.as_str()) {
-            self.client()?
+        if let Ok(client) = self.client_for(&session.native_session_id) {
+            client
                 .set_permission_mode(mode)
                 .await
                 .map_err(|err| HarnessError::Transport(err.to_string()))?;
         } else {
-            // The CLI carries the mode on the process, so a conversation the
-            // live process is not bound to is resumed with the new mode.
-            self.restart(Some(&session.native_session_id), true, None, Some(mode))?;
+            self.spawn_session_client(&session.native_session_id, true, None, Some(mode))?;
         }
         self.bus.send(HarnessEvent::CurrentMode {
             session_id: session.native_session_id.clone(),
@@ -522,19 +571,23 @@ impl HarnessAdapter for ClaudeAdapter {
     }
 
     async fn respond_approval(&self, req: ApprovalResponse) -> Result<(), HarnessError> {
-        let known = self
-            .permissions
-            .lock()
-            .unwrap()
-            .remove(&req.approval_id)
-            .is_some();
-        if !known {
+        let entry = self.permissions.lock().unwrap().remove(&req.approval_id);
+        let Some((session_id, _)) = entry else {
             return Err(HarnessError::Protocol(format!(
                 "Claude approval {} is not pending",
                 req.approval_id
             )));
-        }
-        self.client()?
+        };
+        let client = self
+            .client_for(&session_id)
+            .or_else(|_| {
+                self.warm_client
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or(HarnessError::NotConnected)
+            })?;
+        client
             .respond_permission(&req.approval_id, decision_for(req.choice))
             .await
             .map_err(|err| HarnessError::Transport(err.to_string()))
@@ -551,9 +604,18 @@ impl HarnessAdapter for ClaudeAdapter {
     }
 
     async fn shutdown(&self) -> Result<(), HarnessError> {
-        // Take the client out before awaiting so no guard is held across it.
-        let client = self.client.lock().unwrap().take();
-        if let Some(client) = client {
+        // Take all clients out before awaiting so no guard is held across awaits.
+        let mut clients: Vec<ClaudeClient> = self
+            .clients
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, client)| client)
+            .collect();
+        if let Some(warm) = self.warm_client.lock().unwrap().take() {
+            clients.push(warm);
+        }
+        for client in clients {
             client.shutdown().await;
         }
         Ok(())
@@ -638,61 +700,80 @@ mod tests {
     #[test]
     fn text_and_thinking_map_to_chunks() {
         assert_eq!(
-            translate_event(ServerEvent::TextDelta {
-                text: "hi".into()
-            }),
+            translate_event(
+                ServerEvent::TextDelta {
+                    text: "hi".into()
+                },
+                "sess_1"
+            ),
             vec![HarnessEvent::TokenChunk {
-                session_id: String::new(),
+                session_id: "sess_1".into(),
                 text: "hi".into()
             }]
         );
         assert_eq!(
-            translate_event(ServerEvent::AssistantText {
-                text: "whole".into()
-            }),
+            translate_event(
+                ServerEvent::AssistantText {
+                    text: "whole".into()
+                },
+                "sess_1"
+            ),
             vec![HarnessEvent::TokenChunk {
-                session_id: String::new(),
+                session_id: "sess_1".into(),
                 text: "whole".into()
             }]
         );
         assert!(matches!(
-            translate_event(ServerEvent::ThinkingDelta {
-                text: "hmm".into()
-            })[0],
-            HarnessEvent::ThoughtChunk { .. }
+            translate_event(
+                ServerEvent::ThinkingDelta {
+                    text: "hmm".into()
+                },
+                "sess_1"
+            )[0],
+            HarnessEvent::ThoughtChunk { ref session_id, .. } if session_id == "sess_1"
         ));
     }
 
     #[test]
     fn tool_use_and_results_map_to_cards() {
-        let events = translate_event(ServerEvent::ToolUse {
-            id: "toolu_1".into(),
-            name: "Bash".into(),
-            input: json!({ "command": "cargo test" }),
-        });
+        let events = translate_event(
+            ServerEvent::ToolUse {
+                id: "toolu_1".into(),
+                name: "Bash".into(),
+                input: json!({ "command": "cargo test" }),
+            },
+            "sess_1",
+        );
         match &events[0] {
             HarnessEvent::ToolCall {
+                session_id,
                 tool_name,
                 arguments_json,
                 ..
             } => {
+                assert_eq!(session_id, "sess_1");
                 assert_eq!(tool_name, "Bash");
                 assert!(arguments_json.contains("cargo test"));
             }
             other => panic!("unexpected {other:?}"),
         }
-        let events = translate_event(ServerEvent::ToolResult {
-            tool_use_id: "toolu_1".into(),
-            content: json!([{ "type": "text", "text": "ok" }]),
-            is_error: false,
-        });
+        let events = translate_event(
+            ServerEvent::ToolResult {
+                tool_use_id: "toolu_1".into(),
+                content: json!([{ "type": "text", "text": "ok" }]),
+                is_error: false,
+            },
+            "sess_1",
+        );
         match &events[0] {
             HarnessEvent::ToolResult {
+                session_id,
                 output_text,
                 is_error,
                 diff,
                 ..
             } => {
+                assert_eq!(session_id, "sess_1");
                 assert_eq!(output_text, "ok");
                 assert!(!is_error && diff.is_none());
             }
@@ -702,17 +783,24 @@ mod tests {
 
     #[test]
     fn todo_writes_become_plan_entries() {
-        let events = translate_event(ServerEvent::ToolUse {
-            id: "toolu_2".into(),
-            name: "TodoWrite".into(),
-            input: json!({ "todos": [
-                { "content": "read the code", "status": "completed" },
-                { "content": "write the fix", "status": "in_progress" },
-                { "content": "run tests", "status": "pending" }
-            ]}),
-        });
+        let events = translate_event(
+            ServerEvent::ToolUse {
+                id: "toolu_2".into(),
+                name: "TodoWrite".into(),
+                input: json!({ "todos": [
+                    { "content": "read the code", "status": "completed" },
+                    { "content": "write the fix", "status": "in_progress" },
+                    { "content": "run tests", "status": "pending" }
+                ]}),
+            },
+            "sess_1",
+        );
         match &events[0] {
-            HarnessEvent::PlanEntries { entries, .. } => {
+            HarnessEvent::PlanEntries {
+                session_id,
+                entries,
+            } => {
+                assert_eq!(session_id, "sess_1");
                 assert_eq!(entries.len(), 3);
                 assert_eq!(entries[0].status, PlanEntryStatus::Completed);
                 assert_eq!(entries[1].status, PlanEntryStatus::InProgress);
@@ -724,15 +812,18 @@ mod tests {
 
     #[test]
     fn failed_results_complete_the_turn_and_report_the_error() {
-        let events = translate_event(ServerEvent::Result(claude_client::ClaudeResult {
-            subtype: "error_during_execution".into(),
-            is_error: true,
-            result: Some("boom".into()),
-            session_id: Some("sess_1".into()),
-            total_cost_usd: None,
-            num_turns: Some(1),
-            stop_reason: None,
-        }));
+        let events = translate_event(
+            ServerEvent::Result(claude_client::ClaudeResult {
+                subtype: "error_during_execution".into(),
+                is_error: true,
+                result: Some("boom".into()),
+                session_id: Some("sess_1".into()),
+                total_cost_usd: None,
+                num_turns: Some(1),
+                stop_reason: None,
+            }),
+            "sess_fallback",
+        );
         assert!(matches!(
             &events[0],
             HarnessEvent::TurnComplete { session_id } if session_id == "sess_1"
@@ -759,5 +850,19 @@ mod tests {
         assert!(adapter.cancel(&SessionRef::new("claude-native", "sess_1")).await.is_err());
         assert!(adapter.new_session(NewSession::default()).await.is_err());
         assert!(adapter.list_models(None).await.is_err());
+    }
+
+    #[test]
+    fn launch_args_isolate_parallel_session_ids() {
+        let adapter = adapter();
+        let a = adapter
+            .launch_args(Some("ses_alpha"), false, Some("claude-sonnet-4-6"), None)
+            .expect("args for session A");
+        let b = adapter
+            .launch_args(Some("ses_beta"), true, None, Some("plan"))
+            .expect("args for session B");
+        assert!(a.windows(2).any(|w| w == ["--session-id", "ses_alpha"]));
+        assert!(b.windows(2).any(|w| w == ["--resume", "ses_beta"]));
+        assert!(b.windows(2).any(|w| w == ["--permission-mode", "plan"]));
     }
 }

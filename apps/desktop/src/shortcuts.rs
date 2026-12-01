@@ -55,6 +55,14 @@ declare_actions!(
     ToggleCommandPalette,
     /// Start a fresh conversation session (Cmd+N).
     NewChat,
+    /// Open a new browser tab for running another agent in parallel (Cmd+T).
+    NewTab,
+    /// Switch to the next open tab (Ctrl+Tab).
+    NextTab,
+    /// Switch to the previous open tab (Ctrl+Shift+Tab).
+    PrevTab,
+    /// Close the active browser tab (Cmd+Shift+W).
+    CloseTab,
     /// Open another independent cockpit window (Cmd+Shift+N).
     NewWindow,
     /// Open the spotlight-style quick ask overlay (Cmd+Shift+K).
@@ -449,6 +457,10 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-shift-j", OpenProcesses, None),
         KeyBinding::new("secondary-shift-k", QuickAsk, None),
         KeyBinding::new("secondary-shift-n", NewWindow, None),
+        KeyBinding::new("secondary-t", NewTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        KeyBinding::new("secondary-shift-w", CloseTab, None),
     ];
     #[cfg(target_os = "windows")]
     {

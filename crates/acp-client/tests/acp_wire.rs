@@ -444,3 +444,93 @@ async fn capabilities_start_empty_until_the_handshake() {
     assert!(caps.load_session);
     assert!(!caps.prompt_capabilities.image);
 }
+
+#[tokio::test]
+async fn streaming_updates_extend_prompt_idle_timeout() {
+    let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+    let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(server_read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let id = frame.get("id").cloned();
+            match frame["method"].as_str().unwrap_or_default() {
+                "initialize" => {
+                    write_frame(
+                        &mut server_write,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": 1,
+                                "agentCapabilities": { "loadSession": false }
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "session/new" => {
+                    write_frame(
+                        &mut server_write,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "sessionId": "sess_long" }
+                        }),
+                    )
+                    .await;
+                }
+                "session/prompt" => {
+                    // Total duration (~175ms) exceeds the 80ms idle timeout,
+                    // proving streaming updates keep the turn alive.
+                    for _ in 0..5 {
+                        tokio::time::sleep(Duration::from_millis(35)).await;
+                        write_frame(
+                            &mut server_write,
+                            json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": "sess_long",
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": { "type": "text", "text": "." }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    write_frame(
+                        &mut server_write,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "stopReason": "end_turn" }
+                        }),
+                    )
+                    .await;
+                }
+                _ => {}
+            }
+        }
+    });
+    let client = AcpClient::from_streams(
+        client_read,
+        client_write,
+        ClientConfig {
+            request_timeout: Duration::from_millis(80),
+            turn_timeout: Duration::from_secs(2),
+            ..ClientConfig::default()
+        },
+    );
+    client.initialize().await.unwrap();
+    let session = client.new_session(Path::new("/tmp/ws")).await.unwrap();
+    let res = client
+        .prompt(&session.session_id, "slow stream")
+        .await
+        .expect("streaming updates should extend idle timeout");
+    assert_eq!(res.stop_reason, Some(StopReason::EndTurn));
+}
