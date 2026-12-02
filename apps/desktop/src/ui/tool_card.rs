@@ -26,17 +26,17 @@ use crate::ui::payload::{
 pub type ToolFoldClickHandler = Rc<dyn Fn(&str, &ClickEvent, &mut Window, &mut App)>;
 
 /// Tool card corner radius (derived token language, plan P5).
-pub const TOOL_CARD_RADIUS: f32 = 14.0;
-/// Tool card body text size (mono blocks share the diff scale).
-pub const TOOL_BODY_SIZE: f32 = 12.5;
-pub const TOOL_BODY_LINE_HEIGHT: f32 = 21.0;
+pub const TOOL_CARD_RADIUS: f32 = 10.0;
+/// Tool card body text size (compact Qoder-style mono blocks).
+pub const TOOL_BODY_SIZE: f32 = 11.5;
+pub const TOOL_BODY_LINE_HEIGHT: f32 = 17.0;
 /// Tool header label size.
-pub const TOOL_NAME_SIZE: f32 = 12.5;
-/// Fold label / duration size (mockup `.chip` scale).
-pub const TOOL_META_SIZE: f32 = 11.5;
+pub const TOOL_NAME_SIZE: f32 = 12.0;
+/// Fold label / duration size (compact metadata scale).
+pub const TOOL_META_SIZE: f32 = 11.0;
 /// Inner mono-block horizontal padding.
-pub const TOOL_BLOCK_PADDING_X: f32 = 16.0;
-pub const TOOL_BLOCK_PADDING_Y: f32 = 10.0;
+pub const TOOL_BLOCK_PADDING_X: f32 = 10.0;
+pub const TOOL_BLOCK_PADDING_Y: f32 = 6.0;
 
 /// Upper bound on the tool output retained per card (`256 KiB`). The fold only
 /// ever renders [`PAYLOAD_MAX_LINES`] lines, so uncapped payloads are pure
@@ -63,10 +63,192 @@ fn bound_payload(text: &str, limit: usize) -> String {
     bounded
 }
 
-/// Builds the render-time preview pair for a bounded payload.
+/// Builds the render-time preview pair for a bounded payload, pretty-printing
+/// JSON objects/arrays so single-line tool inputs read cleanly.
 fn payload_preview(text: &str) -> (SharedString, bool) {
-    let (preview, truncated) = preview_text(text, PAYLOAD_MAX_LINES);
+    let trimmed = text.trim();
+    let formatted = if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && trimmed.len() <= 64 * 1024
+    {
+        serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .and_then(|val| serde_json::to_string_pretty(&val).ok())
+    } else {
+        None
+    };
+    let source = formatted.as_deref().unwrap_or(text);
+    let (preview, truncated) = preview_text(source, PAYLOAD_MAX_LINES);
     (SharedString::from(preview), truncated)
+}
+
+const INTERNAL_GATEWAY_KEYS: &[&str] = &[
+    "_replayed",
+    "_replayed_from_call_id",
+    "_call_id",
+    "_duration_ms",
+    "_result_sha256",
+    "_truncated",
+    "_truncated_bytes",
+];
+
+fn strip_gateway_metadata(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    for key in INTERNAL_GATEWAY_KEYS {
+        obj.remove(*key);
+    }
+}
+
+fn non_empty_str<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<&'a str> {
+    obj.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn format_list_entries(items: &[serde_json::Value]) -> Option<String> {
+    if items.is_empty() {
+        return Some("(none)".to_string());
+    }
+    if items.iter().all(|v| v.is_string()) {
+        let joined = items
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Some(joined);
+    }
+    let mut lines = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            return None;
+        };
+        let path = non_empty_str(obj, "path")
+            .or_else(|| non_empty_str(obj, "file"))
+            .or_else(|| non_empty_str(obj, "name"));
+        let line = obj.get("line").and_then(|v| v.as_u64());
+        let text = non_empty_str(obj, "text")
+            .or_else(|| non_empty_str(obj, "content"))
+            .or_else(|| non_empty_str(obj, "snippet"));
+        match (path, line, text) {
+            (Some(p), Some(l), Some(t)) => lines.push(format!("{p}:{l}: {}", t.trim_end())),
+            (Some(p), Some(l), None) => lines.push(format!("{p}:{l}")),
+            (Some(p), None, Some(t)) => lines.push(format!("{p}: {}", t.trim_end())),
+            (Some(p), None, None) => lines.push(p.to_string()),
+            _ => return None,
+        }
+    }
+    Some(lines.join("\n"))
+}
+
+/// Formats tool output for human reading like Qoder: extracts decoded
+/// file content, terminal stdout/stderr, directory listings, or clean errors
+/// instead of dumping escaped raw JSON + internal gateway metadata.
+fn format_tool_output_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') || trimmed.len() > 64 * 1024 {
+        return None;
+    }
+    let mut obj = match serde_json::from_str::<serde_json::Value>(trimmed).ok()? {
+        serde_json::Value::Object(map) => map,
+        _ => return None,
+    };
+
+    let exit_code = obj.get("exit_code").and_then(|v| v.as_i64());
+
+    if let Some(serde_json::Value::String(content)) = obj.get("content") {
+        let trimmed_content = content.trim_end_matches('\n');
+        if trimmed_content.is_empty() {
+            return Some("(empty file)".to_string());
+        }
+        return Some(trimmed_content.to_string());
+    }
+
+    let has_stream_key =
+        obj.contains_key("stdout") || obj.contains_key("stderr") || obj.contains_key("output");
+    if has_stream_key {
+        let out = non_empty_str(&obj, "stdout")
+            .or_else(|| non_empty_str(&obj, "output"))
+            .map(|s| s.trim_end_matches('\n'));
+        let err = non_empty_str(&obj, "stderr").map(|s| s.trim_end_matches('\n'));
+        let err_msg = non_empty_str(&obj, "error");
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(o) = out {
+            parts.push(o.to_string());
+        }
+        if let Some(e) = err {
+            if parts.is_empty() {
+                parts.push(e.to_string());
+            } else {
+                parts.push(format!("[stderr]\n{e}"));
+            }
+        }
+        if parts.is_empty() {
+            if let Some(msg) = err_msg {
+                parts.push(msg.to_string());
+            }
+        }
+        if let Some(code) = exit_code.filter(|&c| c != 0) {
+            parts.push(format!("[exit code {code}]"));
+        }
+        if parts.is_empty() {
+            return Some("(no output)".to_string());
+        }
+        return Some(parts.join("\n"));
+    }
+
+    for list_key in ["entries", "files", "lines", "matches", "results"] {
+        if let Some(serde_json::Value::Array(items)) = obj.get(list_key) {
+            if let Some(formatted) = format_list_entries(items) {
+                return Some(formatted);
+            }
+        }
+    }
+
+    if let Some(err) = non_empty_str(&obj, "error") {
+        return match exit_code.filter(|&c| c != 0) {
+            Some(code) => Some(format!("{err}\n[exit code {code}]")),
+            None => Some(err.to_string()),
+        };
+    }
+    if let Some(txt) = non_empty_str(&obj, "text") {
+        return Some(txt.trim_end_matches('\n').to_string());
+    }
+
+    strip_gateway_metadata(&mut obj);
+    if obj.get("ok").and_then(|v| v.as_bool()) == Some(true) && obj.len() > 1 {
+        obj.remove("ok");
+    }
+    if obj.is_empty() {
+        return Some("Done".to_string());
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(obj)).ok()
+}
+
+fn tool_output_preview(text: &str) -> (SharedString, bool) {
+    let formatted = format_tool_output_text(text);
+    let source = formatted.as_deref().unwrap_or(text);
+    let (preview, truncated) = preview_text(source, PAYLOAD_MAX_LINES);
+    (SharedString::from(preview), truncated)
+}
+
+fn extract_error_summary(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        {
+            if let Some(err) = non_empty_str(&obj, "error").or_else(|| non_empty_str(&obj, "stderr"))
+            {
+                if let Some(first) = err.lines().map(str::trim).find(|l| !l.is_empty()) {
+                    return Some(first.to_string());
+                }
+            }
+        }
+    }
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
 }
 
 /// Execution status of a tool invocation.
@@ -368,11 +550,7 @@ impl ToolCallCard {
             return format!("{} (+{adds} \u{2212}{dels})", self.summary_preview);
         }
         if self.status == ToolStatus::Failed {
-            if let Some(err_line) = self
-                .output_text
-                .as_deref()
-                .and_then(|out| out.lines().map(str::trim).find(|l| !l.is_empty()))
-            {
+            if let Some(err_line) = self.output_text.as_deref().and_then(extract_error_summary) {
                 let truncated: String = err_line.chars().take(72).collect();
                 if err_line.chars().count() > 72 {
                     return format!("{truncated}…");
@@ -402,7 +580,7 @@ impl ToolCallCard {
     /// fold preview.
     pub fn set_output(&mut self, output: &str, is_error: bool) {
         let bounded = bound_payload(output, TOOL_OUTPUT_RETENTION_BYTES);
-        self.output_preview = Some(payload_preview(&bounded));
+        self.output_preview = Some(tool_output_preview(&bounded));
         self.output_text = Some(bounded);
         self.status = if is_error {
             ToolStatus::Failed
@@ -593,7 +771,7 @@ impl ToolCallCard {
         let progress = reveal
             .map(|(reveal, cx)| reveal.values(cx).spatial)
             .unwrap_or(f32::from(expanded));
-        let caret = icon_svg("chevron-right", 12.0)
+        let caret = icon_svg("chevron-right", 10.5)
             .text_color(theme.mockup_text_dim)
             .with_transformation(Transformation::rotate(radians(
                 progress.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2,
@@ -605,7 +783,7 @@ impl ToolCallCard {
             .items_center()
             .gap_1()
             .px(px(TOOL_BLOCK_PADDING_X))
-            .py(px(6.0))
+            .py(px(4.0))
             .child(caret)
             .child(
                 div()
@@ -645,11 +823,11 @@ impl ToolCallCard {
         on_copy: Option<&TextCopyHandler>,
         reveal: Option<(RevealMotion, &App)>,
     ) -> Div {
-        let mut section = div().w_full().flex().flex_col();
+        let mut section = div().w_full().min_w_0().overflow_hidden().flex().flex_col();
         section = section.child(self.render_fold_header(
             theme,
             "input",
-            "Parameters",
+            "Input",
             &self.arguments_json,
             self.input_expanded,
             on_click,
@@ -680,11 +858,11 @@ impl ToolCallCard {
         reveal: Option<(RevealMotion, &App)>,
     ) -> Option<Div> {
         let output = self.output_text.as_ref()?;
-        let mut section = div().w_full().flex().flex_col();
+        let mut section = div().w_full().min_w_0().overflow_hidden().flex().flex_col();
         section = section.child(self.render_fold_header(
             theme,
             "output",
-            "Output",
+            "Response",
             output,
             self.output_expanded,
             on_click,
@@ -716,6 +894,7 @@ impl ToolCallCard {
         let mut block = div()
             .w_full()
             .min_w_0()
+            .max_w_full()
             .max_h(px(PAYLOAD_MAX_HEIGHT))
             .scroll_both(&format!(
                 "tool_{}_{}_scroll",
@@ -727,23 +906,26 @@ impl ToolCallCard {
             .line_height(px(TOOL_BODY_LINE_HEIGHT))
             .px(px(TOOL_BLOCK_PADDING_X))
             .py(px(TOOL_BLOCK_PADDING_Y))
-            .bg(theme.mockup_sidebar)
-            .whitespace_nowrap()
+            .bg(theme.mockup_body)
             .text_color(if is_output && self.status == ToolStatus::Failed {
                 theme.rose_fg()
             } else {
                 theme.mockup_text_muted
             })
-            .child(crate::ui::SelectableText::new(
-                format!(
-                    "sel_tool_{}_{}",
-                    self.call_id,
-                    if is_output { "out" } else { "in" }
-                ),
-                preview,
-                None,
-                rgba(0x7aa7ff40).into(),
-            ));
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .child(crate::ui::SelectableText::new(
+                        format!(
+                            "sel_tool_{}_{}",
+                            self.call_id,
+                            if is_output { "out" } else { "in" }
+                        ),
+                        preview,
+                        None,
+                        rgba(0x7aa7ff40).into(),
+                    )),
+            );
         if truncated {
             block = block.child(preview_notice(theme));
         }
@@ -847,10 +1029,10 @@ impl ToolCallCard {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(px(8.0))
+            .rounded(px(6.0))
             .border_1()
-            .border_color(theme.mockup_border)
-            .bg(theme.mockup_surface_raised)
+            .border_color(gpui::rgba(0xffffff0e))
+            .bg(theme.mockup_surface)
             .overflow_hidden()
             .child(self.render_input_fold(
                 theme,
@@ -1063,5 +1245,29 @@ mod tests {
             .card_for_tool("ext:other:docs__read")
             .is_none());
         assert!(presentation.card_for_tool("read_file").is_none());
+    }
+
+    #[test]
+    fn test_tool_output_preview_formats_content_streams_and_strips_gateway_metadata() {
+        let cargo_json = r#"{"ok": true, "path": "Cargo.toml", "content": "[workspace]\nresolver = \"2\"\nmembers = [\n    \"crates/hex-protocol\",\n    \"crates/hex-tui\",\n]\n", "size": 90, "_replayed": false, "_call_id": "cal_61b33b5501e1", "_duration_ms": 1.192, "_result_sha256": "bc2761881f27d81...", "_truncated": true}"#;
+        let (cargo_preview, _) = tool_output_preview(cargo_json);
+        assert_eq!(
+            cargo_preview.as_ref(),
+            "[workspace]\nresolver = \"2\"\nmembers = [\n    \"crates/hex-protocol\",\n    \"crates/hex-tui\",\n]"
+        );
+
+        let term_json = r#"{"ok": false, "stdout": "line 1\n", "stderr": "boom\n", "exit_code": 2, "_call_id": "cal_1"}"#;
+        let (term_preview, _) = tool_output_preview(term_json);
+        assert_eq!(term_preview.as_ref(), "line 1\n[stderr]\nboom\n[exit code 2]");
+
+        let list_json = r#"{"ok": true, "entries": ["src/main.rs", "Cargo.toml"], "_replayed": false}"#;
+        let (list_preview, _) = tool_output_preview(list_json);
+        assert_eq!(list_preview.as_ref(), "src/main.rs\nCargo.toml");
+
+        let err_json = r#"{"ok": false, "error": "Denied by gateway policy: outside root", "_call_id": "cal_2"}"#;
+        assert_eq!(
+            extract_error_summary(err_json).as_deref(),
+            Some("Denied by gateway policy: outside root")
+        );
     }
 }

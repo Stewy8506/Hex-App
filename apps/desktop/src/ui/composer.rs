@@ -55,13 +55,13 @@ pub const HALO_STATIC_OPACITY: f32 = 0.18;
 /// Composer card corner radius.
 pub const CARD_RADIUS: f32 = 18.0;
 
-/// Composer card padding (mockup `padding:20px 22px 14px 22px`).
-pub const CARD_PADDING_TOP: f32 = 20.0;
+/// Composer card padding (tightened vertically so multi-line drafts stay compact).
+pub const CARD_PADDING_TOP: f32 = 16.0;
 pub const CARD_PADDING_X: f32 = 22.0;
-pub const CARD_PADDING_BOTTOM: f32 = 14.0;
+pub const CARD_PADDING_BOTTOM: f32 = 12.0;
 
 /// Gap between the composer input row and its toolbar.
-pub const COMPOSER_COLUMN_GAP: f32 = 22.0;
+pub const COMPOSER_COLUMN_GAP: f32 = 14.0;
 
 /// Context bar width (matches `FEED_COLUMN_WIDTH`).
 pub const CONTEXT_BAR_WIDTH: f32 = 760.0;

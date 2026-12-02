@@ -760,17 +760,48 @@ impl SidebarView {
             theme.mockup_session_inactive
         };
 
+        let is_cloud =
+            project.is_cloud || is_cloud_project_location(&project.path, &project.stack);
+        let open_progress = self
+            .folder_open_progress
+            .get(&project.path)
+            .copied()
+            .unwrap_or_else(|| if is_collapsed { 0.0 } else { 1.0 })
+            .clamp(0.0, 1.0);
+        let folder_visual: AnyElement = if is_cloud {
+            Self::tinted_icon("cloud", PROJECT_ICON, icon_color).into_any_element()
+        } else {
+            div()
+                .relative()
+                .size(px(PROJECT_ICON))
+                .flex_none()
+                .when(open_progress < 0.99, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(1.0 - open_progress)
+                            .child(Self::tinted_icon("folder", PROJECT_ICON, icon_color)),
+                    )
+                })
+                .when(open_progress > 0.01, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(open_progress)
+                            .mt(px(-1.0 * (1.0 - open_progress)))
+                            .child(Self::tinted_icon("folder-open", PROJECT_ICON, icon_color)),
+                    )
+                })
+                .into_any_element()
+        };
+
         let mut row = Self::mockup_row(theme)
             .id(SharedString::from(format!("sidebar_proj_{}", project.id)))
             .group("sidebar_project_group")
             .cursor_pointer()
-            .child(Self::tinted_icon(
-                project_icon_name(
-                    project.is_cloud || is_cloud_project_location(&project.path, &project.stack),
-                ),
-                PROJECT_ICON,
-                icon_color,
-            ))
+            .child(folder_visual)
             .child(
                 div()
                     .flex_1()

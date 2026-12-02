@@ -502,6 +502,7 @@ impl ChatView {
         // Input row: 16/20 text, the focus target and editor action surface.
         let input_row = div()
             .w_full()
+            .min_w_0()
             .text_size(px(16.0))
             .line_height(px(20.0))
             .text_color(theme.mockup_text)
@@ -753,7 +754,7 @@ impl ChatView {
                 )),
             );
 
-        let mut input_area = div().w_full().flex().flex_col();
+        let mut input_area = div().w_full().min_w_0().flex().flex_col();
         if let Some(chips) = attachment_chips {
             input_area = input_area.child(chips);
         }
@@ -761,6 +762,7 @@ impl ChatView {
 
         let mut column = div()
             .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(theme.space(COMPOSER_COLUMN_GAP));
@@ -1122,7 +1124,21 @@ impl ChatView {
                     |c, stack| c.child(stack),
                 )
                 .when_some(clarification_card, |c, card| c.child(card))
-                .child(composer_card)
+                .child({
+                    let card_bounds = Rc::clone(&self.session_composer_card_bounds);
+                    let capture_card = self.home_transition_dir.is_none();
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .on_children_prepainted(move |children, _window, _cx| {
+                            if capture_card {
+                                if let Some(&bounds) = children.first() {
+                                    card_bounds.set(Some(bounds));
+                                }
+                            }
+                        })
+                        .child(composer_card)
+                })
         } else {
             composer_card
         };
@@ -1696,15 +1712,20 @@ impl ChatView {
                 .map(|b| f32::from(b.origin.y) - ws_origin_y)
                 .unwrap_or((ws_h - session_comp_h).max(0.0))
         };
+        let session_card_y: f32 = self
+            .session_composer_card_bounds
+            .get()
+            .map(|b| f32::from(b.origin.y) - ws_origin_y)
+            .unwrap_or(dock_y + 20.0);
 
         let (start_y, end_y) = if dir == HomeTransitionDir::ToChat {
             // Session variant includes `pt(20.0)` above the composer card, so start 20px higher
             // at `glide_p = 0.0` to align the card top with `home_y`.
             (home_y - 20.0, dock_y)
         } else {
-            // Home variant renders the card directly without `pt(20.0)`, so start at
-            // `dock_y + 20.0` when leaving Session.
-            (home_y, dock_y + 20.0)
+            // Home variant renders the glowing card directly without Session's outer `pt(20.0)`,
+            // context bar, or todo stack; anchor end_y to the painted card top.
+            (home_y, session_card_y)
         };
         let composer_y = if reduced {
             if dir == HomeTransitionDir::ToChat {
@@ -1821,7 +1842,10 @@ impl ChatView {
             .h_full()
             .overflow_hidden();
 
-        if home_logo_opacity > 0.01 || home_continue_opacity > 0.01 {
+        if dir == HomeTransitionDir::ToHome
+            || home_logo_opacity > 0.01
+            || home_continue_opacity > 0.01
+        {
             stage = stage.child(
                 div()
                     .absolute()
@@ -1831,7 +1855,9 @@ impl ChatView {
                     .child(home_layer),
             );
         }
-        if feed_opacity > 0.01 {
+        if feed_opacity > 0.01
+            && !(dir == HomeTransitionDir::ToHome && self.shell.feed.messages.is_empty())
+        {
             stage = stage.child(
                 div()
                     .absolute()

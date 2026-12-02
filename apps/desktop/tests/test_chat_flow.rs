@@ -5067,6 +5067,43 @@ async fn test_phase3_markdown_links_payload_copy_and_approval_risk(cx: &mut Test
     assert!(vc.debug_bounds("approval_risk_appr_phase3").is_some());
     assert!(vc.debug_bounds("action_up_msg_phase3").is_none());
     assert!(vc.debug_bounds("action_down_msg_phase3").is_none());
+
+    // Long unbroken lines in Response must scroll horizontally without pushing
+    // the drawer box or its Copy button past the feed column's right edge.
+    let wide_line = "x".repeat(500);
+    let mut wide_tool = ToolCallCard::new("tc_wide", "read_file", r#"{"path":"README.md"}"#)
+        .with_details_expanded(true)
+        .with_output(format!(r#"{{"ok": true, "path": "README.md", "content": "{wide_line}"}}"#));
+    wide_tool.output_expanded = true;
+    let wide_assistant = AssistantMessageView::new("msg_wide", "Done.")
+        .with_tool_call(wide_tool);
+    vc.update(|_window, app| {
+        view.update(app, |view, cx| {
+            view.shell.feed.messages.clear();
+            view.shell
+                .feed
+                .messages
+                .push(Rc::new(MessageItem::Assistant(wide_assistant)));
+            cx.notify();
+        });
+    });
+    vc.run_until_parked();
+    finish_motion(vc, &view);
+    let feed_col = vc.debug_bounds("feed_column").expect("feed_column bounds");
+    let out_hdr = vc
+        .debug_bounds("tool_output_tc_wide")
+        .expect("tool_output_tc_wide bounds");
+    let copy_btn = vc
+        .debug_bounds("payload_copy_tool_output_tc_wide")
+        .expect("copy button bounds");
+    assert!(
+        out_hdr.right() <= feed_col.right(),
+        "tool drawer header overflowed feed column: out_hdr={out_hdr:?}, feed_col={feed_col:?}"
+    );
+    assert!(
+        copy_btn.right() <= feed_col.right(),
+        "copy button clipped past feed column: copy_btn={copy_btn:?}, feed_col={feed_col:?}"
+    );
 }
 
 #[gpui::test]

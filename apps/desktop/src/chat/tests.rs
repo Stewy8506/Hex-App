@@ -2269,8 +2269,29 @@
                     chat.cursor_offset() < before,
                     "up arrow must navigate between wrapped visual lines"
                 );
+                // Multi-line prompts must cap at 5 visual lines rather than over-expanding.
+                chat.content = (0..12).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+                let end = chat.content.len();
+                chat.selected_range = end..end;
+                cx.notify();
             });
             window.refresh();
+        });
+        vc.run_until_parked();
+        vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                let bounds = chat.last_bounds.expect("capped composer bounds");
+                let max_h = chat.last_line_height * 5.0 + px(0.5);
+                assert!(
+                    bounds.size.height <= max_h,
+                    "composer exceeded 5-line cap: height={:?}, max={max_h:?}",
+                    bounds.size.height
+                );
+                assert!(
+                    chat.last_scroll_y > px(0.0),
+                    "composer should scroll internally past 5 lines"
+                );
+            });
         });
     }
 
@@ -3753,4 +3774,86 @@
                 }
             });
         });
+    }
+
+    #[gpui::test]
+    fn chat_to_home_transition_anchors_card_bounds_without_jumping(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        // 1. Render Home with Chat mode active (home_dock hidden) to ensure
+        //    home_composer_bounds is still captured.
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.set_session_mode(SessionMode::Chat, cx);
+                cx.notify();
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+        vc.read(|app| {
+            let view_ref = view.read(app);
+            assert!(
+                view_ref.home_composer_bounds.get().is_some(),
+                "home_composer_bounds must still be captured when home_dock is hidden"
+            );
+        });
+
+        // 2. Move into a chat with a context bar and accumulated todos so the
+        //    outer dock sits well above the composer card itself.
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.set_session_mode(SessionMode::Agent, cx);
+                view.show_home = false;
+                view.home_transition_dir = None;
+                view.shell.active_session_id = Some("ses_long_chat".into());
+                view.record_turn_usage("ses_long_chat", 40_000, 500, Some(128_000));
+                view.planning.todos = vec![
+                    TodoItem {
+                        id: "t1".into(),
+                        content: "Audit layout".into(),
+                        status: hex_protocol::models::TodoStatus::Completed,
+                        parent: None,
+                        updated_at: None,
+                    },
+                    TodoItem {
+                        id: "t2".into(),
+                        content: "Verify transition".into(),
+                        status: hex_protocol::models::TodoStatus::InProgress,
+                        parent: None,
+                        updated_at: None,
+                    },
+                ];
+                cx.notify();
+            });
+            window.refresh();
+        });
+        vc.run_until_parked();
+        vc.read(|app| {
+            let view_ref = view.read(app);
+            let outer = view_ref
+                .session_composer_bounds
+                .get()
+                .expect("outer session bounds");
+            let card = view_ref
+                .session_composer_card_bounds
+                .get()
+                .expect("inner card bounds");
+            assert!(
+                f32::from(card.origin.y) > f32::from(outer.origin.y) + 30.0,
+                "card top ({:?}) must sit below outer dock top ({:?}) past context bar + todos",
+                card.origin.y,
+                outer.origin.y
+            );
+        });
+
+        // 3. Return to Home: transition should start ToHome with skip_hero_entrance = true
+        //    and mount home_transition_stage immediately.
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.reset_home_surface(cx);
+                assert_eq!(view.home_transition_dir, Some(HomeTransitionDir::ToHome));
+                assert!(view.skip_hero_entrance);
+            });
+            window.refresh();
+        });
+        assert!(vc.debug_bounds("home_transition_stage").is_some());
     }

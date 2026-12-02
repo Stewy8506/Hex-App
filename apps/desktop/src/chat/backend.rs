@@ -788,6 +788,8 @@ impl ChatView {
         self.shell.active_session_id = None;
         self.shell.sidebar.session_list.sessions.clear();
         self.shell.sidebar.session_list.selected_session_id = None;
+        self.sidebar_processes.clear();
+        self.sidebar_processes_rev = self.sidebar_processes_rev.wrapping_add(1);
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
         self.reset_editor(cx);
@@ -837,6 +839,7 @@ impl ChatView {
                             view.set_session_mode(view.last_project_mode, cx);
                         }
                         view.refresh_session_list(cx);
+                        view.reload_processes(cx);
                         view.request_model_identity(cx);
                     }
                     Ok(Err(err)) => {

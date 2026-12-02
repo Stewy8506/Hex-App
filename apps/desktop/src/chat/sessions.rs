@@ -150,7 +150,7 @@ impl ChatView {
     }
 
     pub(super) fn trigger_chat_to_home_transition(&mut self) {
-        self.skip_hero_entrance = false;
+        self.skip_hero_entrance = true;
         self.home_transition_dir = Some(HomeTransitionDir::ToHome);
         self.home_transition_needs_start = true;
     }
@@ -1192,25 +1192,40 @@ impl ChatView {
                                     .w_full()
                                     .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                     .min_w_0()
-                                    .on_children_prepainted(move |children, _window, _cx| {
-                                        if let Some(&bounds) = children.get(1) {
-                                            composer_bounds.set(Some(bounds));
-                                        }
-                                    })
                                     .when(dock_visible && effective_dock_opacity > 0.01, |d| {
                                         d.child(home_dock.opacity(effective_dock_opacity))
                                     })
-                                    .child(self.render_home_composer(theme, window, cx))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .on_children_prepainted(move |children, _window, _cx| {
+                                                if let Some(&bounds) = children.first() {
+                                                    composer_bounds.set(Some(bounds));
+                                                }
+                                            })
+                                            .child(self.render_home_composer(theme, window, cx)),
+                                    )
                             } else {
                                 div()
                                     .relative()
                                     .w_full()
                                     .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
-                                    .h(px(placeholder_h))
                                     .min_w_0()
                                     .when(dock_visible && effective_dock_opacity > 0.01, |d| {
                                         d.child(home_dock.opacity(effective_dock_opacity))
                                     })
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .on_children_prepainted(move |children, _window, _cx| {
+                                                if let Some(&bounds) = children.first() {
+                                                    composer_bounds.set(Some(bounds));
+                                                }
+                                            })
+                                            .child(div().w_full().h(px(placeholder_h))),
+                                    )
                             })
                     })
                     .child(

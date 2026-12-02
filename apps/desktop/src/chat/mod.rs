@@ -1149,8 +1149,11 @@ pub struct ChatView {
     home_workspace_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Latest painted bounds of the Home composer card.
     home_composer_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    /// Latest painted bounds of the Session docked composer card.
+    /// Latest painted bounds of the Session docked composer wrapper.
     session_composer_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Latest painted bounds of the glowing Session composer card itself
+    /// (excluding context bar, todo stack, and outer padding).
+    session_composer_card_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Live painted height of the Session composer slot during a ToChat transition.
     transition_session_height: Rc<std::cell::Cell<Option<f32>>>,
     /// True when the user explicitly opened the right sidebar even without session activity.
@@ -1634,6 +1637,7 @@ impl ChatView {
             home_workspace_bounds: Rc::new(std::cell::Cell::new(None)),
             home_composer_bounds: Rc::new(std::cell::Cell::new(None)),
             session_composer_bounds: Rc::new(std::cell::Cell::new(None)),
+            session_composer_card_bounds: Rc::new(std::cell::Cell::new(None)),
             transition_session_height: Rc::new(std::cell::Cell::new(None)),
             right_sidebar_force_open: false,
         };

@@ -2591,38 +2591,51 @@ impl Element for ComposerElement {
             },
             ..Default::default()
         };
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let font = text_style.font();
+        let text_color = text_style.color;
         let view = self.view.clone();
         let placeholder = self.placeholder.clone();
         let layout_id = window.request_measured_layout(
             style,
             move |known_dimensions, available_space, window, cx| {
-                let avail_w = match known_dimensions.width.or_else(|| match available_space.width {
-                    AvailableSpace::Definite(w) => Some(w),
-                    _ => None,
-                }) {
-                    Some(w) if w > px(10.0) => w,
-                    _ => px(516.0),
-                };
-                let wrap_width = (avail_w - px(2.0)).max(px(40.0));
-                let style = window.text_style();
-                let font_size = style.font_size.to_pixels(window.rem_size());
-                let line_height = window.line_height();
-                let (content, marked) = {
+                let (content, marked, last_w) = {
                     let view_ref = view.read(cx);
-                    (view_ref.content.clone(), view_ref.marked_range.clone())
+                    (
+                        view_ref.content.clone(),
+                        view_ref.marked_range.clone(),
+                        view_ref
+                            .last_bounds
+                            .map(|b| b.size.width)
+                            .filter(|w| *w > px(10.0)),
+                    )
                 };
+                let default_inner_w = px(
+                    crate::ui::feed::FEED_COLUMN_WIDTH - 2.0 * crate::ui::composer::CARD_PADDING_X,
+                );
+                let avail_w = known_dimensions
+                    .width
+                    .or_else(|| match available_space.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        _ => None,
+                    })
+                    .or(last_w)
+                    .filter(|w| *w > px(10.0))
+                    .unwrap_or(default_inner_w);
+                let wrap_width = (avail_w - px(2.0)).max(px(40.0));
                 let display_text = if content.is_empty() {
                     placeholder.clone()
                 } else {
                     content
                 };
-                let font = style.font();
                 let lines = shape_composer_lines(
                     &display_text,
                     marked.as_ref(),
                     &font,
                     font_size,
-                    style.color,
+                    text_color,
                     wrap_width,
                     window,
                 );
@@ -2630,7 +2643,7 @@ impl Element for ComposerElement {
                     .iter()
                     .map(|w| w.wrap_boundaries.len() + 1)
                     .sum::<usize>()
-                    .clamp(1, 8);
+                    .clamp(1, 5);
                 size(avail_w, line_height * total_lines as f32)
             },
         );

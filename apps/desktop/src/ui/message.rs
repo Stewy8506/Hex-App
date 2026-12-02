@@ -30,7 +30,7 @@ use crate::ui::payload::{
 };
 use crate::ui::reasoning::{format_reasoning_elapsed, DisclosureClickHandler, ThinkingDisclosure};
 use crate::ui::tool_card::{
-    format_duration, tool_action_label, tool_timeline_icon, ToolCallCard, ToolFoldClickHandler,
+    format_duration, tool_action_label, ToolCallCard, ToolFoldClickHandler,
     ToolStatus,
 };
 
@@ -2141,43 +2141,31 @@ impl AssistantMessageView {
 
         let chevron = svg()
             .path("icons/chevron-right.svg")
-            .w(px(11.0))
-            .h(px(11.0))
+            .w(px(10.5))
+            .h(px(10.5))
             .flex_none()
             .text_color(theme.mockup_text_dim)
             .with_transformation(Transformation::rotate(radians(
                 group_progress * std::f32::consts::FRAC_PI_2,
             )));
 
-        let toggle_box = div()
-            .w(px(22.0))
-            .h(px(22.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.mockup_border)
-            .bg(theme.mockup_surface)
-            .child(chevron);
-
         let header = div()
             .w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(5.0))
+            .px(px(4.0))
             .py(px(2.0))
-            .rounded(px(6.0))
-            .child(toggle_box)
+            .rounded(px(5.0))
+            .child(chevron)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.0))
-                    .text_color(theme.mockup_text_muted)
+                    .text_size(px(12.0))
+                    .text_color(theme.mockup_text_dim)
                     .child(summary),
             );
 
@@ -2201,17 +2189,18 @@ impl AssistantMessageView {
 
         let body_visible = group_values.map_or(self.work_expanded, RevealValues::is_visible);
         if body_visible {
+            let any_step_expanded = self.reasoning.as_ref().is_some_and(|r| r.is_expanded)
+                || self.tool_calls.iter().any(|t| t.details_expanded);
             let mut spine = div()
                 .w_full()
                 .min_w_0()
-                .ml(px(10.5))
-                .pl(px(16.0))
+                .pl(px(12.0))
                 .py(px(2.0))
                 .border_l_1()
-                .border_color(theme.mockup_border)
+                .border_color(gpui::rgba(0xffffff12))
                 .flex()
                 .flex_col()
-                .gap(px(5.0));
+                .gap(px(2.0));
 
             for (idx, step) in steps.iter().enumerate() {
                 spine = spine.child(self.render_work_step_row(
@@ -2224,10 +2213,22 @@ impl AssistantMessageView {
                 ));
             }
 
+            let mut outer = div()
+                .w_full()
+                .min_w_0()
+                .pl(px(8.5))
+                .child(if any_step_expanded {
+                    spine.into_any_element()
+                } else {
+                    spine
+                        .max_h(px(210.0))
+                        .scroll_y(&format!("work_spine_{}", self.id))
+                        .into_any_element()
+                });
             if let (Some(reveal), Some(values)) = (group_reveal, group_values) {
-                spine = reveal.collapsible(spine, values);
+                outer = reveal.collapsible(outer, values);
             }
-            container = container.child(spine);
+            container = container.child(outer);
         }
 
         Some(container)
@@ -2252,7 +2253,6 @@ impl AssistantMessageView {
             is_running,
             is_failed,
             verb,
-            cat_icon,
             preview,
             duration_label,
             step_expanded,
@@ -2272,7 +2272,6 @@ impl AssistantMessageView {
                     disc.is_generating,
                     false,
                     verb,
-                    None,
                     preview,
                     None,
                     disc.is_expanded,
@@ -2294,7 +2293,6 @@ impl AssistantMessageView {
                         running,
                         failed,
                         verb,
-                        Some(tool_timeline_icon(&t.tool_name)),
                         preview,
                         duration,
                         t.details_expanded,
@@ -2307,7 +2305,6 @@ impl AssistantMessageView {
                         false,
                         false,
                         "Tool ran".to_string(),
-                        Some("settings"),
                         Cow::Borrowed(""),
                         None,
                         false,
@@ -2320,14 +2317,14 @@ impl AssistantMessageView {
 
         let status_badge: AnyElement = if is_running {
             let spinner = div()
-                .w(px(14.0))
-                .h(px(14.0))
+                .w(px(12.0))
+                .h(px(12.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(12.0))
+                .text_size(px(11.0))
                 .text_color(theme.accent_blue());
             if reduced {
                 spinner
@@ -2348,31 +2345,23 @@ impl AssistantMessageView {
             }
         } else if is_failed {
             div()
-                .w(px(14.0))
-                .h(px(14.0))
+                .w(px(12.0))
+                .h(px(12.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(theme.rose_fg())
-                .bg(theme.rose_bg())
-                .child(crate::ui::icon_svg("x", 9.0).text_color(theme.rose_fg()))
+                .child(crate::ui::icon_svg("x", 10.5).text_color(theme.rose_fg()))
                 .into_any_element()
         } else {
             div()
-                .w(px(14.0))
-                .h(px(14.0))
+                .w(px(12.0))
+                .h(px(12.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(theme.sage_fg())
-                .bg(theme.sage_bg())
-                .child(crate::ui::icon_svg("check", 9.0).text_color(theme.sage_fg()))
+                .child(crate::ui::icon_svg("check", 10.5).text_color(theme.sage_fg()))
                 .into_any_element()
         };
 
@@ -2382,15 +2371,15 @@ impl AssistantMessageView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(5.0))
             .px(px(4.0))
-            .py(px(2.0))
+            .py(px(1.5))
             .rounded(px(5.0))
             .child(status_badge)
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(13.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if is_failed {
                         theme.rose_fg()
@@ -2399,18 +2388,13 @@ impl AssistantMessageView {
                     })
                     .child(verb),
             );
-        if let Some(icon_name) = cat_icon {
-            row_line = row_line.child(
-                crate::ui::icon_svg(icon_name, 12.0).text_color(theme.mockup_text_dim),
-            );
-        }
         if !preview.is_empty() {
             row_line = row_line.child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(px(12.0))
                     .text_color(theme.mockup_text_dim)
                     .child(format!("· {preview}")),
             );
@@ -2459,50 +2443,41 @@ impl AssistantMessageView {
         };
 
         if step_values.map_or(step_expanded, RevealValues::is_visible) {
-            let mut drawer = div().w_full().min_w_0().pl(px(20.0)).pt(px(4.0)).pb(px(4.0));
+            let mut drawer = div().w_full().min_w_0().pl(px(17.0)).pt(px(2.0)).pb(px(4.0));
             if let Some(disc) = thought_ref {
                 let thought_box = div()
+                    .relative()
                     .w_full()
                     .min_w_0()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(theme.mockup_border)
+                    .rounded(px(6.0))
                     .bg(theme.mockup_surface)
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .px(px(12.0))
-                            .py(px(4.0))
-                            .border_b_1()
-                            .border_color(theme.mockup_border)
-                            .text_size(px(11.0))
-                            .text_color(theme.mockup_text_dim)
-                            .child("Thought")
-                            .child(copy_button(
-                                &format!("reasoning_{}", self.id),
-                                &disc.thought_text,
-                                on_copy.as_ref(),
-                                theme,
-                            )),
-                    )
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
                             .max_h(px(PAYLOAD_MAX_HEIGHT))
                             .scroll_y(&format!("work_thought_{}_{}_scroll", self.id, idx))
-                            .px(px(12.0))
-                            .py(px(10.0))
+                            .pl(px(10.0))
+                            .pr(px(30.0))
+                            .py(px(7.0))
                             .child(render_markdown(
                                 &disc.thought_text,
                                 theme,
                                 &format!("work_thought_{}_{}", self.id, idx),
                                 on_copy.as_ref(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(4.0))
+                            .right(px(6.0))
+                            .child(copy_button(
+                                &format!("reasoning_{}", self.id),
+                                &disc.thought_text,
+                                on_copy.as_ref(),
+                                theme,
                             )),
                     );
                 drawer = drawer.child(thought_box);
@@ -2541,6 +2516,7 @@ impl AssistantMessageView {
         let mut card = div()
             .group(turn_group.clone())
             .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(FEED_GAP));
