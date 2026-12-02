@@ -109,6 +109,7 @@ impl HarnessRegistry {
         let mut candidates = launch::builtin_candidates_with_path(path);
         candidates.push(launch::claude_candidate(path));
         candidates.push(launch::codex_candidate(path));
+        candidates.push(launch::qoder_candidate(path));
         // A cached copy of the published ACP registry document (`acp_registry.json`
         // beside `preferences.json`) widens discovery without a network client.
         if let Some(document) = cached_registry_document() {
@@ -131,7 +132,7 @@ impl HarnessRegistry {
         for candidate in missing {
             let instance = candidate.into_instance();
             let adapter: Arc<dyn HarnessAdapter> = match instance.kind {
-                HarnessKind::Acp => Arc::new(AcpAdapter::new(instance)),
+                HarnessKind::Acp | HarnessKind::Qoder => Arc::new(AcpAdapter::new(instance)),
                 HarnessKind::Codex => Arc::new(CodexAdapter::new(instance)),
                 HarnessKind::Claude => Arc::new(ClaudeAdapter::new(instance)),
                 HarnessKind::Hex => continue,
@@ -248,6 +249,7 @@ impl HarnessRegistry {
         match kind {
             Some(HarnessKind::Claude) => "claude".to_string(),
             Some(HarnessKind::Codex) => "codex".to_string(),
+            Some(HarnessKind::Qoder) => "qoder".to_string(),
             Some(HarnessKind::Acp) => {
                 if Self::primary_for_fallback(instance_id) == Some("claude-native") {
                     "claude".to_string()

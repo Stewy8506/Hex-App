@@ -181,6 +181,24 @@ pub fn codex_candidate(path: &std::ffi::OsStr) -> HarnessCandidate {
     }
 }
 
+/// Qoder CLI speaks spec-pure ACP via `--acp`. The installer ships the entry
+/// point as `qodercli`; docs also call it `qoder`, so accept either name.
+pub fn qoder_candidate(path: &std::ffi::OsStr) -> HarnessCandidate {
+    let found = ["qoder", "qodercli"]
+        .into_iter()
+        .find(|name| which_in(name, path).is_some());
+    let available = found.is_some();
+    HarnessCandidate {
+        id: "qoder".to_string(),
+        name: "Qoder".to_string(),
+        kind: HarnessKind::Qoder,
+        launch: LaunchSpec::binary(found.unwrap_or("qodercli"), vec!["--acp".to_string()]),
+        install_hint: "curl -fsSL https://qoder.com/install | bash, then run `qodercli login`"
+            .to_string(),
+        available,
+    }
+}
+
 /// One agent in the published ACP registry document.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RegistryAgent {
@@ -361,6 +379,25 @@ mod tests {
         assert_eq!(candidate.kind, HarnessKind::Codex);
         assert_eq!(candidate.launch.args, vec!["app-server".to_string()]);
         assert!(candidate.available);
+    }
+
+    #[test]
+    fn qoder_candidate_accepts_either_entry_point_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::ffi::OsString::from(dir.path());
+        let missing = qoder_candidate(&path);
+        assert!(!missing.available);
+        assert_eq!(missing.kind, HarnessKind::Qoder);
+        assert!(missing.install_hint.contains("qodercli login"));
+
+        fake_bin(&dir, "qodercli");
+        let candidate = qoder_candidate(&path);
+        assert!(candidate.available);
+        assert_eq!(candidate.launch.command, "qodercli");
+        assert_eq!(candidate.launch.args, vec!["--acp".to_string()]);
+
+        fake_bin(&dir, "qoder");
+        assert_eq!(qoder_candidate(&path).launch.command, "qoder");
     }
 
     #[test]

@@ -182,12 +182,22 @@ impl HarnessCapabilities {
         }
     }
 
+    /// Qoder CLI over spec-pure ACP. The handshake widens resume and modes;
+    /// the CLI reports its own login state via `qodercli status`.
+    pub fn qoder() -> Self {
+        Self {
+            auth_status: true,
+            ..Self::default()
+        }
+    }
+
     pub fn for_kind(kind: HarnessKind) -> Self {
         match kind {
             HarnessKind::Hex => Self::hex(),
             HarnessKind::Acp => Self::generic_acp(),
             HarnessKind::Codex => Self::codex(),
             HarnessKind::Claude => Self::claude(),
+            HarnessKind::Qoder => Self::qoder(),
         }
     }
 
@@ -248,6 +258,16 @@ mod tests {
         assert!(!caps.clarification);
         assert!(!caps.session_list);
         assert!(caps.streaming_text && caps.tool_cards);
+    }
+
+    #[test]
+    fn qoder_starts_conservative_but_reports_auth() {
+        let caps = HarnessCapabilities::for_kind(HarnessKind::Qoder);
+        assert!(caps.auth_status && caps.streaming_text && caps.approvals);
+        assert!(!caps.hex_workspaces() && !caps.session_fork && !caps.model_listing);
+        let widened = caps.with_acp_advertised(true, true, false, false);
+        assert!(widened.session_resume && widened.attachments);
+        assert!(!widened.modes && !widened.model_listing);
     }
 
     #[test]

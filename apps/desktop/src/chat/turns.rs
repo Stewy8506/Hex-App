@@ -97,6 +97,9 @@ impl ChatView {
             (hex_harness::HarnessKind::Acp, SessionMode::Agent) => Some("agent"),
             (hex_harness::HarnessKind::Acp, SessionMode::Code) => Some("code"),
             (hex_harness::HarnessKind::Acp, SessionMode::Chat) => Some("chat"),
+            // Qoder only exposes `default` and `bypassPermissions`; every
+            // composer mode maps to the approval-gated default.
+            (hex_harness::HarnessKind::Qoder, _) => Some("default"),
         }
     }
 

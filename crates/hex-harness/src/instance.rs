@@ -23,6 +23,8 @@ pub enum HarnessKind {
     Codex,
     /// Claude Code's native `stream-json` CLI interface.
     Claude,
+    /// Qoder CLI's spec-pure ACP interface (`qodercli --acp`).
+    Qoder,
 }
 
 impl HarnessKind {
@@ -33,6 +35,7 @@ impl HarnessKind {
             Self::Acp => "acp",
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Qoder => "qoder",
         }
     }
 
@@ -44,6 +47,7 @@ impl HarnessKind {
             Self::Acp => "ACP agent",
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
+            Self::Qoder => "Qoder",
         }
     }
 
@@ -53,6 +57,7 @@ impl HarnessKind {
             "acp" => Some(Self::Acp),
             "codex" => Some(Self::Codex),
             "claude" => Some(Self::Claude),
+            "qoder" => Some(Self::Qoder),
             _ => None,
         }
     }
@@ -311,6 +316,7 @@ mod tests {
             HarnessKind::Acp,
             HarnessKind::Codex,
             HarnessKind::Claude,
+            HarnessKind::Qoder,
         ] {
             assert_eq!(HarnessKind::parse(kind.id()), Some(kind));
             assert!(!kind.display_name().is_empty());

@@ -45,11 +45,12 @@ impl std::fmt::Debug for AcpAdapter {
 
 impl AcpAdapter {
     pub fn new(instance: HarnessInstance) -> Self {
+        let capabilities = HarnessCapabilities::for_kind(instance.kind);
         Self {
             instance,
             client: Mutex::new(None),
             workspace: Mutex::new(None),
-            capabilities: Mutex::new(HarnessCapabilities::generic_acp()),
+            capabilities: Mutex::new(capabilities),
             bus: HarnessEventBus::default(),
             permission_options: std::sync::Arc::new(Mutex::new(HashMap::new())),
         }
@@ -296,7 +297,7 @@ fn translate_update(session_id: String, update: SessionUpdate) -> Vec<HarnessEve
 #[async_trait]
 impl HarnessAdapter for AcpAdapter {
     fn kind(&self) -> HarnessKind {
-        HarnessKind::Acp
+        self.instance.kind
     }
 
     fn instance(&self) -> &HarnessInstance {
@@ -343,7 +344,7 @@ impl HarnessAdapter for AcpAdapter {
         let advertised = handshake.agent_capabilities.clone();
         {
             let mut capabilities = self.capabilities.lock().unwrap();
-            *capabilities = HarnessCapabilities::generic_acp().with_acp_advertised(
+            *capabilities = HarnessCapabilities::for_kind(self.instance.kind).with_acp_advertised(
                 advertised.load_session,
                 advertised.prompt_capabilities.embedded_context,
                 false,
@@ -356,18 +357,19 @@ impl HarnessAdapter for AcpAdapter {
         self.forward_permissions(client.subscribe_permissions());
 
         let bus = self.bus.clone();
+        let kind = self.instance.kind;
         let mut closed = client.subscribe_closed();
         app_runtime().spawn(async move {
             let _ = closed.recv().await;
             bus.send(HarnessEvent::Disconnected {
-                kind: HarnessKind::Acp,
+                kind,
                 reason: "ACP agent exited".to_string(),
             });
         });
 
         let info = handshake.agent_info.clone().unwrap_or_default();
         self.bus.send(HarnessEvent::Connected {
-            kind: HarnessKind::Acp,
+            kind: self.instance.kind,
             server_name: if info.name.is_empty() {
                 spec.command.clone()
             } else {
@@ -402,7 +404,7 @@ impl HarnessAdapter for AcpAdapter {
             // A stale mode id must not abort session creation: report it instead.
             if let Err(err) = client.set_mode(&response.session_id, &mode).await {
                 self.bus.send(HarnessEvent::Diagnostic {
-                    kind: hex_harness::HarnessKind::Acp,
+                    kind: self.instance.kind,
                     line: format!("Could not apply default mode `{mode}`: {err}"),
                 });
             }
@@ -464,7 +466,7 @@ impl HarnessAdapter for AcpAdapter {
         });
         result.map(|_| ()).map_err(|err| {
             self.bus.send(HarnessEvent::Diagnostic {
-                kind: HarnessKind::Acp,
+                kind: self.instance.kind,
                 line: err.to_string(),
             });
             HarnessError::Transport(err.to_string())
@@ -556,6 +558,19 @@ mod tests {
         assert!(!caps.clarification);
         assert!(!caps.offers_lease());
         assert!(caps.streaming_text);
+    }
+
+    #[test]
+    fn qoder_instance_keeps_its_kind_and_auth_capability() {
+        let adapter = AcpAdapter::new(HarnessInstance::new(
+            HarnessInstanceId::new("qoder"),
+            HarnessKind::Qoder,
+            "Qoder",
+            LaunchSpec::binary("qodercli", vec!["--acp".to_string()]),
+        ));
+        assert_eq!(adapter.kind(), HarnessKind::Qoder);
+        assert!(adapter.capabilities().auth_status);
+        assert!(!adapter.capabilities().hex_workspaces());
     }
 
     #[test]
