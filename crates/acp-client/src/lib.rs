@@ -19,9 +19,9 @@ pub use error::AcpClientError;
 pub use protocol::{
     AgentCapabilities, AuthenticateRequest, AvailableCommand, ClientCapabilities, FsCapabilities,
     ClientInfo as AcpClientInfo, ContentBlock, Implementation, InitializeRequest,
-    InitializeResponse, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOutcome,
+    InitializeResponse, ModelInfo, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOutcome,
     PlanEntry, PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest,
-    PromptResponse, RequestPermissionRequest, SessionMode, SessionModeState, SessionNotification,
+    PromptResponse, RequestPermissionRequest, SessionMode, SessionModeState, SessionModelState, SessionNotification,
     SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus,
     ToolCallUpdate, UsageUpdate,
 };

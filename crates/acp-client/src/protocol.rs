@@ -137,12 +137,34 @@ pub struct SessionModeState {
     pub available_modes: Vec<SessionMode>,
 }
 
+/// One model an agent offers for its sessions (Qoder advertises these in
+/// `session/new`; spec-pure agents may omit the block entirely).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelInfo {
+    pub model_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionModelState {
+    #[serde(default)]
+    pub available_models: Vec<ModelInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_model_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewSessionResponse {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<SessionModeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<SessionModelState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_options: Option<Value>,
 }
@@ -556,6 +578,36 @@ mod tests {
                 text: "hmm".into()
             }
         );
+    }
+
+    #[test]
+    fn parses_qoder_session_modes_and_models() {
+        let response: NewSessionResponse = serde_json::from_value(serde_json::json!({
+            "sessionId": "s1",
+            "modes": {
+                "availableModes": [
+                    { "id": "default", "name": "Default", "description": "Prompts for approval" },
+                    { "id": "acceptEdits", "name": "Accept Edits" }
+                ],
+                "currentModeId": "default"
+            },
+            "models": {
+                "availableModels": [
+                    { "modelId": "auto", "name": "Auto (default)", "description": "Vision" },
+                    { "modelId": "efficient", "name": "Efficient" }
+                ],
+                "currentModelId": "auto"
+            }
+        }))
+        .unwrap();
+        assert_eq!(response.modes.unwrap().available_modes.len(), 2);
+        let models = response.models.unwrap();
+        assert_eq!(models.current_model_id.as_deref(), Some("auto"));
+        assert_eq!(models.available_models[0].model_id, "auto");
+
+        let bare: NewSessionResponse =
+            serde_json::from_value(serde_json::json!({ "sessionId": "s2" })).unwrap();
+        assert!(bare.modes.is_none() && bare.models.is_none());
     }
 
     #[test]

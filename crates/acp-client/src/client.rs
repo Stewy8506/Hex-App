@@ -372,6 +372,7 @@ impl AcpClient {
             NewSessionResponse {
                 session_id: session_id.to_string(),
                 modes: None,
+                models: None,
                 config_options: None,
             }
         });
@@ -416,6 +417,12 @@ impl AcpClient {
     pub async fn set_mode(&self, session_id: &str, mode_id: &str) -> Result<(), AcpClientError> {
         let params = json!({ "sessionId": session_id, "modeId": mode_id });
         self.request("session/set_mode", params).await.map(|_| ())
+    }
+
+    /// `session/set_model` — valid when the session advertised a model catalog.
+    pub async fn set_model(&self, session_id: &str, model_id: &str) -> Result<(), AcpClientError> {
+        let params = json!({ "sessionId": session_id, "modelId": model_id });
+        self.request("session/set_model", params).await.map(|_| ())
     }
 
     /// Answer a `session/request_permission` request.

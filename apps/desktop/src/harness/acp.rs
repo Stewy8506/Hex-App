@@ -28,6 +28,8 @@ pub struct AcpAdapter {
     client: Mutex<Option<AcpClient>>,
     workspace: Mutex<Option<PathBuf>>,
     capabilities: Mutex<HarnessCapabilities>,
+    /// Model catalog advertised by the latest session response, if any.
+    models: Mutex<Vec<ModelEntry>>,
     bus: HarnessEventBus,
     /// Permission options per outstanding request id, so an operator choice can
     /// be mapped onto a native option without widening authority.
@@ -51,6 +53,7 @@ impl AcpAdapter {
             client: Mutex::new(None),
             workspace: Mutex::new(None),
             capabilities: Mutex::new(capabilities),
+            models: Mutex::new(Vec::new()),
             bus: HarnessEventBus::default(),
             permission_options: std::sync::Arc::new(Mutex::new(HashMap::new())),
         }
@@ -113,6 +116,30 @@ impl AcpAdapter {
                 })
                 .collect(),
         });
+    }
+
+    /// Remember a session-advertised model catalog (Qoder sends one in
+    /// `session/new`); listing is claimed only on that evidence.
+    fn record_session_models(&self, models: Option<acp_client::SessionModelState>) {
+        let Some(models) = models else {
+            return;
+        };
+        if models.available_models.is_empty() {
+            return;
+        }
+        let entries: Vec<ModelEntry> = models
+            .available_models
+            .into_iter()
+            .map(|model| ModelEntry {
+                id: model.model_id,
+                name: model.name,
+                provider: None,
+                context_limit: None,
+                switchable: false,
+            })
+            .collect();
+        self.capabilities.lock().unwrap().model_listing = true;
+        *self.models.lock().unwrap() = entries;
     }
 
     /// Forward parsed updates into the harness event bus.
@@ -352,6 +379,18 @@ impl HarnessAdapter for AcpAdapter {
             );
         }
 
+        // Agents that advertise auth methods (Qoder's `qodercli-login`) expect
+        // the client to confirm one right after initialize. Failure is reported,
+        // not fatal: the auth probe and session errors surface sign-in state.
+        if let Some(method) = handshake.auth_methods.first() {
+            if let Err(err) = client.authenticate(&method.id).await {
+                self.bus.send(HarnessEvent::Diagnostic {
+                    kind: self.instance.kind,
+                    line: format!("authenticate `{}` failed: {err}", method.id),
+                });
+            }
+        }
+
         // One reader per stream; both feed the shared bus.
         self.forward_updates(client.subscribe_updates());
         self.forward_permissions(client.subscribe_permissions());
@@ -400,12 +439,21 @@ impl HarnessAdapter for AcpAdapter {
             .await
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
         self.record_session_modes(&response.session_id, response.modes);
+        self.record_session_models(response.models);
         if let Some(mode) = req.mode.filter(|mode| !mode.trim().is_empty()) {
             // A stale mode id must not abort session creation: report it instead.
             if let Err(err) = client.set_mode(&response.session_id, &mode).await {
                 self.bus.send(HarnessEvent::Diagnostic {
                     kind: self.instance.kind,
                     line: format!("Could not apply default mode `{mode}`: {err}"),
+                });
+            }
+        }
+        if let Some(model) = req.model.filter(|model| !model.trim().is_empty()) {
+            if let Err(err) = client.set_model(&response.session_id, &model).await {
+                self.bus.send(HarnessEvent::Diagnostic {
+                    kind: self.instance.kind,
+                    line: format!("Could not apply default model `{model}`: {err}"),
                 });
             }
         }
@@ -442,6 +490,7 @@ impl HarnessAdapter for AcpAdapter {
             .await
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
         self.record_session_modes(&response.session_id, response.modes);
+        self.record_session_models(response.models);
         Ok(SessionRef::new(self.instance.id.clone(), response.session_id))
     }
 
@@ -511,10 +560,15 @@ impl HarnessAdapter for AcpAdapter {
         &self,
         _session: Option<&SessionRef>,
     ) -> Result<Vec<ModelEntry>, HarnessError> {
-        // ACP v1 carries model choice in session config options, not a catalog.
-        Err(HarnessError::unsupported(
-            "model catalog (ACP agents expose config options instead)",
-        ))
+        // ACP v1 has no catalog RPC; agents like Qoder advertise models in the
+        // session response, so the catalog exists once a session has started.
+        let models = self.models.lock().unwrap().clone();
+        if models.is_empty() {
+            return Err(HarnessError::unsupported(
+                "model catalog (agent advertised no models)",
+            ));
+        }
+        Ok(models)
     }
 
     async fn shutdown(&self) -> Result<(), HarnessError> {
@@ -571,6 +625,24 @@ mod tests {
         assert_eq!(adapter.kind(), HarnessKind::Qoder);
         assert!(adapter.capabilities().auth_status);
         assert!(!adapter.capabilities().hex_workspaces());
+    }
+
+    #[test]
+    fn session_advertised_models_widen_listing_only() {
+        let adapter = adapter();
+        adapter.record_session_models(Some(acp_client::SessionModelState {
+            available_models: vec![acp_client::ModelInfo {
+                model_id: "auto".into(),
+                name: "Auto".into(),
+                description: None,
+            }],
+            current_model_id: Some("auto".into()),
+        }));
+        assert!(adapter.capabilities().model_listing);
+        assert!(!adapter.capabilities().model_switching);
+        assert_eq!(adapter.models.lock().unwrap().len(), 1);
+        adapter.record_session_models(None);
+        assert_eq!(adapter.models.lock().unwrap().len(), 1, "absence never narrows");
     }
 
     #[test]

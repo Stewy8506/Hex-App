@@ -97,8 +97,12 @@ impl ChatView {
             (hex_harness::HarnessKind::Acp, SessionMode::Agent) => Some("agent"),
             (hex_harness::HarnessKind::Acp, SessionMode::Code) => Some("code"),
             (hex_harness::HarnessKind::Acp, SessionMode::Chat) => Some("chat"),
-            // Qoder only exposes `default` and `bypassPermissions`; every
-            // composer mode maps to the approval-gated default.
+            // Qoder advertises default/acceptEdits/auto/dontAsk/yolo; mirror
+            // Claude's mapping. It has no plan mode, so Plan stays on the
+            // approval-gated default.
+            (hex_harness::HarnessKind::Qoder, SessionMode::Agent | SessionMode::Code) => {
+                Some("acceptEdits")
+            }
             (hex_harness::HarnessKind::Qoder, _) => Some("default"),
         }
     }

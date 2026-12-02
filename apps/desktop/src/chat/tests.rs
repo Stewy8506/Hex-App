@@ -57,6 +57,27 @@
         }));
     }
 
+    #[test]
+    fn qoder_modes_map_to_advertised_native_ids() {
+        use hex_harness::HarnessKind;
+        assert_eq!(
+            ChatView::harness_mode_id(HarnessKind::Qoder, SessionMode::Agent),
+            Some("acceptEdits")
+        );
+        assert_eq!(
+            ChatView::harness_mode_id(HarnessKind::Qoder, SessionMode::Code),
+            Some("acceptEdits")
+        );
+        assert_eq!(
+            ChatView::harness_mode_id(HarnessKind::Qoder, SessionMode::Plan),
+            Some("default")
+        );
+        assert_eq!(
+            ChatView::harness_mode_id(HarnessKind::Qoder, SessionMode::Chat),
+            Some("default")
+        );
+    }
+
     fn modal_test_view<'a>(
         cx: &'a mut TestAppContext,
         reduced_motion: bool,
