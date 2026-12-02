@@ -1215,7 +1215,14 @@ impl ChatView {
             "No project".to_string()
         };
 
-        let mut harness = HarnessRegistry::new(bridge.clone());
+        // Test-driver views are built with `persist_preferences = false`; keep
+        // their fixture sessions in memory so they never touch the live
+        // `session_catalog.json` (or read a developer's routing choices).
+        let mut harness = if persist_preferences {
+            HarnessRegistry::new(bridge.clone())
+        } else {
+            HarnessRegistry::with_catalog_path(bridge.clone(), None)
+        };
         if !preferences.harness_instance.is_empty() {
             let resolved = harness.resolve_preferred_instance_id(&preferences.harness_instance);
             harness.set_active(&resolved);
