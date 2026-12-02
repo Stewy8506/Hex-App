@@ -973,9 +973,87 @@ impl ChatView {
             return;
         }
 
+        if inst.kind == hex_harness::HarnessKind::Qoder {
+            let cmd = inst
+                .launch_spec()
+                .map(|spec| spec.command.clone())
+                .unwrap_or_else(|_| "qodercli".to_string());
+            let rt = self.rt.clone();
+            let model_name = instance_name.clone();
+            let catalog_adapter = adapter.clone();
+            cx.spawn(async move |this, cx| {
+                let auth_res = rt
+                    .spawn(async move {
+                        crate::harness::qoder::probe_qoder_auth_status(&cmd).await
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    if view
+                        .adapter_model_picker
+                        .as_ref()
+                        .map(|target| target.request_id)
+                        != Some(request_id)
+                    {
+                        return;
+                    }
+                    match auth_res {
+                        Ok(Ok(status)) => {
+                            let logged_in = status.logged_in;
+                            view.qoder_auth_status = Some(status);
+                            view.qoder_auth_probed_at = Some(Instant::now());
+                            view.sync_composer_harness_model_state(cx);
+                            if !logged_in {
+                                if let Some(picker) = view.model_picker_mut(request_id) {
+                                    picker.set_notice(
+                                        format!("{model_name} needs sign-in"),
+                                        format!(
+                                            "{model_name} is installed, but not signed in yet.\nRun `qodercli login` in your terminal, then check again."
+                                        ),
+                                        "Check sign-in again",
+                                    );
+                                }
+                            } else {
+                                view.load_adapter_model_catalog(request_id, catalog_adapter, cx);
+                            }
+                        }
+                        Ok(Err(err)) => {
+                            if let Some(picker) = view.model_picker_mut(request_id) {
+                                picker.set_notice(
+                                    format!("{model_name} setup incomplete"),
+                                    format!(
+                                        "Could not verify authentication (`{err}`).\nRun `qodercli login` in your terminal, then check again."
+                                    ),
+                                    "Check sign-in again",
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(picker) = view.model_picker_mut(request_id) {
+                                picker.set_error(format!("Auth check aborted: {err}"));
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+
+        self.load_adapter_model_catalog(request_id, adapter, cx);
+    }
+
+    /// Connect the adapter if needed and fill the open picker with its catalog.
+    fn load_adapter_model_catalog(
+        &mut self,
+        request_id: u64,
+        adapter: std::sync::Arc<dyn hex_harness::HarnessAdapter>,
+        cx: &mut Context<Self>,
+    ) {
         let rt = self.rt.clone();
         let workspace = self.workspace.clone();
-        let model_name = instance_name.clone();
+        let model_name = adapter.instance().name.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move {

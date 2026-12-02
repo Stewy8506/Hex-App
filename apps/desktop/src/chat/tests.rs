@@ -3363,6 +3363,49 @@
     }
 
     #[gpui::test]
+    fn qoder_pill_reflects_sign_in_state(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let bin = tempfile::tempdir().unwrap();
+                let qoder_bin = bin.path().join("qodercli");
+                std::fs::write(&qoder_bin, "#!/bin/sh\nexit 0\n").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = std::fs::metadata(&qoder_bin).unwrap().permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&qoder_bin, perms).unwrap();
+                }
+                view.harness = HarnessRegistry::with_catalog_and_path(
+                    view.bridge.clone(),
+                    None,
+                    std::ffi::OsStr::new(bin.path()),
+                );
+                view.set_active_harness("qoder", cx);
+                assert_eq!(view.harness.active_id().as_str(), "qoder");
+
+                view.qoder_auth_status = Some(crate::harness::qoder::QoderAuthStatus {
+                    logged_in: false,
+                    username: String::new(),
+                    login_method: String::new(),
+                });
+                view.sync_composer_harness_model_state(cx);
+                assert_eq!(view.shell.composer.model_pill.model_name, "Not signed in");
+
+                view.qoder_auth_status = Some(crate::harness::qoder::QoderAuthStatus {
+                    logged_in: true,
+                    username: "Ada".into(),
+                    login_method: "browser".into(),
+                });
+                view.sync_composer_harness_model_state(cx);
+                assert_eq!(view.shell.composer.model_pill.model_name, "Default");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn switching_to_claude_applies_claude_theme_and_isolates_composer_from_hex_model(
         cx: &mut TestAppContext,
     ) {

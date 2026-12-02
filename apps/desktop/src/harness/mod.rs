@@ -9,6 +9,7 @@ pub mod claude;
 pub mod codex;
 pub mod hex;
 pub mod launch;
+pub mod qoder;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

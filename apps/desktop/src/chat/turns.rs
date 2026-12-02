@@ -1712,9 +1712,10 @@ impl ChatView {
             cx.notify();
             return;
         }
-        // Warm Claude's auth status while the operator browses agents so the
-        // switch that follows does not pay for a cold `claude auth status`.
+        // Warm Claude's and Qoder's auth status while the operator browses
+        // agents so the switch that follows does not pay for a cold CLI probe.
         self.probe_claude_auth(cx);
+        self.probe_qoder_auth(cx);
         let modal = AgentPickerModal::new(self.build_agent_picker_rows());
         self.shell.open_agent_picker(modal);
         cx.notify();

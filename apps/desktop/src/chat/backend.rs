@@ -181,6 +181,20 @@ impl ChatView {
                     ProviderState::Connected,
                 ),
             }
+        } else if inst.kind == hex_harness::HarnessKind::Qoder {
+            match self.qoder_auth_status.as_ref() {
+                Some(status) if !status.logged_in => {
+                    ("Not signed in".to_string(), ProviderState::Offline)
+                }
+                Some(_) => (
+                    configured_model.unwrap_or_else(|| "Default".to_string()),
+                    ProviderState::Connected,
+                ),
+                None => (
+                    configured_model.unwrap_or_else(|| "Checking setup…".to_string()),
+                    ProviderState::Connected,
+                ),
+            }
         } else {
             (
                 configured_model.unwrap_or_else(|| "Ready".to_string()),
@@ -198,12 +212,13 @@ impl ChatView {
     }
 
     /// Probes authentication status for non-HEX harnesses that expose a quick
-    /// local status check (currently `claude auth status`).
+    /// local status check (`claude auth status`, `qodercli status`).
     pub(super) fn probe_active_harness_auth(&mut self, cx: &mut Context<Self>) {
-        if self.harness.active_adapter().kind() != hex_harness::HarnessKind::Claude {
-            return;
+        match self.harness.active_adapter().kind() {
+            hex_harness::HarnessKind::Claude => self.probe_claude_auth(cx),
+            hex_harness::HarnessKind::Qoder => self.probe_qoder_auth(cx),
+            _ => {}
         }
-        self.probe_claude_auth(cx);
     }
 
     /// Captures `claude auth status` at most once at a time and reuses a result
@@ -280,6 +295,79 @@ impl ChatView {
         command_for(self.harness.active_id())
             .or_else(|| command_for(&hex_harness::HarnessInstanceId::new("claude-native")))
             .or_else(|| command_for(&hex_harness::HarnessInstanceId::new("claude-acp")))
+    }
+
+    /// Same TTL/in-flight discipline as the Claude probe, against
+    /// `qodercli status`.
+    pub(super) fn probe_qoder_auth(&mut self, cx: &mut Context<Self>) {
+        if self.qoder_auth_probe_in_flight {
+            return;
+        }
+        if self.qoder_auth_status.is_some()
+            && self
+                .qoder_auth_probed_at
+                .is_some_and(|probed| probed.elapsed() < CLAUDE_AUTH_PROBE_TTL)
+        {
+            return;
+        }
+        let Some(command) = self.qoder_auth_command() else {
+            return;
+        };
+        self.qoder_auth_probe_in_flight = true;
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    crate::harness::qoder::probe_qoder_auth_status(&command).await
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.qoder_auth_probe_in_flight = false;
+                let qoder_active =
+                    view.harness.active_adapter().kind() == hex_harness::HarnessKind::Qoder;
+                match res {
+                    Ok(Ok(status)) => {
+                        view.qoder_auth_status = Some(status);
+                        view.qoder_auth_probed_at = Some(Instant::now());
+                        if qoder_active {
+                            view.sync_composer_harness_model_state(cx);
+                        }
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        if qoder_active && view.qoder_auth_status.is_none() {
+                            let name = view.harness.active_instance_name();
+                            view.shell
+                                .composer
+                                .model_pill
+                                .set_model(name.clone(), "Setup needed");
+                            view.shell.sidebar.provider_status.provider_name = name;
+                            view.shell.sidebar.provider_status.model_name =
+                                "Setup needed".to_string();
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// CLI command to probe: the active Qoder instance, otherwise the installed
+    /// `qoder` adapter so the status is ready before the first switch.
+    pub(super) fn qoder_auth_command(&self) -> Option<String> {
+        let command_for = |id: &hex_harness::HarnessInstanceId| {
+            let adapter = self.harness.adapter_for_instance(id)?;
+            (adapter.kind() == hex_harness::HarnessKind::Qoder).then(|| {
+                adapter
+                    .instance()
+                    .launch_spec()
+                    .map(|spec| spec.command.clone())
+                    .unwrap_or_else(|_| "qodercli".to_string())
+            })
+        };
+        command_for(self.harness.active_id())
+            .or_else(|| command_for(&hex_harness::HarnessInstanceId::new("qoder")))
     }
 
     pub fn start_backend(&mut self, cx: &mut Context<Self>) {
