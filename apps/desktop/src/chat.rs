@@ -8132,6 +8132,21 @@ impl ChatView {
                 {
                     *harness_id = self.harness.active_id().as_str().to_string();
                 }
+            } else if let Some(BrowserTab::Session { session_id }) =
+                self.tabs.get(self.active_tab_index).cloned()
+            {
+                // Reuse the current tab instead of growing the strip; the
+                // replaced session's snapshot stays in the LRU cache.
+                self.unread_tabs.remove(&session_id);
+                if let Some(state) = self.tab_sessions.remove(&session_id) {
+                    self.sessions.put(session_id, state);
+                }
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                self.tabs[self.active_tab_index] = BrowserTab::NewTab {
+                    id,
+                    harness_id: self.harness.active_id().as_str().to_string(),
+                };
             } else {
                 let id = self.next_tab_id;
                 self.next_tab_id += 1;
@@ -25354,6 +25369,49 @@ mod tests {
                 view.switch_session_tab("ses_reuse_a".to_string(), true, cx);
                 assert_eq!(view.tabs.len(), 2, "platform-click opens a new tab");
                 assert_eq!(view.active_tab_index, 1);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn new_chat_reuses_active_session_tab(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_new_chat", "Chat"));
+                view.sessions.put(
+                    "ses_new_chat".to_string(),
+                    SessionState {
+                        feed: MessageFeed::new(),
+                        draft: String::new(),
+                        attachments: Vec::new(),
+                        model_id: None,
+                        current_model: String::new(),
+                        current_provider: String::new(),
+                        mode: SessionMode::Agent,
+                        planning: PlanningState::default(),
+                    },
+                );
+                view.switch_session("ses_new_chat".to_string(), cx);
+                assert_eq!(view.tabs.len(), 1);
+
+                view.request_new_chat(cx);
+                assert_eq!(
+                    view.tabs.len(),
+                    1,
+                    "new chat replaces the active session tab"
+                );
+                assert!(matches!(view.tabs[0], BrowserTab::NewTab { .. }));
+                assert!(
+                    view.sessions.peek(&"ses_new_chat".to_string()).is_some(),
+                    "the replaced session stays cached for reopening"
+                );
+
+                view.request_new_chat(cx);
+                assert_eq!(view.tabs.len(), 1, "repeated new chat keeps the strip stable");
             });
         });
     }
