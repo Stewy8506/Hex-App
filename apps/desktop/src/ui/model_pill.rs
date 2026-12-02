@@ -245,6 +245,9 @@ pub fn render_agent_brand_icon(
     if lower_id.contains("glm") || lower_name.contains("glm") {
         return brand_icon_svg("glm", size).text_color(tint(ModelBrand::Glm.color("glm", theme)));
     }
+    if lower_id.contains("qoder") || lower_name.contains("qoder") {
+        return brand_icon_svg("qoder", size).text_color(tint(theme.mockup_text_bright));
+    }
     if lower_id.contains("opencode") || lower_id.contains("kiro") {
         return icon_svg("terminal", size).text_color(tint(theme.mockup_text));
     }

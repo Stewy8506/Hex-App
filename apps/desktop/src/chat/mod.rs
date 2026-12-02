@@ -5870,7 +5870,7 @@ impl ChatView {
     /// Fill the Agents settings rows with each backend's current state. Called
     /// whenever the modal (re)builds its fields, since `apply_view` resets them.
     fn populate_agent_settings_rows(&mut self) {
-        const AGENT_ROWS: [(&str, &str); 7] = [
+        const AGENT_ROWS: [(&str, &str); 8] = [
             ("desktop.action.agent.hex", "hex"),
             ("desktop.action.agent.claude-native", "claude-native"),
             ("desktop.action.agent.gemini", "gemini"),
@@ -5878,6 +5878,7 @@ impl ChatView {
             ("desktop.action.agent.opencode", "opencode"),
             ("desktop.action.agent.uvx-agent", "uvx-agent"),
             ("desktop.action.agent.codex", "codex"),
+            ("desktop.action.agent.qoder", "qoder"),
         ];
         let active = self.harness.active_id().as_str().to_string();
         let rows: Vec<(&'static str, &'static str)> = AGENT_ROWS

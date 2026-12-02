@@ -315,7 +315,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 72] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 73] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -697,6 +697,13 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 72] = [
         key: "desktop.action.agent.codex",
         label: "Codex",
         description: "Use the Codex app-server for new sessions.",
+        kind: SettingKind::Action,
+    },
+    SettingDescriptor {
+        section: SettingsSection::Agents,
+        key: "desktop.action.agent.qoder",
+        label: "Qoder",
+        description: "Use Qoder CLI through its ACP mode for new sessions.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
@@ -5893,7 +5900,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 60 + keyboard_count);
+        assert_eq!(modal.fields.len(), 61 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 16);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");

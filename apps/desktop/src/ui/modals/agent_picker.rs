@@ -54,6 +54,7 @@ impl AgentPickerRow {
             "claude-acp" => "Claude Code (ACP)",
             "codex" => "Codex",
             "gemini" => "Gemini CLI",
+            "qoder" => "Qoder",
             _ => self.name.as_str(),
         }
     }
@@ -69,6 +70,7 @@ impl AgentPickerRow {
             "claude-acp" => "ACP fallback via npx",
             "codex" => "Build, debug, and ship",
             "gemini" => "Reason and edit with Gemini",
+            "qoder" => "Agentic coding with Qoder",
             "kiro" => "Specs and code with Kiro",
             "opencode" => "Open terminal coding agent",
             "uvx-agent" => "Python ACP coding agent",
