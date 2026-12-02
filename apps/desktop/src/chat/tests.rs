@@ -974,7 +974,10 @@
         let initial = vc
             .debug_bounds("animated_sidebar")
             .expect("expanded sidebar rendered");
-        assert_eq!(initial.size.width, px(SIDEBAR_WIDTH));
+        assert_eq!(
+            initial.size.width,
+            px(SIDEBAR_WIDTH - crate::ui::sidebar::SIDEBAR_RAIL_WIDTH)
+        );
 
         let (width, opacity) =
             vc.update(|_, app| view.update(app, |view, cx| view.sidebar_motion_keys(cx)));

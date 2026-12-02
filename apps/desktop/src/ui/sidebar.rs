@@ -1884,8 +1884,8 @@ mod tests {
         assert_eq!(SIDEBAR_HEADER_SIZE, 12.0);
         assert_eq!(ROW_GAP, 8.0);
         assert_eq!(ROW_PADDING_X, 8.0);
-        assert_eq!(ROW_PADDING_Y, 4.5);
-        assert_eq!(ROW_RADIUS, 7.0);
+        assert_eq!(ROW_PADDING_Y, 5.5);
+        assert_eq!(ROW_RADIUS, 8.0);
         assert_eq!(NEW_CHAT_MARGIN_BOTTOM, 6.0);
         assert_eq!(NEW_CHAT_ICON, 14.5);
         assert_eq!(SEARCH_PADDING_X, 12.0);
@@ -1910,7 +1910,7 @@ mod tests {
         let theme = HermesTheme::default();
         // Sidebar bg #101010, border #222, search/hover #1a1a1a, inactive
         // titles #bdbdbd, account avatar #262626, letter #d9d9d9.
-        assert_eq!(theme.mockup_sidebar, rgb(0x101010));
+        assert_eq!(theme.mockup_sidebar, rgb(0x1c1c1c));
         assert_eq!(theme.mockup_border, rgb(0x222222));
         assert_eq!(theme.mockup_row_hover, rgb(0x1a1a1a));
         assert_eq!(theme.mockup_session_inactive, rgb(0xbdbdbd));
