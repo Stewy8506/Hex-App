@@ -1715,27 +1715,36 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     let main_bounds = vc
         .debug_bounds("session_main_pane")
         .expect("session main pane geometry");
+    let rail_bounds = vc
+        .debug_bounds("persistent_icon_rail")
+        .expect("icon rail geometry");
     let sidebar_bounds = vc
         .debug_bounds("animated_sidebar")
         .expect("sidebar geometry");
-    let viewport = vc.update(|window, _| window.viewport_size());
+    let card_bounds = vc
+        .debug_bounds("main_surface_card")
+        .expect("main surface card geometry");
+    assert_px_close(
+        rail_bounds.size.width + sidebar_bounds.size.width,
+        px(hex_desktop::ui::sidebar::SIDEBAR_WIDTH),
+    );
     assert_px_close(
         main_bounds.size.width,
-        viewport.width
-            - sidebar_bounds.size.width
+        card_bounds.size.width
+            - px(2.0)
             - px(hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
     );
     assert_px_close(
         paints[0].card.origin.x,
         main_bounds.origin.x + (main_bounds.size.width - paints[0].card.size.width) / 2.0,
     );
-    let toggle = vc.debug_bounds("header_toggle").unwrap();
-    let more = vc.debug_bounds("header_more").unwrap();
+    let toggle = vc.debug_bounds("sidebar_toggle").unwrap();
+    let new_tab = vc.debug_bounds("header_new_tab").unwrap();
     assert!(
-        toggle.right() < more.left(),
-        "header toggle {:?} overlaps header actions {:?}",
+        toggle.right() < new_tab.left(),
+        "sidebar toggle {:?} overlaps header actions {:?}",
         toggle,
-        more
+        new_tab
     );
     assert!(toggle.left() >= px(80.0));
 
@@ -1747,11 +1756,18 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     let narrow = glow_paints(vc, &view);
     assert_eq!(narrow.len(), 1);
     let narrow_main = vc.debug_bounds("session_main_pane").unwrap();
+    let narrow_rail = vc.debug_bounds("persistent_icon_rail").unwrap();
     let narrow_sidebar = vc.debug_bounds("animated_sidebar").unwrap();
-    assert_px_close(narrow_sidebar.size.width, px(260.0));
+    let narrow_card = vc.debug_bounds("main_surface_card").unwrap();
+    assert_px_close(
+        narrow_rail.size.width + narrow_sidebar.size.width,
+        px(hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH),
+    );
     assert_px_close(
         narrow_main.size.width,
-        px(900.0 - 260.0 - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+        narrow_card.size.width
+            - px(2.0)
+            - px(hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
     );
     assert_px_close(
         narrow[0].card.size.width,
@@ -1766,7 +1782,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     assert!(feed.left() >= px(16.0));
     assert!(feed.right() <= px(884.0));
 
-    click_debug_element(vc, "header_toggle");
+    click_debug_element(vc, "sidebar_toggle");
     finish_motion(vc, &view);
     assert_eq!(
         vc.read(|app| {
@@ -1777,16 +1793,19 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         }),
         0.0,
     );
-    assert!(vc.debug_bounds("header_toggle").unwrap().left() >= px(80.0));
+    assert!(vc.debug_bounds("sidebar_toggle").unwrap().left() >= px(80.0));
     assert_px_close(
         vc.debug_bounds("session_main_pane").unwrap().size.width,
-        px(900.0 - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+        px(900.0
+            - hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH
+            - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
     );
-    click_debug_element(vc, "header_toggle");
+    click_debug_element(vc, "sidebar_toggle");
     finish_motion(vc, &view);
     assert_px_close(
-        vc.debug_bounds("animated_sidebar").unwrap().size.width,
-        px(260.0),
+        vc.debug_bounds("persistent_icon_rail").unwrap().size.width
+            + vc.debug_bounds("animated_sidebar").unwrap().size.width,
+        px(hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH),
     );
     assert!(vc.debug_bounds("sidebar_new_chat").unwrap().top() >= px(60.0));
 
@@ -1799,8 +1818,13 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     clear_glow_probe(vc);
     let home = glow_paints(vc, &view);
     assert_eq!(home.len(), 1);
-    assert_px_close(home[0].card.size.width, home_column_width(900.0 - 260.0));
-    assert!(vc.debug_bounds("home_sidebar_toggle").unwrap().left() >= px(80.0));
+    assert_px_close(
+        home[0].card.size.width,
+        home_column_width(
+            900.0 - hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH - 6.0 - 2.0,
+        ),
+    );
+    assert!(vc.debug_bounds("sidebar_toggle").unwrap().left() >= px(80.0));
     click_debug_element(vc, "continue_ses_test_1");
     pump_until(vc, &view, "return from Home to first session", |v| {
         v.shell.active_session_id.as_deref() == Some("ses_test_1")
@@ -2689,7 +2713,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         )
     });
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2718,7 +2742,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 44 + keyboard_count);
+        assert_eq!(modal.fields.len(), 45 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -2865,7 +2889,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
         )
     });
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_row_0");
@@ -2884,7 +2908,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_action_models");
@@ -2894,7 +2918,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_storage");
     click_debug_element(vc, "settings_section_sessions");
@@ -2905,7 +2929,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_cloud");
     click_debug_element(vc, "settings_action_cloud");
@@ -2931,7 +2955,7 @@ fn test_connected_settings_load_runtime_config_and_tool_inventory(cx: &mut TestA
         }),
     ];
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "runtime settings and tool inventory", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3006,7 +3030,7 @@ fn test_connected_tool_policy_loads_and_saves_with_the_shared_revision(
         state.tool_policy_supported.store(true, Ordering::SeqCst);
     });
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "live tool policy", |view| {
         matches!(
@@ -3083,7 +3107,7 @@ fn test_tool_policy_failure_preserves_the_draft_for_retry(cx: &mut TestAppContex
         *state.tool_policy_error.lock().unwrap() = Some("policy write denied".to_string());
     });
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "tool policy before failed save", |view| {
         matches!(
@@ -3158,7 +3182,7 @@ fn test_connected_provider_credentials_save_and_confirm_removal(cx: &mut TestApp
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
     *state.providers.lock().unwrap() = mock_providers();
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "provider inventory", |view| {
         matches!(
@@ -3311,7 +3335,7 @@ fn test_provider_credential_failure_preserves_the_masked_draft_for_retry(cx: &mu
     *state.providers.lock().unwrap() = mock_providers();
     *state.provider_mutation_error.lock().unwrap() = Some("write denied".to_string());
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before failed save", |view| {
         matches!(
@@ -3376,7 +3400,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
     *state.providers.lock().unwrap() = mock_providers();
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before endpoint edit", |view| {
         matches!(
@@ -3462,7 +3486,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
         anthropic["endpointWritable"] = json!(false);
         anthropic["effectiveBaseUrl"] = json!("https://model-config.invalid/v1");
     }
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers with model endpoint", |view| {
         matches!(
@@ -3493,7 +3517,7 @@ fn test_provider_endpoint_failure_preserves_the_draft_for_retry(cx: &mut TestApp
     *state.providers.lock().unwrap() = mock_providers();
     *state.provider_mutation_error.lock().unwrap() = Some("endpoint write denied".to_string());
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before endpoint failure", |view| {
         matches!(
@@ -3554,7 +3578,7 @@ fn test_late_config_load_preserves_provider_credential_draft(cx: &mut TestAppCon
     *state.providers.lock().unwrap() = mock_providers();
     state.config_delay_ms.store(500, Ordering::SeqCst);
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before config", |view| {
         matches!(
@@ -3605,7 +3629,7 @@ fn test_late_config_load_preserves_provider_credential_draft(cx: &mut TestAppCon
 #[gpui::test]
 fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "revision-aware settings load", |view| {
         matches!(&view.shell.active_modal, ActiveModal::Settings(modal)
@@ -3643,7 +3667,7 @@ fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
 #[gpui::test]
 fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "settings before external edit", |view| {
         matches!(&view.shell.active_modal, ActiveModal::Settings(modal)
@@ -3699,7 +3723,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
         "risk_class": "R1"
     })];
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "tool inventory after config failure", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3751,7 +3775,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
     finish_motion(vc, &view);
     state.config_error.lock().unwrap().take();
     *state.tools_error.lock().unwrap() = Some("permission denied".to_string());
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "config settings after tool failure", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3780,7 +3804,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
     finish_motion(vc, &view);
     state.tools_error.lock().unwrap().take();
     state.tools.lock().unwrap().clear();
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "empty tool inventory", |view| {
         matches!(
@@ -3818,7 +3842,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
 #[gpui::test]
 fn test_skills_settings_require_a_real_session(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "settings without a session", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3896,7 +3920,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(
         });
     });
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "active session skills", |view| {
         matches!(
@@ -3966,7 +3990,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(
             view.shell.active_session_id = None;
         });
     });
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "known session skill failure", |view| {
         matches!(
@@ -3989,7 +4013,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(
     finish_motion(vc, &view);
     state.skills_error.lock().unwrap().take();
     *state.skills_output.lock().unwrap() = "No skills registered in the ledger.".to_string();
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "empty skill registry", |view| {
         matches!(
@@ -4051,7 +4075,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
         });
     });
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "skills with statuses load", |view| {
         matches!(
@@ -4117,7 +4141,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
     *state.skill_toggle_error.lock().unwrap() = Some("Command failed: ledger unavailable".to_string());
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "skills load before failing toggle", |view| {
         matches!(
@@ -4162,7 +4186,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
 fn test_gc_preview_runs_dry_run_and_surfaces_failures(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "settings inventories load", |view| {
         matches!(
@@ -4259,7 +4283,7 @@ fn test_stale_settings_requests_cannot_overwrite_a_newer_opening(cx: &mut TestAp
     state.tools_delay_ms.store(400, Ordering::SeqCst);
     state.provider_delay_ms.store(400, Ordering::SeqCst);
 
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "first settings inventory requests", |_| {
         state.tool_requests.load(Ordering::SeqCst) == 1
@@ -4276,7 +4300,7 @@ fn test_stale_settings_requests_cannot_overwrite_a_newer_opening(cx: &mut TestAp
     *state.providers.lock().unwrap() = mock_providers();
     state.tools_delay_ms.store(0, Ordering::SeqCst);
     state.provider_delay_ms.store(0, Ordering::SeqCst);
-    click_debug_element(vc, "home_settings_button");
+    click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "fresh settings inventories", |view| {
         matches!(
@@ -4540,38 +4564,56 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         finish_motion(vc, &view);
 
         assert!(vc.debug_bounds("home_center_scroll").is_some());
-        if sidebar_width > 0.0 {
+        let rail_w = hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH;
+        let effective_sidebar_w = if collapsed { rail_w } else { sidebar_width };
+        let card_inset = if collapsed { 0.0 } else { 6.0 };
+        let card_border = if collapsed { 0.0 } else { 2.0 };
+        assert_px_close(
+            vc.debug_bounds("persistent_icon_rail").unwrap().size.width,
+            px(rail_w),
+        );
+        if collapsed {
+            assert_px_close(
+                vc.debug_bounds("main_surface_card").unwrap().left(),
+                px(rail_w),
+            );
+        } else {
             assert_px_close(
                 vc.debug_bounds("animated_sidebar").unwrap().size.width,
-                px(sidebar_width),
+                px(sidebar_width - rail_w),
             );
         }
         let home_top = vc.debug_bounds("home_top_bar").unwrap();
+        let expected_card_w = width - effective_sidebar_w - card_inset;
         assert!(
-            (home_top.size.width - px(width)).abs() < px(0.5),
-            "Unified Home top bar width at {width}x{height}, collapsed={collapsed}: expected {width}, got {:?}",
+            (home_top.size.width - px(expected_card_w - card_border)).abs() < px(0.5),
+            "Card titlebar width at {width}x{height}, collapsed={collapsed}: expected {}, got {:?}",
+            expected_card_w - card_border,
             home_top.size.width
         );
-        assert_px_close(home_top.left(), px(0.0));
-        let home_controls = [
-            vc.debug_bounds("home_sidebar_toggle").unwrap(),
+        assert_px_close(home_top.left(), px(effective_sidebar_w + if collapsed { 0.0 } else { 1.0 }));
+        let nav_controls = [
+            vc.debug_bounds("sidebar_toggle").unwrap(),
             vc.debug_bounds("nav_back").unwrap(),
             vc.debug_bounds("nav_forward").unwrap(),
-            vc.debug_bounds("home_search_button").unwrap(),
-            vc.debug_bounds("home_bell_button").unwrap(),
-            vc.debug_bounds("home_settings_button").unwrap(),
         ];
-        assert!(home_controls[0].left() >= home_top.left() + px(80.0));
-        for pair in home_controls.windows(2) {
+        assert!(nav_controls[0].left() >= px(80.0));
+        for pair in nav_controls.windows(2) {
             assert!(pair[0].right() <= pair[1].left() + px(0.5));
         }
-        assert!(home_controls.last().unwrap().right() <= home_top.right() - px(20.0));
+        assert!(vc.debug_bounds("sidebar_settings_gear").is_some());
+        let card_actions = [
+            vc.debug_bounds("home_new_tab_button").unwrap(),
+            vc.debug_bounds("home_tab_overview_button").unwrap(),
+        ];
+        assert!(card_actions[0].right() <= card_actions[1].left() + px(0.5));
+        assert!(card_actions.last().unwrap().right() <= home_top.right() - px(8.0));
         clear_glow_probe(vc);
         let home = glow_paints(vc, &view);
         assert_eq!(home.len(), 1, "one Home composer at {width}x{height}");
         assert_px_close(
             home[0].card.size.width,
-            home_column_width(width - sidebar_width),
+            home_column_width(expected_card_w - card_border),
         );
         assert_px_close(
             home[0].halo.size.width,
@@ -4599,18 +4641,24 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
     });
     vc.simulate_resize(size(px(900.0), px(600.0)));
     finish_motion(vc, &view);
-    click_debug_element(vc, "home_sidebar_toggle");
+    click_debug_element(vc, "sidebar_toggle");
     finish_motion(vc, &view);
     assert!(vc.read(|app| view.read(app).shell.sidebar_collapsed));
-    assert_px_close(vc.debug_bounds("home_top_bar").unwrap().size.width, px(900.0));
-    let toggle_collapsed_left = vc.debug_bounds("home_sidebar_toggle").unwrap().left();
+    assert_px_close(
+        vc.debug_bounds("home_top_bar").unwrap().size.width,
+        px(900.0 - hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH),
+    );
+    let toggle_collapsed_left = vc.debug_bounds("sidebar_toggle").unwrap().left();
     assert!(toggle_collapsed_left >= px(80.0));
-    click_debug_element(vc, "home_sidebar_toggle");
+    click_debug_element(vc, "sidebar_toggle");
     finish_motion(vc, &view);
     assert!(!vc.read(|app| view.read(app).shell.sidebar_collapsed));
-    assert_px_close(vc.debug_bounds("home_top_bar").unwrap().size.width, px(900.0));
     assert_px_close(
-        vc.debug_bounds("home_sidebar_toggle").unwrap().left(),
+        vc.debug_bounds("home_top_bar").unwrap().size.width,
+        px(900.0 - hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH - 6.0 - 2.0),
+    );
+    assert_px_close(
+        vc.debug_bounds("sidebar_toggle").unwrap().left(),
         toggle_collapsed_left,
     );
 
@@ -4641,33 +4689,56 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
             "sidebar motion must settle before measuring {width}x{height}"
         );
 
+        let rail_w = hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH;
+        let effective_sidebar_w = if collapsed { rail_w } else { sidebar_width };
+        let card_inset = if collapsed { 0.0 } else { 6.0 };
+        let card_border = if collapsed { 0.0 } else { 2.0 };
+        let card_border_left = if collapsed { 0.0 } else { 1.0 };
+
         let main = vc.debug_bounds("session_main_pane").unwrap();
         let feed = vc.debug_bounds("feed_column").unwrap();
         assert_px_close(
             main.size.width,
-            px(width - sidebar_width - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+            px(width
+                - effective_sidebar_w
+                - card_inset
+                - card_border
+                - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
         );
-        assert_px_close(main.left(), px(sidebar_width));
+        assert_px_close(main.left(), px(effective_sidebar_w + card_border_left));
         assert_px_close(feed.size.width, session_column_width(main.size.width.into()));
         assert!(feed.left() >= main.left() + px(16.0));
         assert!(feed.right() <= main.right() - px(16.0));
-        if sidebar_width > 0.0 {
-            let sidebar = vc.debug_bounds("sidebar_content").unwrap();
-            assert_px_close(sidebar.size.width, px(sidebar_width));
+        if !collapsed {
+            let drawer = vc.debug_bounds("animated_sidebar").unwrap();
+            assert_px_close(drawer.size.width, px(sidebar_width - rail_w));
+        } else {
+            assert_px_close(
+                vc.debug_bounds("main_surface_card").unwrap().left(),
+                px(rail_w),
+            );
         }
 
-        let controls = [
-            vc.debug_bounds("header_toggle").unwrap(),
-            vc.debug_bounds("header_bell").unwrap(),
-            vc.debug_bounds("header_more").unwrap(),
+        let nav_controls = [
+            vc.debug_bounds("sidebar_toggle").unwrap(),
+            vc.debug_bounds("nav_back").unwrap(),
+            vc.debug_bounds("nav_forward").unwrap(),
         ];
-        assert!(controls[0].left() >= px(80.0));
-        for pair in controls.windows(2) {
-            assert!(pair[0].right() <= pair[1].left());
+        assert!(nav_controls[0].left() >= px(80.0));
+        for pair in nav_controls.windows(2) {
+            assert!(pair[0].right() <= pair[1].left() + px(0.5));
         }
-        // The header spans the window (over the right sidebar region), so the
-        // right-edge bound is the window, not the session main pane.
-        assert!(controls.last().unwrap().right() <= px(width) - px(20.0));
+        let header_actions = [
+            vc.debug_bounds("header_new_tab").unwrap(),
+            vc.debug_bounds("header_tab_overview").unwrap(),
+            vc.debug_bounds("header_right_sidebar_toggle").unwrap(),
+        ];
+        for pair in header_actions.windows(2) {
+            assert!(pair[0].right() <= pair[1].left() + px(0.5));
+        }
+        assert!(
+            header_actions.last().unwrap().right() <= px(width) - px(card_inset) - px(8.0)
+        );
 
         let attach = vc.debug_bounds("composer_attach").unwrap();
         let send = vc.debug_bounds("composer_send").unwrap();
@@ -5201,23 +5272,24 @@ async fn test_tall_modal_stays_inside_viewport_and_scrolls(cx: &mut TestAppConte
 async fn test_header_empty_space_acts_as_a_native_titlebar(cx: &mut TestAppContext) {
     let (_rt, view, vc) = launch_connected_chat(cx);
 
-    // Home: the traffic-light gutter and the strip around the provider chip
-    // span the full top bar, so any click there is a window drag.
+    // Home: the rail traffic-light gutter, sidebar top drag strip, and card
+    // titlebar drag strip are native window drag regions, so clicking them
+    // leaves composer focus and sidebar state untouched.
     let top_bar = vc.debug_bounds("home_top_bar").unwrap();
-    let gutter = vc.debug_bounds("home_traffic_gutter").unwrap();
-    let strip = vc.debug_bounds("home_top_bar_drag").unwrap();
-    let toggle = vc.debug_bounds("home_sidebar_toggle").unwrap();
-    let search = vc.debug_bounds("home_search_button").unwrap();
-    assert_px_close(gutter.size.height, top_bar.size.height);
-    assert_px_close(strip.size.height, top_bar.size.height);
-    assert_px_close(gutter.left(), top_bar.left());
-    assert_px_close(gutter.right(), toggle.left());
-    assert!(strip.left() >= toggle.right());
-    assert!(strip.right() <= search.left());
+    let sidebar_top = vc.debug_bounds("sidebar_top_bar").unwrap();
+    let gutter = vc.debug_bounds("rail_traffic_gutter").unwrap();
+    let sidebar_drag = vc.debug_bounds("sidebar_top_drag").unwrap();
+    let card_drag = vc.debug_bounds("card_top_bar_drag").unwrap();
+    let new_tab = vc.debug_bounds("home_new_tab_button").unwrap();
+    assert_px_close(gutter.size.height, sidebar_top.size.height);
+    assert_px_close(sidebar_drag.size.height, sidebar_top.size.height);
+    assert!(card_drag.left() >= top_bar.left());
+    assert!(card_drag.right() <= new_tab.left() + px(0.5));
 
     vc.simulate_input("draft");
     vc.simulate_click(gutter.center(), Modifiers::none());
-    vc.simulate_click(strip.center(), Modifiers::none());
+    vc.simulate_click(sidebar_drag.center(), Modifiers::none());
+    vc.simulate_click(card_drag.center(), Modifiers::none());
     assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "draft");
     assert!(
         focus_state(vc, &view) == (true, false),
@@ -5225,25 +5297,20 @@ async fn test_header_empty_space_acts_as_a_native_titlebar(cx: &mut TestAppConte
     );
     assert!(!snap(vc, &view, |v| v.shell.sidebar_collapsed));
 
-    // Session: the gutter beside the traffic lights, plus everything between
-    // the Chat indicator and the header actions.
+    // Session: rail gutter + sidebar/card titlebar drag strips preserve focus.
     vc.simulate_keystrokes("enter");
     pump_until(vc, &view, "titlebar fixture session", |v| {
         last_assistant(v).is_some_and(|assistant| assistant.content == "Hello world")
     });
     let header = vc.debug_bounds("session_header").unwrap();
-    let gutter = vc.debug_bounds("header_traffic_gutter").unwrap();
-    let strip = vc.debug_bounds("header_drag_region").unwrap();
-    let toggle = vc.debug_bounds("header_toggle").unwrap();
-    assert_px_close(gutter.size.height, header.size.height);
-    assert_px_close(strip.size.height, header.size.height);
-    assert_px_close(gutter.left(), header.left());
-    assert_px_close(gutter.right(), toggle.left());
-    assert!(strip.left() >= toggle.right());
-    assert!(strip.right() <= vc.debug_bounds("header_bell").unwrap().left());
+    let gutter = vc.debug_bounds("rail_traffic_gutter").unwrap();
+    let card_drag = vc.debug_bounds("card_top_bar_drag").unwrap();
+    let new_tab = vc.debug_bounds("header_new_tab").unwrap();
+    assert!(card_drag.left() >= header.left());
+    assert!(card_drag.right() <= new_tab.left() + px(0.5));
 
     vc.simulate_click(gutter.center(), Modifiers::none());
-    vc.simulate_click(strip.center(), Modifiers::none());
+    vc.simulate_click(card_drag.center(), Modifiers::none());
     assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "");
     assert!(focus_state(vc, &view) == (true, false));
     assert!(!snap(vc, &view, |v| v.shell.sidebar_collapsed));
@@ -5468,14 +5535,16 @@ async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut Te
         send
     );
 
-    // 2. Titlebar sidebar cap connects flush with the sidebar divider below it.
-    let cap = vc.debug_bounds("titlebar_sidebar_cap").unwrap();
+    // 2. Sidebar top bar aligns with the drawer beside the persistent icon rail.
+    let sidebar_top = vc.debug_bounds("sidebar_top_bar").unwrap();
+    let rail = vc.debug_bounds("persistent_icon_rail").unwrap();
     let sidebar = vc.debug_bounds("animated_sidebar").unwrap();
-    assert_px_close(cap.top(), px(0.0));
-    assert_px_close(cap.left(), px(0.0));
-    assert_px_close(cap.size.width, sidebar.size.width);
+    assert_px_close(sidebar_top.top(), px(0.0));
+    assert_px_close(rail.left(), px(0.0));
+    assert_px_close(sidebar.left(), rail.right());
+    assert_px_close(sidebar_top.size.width, sidebar.size.width);
 
-    // 3. Dragging the sidebar divider resizes both the sidebar and its titlebar cap cleanly.
+    // 3. Dragging the sidebar divider resizes both the sidebar drawer and its top bar cleanly.
     let handle = vc.debug_bounds("sidebar_resize_handle").unwrap();
     let start = handle.center();
     vc.simulate_mouse_move(start, None, Modifiers::none());
@@ -5492,10 +5561,13 @@ async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut Te
     );
     finish_motion(&mut vc, &view);
 
-    let resized_cap = vc.debug_bounds("titlebar_sidebar_cap").unwrap();
+    let resized_top = vc.debug_bounds("sidebar_top_bar").unwrap();
     let resized_sidebar = vc.debug_bounds("animated_sidebar").unwrap();
-    assert_px_close(resized_sidebar.size.width, px(380.0));
-    assert_px_close(resized_cap.size.width, px(380.0));
+    assert_px_close(
+        resized_sidebar.size.width,
+        px(380.0 - hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH),
+    );
+    assert_px_close(resized_top.size.width, resized_sidebar.size.width);
 }
 
 #[gpui::test]
@@ -6263,20 +6335,28 @@ fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mu
     let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
     finish_motion(vc, &view);
 
-    // Chats page shows the full sidebar (rail + chat history drawer).
-    let chat_sidebar = vc
-        .debug_bounds("sidebar_content")
-        .expect("sidebar rendered on chats page");
-    assert!(chat_sidebar.size.width > px(200.0));
+    // Chats page shows both the 48px icon rail and the chat history drawer.
+    let rail = vc
+        .debug_bounds("persistent_icon_rail")
+        .expect("rail rendered on chats page");
+    assert_eq!(rail.size.width, px(hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH));
+    let chat_drawer = vc
+        .debug_bounds("animated_sidebar")
+        .expect("chat drawer rendered on chats page");
+    assert!(chat_drawer.size.width > px(180.0));
     assert!(vc.debug_bounds("sidebar_new_chat").is_some());
 
     // Switching to Extensions hides the chat history drawer and leaves only the 48px rail.
     click_debug_element(vc, "feature_extensions");
     finish_motion(vc, &view);
     let rail_only = vc
-        .debug_bounds("sidebar_content")
+        .debug_bounds("persistent_icon_rail")
         .expect("rail rendered on extensions page");
     assert_eq!(rail_only.size.width, px(hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH));
+    assert_px_close(
+        vc.debug_bounds("main_surface_card").unwrap().left(),
+        rail_only.right(),
+    );
     assert!(snap(vc, &view, |v| !v.shell.sidebar.is_chats_mode()));
     assert!(vc.debug_bounds("sidebar_settings_gear").is_some());
 
@@ -6284,9 +6364,9 @@ fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mu
     click_debug_element(vc, "sidebar_rail_chats");
     finish_motion(vc, &view);
     let restored = vc
-        .debug_bounds("sidebar_content")
-        .expect("sidebar restored on chats page");
-    assert!(restored.size.width > px(200.0));
+        .debug_bounds("animated_sidebar")
+        .expect("chat drawer restored on chats page");
+    assert!(restored.size.width > px(180.0));
     assert!(vc.debug_bounds("sidebar_new_chat").is_some());
 
     // Folder collapse and open animate via MotionSystem into folder_open_progress.

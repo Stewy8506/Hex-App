@@ -1070,7 +1070,7 @@ impl ChatView {
             };
             state.render(theme, &handlers)
         });
-        let mut composer_card = div().relative().w_full().child(glow);
+        let mut composer_card = div().relative().w_full().min_w_0().child(glow);
         if let Some(popover) = slash_popover {
             composer_card = composer_card.child(popover);
         }

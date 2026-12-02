@@ -2644,7 +2644,13 @@ impl Element for ComposerElement {
                     .map(|w| w.wrap_boundaries.len() + 1)
                     .sum::<usize>()
                     .clamp(1, 5);
-                size(avail_w, line_height * total_lines as f32)
+                // `style.size.width = relative(1.)` already sizes this element to its
+                // parent's width; returning `avail_w` here would feed transient or
+                // fallback widths back into Taffy as a minimum intrinsic width.
+                size(
+                    known_dimensions.width.unwrap_or(px(0.0)),
+                    line_height * total_lines as f32,
+                )
             },
         );
         (layout_id, ())

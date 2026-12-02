@@ -107,11 +107,13 @@ async fn test_qa_matrix_home_and_viewports(cx: &mut TestAppContext) {
     for (w, h) in [(1440.0_f32, 900.0_f32), (1280.0_f32, 800.0_f32)] {
         vc.simulate_resize(size(px(w), px(h)));
         vc.run_until_parked();
-        assert_bounds_inside(vc, "sidebar_content", w, h);
+        assert_bounds_inside(vc, "persistent_icon_rail", w, h);
+        assert_bounds_inside(vc, "animated_sidebar", w, h);
 
         // Toggle sidebar collapsed & expanded cleanly at each viewport.
         vc.update(|_, app| view.update(app, |v, _| v.shell.toggle_sidebar()));
         vc.run_until_parked();
+        assert_bounds_inside(vc, "persistent_icon_rail", w, h);
         vc.update(|_, app| view.update(app, |v, _| v.shell.toggle_sidebar()));
         vc.run_until_parked();
     }

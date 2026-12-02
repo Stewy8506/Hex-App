@@ -10,6 +10,7 @@ use hex_harness::{
 };
 
 #[test]
+#[ignore = "live external qodercli smoke test; requires installed/authenticated qodercli"]
 fn qoder_live_end_to_end() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let candidate = launch::qoder_candidate(&path);

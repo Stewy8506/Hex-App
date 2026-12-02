@@ -309,6 +309,7 @@ pub fn glow_card_with_bloom(
     let card = div()
         .relative()
         .w_full()
+        .min_w_0()
         .rounded(px(CARD_RADIUS))
         .bg(theme.mockup_surface_raised)
         .border_1()
@@ -352,6 +353,7 @@ pub fn glow_card_with_bloom(
     div()
         .relative()
         .w_full()
+        .min_w_0()
         .on_children_prepainted(|children, _window, cx| {
             if let Some(probe) = cx.try_global::<GlowCardProbe>() {
                 if let (Some(&halo), Some(&card)) = (children.first(), children.get(1)) {
