@@ -995,6 +995,8 @@ pub struct ChatView {
     extensions_search_request: u64,
     /// Full-page Cloud Tasks destination below Extensions in the sidebar.
     show_tasks: bool,
+    /// Safari-style Tab Overview grid showing all open tabs.
+    show_tab_overview: bool,
     cloud_tasks: CloudTasksView,
     cloud_tasks_generation: u64,
     cloud_tasks_poll_active: bool,
@@ -1571,6 +1573,7 @@ impl ChatView {
             extensions_page: ExtensionsModal::new(),
             extensions_search_request: 0,
             show_tasks: false,
+            show_tab_overview: false,
             cloud_tasks: CloudTasksView::new(),
             cloud_tasks_generation: 0,
             cloud_tasks_poll_active: false,
@@ -2963,6 +2966,7 @@ impl ChatView {
     }
 
     /// Aggregate notification count driving the header bell badge.
+    #[cfg(test)]
     fn notification_count(&self) -> usize {
         let approvals = if self.preferences.approval_badges {
             self.pending_approval_count()
@@ -7383,6 +7387,7 @@ impl ChatView {
         }
         self.pending_edit_resend = None;
         self.find.reset();
+        self.show_tab_overview = false;
         if self.shell.active_session_id.as_deref() == Some(id.as_str()) {
             if self.show_teams {
                 self.close_teams(cx);
@@ -8105,6 +8110,9 @@ impl ChatView {
         if self.show_tasks {
             self.close_tasks(cx);
         }
+        if self.show_tab_overview {
+            self.show_tab_overview = false;
+        }
     }
 
     fn reset_home_surface(&mut self, cx: &mut Context<Self>) {
@@ -8175,6 +8183,7 @@ impl ChatView {
         if self.creating_session {
             return;
         }
+        self.clear_feature_overlays(cx);
         self.begin_session_navigation();
         self.clear_session_transition(cx);
         self.save_active_session();
@@ -8370,12 +8379,457 @@ impl ChatView {
         }
     }
 
+    fn toggle_tab_overview(&mut self, cx: &mut Context<Self>) {
+        if self.show_tab_overview {
+            self.show_tab_overview = false;
+        } else {
+            self.clear_feature_overlays(cx);
+            self.show_tab_overview = true;
+        }
+        cx.notify();
+    }
+
+    fn close_tab_overview(&mut self, cx: &mut Context<Self>) {
+        if self.show_tab_overview {
+            self.show_tab_overview = false;
+            cx.notify();
+        }
+    }
+
+    fn tab_preview_text(&self, session_id: &str) -> (String, String) {
+        let (feed, draft, model) =
+            if self.shell.active_session_id.as_deref() == Some(session_id) {
+                (&self.shell.feed, self.content.as_str(), self.current_model.as_str())
+            } else if let Some(state) = self
+                .tab_sessions
+                .get(session_id)
+                .or_else(|| self.sessions.peek(session_id))
+            {
+                (&state.feed, state.draft.as_str(), state.current_model.as_str())
+            } else {
+                return ("Click to open conversation".to_string(), String::new());
+            };
+        let preview = if !draft.trim().is_empty() {
+            format!("Draft: {}", draft.trim())
+        } else if let Some(last) = feed.messages.iter().rev().find_map(|m| match m.as_ref() {
+            crate::ui::feed::MessageItem::User(card) if !card.content.trim().is_empty() => {
+                Some(card.content.trim())
+            }
+            crate::ui::feed::MessageItem::Assistant(view) if !view.content.trim().is_empty() => {
+                Some(view.content.trim())
+            }
+            crate::ui::feed::MessageItem::SystemNotice(text) if !text.trim().is_empty() => {
+                Some(text.trim())
+            }
+            _ => None,
+        }) {
+            last.to_string()
+        } else {
+            "Empty conversation".to_string()
+        };
+        let snippet: String = preview.chars().take(160).collect();
+        let snippet = if preview.chars().count() > 160 {
+            format!("{snippet}…")
+        } else {
+            snippet
+        };
+        (snippet, model.to_string())
+    }
+
+    fn render_tab_overview(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let show_close = self.tabs.len() > 1
+            || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
+        let reduced_motion = motion::MotionSystem::is_reduced(cx);
+        let tab_count_label = if self.tabs.len() == 1 {
+            "1 tab".to_string()
+        } else {
+            format!("{} tabs", self.tabs.len())
+        };
+
+        let mut grid = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(16.0));
+
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let is_active = idx == self.active_tab_index;
+            let (title, agent_id, agent_name, subtitle, preview_text, running, needs_approval, unread) =
+                match tab {
+                    BrowserTab::Session { session_id } => {
+                        let title = self
+                            .shell
+                            .sidebar
+                            .session_list
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == *session_id)
+                            .map(|s| s.title.clone())
+                            .unwrap_or_else(|| "New thread".to_string());
+                        let adapter = self.harness.adapter_for_session(session_id);
+                        let inst = adapter.instance();
+                        let (preview, model) = self.tab_preview_text(session_id);
+                        let subtitle = if model.is_empty() {
+                            inst.name.clone()
+                        } else {
+                            format!("{} · {}", inst.name, model)
+                        };
+                        (
+                            title,
+                            inst.id.as_str().to_string(),
+                            inst.name.clone(),
+                            subtitle,
+                            preview,
+                            self.running_turns.contains(session_id),
+                            self.session_has_pending_approval(session_id),
+                            self.unread_tabs.contains(session_id),
+                        )
+                    }
+                    BrowserTab::NewTab { harness_id, .. } => {
+                        let inst = self
+                            .harness
+                            .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
+                            .map(|a| a.instance().clone());
+                        let (kind, id_str, name) = inst
+                            .map(|i| (i.kind, i.id.as_str().to_string(), i.name))
+                            .unwrap_or((
+                                hex_harness::HarnessKind::Hex,
+                                "hex".to_string(),
+                                "HEX Agent".to_string(),
+                            ));
+                        let title = if kind == hex_harness::HarnessKind::Hex {
+                            "New chat".to_string()
+                        } else {
+                            format!("New · {}", Self::short_agent_label(&name))
+                        };
+                        (
+                            title,
+                            id_str,
+                            name.clone(),
+                            name,
+                            "Start a new conversation".to_string(),
+                            false,
+                            false,
+                            false,
+                        )
+                    }
+                };
+
+            let status_indicator: AnyElement = if running {
+                if reduced_motion {
+                    div()
+                        .flex_none()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .text_color(theme.accent_blue)
+                        .child(motion::spinner_frame(Duration::ZERO).to_string())
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .text_color(theme.accent_blue)
+                        .with_animation(
+                            SharedString::from(format!("overview_spin_{idx}")),
+                            Animation::new(motion::SPIN_PERIOD).repeat(),
+                            |el, phase| {
+                                let elapsed = Duration::from_secs_f32(
+                                    phase * motion::SPIN_PERIOD.as_secs_f32(),
+                                );
+                                el.child(motion::spinner_frame(elapsed).to_string())
+                            },
+                        )
+                        .into_any_element()
+                }
+            } else if needs_approval {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.5)).rounded_full().bg(theme.warning_amber))
+                    .into_any_element()
+            } else if unread {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.5)).rounded_full().bg(theme.accent_blue))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ui::render_agent_brand_icon(
+                        &agent_id,
+                        &agent_name,
+                        theme,
+                        13.0,
+                        !is_active,
+                    ))
+                    .into_any_element()
+            };
+
+            let mut header_row = div()
+                .h(px(34.0))
+                .px(px(10.0))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0));
+
+            if show_close {
+                header_row = header_row.child(
+                    div()
+                        .id(SharedString::from(format!("tab_overview_close_{idx}")))
+                        .debug_selector(move || format!("tab_overview_close_{idx}"))
+                        .flex_none()
+                        .size(px(18.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.mockup_text_dim)
+                        .hover(|s| {
+                            s.bg(theme.mockup_pill_hover)
+                                .text_color(theme.mockup_text_bright)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(idx, cx);
+                        }))
+                        .child(crate::ui::icon_svg("x", 11.0)),
+                );
+            }
+
+            header_row = header_row
+                .child(status_indicator)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.font(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if is_active {
+                            theme.mockup_text_bright
+                        } else {
+                            theme.mockup_text
+                        })
+                        .child(title),
+                );
+
+            let card = div()
+                .id(SharedString::from(format!("tab_overview_card_{idx}")))
+                .debug_selector(move || format!("tab_overview_card_{idx}"))
+                .w(px(272.0))
+                .h(px(168.0))
+                .rounded(px(12.0))
+                .border_1()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .cursor_pointer()
+                .when(is_active, |el| {
+                    el.bg(theme.mockup_surface)
+                        .border_color(theme.mockup_accent_border)
+                })
+                .when(!is_active, |el| {
+                    el.bg(theme.mockup_sidebar)
+                        .border_color(theme.mockup_border)
+                        .hover(|s| {
+                            s.bg(theme.mockup_surface)
+                                .border_color(theme.mockup_border_strong)
+                        })
+                })
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(idx, cx);
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_tab(idx, cx);
+                }))
+                .child(header_row)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p(px(12.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .text_size(theme.font(12.0))
+                                .line_height(px(17.0))
+                                .text_color(theme.mockup_text_muted)
+                                .child(preview_text),
+                        )
+                        .child(
+                            div()
+                                .pt(px(8.0))
+                                .truncate()
+                                .text_size(theme.font(11.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child(subtitle),
+                        ),
+                );
+
+            grid = grid.child(card);
+        }
+
+        let new_tab_card = div()
+            .id("tab_overview_new_tab")
+            .debug_selector(|| "tab_overview_new_tab".to_string())
+            .w(px(272.0))
+            .h(px(168.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.mockup_border)
+            .bg(theme.mockup_sidebar)
+            .hover(|s| {
+                s.bg(theme.mockup_surface)
+                    .border_color(theme.mockup_border_strong)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .tooltip(text_tooltip("New tab (\u{2318}T)"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_new_tab(cx)))
+            .child(
+                crate::ui::icon_svg("plus", 28.0).text_color(theme.mockup_text_muted),
+            );
+        grid = grid.child(new_tab_card);
+
+        div()
+            .debug_selector(|| "tab_overview_view".to_string())
+            .flex_1()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(theme.mockup_body)
+            .track_focus(&self.focus_handle)
+            .child(
+                div()
+                    .w_full()
+                    .px(px(28.0))
+                    .pt(px(20.0))
+                    .pb(px(16.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(theme.font(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.mockup_text_bright)
+                                    .child("Tab Overview"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(999.0))
+                                    .bg(theme.mockup_pill)
+                                    .text_size(theme.font(11.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(tab_count_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("tab_overview_done")
+                            .debug_selector(|| "tab_overview_done".to_string())
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(theme.mockup_border)
+                            .bg(theme.mockup_surface)
+                            .hover(|s| {
+                                s.bg(theme.mockup_pill_hover)
+                                    .border_color(theme.mockup_border_strong)
+                            })
+                            .cursor_pointer()
+                            .text_size(theme.font(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_tab_overview(cx);
+                            }))
+                            .child("Done"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("tab_overview_grid")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(28.0))
+                    .pb(px(28.0))
+                    .child(grid),
+            )
+    }
+
     fn render_tab_strip(
         &self,
         theme: &HermesTheme,
         drag_selector: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
+        let progress = motion::MotionSystem::value(cx, self.tab_strip_motion_key(cx)).clamp(0.0, 1.0);
+        let should_show = self.tabs.len() > 1 && !self.show_tab_overview;
+        if !should_show && progress <= 0.01 {
+            return div()
+                .debug_selector(|| "browser_tab_strip".to_string())
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(
+                    platform::titlebar_drag_region(drag_selector)
+                        .flex_1()
+                        .h_full(),
+                );
+        }
         let show_close = self.tabs.len() > 1
             || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
         let reduced_motion = motion::MotionSystem::is_reduced(cx);
@@ -8390,6 +8844,8 @@ impl ChatView {
             .gap(px(4.0))
             .pl(px(6.0))
             .pr(px(4.0))
+            .opacity(progress)
+            .mt(px((1.0 - progress) * -6.0))
             .overflow_hidden();
 
         for (idx, tab) in self.tabs.iter().enumerate() {
@@ -8623,26 +9079,7 @@ impl ChatView {
             row = row.child(tab_el);
         }
 
-        let new_tab_btn = div()
-            .id("browser_new_tab")
-            .debug_selector(|| "browser_new_tab".to_string())
-            .flex_none()
-            .size(px(26.0))
-            .rounded(px(7.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_color(theme.mockup_text_muted)
-            .hover(|s| {
-                s.bg(theme.mockup_row_hover)
-                    .text_color(theme.mockup_text_bright)
-            })
-            .tooltip(text_tooltip("New tab (\u{2318}T)"))
-            .on_click(cx.listener(|this, _, _, cx| this.open_new_tab(cx)))
-            .child(crate::ui::icon_svg("plus", 13.0));
-
-        row.child(new_tab_btn).child(
+        row.child(
             platform::titlebar_drag_region(drag_selector)
                 .flex_1()
                 .h_full()
@@ -8753,8 +9190,28 @@ impl ChatView {
         }
     }
 
+    fn active_supports_chat_mode(&self) -> bool {
+        if !self.show_home {
+            if let Some(session_id) = self.shell.active_session_id.as_deref() {
+                return self.harness.is_hex_session(session_id);
+            }
+        }
+        self.harness.is_hex_active()
+    }
+
     fn toggle_chat_mode(&mut self, cx: &mut Context<Self>) {
         if self.active_turn_running() {
+            return;
+        }
+        if !self.active_supports_chat_mode() {
+            if self.session_mode == SessionMode::Chat {
+                let fallback = if self.last_project_mode == SessionMode::Chat {
+                    SessionMode::Agent
+                } else {
+                    self.last_project_mode
+                };
+                self.set_session_mode(fallback, cx);
+            }
             return;
         }
         let target = if self.session_mode == SessionMode::Chat {
@@ -8787,6 +9244,9 @@ impl ChatView {
     }
 
     fn set_session_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
+        if mode == SessionMode::Chat && !self.active_supports_chat_mode() {
+            return;
+        }
         if mode != SessionMode::Chat {
             self.last_project_mode = mode;
         }
@@ -8863,6 +9323,13 @@ impl ChatView {
         self.reset_editor(cx);
         match dispatch {
             SlashDispatch::SetMode { mode, goal } => {
+                if mode == SessionMode::Chat && !self.active_supports_chat_mode() {
+                    self.shell
+                        .feed
+                        .add_system_notice("Chat mode is only available with the HEX Agent harness.");
+                    cx.notify();
+                    return true;
+                }
                 self.set_session_mode(mode, cx);
                 if goal.is_empty() {
                     let detail = match mode {
@@ -10493,6 +10960,12 @@ impl ChatView {
         if !caps.modes {
             self.session_mode = SessionMode::Agent;
             self.last_project_mode = SessionMode::Agent;
+        } else if !self.harness.is_hex_active() && self.session_mode == SessionMode::Chat {
+            self.session_mode = if self.last_project_mode == SessionMode::Chat {
+                SessionMode::Agent
+            } else {
+                self.last_project_mode
+            };
         }
         if !caps.model_listing {
             self.model_catalog.clear();
@@ -10533,7 +11006,13 @@ impl ChatView {
                 )
             })
             .collect();
+        let allow_chat_mode = self.active_supports_chat_mode();
         if let ActiveModal::Palette(palette) = &mut self.shell.active_modal {
+            if !allow_chat_mode {
+                palette
+                    .items
+                    .retain(|item| !matches!(item.action, PaletteAction::SwitchMode(SessionMode::Chat)));
+            }
             for (id, name, subtitle) in rows {
                 let title = if active.as_str() == id {
                     format!("{name} (active)")
@@ -12682,6 +13161,7 @@ impl ChatView {
             || self.show_notebooks
             || self.show_extensions
             || self.show_tasks
+            || self.show_tab_overview
         {
             return;
         }
@@ -12856,6 +13336,7 @@ impl ChatView {
             || self.show_notebooks
             || self.show_extensions
             || self.show_tasks
+            || self.show_tab_overview
         {
             return;
         }
@@ -12956,6 +13437,10 @@ impl ChatView {
                 Some(interaction) => self.execute_extension_interaction(interaction, cx),
                 None => cx.notify(),
             }
+            return;
+        }
+        if self.show_tab_overview && !self.shell.active_modal.is_open() {
+            self.close_tab_overview(cx);
             return;
         }
         if self.handle_modal_key("escape", cx) || self.shell.active_modal.is_open() {
@@ -15319,6 +15804,7 @@ impl ChatView {
         // Toolbar (mockup gap 8): attach, model pill, spacer, send. Attach
         // returned in DX4 with a real file picker; Auto/mic stay out — they
         // still do nothing honest.
+        let allow_chat_mode = self.active_supports_chat_mode();
         let toolbar = div()
             .w_full()
             .flex()
@@ -15347,7 +15833,7 @@ impl ChatView {
                     attach_values,
                 )),
             )
-            .when(!session || mode != SessionMode::Chat, |toolbar| {
+            .when(!session || mode != SessionMode::Chat || !allow_chat_mode, |toolbar| {
                 toolbar.child(
                     motion::hover_feedback(
                         motion::press_feedback(
@@ -15399,7 +15885,7 @@ impl ChatView {
                     ),
                 )
             })
-            .when(!session || mode == SessionMode::Chat, |toolbar| {
+            .when(allow_chat_mode && (!session || mode == SessionMode::Chat), |toolbar| {
                 let chat_active = mode == SessionMode::Chat;
                 let chat_motion =
                     motion::ControlMotion::for_identity(owner, "composer_control", "chat");
@@ -16786,74 +17272,44 @@ impl ChatView {
         let visible_sidebar = sidebar_width * sidebar_progress;
 
         if self.show_home {
-            let search_button = div()
-                .id("home_search_button")
-                .debug_selector(|| "home_search_button".to_string())
-                .tooltip(text_tooltip("Command palette (\u{2318}K)"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.on_toggle_palette(&shortcuts::ToggleCommandPalette, window, cx);
-                }))
-                .child(mockup_icon_button(
-                    theme,
-                    "search",
-                    home::TOP_BAR_ICON_SIZE,
-                    theme.mockup_text_muted,
-                    None,
-                ));
-            let bell_button = div()
-                .id("home_bell_button")
-                .debug_selector(|| "home_bell_button".to_string())
-                .tooltip(text_tooltip("Pending approvals & notifications"))
+            let new_tab_button = div()
+                .id("home_new_tab_button")
+                .debug_selector(|| "home_new_tab_button".to_string())
+                .cursor_pointer()
+                .tooltip(text_tooltip("New tab (\u{2318}T)"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_first_pending_approval(cx);
+                    this.open_new_tab(cx);
                 }))
                 .child(mockup_icon_button(
                     theme,
-                    "bell",
+                    "plus",
                     home::TOP_BAR_ICON_SIZE,
                     theme.mockup_text_muted,
                     None,
                 ));
-            let settings_button = div()
-                .id("home_settings_button")
-                .debug_selector(|| "home_settings_button".to_string())
-                .tooltip(text_tooltip("Settings (\u{2318},)"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.on_open_settings(&shortcuts::OpenSettings, window, cx);
-                }))
-                .child(mockup_icon_button(
-                    theme,
-                    "settings",
-                    home::TOP_BAR_ICON_SIZE,
-                    theme.mockup_text_muted,
-                    None,
-                ));
-            let bell_dot = if self.shell.sidebar.pending_approvals > 0 {
-                let dot = div()
-                    .absolute()
-                    .top(px(6.0))
-                    .right(px(7.0))
-                    .size(px(home::CONTINUE_DOT_SIZE))
-                    .rounded_full()
-                    .bg(theme.accent_blue);
-                if motion::MotionSystem::is_reduced(cx) {
-                    dot.into_any_element()
+            let tab_overview_button = div()
+                .id("home_tab_overview_button")
+                .debug_selector(|| "home_tab_overview_button".to_string())
+                .cursor_pointer()
+                .tooltip(text_tooltip(if self.show_tab_overview {
+                    "Hide tab overview"
                 } else {
-                    dot.with_animation(
-                        "home_bell_pl",
-                        Animation::new(motion::PULSE_PERIOD).repeat(),
-                        |el, phase| {
-                            let elapsed = std::time::Duration::from_secs_f32(
-                                phase * motion::PULSE_PERIOD.as_secs_f32(),
-                            );
-                            el.opacity(motion::pulse_opacity(elapsed))
-                        },
-                    )
-                    .into_any_element()
-                }
-            } else {
-                div().into_any_element()
-            };
+                    "Show tab overview"
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_tab_overview(cx);
+                }))
+                .child(mockup_icon_button(
+                    theme,
+                    "tabs",
+                    home::TOP_BAR_ICON_SIZE,
+                    if self.show_tab_overview {
+                        theme.mockup_text
+                    } else {
+                        theme.mockup_text_muted
+                    },
+                    None,
+                ));
 
             return div()
                 .debug_selector(|| "home_top_bar".to_string())
@@ -16904,9 +17360,8 @@ impl ChatView {
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .child(search_button)
-                        .child(div().relative().child(bell_button).child(bell_dot))
-                        .child(settings_button),
+                        .child(new_tab_button)
+                        .child(tab_overview_button),
                 );
         }
 
@@ -16962,63 +17417,45 @@ impl ChatView {
                     .items_center()
                     .justify_end()
                     .pr(px(crate::ui::shell::HEADER_PADDING_X))
-                    .child({
-                        let bell_count = self.notification_count();
+                    .child(
                         div()
-                            .id("header_bell")
-                            .debug_selector(|| "header_bell".to_string())
-                            .relative()
+                            .id("header_new_tab")
+                            .debug_selector(|| "header_new_tab".to_string())
                             .cursor_pointer()
-                            .tooltip(text_tooltip("Pending approvals & notifications"))
+                            .tooltip(text_tooltip("New tab (\u{2318}T)"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.pending_approval_count() > 0 {
-                                    this.open_first_pending_approval(cx);
-                                } else {
-                                    this.open_account_modal(cx);
-                                }
+                                this.open_new_tab(cx);
                             }))
                             .child(mockup_icon_button(
                                 theme,
-                                "bell",
+                                "plus",
                                 crate::ui::shell::HEADER_ICON,
                                 theme.mockup_text_muted,
                                 None,
-                            ))
-                            .when(bell_count > 0, |c| {
-                                c.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(-3.0))
-                                        .right(px(-3.0))
-                                        .min_w(px(14.0))
-                                        .h(px(14.0))
-                                        .px(px(3.0))
-                                        .rounded_full()
-                                        .bg(theme.accent_blue)
-                                        .text_color(theme.mockup_body)
-                                        .text_size(px(9.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(SharedString::from(bell_count.to_string())),
-                                )
-                            })
-                    })
+                            )),
+                    )
                     .child(
                         div()
-                            .id("header_more")
-                            .debug_selector(|| "header_more".to_string())
+                            .id("header_tab_overview")
+                            .debug_selector(|| "header_tab_overview".to_string())
                             .cursor_pointer()
-                            .tooltip(text_tooltip("Settings (\u{2318},)"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_open_settings(&shortcuts::OpenSettings, window, cx);
+                            .tooltip(text_tooltip(if self.show_tab_overview {
+                                "Hide tab overview"
+                            } else {
+                                "Show tab overview"
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_tab_overview(cx);
                             }))
                             .child(mockup_icon_button(
                                 theme,
-                                "settings",
+                                "tabs",
                                 crate::ui::shell::HEADER_ICON,
-                                theme.mockup_text_muted,
+                                if self.show_tab_overview {
+                                    theme.mockup_text
+                                } else {
+                                    theme.mockup_text_muted
+                                },
                                 None,
                             )),
                     )
@@ -20035,6 +20472,21 @@ impl ChatView {
         )
     }
 
+    fn tab_strip_motion_key(&self, cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity().entity_id(), "tab_strip_visibility")
+    }
+
+    fn sync_tab_strip_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.tab_strip_motion_key(cx);
+        let visible = self.tabs.len() > 1 && !self.show_tab_overview;
+        let target = f32::from(visible);
+        if !motion::MotionSystem::has(&*cx, key) {
+            motion::MotionSystem::snap(window, cx, key, target, motion::SNAPPY);
+        } else {
+            motion::MotionSystem::set_target(window, cx, key, target, motion::SNAPPY);
+        }
+    }
+
     fn sync_sidebar_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
         let (width, opacity) = self.sidebar_motion_keys(cx);
         let target = f32::from(!self.shell.sidebar_collapsed);
@@ -20186,6 +20638,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_tasks
+            && !self.show_tab_overview
             && self.is_right_sidebar_visible();
         let target = f32::from(visible);
         if !motion::MotionSystem::has(&*cx, width) {
@@ -20212,6 +20665,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_tasks
+            && !self.show_tab_overview
             && !self.show_home
             && (self.is_right_sidebar_visible()
                 || right_progress > 0.0
@@ -20403,6 +20857,7 @@ impl Render for ChatView {
         }
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
+        self.sync_tab_strip_motion(window, cx);
         self.sync_sidebar_folder_motion(window, cx);
         self.sync_right_sidebar_data();
         self.ensure_sidebar_process_poll(cx);
@@ -20568,7 +21023,9 @@ impl Render for ChatView {
         }
         self.last_modal_open = modal_open;
 
-        if self.show_extensions {
+        if self.show_tab_overview {
+            workspace_row = workspace_row.child(self.render_tab_overview(&theme, cx));
+        } else if self.show_extensions {
             workspace_row = workspace_row.child(self.render_extensions(&theme, window, cx));
         } else if self.show_tasks {
             workspace_row = workspace_row.child(
@@ -25889,6 +26346,103 @@ mod tests {
                 view.probe_claude_auth(cx);
                 assert!(view.claude_auth_probe_in_flight, "a stale status re-probes");
                 view.claude_auth_probe_in_flight = false;
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn tab_overview_toggles_and_selecting_tab_opens_it_and_closes_overview(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                for id in ["ses_ov_a", "ses_ov_b"] {
+                    view.shell.sidebar.add_session(SessionItem::new(id, id));
+                    view.sessions.put(
+                        id.to_string(),
+                        SessionState {
+                            feed: MessageFeed::new(),
+                            draft: String::new(),
+                            attachments: Vec::new(),
+                            model_id: None,
+                            current_model: String::new(),
+                            current_provider: String::new(),
+                            mode: SessionMode::Agent,
+                            planning: PlanningState::default(),
+                        },
+                    );
+                }
+
+                view.switch_session("ses_ov_a".to_string(), cx);
+                view.open_new_tab(cx);
+                view.switch_session("ses_ov_b".to_string(), cx);
+                assert_eq!(view.tabs.len(), 2);
+                assert_eq!(view.active_tab_index, 1);
+
+                view.toggle_tab_overview(cx);
+                assert!(view.show_tab_overview);
+
+                view.select_tab(0, cx);
+                assert!(!view.show_tab_overview);
+                assert_eq!(view.active_tab_index, 0);
+                assert_eq!(view.shell.active_session_id.as_deref(), Some("ses_ov_a"));
+
+                view.toggle_tab_overview(cx);
+                assert!(view.show_tab_overview);
+                view.open_new_tab(cx);
+                assert!(!view.show_tab_overview);
+                assert_eq!(view.tabs.len(), 3);
+                assert!(view.show_home);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn chat_mode_is_restricted_to_hex_harness(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id,
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                assert!(view.active_supports_chat_mode());
+                view.toggle_chat_mode(cx);
+                assert_eq!(view.session_mode, SessionMode::Chat);
+
+                view.set_active_harness("claude-native", cx);
+                assert!(!view.active_supports_chat_mode());
+                assert_ne!(view.session_mode, SessionMode::Chat);
+
+                view.toggle_chat_mode(cx);
+                assert_ne!(view.session_mode, SessionMode::Chat);
+                view.set_session_mode(SessionMode::Chat, cx);
+                assert_ne!(view.session_mode, SessionMode::Chat);
+
+                view.shell.open_command_palette();
+                view.inject_harness_palette_items();
+                if let ActiveModal::Palette(palette) = &view.shell.active_modal {
+                    assert!(
+                        !palette.items.iter().any(|item| matches!(
+                            item.action,
+                            PaletteAction::SwitchMode(SessionMode::Chat)
+                        )),
+                        "Chat mode must not appear in command palette for non-HEX harnesses"
+                    );
+                } else {
+                    panic!("expected Palette modal");
+                }
             });
         });
     }
