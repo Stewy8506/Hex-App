@@ -225,6 +225,40 @@ impl HarnessRegistry {
         self.adapter_for_session(session_id).kind()
     }
 
+    /// Stable identity of the agent a session or instance belongs to, used to
+    /// scope chat lists to the active agent. Claude's native CLI and its ACP
+    /// fallback are one agent; other ACP agents stay distinct per instance.
+    pub fn agent_key_for_instance(&self, id: &HarnessInstanceId) -> String {
+        let kind = self.adapter_for_instance(id).map(|adapter| adapter.kind());
+        Self::agent_key(kind, id.as_str())
+    }
+
+    /// Agent identity for the harness that owns `session_id`; unrouted
+    /// sessions are HEX's.
+    pub fn agent_key_for_session(&self, session_id: &str) -> String {
+        if let Ok(catalog) = self.catalog.lock() {
+            if let Some(entry) = catalog.get(session_id) {
+                return Self::agent_key(Some(entry.kind), entry.instance_id.as_str());
+            }
+        }
+        Self::agent_key(Some(HarnessKind::Hex), HarnessInstanceId::hex().as_str())
+    }
+
+    fn agent_key(kind: Option<HarnessKind>, instance_id: &str) -> String {
+        match kind {
+            Some(HarnessKind::Claude) => "claude".to_string(),
+            Some(HarnessKind::Codex) => "codex".to_string(),
+            Some(HarnessKind::Acp) => {
+                if Self::primary_for_fallback(instance_id) == Some("claude-native") {
+                    "claude".to_string()
+                } else {
+                    instance_id.to_string()
+                }
+            }
+            _ => "hex".to_string(),
+        }
+    }
+
     /// Resolve a session on its owning adapter for a resume attempt.
     pub fn resume_target(&self, session_id: &str) -> Option<CatalogEntry> {
         self.catalog

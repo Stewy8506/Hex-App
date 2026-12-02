@@ -306,6 +306,9 @@ const PENDING_PLANNING_CAP: usize = 32;
 /// How long the `@`-mention file index stays fresh before the next popover
 /// use triggers a background rescan.
 const MENTION_RESCAN_TTL: Duration = Duration::from_secs(30);
+/// Freshness window for `claude auth status`. Inside it a harness switch reuses
+/// the cached status instead of spawning the CLI on the switch frame.
+const CLAUDE_AUTH_PROBE_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 struct KeybindCaptureTarget(Option<WeakEntity<ChatView>>);
@@ -870,7 +873,11 @@ pub struct ChatView {
     /// selection updates that backend's default instead of the HEX session.
     adapter_model_picker: Option<AdapterModelPicker>,
     claude_auth_status: Option<crate::harness::claude::ClaudeAuthStatus>,
-    harness_auth_generation: u64,
+    /// When the cached auth status was captured; older than
+    /// `CLAUDE_AUTH_PROBE_TTL` triggers a fresh probe.
+    claude_auth_probed_at: Option<Instant>,
+    /// A probe is already running; switching again must not spawn a second one.
+    claude_auth_probe_in_flight: bool,
     model_identity_generation: u64,
     settings_generation: u64,
     extensions_generation: u64,
@@ -1234,6 +1241,10 @@ impl ChatView {
         shell.sidebar.provider_status.model_name = String::new();
         shell.sidebar.active_agent_name = harness.active_instance_name();
         shell.sidebar.active_agent_id = harness.active_id().as_str().to_string();
+        shell
+            .sidebar
+            .session_list
+            .set_harness_filter(Some(harness.agent_key_for_instance(harness.active_id())));
         shell.composer.model_pill.set_loading();
 
         let cached_models = preferences.cached_models.clone();
@@ -1478,7 +1489,8 @@ impl ChatView {
             model_picker_generation: 0,
             adapter_model_picker: None,
             claude_auth_status: None,
-            harness_auth_generation: 0,
+            claude_auth_probed_at: None,
+            claude_auth_probe_in_flight: false,
             model_identity_generation: 0,
             settings_generation: 0,
             extensions_generation: 0,
@@ -3478,9 +3490,11 @@ impl ChatView {
         self.adopt_planning_updates(&id);
         self.reset_editor(cx);
         self.pending_edit_resend = None;
-        self.shell
-            .sidebar
-            .add_session(SessionItem::new(id.clone(), title.clone()).with_model(resp.model.clone()));
+        self.shell.sidebar.add_session(
+            SessionItem::new(id.clone(), title.clone())
+                .with_model(resp.model.clone())
+                .with_owner_agent(self.harness.agent_key_for_session(&id)),
+        );
         self.upsert_session_tab(id.clone(), true);
         self.shell.select_session(id.clone());
         self.reset_context_usage();
@@ -3751,9 +3765,11 @@ impl ChatView {
         self.force_feed_resync();
         self.adopt_planning_updates(&session_id);
         self.reset_editor(cx);
-        self.shell
-            .sidebar
-            .add_session(SessionItem::new(session_id.clone(), title).with_model(model.clone()));
+        self.shell.sidebar.add_session(
+            SessionItem::new(session_id.clone(), title)
+                .with_model(model.clone())
+                .with_owner_agent(self.harness.agent_key_for_session(&session_id)),
+        );
         self.shell.select_session(session_id.clone());
         self.upsert_session_tab(session_id, false);
         self.reset_context_usage();
@@ -4848,20 +4864,31 @@ impl ChatView {
     /// Probes authentication status for non-HEX harnesses that expose a quick
     /// local status check (currently `claude auth status`).
     fn probe_active_harness_auth(&mut self, cx: &mut Context<Self>) {
-        let adapter = self.harness.active_adapter();
-        let inst = adapter.instance().clone();
-        if inst.kind != hex_harness::HarnessKind::Claude
-            || !self.harness.contains(inst.id.as_str())
+        if self.harness.active_adapter().kind() != hex_harness::HarnessKind::Claude {
+            return;
+        }
+        self.probe_claude_auth(cx);
+    }
+
+    /// Captures `claude auth status` at most once at a time and reuses a result
+    /// younger than `CLAUDE_AUTH_PROBE_TTL`, so a harness switch does not pay
+    /// for a cold CLI start. The probe also runs ahead of a switch when the
+    /// agent picker opens, leaving only warm-cache latency behind it.
+    fn probe_claude_auth(&mut self, cx: &mut Context<Self>) {
+        if self.claude_auth_probe_in_flight {
+            return;
+        }
+        if self.claude_auth_status.is_some()
+            && self
+                .claude_auth_probed_at
+                .is_some_and(|probed| probed.elapsed() < CLAUDE_AUTH_PROBE_TTL)
         {
             return;
         }
-        let target_id = inst.id.clone();
-        let command = inst
-            .launch_spec()
-            .map(|spec| spec.command.clone())
-            .unwrap_or_else(|_| "claude".to_string());
-        self.harness_auth_generation = self.harness_auth_generation.wrapping_add(1);
-        let generation = self.harness_auth_generation;
+        let Some(command) = self.claude_auth_command() else {
+            return;
+        };
+        self.claude_auth_probe_in_flight = true;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
@@ -4870,18 +4897,19 @@ impl ChatView {
                 })
                 .await;
             this.update(cx, |view, cx| {
-                if view.harness_auth_generation != generation
-                    || *view.harness.active_id() != target_id
-                {
-                    return;
-                }
+                view.claude_auth_probe_in_flight = false;
+                let claude_active =
+                    view.harness.active_adapter().kind() == hex_harness::HarnessKind::Claude;
                 match res {
                     Ok(Ok(status)) => {
                         view.claude_auth_status = Some(status);
-                        view.sync_composer_harness_model_state(cx);
+                        view.claude_auth_probed_at = Some(Instant::now());
+                        if claude_active {
+                            view.sync_composer_harness_model_state(cx);
+                        }
                     }
                     Ok(Err(_)) | Err(_) => {
-                        if view.claude_auth_status.is_none() {
+                        if claude_active && view.claude_auth_status.is_none() {
                             let name = view.harness.active_instance_name();
                             view.shell
                                 .composer
@@ -4898,6 +4926,24 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    /// CLI command to probe: the active Claude instance, otherwise an installed
+    /// Claude adapter so the status is ready before the first switch.
+    fn claude_auth_command(&self) -> Option<String> {
+        let command_for = |id: &hex_harness::HarnessInstanceId| {
+            let adapter = self.harness.adapter_for_instance(id)?;
+            (adapter.kind() == hex_harness::HarnessKind::Claude).then(|| {
+                adapter
+                    .instance()
+                    .launch_spec()
+                    .map(|spec| spec.command.clone())
+                    .unwrap_or_else(|_| "claude".to_string())
+            })
+        };
+        command_for(self.harness.active_id())
+            .or_else(|| command_for(&hex_harness::HarnessInstanceId::new("claude-native")))
+            .or_else(|| command_for(&hex_harness::HarnessInstanceId::new("claude-acp")))
     }
 
     pub fn start_backend(&mut self, cx: &mut Context<Self>) {
@@ -5589,7 +5635,8 @@ impl ChatView {
                     )
                     .with_pinned(item.pinned)
                     .with_model(item.model.clone())
-                    .with_cwd(item.cwd.clone());
+                    .with_cwd(item.cwd.clone())
+                    .with_owner_agent(view.harness.agent_key_for_session(&item.session_id));
                     session.is_archived = item.archived;
                     session.message_count = item.turns;
                     session.title_is_explicit = title_is_explicit;
@@ -7039,6 +7086,10 @@ impl ChatView {
     fn sync_sidebar_agent_pill(&mut self) {
         self.shell.sidebar.active_agent_name = self.harness.active_instance_name();
         self.shell.sidebar.active_agent_id = self.harness.active_id().as_str().to_string();
+        self.shell
+            .sidebar
+            .session_list
+            .set_harness_filter(Some(self.harness.agent_key_for_instance(self.harness.active_id())));
     }
 
     fn upsert_session_tab(&mut self, session_id: String, force_new_tab: bool) {
@@ -7166,7 +7217,8 @@ impl ChatView {
         self.shell.sidebar.add_session(
             SessionItem::new(id.clone(), "New Chat")
                 .with_model(resp.model.clone())
-                .with_cwd(resp.cwd.clone()),
+                .with_cwd(resp.cwd.clone())
+                .with_owner_agent(self.harness.agent_key_for_session(&id)),
         );
         if opens_view {
             self.upsert_session_tab(id.clone(), false);
@@ -7285,6 +7337,7 @@ impl ChatView {
             Some(load.cwd.clone())
         };
         item.message_count = item.message_count.max(load.page.history_count);
+        item.owner_agent = Some(self.harness.agent_key_for_session(&id));
         self.shell.sidebar.add_session(item);
         self.upsert_session_tab(id.clone(), open_in_new_tab);
         self.shell.select_session(id.clone());
@@ -7603,6 +7656,7 @@ impl ChatView {
                 .sessions
                 .iter()
                 .filter(|s| !s.is_archived)
+                .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                 .collect();
             let total = recent.len();
             let limit = if self.home_continue_expanded {
@@ -9425,6 +9479,7 @@ impl ChatView {
                     .sessions
                     .iter()
                     .filter(|s| !s.is_archived)
+                    .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                     .filter_map(|s| {
                         crate::workspace_files::fuzzy_score(&s.title, trimmed)
                             .map(|score| (score, s))
@@ -9533,6 +9588,7 @@ impl ChatView {
                     .sessions
                     .iter()
                     .filter(|s| !s.is_archived)
+                    .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                     .filter_map(|s| {
                         crate::workspace_files::fuzzy_score(&s.title, trimmed)
                             .map(|score| (score, s))
@@ -10318,6 +10374,9 @@ impl ChatView {
             cx.notify();
             return;
         }
+        // Warm Claude's auth status while the operator browses agents so the
+        // switch that follows does not pay for a cold `claude auth status`.
+        self.probe_claude_auth(cx);
         let modal = AgentPickerModal::new(self.build_agent_picker_rows());
         self.shell.open_agent_picker(modal);
         cx.notify();
@@ -25716,6 +25775,107 @@ mod tests {
                     view.shell.active_modal,
                     ActiveModal::ProjectPicker(_)
                 ));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn switching_agents_scopes_project_chats(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id.clone(),
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                view.shell.sidebar.add_session(
+                    SessionItem::new("ses_hex_chat", "Hex chat")
+                        .with_cwd("/tmp/project")
+                        .with_owner_agent("hex"),
+                );
+                view.shell.sidebar.add_session(
+                    SessionItem::new("ses_claude_chat", "Claude chat")
+                        .with_cwd("/tmp/project")
+                        .with_owner_agent("claude"),
+                );
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_legacy", "Legacy chat"));
+
+                let visible = |view: &ChatView| -> Vec<String> {
+                    view.shell
+                        .sidebar
+                        .session_list
+                        .filter_sessions()
+                        .iter()
+                        .map(|session| session.id.clone())
+                        .collect()
+                };
+
+                // Created with the default HEX agent selected: legacy chats
+                // without an owner count as HEX.
+                assert_eq!(visible(&view), vec!["ses_legacy", "ses_hex_chat"]);
+
+                view.set_active_harness("claude-native", cx);
+                assert_eq!(
+                    view.shell.sidebar.session_list.harness_filter.as_deref(),
+                    Some("claude")
+                );
+                assert_eq!(visible(&view), vec!["ses_claude_chat"]);
+
+                view.set_active_harness("hex", cx);
+                assert_eq!(visible(&view), vec!["ses_legacy", "ses_hex_chat"]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn fresh_claude_auth_cache_skips_the_switch_probe(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id,
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                view.claude_auth_status =
+                    Some(crate::harness::claude::ClaudeAuthStatus {
+                        logged_in: true,
+                        auth_method: "oauth".to_string(),
+                        api_provider: "firstParty".to_string(),
+                    });
+                view.claude_auth_probed_at = Some(Instant::now());
+                view.claude_auth_probe_in_flight = false;
+
+                view.probe_claude_auth(cx);
+                assert!(
+                    !view.claude_auth_probe_in_flight,
+                    "a fresh status must not spawn the CLI again"
+                );
+
+                view.claude_auth_probed_at = Instant::now()
+                    .checked_sub(CLAUDE_AUTH_PROBE_TTL + Duration::from_secs(1));
+                view.probe_claude_auth(cx);
+                assert!(view.claude_auth_probe_in_flight, "a stale status re-probes");
+                view.claude_auth_probe_in_flight = false;
             });
         });
     }

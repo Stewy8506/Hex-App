@@ -110,7 +110,17 @@ impl AppShell {
     /// Open Command Palette (Cmd+K).
     pub fn open_command_palette(&mut self) {
         let mut palette = CommandPaletteModal::new();
-        palette.populate_sessions(&self.sidebar.session_list.sessions);
+        let sessions: Vec<_> = self
+            .sidebar
+            .session_list
+            .sessions
+            .iter()
+            .filter(|session| {
+                !session.is_archived && self.sidebar.session_list.harness_allows(session)
+            })
+            .cloned()
+            .collect();
+        palette.populate_sessions(&sessions);
         self.push_modal(ActiveModal::Palette(palette));
     }
 
