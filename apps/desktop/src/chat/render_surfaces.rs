@@ -1655,7 +1655,6 @@ impl ChatView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(theme.mockup_canvas)
             .children(self.render_team_session_header(theme, cx))
             .children(self.render_update_banner(theme, cx))
             .child(feed)
@@ -1874,8 +1873,7 @@ impl ChatView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_hidden()
-            .bg(theme.mockup_canvas);
+            .overflow_hidden();
 
         if home_logo_opacity > 0.01 || home_continue_opacity > 0.01 {
             stage = stage.child(

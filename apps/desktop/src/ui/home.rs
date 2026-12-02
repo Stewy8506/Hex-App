@@ -68,8 +68,8 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
         return div().flex().flex_col().items_center().child(
             div()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::LOGO_SIZE))
-                .line_height(px(MockupTypeScale::LOGO_LINE_HEIGHT))
+                .text_size(px(46.0))
+                .line_height(px(46.0))
                 .font_weight(MockupTypeScale::LOGO_WEIGHT)
                 .text_color(theme.mockup_text_bright)
                 .whitespace_nowrap()
@@ -87,8 +87,8 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
     };
 
     let mut title = div()
-        .text_size(px(if is_claude { 40.0 } else { 36.0 }))
-        .line_height(px(if is_claude { 46.0 } else { 42.0 }))
+        .text_size(px(if is_claude { 48.0 } else { 40.0 }))
+        .line_height(px(if is_claude { 54.0 } else { 46.0 }))
         .font_weight(if is_claude {
             FontWeight::MEDIUM
         } else {
@@ -106,12 +106,12 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(14.0))
+        .gap(px(16.0))
         .child(crate::ui::render_agent_brand_icon(
             agent_id,
             agent_name,
             theme,
-            if is_claude { 40.0 } else { 36.0 },
+            if is_claude { 46.0 } else { 40.0 },
             false,
         ))
         .child(title)

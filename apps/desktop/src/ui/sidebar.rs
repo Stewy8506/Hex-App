@@ -125,11 +125,11 @@ pub const SIDEBAR_RAIL_WIDTH: f32 = 48.0;
 /// Tighter ChatGPT-aligned sidebar typography.
 pub const SIDEBAR_TITLE_SIZE: f32 = 13.5;
 pub const SIDEBAR_HEADER_SIZE: f32 = 12.0;
-/// Standard `.row` metrics: gap 8, padding 4.5px 8px, radius 7.
+/// Standard `.row` metrics: gap 8, padding 5.5px 8px, radius 8.
 pub const ROW_GAP: f32 = 8.0;
 pub const ROW_PADDING_X: f32 = 8.0;
-pub const ROW_PADDING_Y: f32 = 4.5;
-pub const ROW_RADIUS: f32 = 7.0;
+pub const ROW_PADDING_Y: f32 = 5.5;
+pub const ROW_RADIUS: f32 = 8.0;
 /// New chat row bottom margin.
 pub const NEW_CHAT_MARGIN_BOTTOM: f32 = 6.0;
 /// New chat row icon in px.
@@ -1010,6 +1010,11 @@ impl SidebarView {
         let is_active = self.session_list.selected_session_id.as_deref() == Some(&session.id);
         let running = self.running_sessions.contains(&session.id);
         let chip = session_chip(self.review_sessions.contains(&session.id));
+        let hover_bg = if is_active {
+            theme.mockup_hover
+        } else {
+            theme.mockup_row_hover
+        };
 
         let slot = if running {
             let glyph = div()
@@ -1042,10 +1047,12 @@ impl SidebarView {
         let mut row = Self::mockup_row(theme)
             .id(SharedString::from(format!("sidebar_session_{}", session.id)))
             .group("sidebar_session_row")
+            .relative()
+            .overflow_hidden()
             .h(px(SESSION_ROW_HEIGHT))
             .py(px(0.0))
             .cursor_pointer()
-            .when(indented, |s| s.pl(px(SESSION_ROW_INDENT)))
+            .when(indented, |s| s.pl(px(16.0)))
             .when(is_active, |s| s.bg(theme.mockup_hover))
             .child(
                 div()
@@ -1071,35 +1078,61 @@ impl SidebarView {
                 )
             })
             .child(
-                // Row actions appear on hover only (paint trick: the icon is
-                // always laid out but transparent until group hover). The
-                // click stops propagation so it never selects the session.
+                // Hover gradient + action button overlay: takes zero layout width
+                // until hovered, then fades the right edge of the title smoothly.
                 div()
-                    .flex_none()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
                     .opacity(0.0)
                     .group_hover("sidebar_session_row", |s| s.opacity(1.0))
-                    .child({
-                        let mut more = div()
-                            .id(SharedString::from(format!(
-                                "sidebar_more_{}",
-                                session.id
-                            )))
-                            .cursor_pointer()
-                            .child(Self::tinted_icon(
-                                "more",
-                                CHEVRON_ICON,
-                                theme.mockup_text_dim,
-                            ));
-                        if let Some(on_session_actions) = &handlers.on_session_actions {
-                            let on_session_actions = on_session_actions.clone();
-                            let id = session.id.clone();
-                            more = more.on_click(move |event, window, cx| {
-                                cx.stop_propagation();
-                                on_session_actions(id.clone(), event, window, cx);
-                            });
-                        }
-                        more
-                    }),
+                    .child(
+                        div()
+                            .w(px(28.0))
+                            .h_full()
+                            .bg(linear_gradient(
+                                90.0,
+                                linear_color_stop(gpui::Hsla::from(hover_bg).opacity(0.0), 0.0),
+                                linear_color_stop(hover_bg, 1.0),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .h_full()
+                            .pl(px(2.0))
+                            .pr(px(8.0))
+                            .rounded_r(px(ROW_RADIUS))
+                            .bg(hover_bg)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child({
+                                let mut more = div()
+                                    .id(SharedString::from(format!(
+                                        "sidebar_more_{}",
+                                        session.id
+                                    )))
+                                    .cursor_pointer()
+                                    .child(Self::tinted_icon(
+                                        "more",
+                                        CHEVRON_ICON,
+                                        theme.mockup_text_dim,
+                                    ));
+                                if let Some(on_session_actions) = &handlers.on_session_actions {
+                                    let on_session_actions = on_session_actions.clone();
+                                    let id = session.id.clone();
+                                    more = more.on_click(move |event, window, cx| {
+                                        cx.stop_propagation();
+                                        on_session_actions(id.clone(), event, window, cx);
+                                    });
+                                }
+                                more
+                            }),
+                    ),
             )
             .when(session.is_cloud, |r| {
                 r.child(
@@ -1268,9 +1301,6 @@ impl SidebarView {
             .items_center()
             .justify_between()
             .py(theme.space(SIDEBAR_PADDING_TOP))
-            .border_r_1()
-            .border_color(theme.mockup_border)
-            .bg(theme.mockup_sidebar)
             .child(
                 div()
                     .flex()
@@ -1299,14 +1329,14 @@ impl SidebarView {
         let tint = if active {
             theme.mockup_text_bright
         } else {
-            theme.mockup_text_muted
+            theme.mockup_text_dim
         };
         let mut btn = div()
             .id(SharedString::from(debug_id.clone()))
             .debug_selector(move || debug_id)
             .relative()
-            .size(px(34.0))
-            .rounded(px(8.0))
+            .size(px(36.0))
+            .rounded(px(10.0))
             .flex()
             .items_center()
             .justify_center()
@@ -1436,31 +1466,30 @@ impl SidebarView {
         self.render_with_width(theme, handlers, SIDEBAR_WIDTH, true)
     }
 
-    pub fn render_with_width(
+    /// Standalone 48px icon rail, kept permanently visible on the left edge.
+    pub fn render_rail(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
+        self.render_icon_rail(theme, handlers)
+    }
+
+    /// Standalone project/chat drawer (without the 48px icon rail).
+    pub fn render_drawer_with_width(
         &self,
         theme: &HermesTheme,
         handlers: &SidebarHandlers,
-        width: f32,
+        drawer_width: f32,
         reduced: bool,
     ) -> Div {
         let mut root = div()
-            .debug_selector(|| "sidebar_content".to_string())
-            .w(px(if self.is_chats_mode() {
-                width
-            } else {
-                SIDEBAR_RAIL_WIDTH
-            }))
+            .debug_selector(|| "sidebar_drawer".to_string())
+            .w(px(drawer_width))
             .h_full()
             .min_w_0()
             .flex()
-            .flex_row()
+            .flex_col()
             .flex_none()
             .overflow_hidden()
             .bg(theme.mockup_sidebar)
-            .border_r_1()
-            .border_color(theme.mockup_border)
-            .font_family(theme.font_sans()[0].clone())
-            .child(self.render_icon_rail(theme, handlers));
+            .font_family(theme.font_sans()[0].clone());
 
         if !self.is_chats_mode() {
             return root;
@@ -1487,6 +1516,32 @@ impl SidebarView {
             Vec::new()
         };
 
+        let project_list = self.render_project_list_inner(theme, handlers, ordered, archived, reduced);
+
+        let drawer = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .pt(px(4.0))
+            .px(theme.space(SIDEBAR_PADDING_X))
+            .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
+            .child(self.render_top_header(theme, handlers))
+            .child(project_list)
+            .child(self.render_account_footer(theme, handlers));
+        root = root.child(drawer);
+        root
+    }
+
+    fn render_project_list_inner(
+        &self,
+        theme: &HermesTheme,
+        handlers: &SidebarHandlers,
+        ordered: Vec<&SessionItem>,
+        archived: Vec<&SessionItem>,
+        reduced: bool,
+    ) -> Stateful<Div> {
         let mut project_list = div()
             .id("sidebar_project_list")
             .w_full()
@@ -1727,19 +1782,37 @@ impl SidebarView {
             project_list = project_list.child(archived_block);
         }
 
-        let drawer = div()
-            .flex_1()
-            .min_w_0()
+        project_list
+    }
+
+    pub fn render_with_width(
+        &self,
+        theme: &HermesTheme,
+        handlers: &SidebarHandlers,
+        width: f32,
+        reduced: bool,
+    ) -> Div {
+        let drawer_w = (width - SIDEBAR_RAIL_WIDTH).max(0.0);
+        let mut root = div()
+            .debug_selector(|| "sidebar_content".to_string())
+            .w(px(if self.is_chats_mode() {
+                width
+            } else {
+                SIDEBAR_RAIL_WIDTH
+            }))
             .h_full()
+            .min_w_0()
             .flex()
-            .flex_col()
-            .pt(theme.space(SIDEBAR_PADDING_TOP))
-            .px(theme.space(SIDEBAR_PADDING_X))
-            .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
-            .child(self.render_top_header(theme, handlers))
-            .child(project_list)
-            .child(self.render_account_footer(theme, handlers));
-        root = root.child(drawer);
+            .flex_row()
+            .flex_none()
+            .overflow_hidden()
+            .bg(theme.mockup_sidebar)
+            .font_family(theme.font_sans()[0].clone())
+            .child(self.render_icon_rail(theme, handlers));
+
+        if self.is_chats_mode() {
+            root = root.child(self.render_drawer_with_width(theme, handlers, drawer_w, reduced));
+        }
 
         root
     }

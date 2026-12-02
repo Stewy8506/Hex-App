@@ -8084,7 +8084,7 @@ impl Render for ChatView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(theme.mockup_canvas)
+            .bg(theme.mockup_sidebar)
             .key_context("ChatView")
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_cycle_session_mode))
@@ -8172,7 +8172,21 @@ impl Render for ChatView {
                 }
             }));
 
-        root = root.child(self.render_window_titlebar(&theme, window, cx));
+        let sidebar_width = self.effective_sidebar_width(window);
+        let drawer_width = (sidebar_width - crate::ui::sidebar::SIDEBAR_RAIL_WIDTH).max(0.0);
+        let (sidebar_width_key, sidebar_opacity) = self.sidebar_motion_keys(cx);
+        let sidebar_progress = motion::MotionSystem::value(cx, sidebar_width_key)
+            .clamp(0.0, 1.0);
+        let sidebar_alpha = motion::MotionSystem::value(cx, sidebar_opacity).clamp(0.0, 1.0);
+        let drawer_visible = if self.shell.sidebar.is_chats_mode() {
+            sidebar_progress
+        } else {
+            0.0
+        };
+        let visible_sidebar =
+            crate::ui::sidebar::SIDEBAR_RAIL_WIDTH + drawer_width * drawer_visible;
+        let shell_bg = gpui::Hsla::from(theme.mockup_canvas)
+            .blend(gpui::Hsla::from(theme.mockup_sidebar).opacity(drawer_visible));
 
         let mut workspace_row = div()
             .flex_1()
@@ -8180,29 +8194,63 @@ impl Render for ChatView {
             .w_full()
             .flex()
             .flex_row()
-            .overflow_hidden();
+            .overflow_hidden()
+            .bg(shell_bg);
 
-        let sidebar_width = self.effective_sidebar_width(window);
-        let (sidebar_width_key, sidebar_opacity) = self.sidebar_motion_keys(cx);
-        let sidebar_progress = motion::MotionSystem::value(cx, sidebar_width_key)
-            .clamp(0.0, 1.0);
-        let sidebar_alpha = motion::MotionSystem::value(cx, sidebar_opacity).clamp(0.0, 1.0);
-        let visible_sidebar = sidebar_width * sidebar_progress;
-        if !self.shell.sidebar_collapsed || sidebar_progress > 0.0 || sidebar_alpha > 0.0 {
+        let rail_divider_alpha = (1.0 - drawer_visible) * 0.08;
+        workspace_row = workspace_row.child(
+            div()
+                .debug_selector(|| "persistent_icon_rail".to_string())
+                .w(px(crate::ui::sidebar::SIDEBAR_RAIL_WIDTH))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(
+                    platform::titlebar_drag_region("rail_traffic_gutter")
+                        .w_full()
+                        .h(px(crate::ui::shell::HEADER_HEIGHT))
+                        .flex_none(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .border_r_1()
+                        .border_color(gpui::Hsla::from(gpui::rgba(0xffffffff)).opacity(rail_divider_alpha))
+                        .child(self.shell.sidebar.render_rail(&theme, &sidebar_handlers)),
+                ),
+        );
+
+        let show_drawer = self.shell.sidebar.is_chats_mode()
+            && (!self.shell.sidebar_collapsed || sidebar_progress > 0.0 || sidebar_alpha > 0.0);
+        if show_drawer {
             workspace_row = workspace_row.child(
                 div()
                     .debug_selector(|| "animated_sidebar".to_string())
-                    .w(px(sidebar_width * sidebar_progress))
+                    .w(px(drawer_width * sidebar_progress))
                     .h_full()
                     .flex_none()
+                    .flex()
+                    .flex_col()
                     .overflow_hidden()
                     .opacity(sidebar_alpha)
-                    .child(self.shell.sidebar.render_with_width(
-                        &theme,
-                        &sidebar_handlers,
-                        sidebar_width,
-                        motion::MotionSystem::is_reduced(cx) || !self.window_is_active,
-                    )),
+                    .child(self.render_sidebar_top_bar())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .child(self.shell.sidebar.render_drawer_with_width(
+                                &theme,
+                                &sidebar_handlers,
+                                drawer_width,
+                                motion::MotionSystem::is_reduced(cx) || !self.window_is_active,
+                            )),
+                    ),
             );
         }
 
@@ -8221,12 +8269,48 @@ impl Render for ChatView {
         }
         self.last_modal_open = modal_open;
 
+        let card_collapsed_progress = 1.0 - drawer_visible;
+        let card_inset = 6.0 * drawer_visible;
+        let card_radius = 12.0 * drawer_visible;
+        let card_border_alpha = 0.055 * drawer_visible;
+        let mut main_surface = div()
+            .debug_selector(|| "main_surface_card".to_string())
+            .size_full()
+            .rounded(px(card_radius))
+            .when(drawer_visible > 0.01, |card| {
+                card.border_1()
+                    .border_color(
+                        gpui::Hsla::from(gpui::rgba(0xffffffff)).opacity(card_border_alpha),
+                    )
+                    .shadow(vec![BoxShadow {
+                        color: gpui::Hsla::from(gpui::rgba(0x000000ff))
+                            .opacity(0.28 * drawer_visible),
+                        offset: point(px(0.0), px(2.0)),
+                        blur_radius: px(14.0),
+                        spread_radius: px(0.0),
+                    }])
+            })
+            .bg(theme.mockup_canvas)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(self.render_card_titlebar(&theme, card_collapsed_progress, cx));
+
+        let mut main_body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_row()
+            .overflow_hidden();
+
         if self.show_tab_overview {
-            workspace_row = workspace_row.child(self.render_tab_overview(&theme, cx));
+            main_body = main_body.child(self.render_tab_overview(&theme, cx));
         } else if self.show_extensions {
-            workspace_row = workspace_row.child(self.render_extensions(&theme, window, cx));
+            main_body = main_body.child(self.render_extensions(&theme, window, cx));
         } else if self.show_tasks {
-            workspace_row = workspace_row.child(
+            main_body = main_body.child(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -8235,24 +8319,48 @@ impl Render for ChatView {
                     .child(self.render_tasks(&theme, cx)),
             );
         } else if self.show_teams {
-            workspace_row = workspace_row.child(self.render_teams(&theme, cx));
+            main_body = main_body.child(self.render_teams(&theme, cx));
         } else if self.show_notebooks {
-            workspace_row = workspace_row.child(self.render_notebooks(&theme, window, cx));
+            main_body = main_body.child(self.render_notebooks(&theme, window, cx));
         } else if let Some(dir) = self.home_transition_dir {
-            workspace_row =
-                workspace_row.child(self.render_home_transition_stage(dir, &theme, window, cx));
+            main_body = main_body.child(self.render_home_transition_stage(dir, &theme, window, cx));
         } else if self.show_home {
-            workspace_row = workspace_row.child(self.render_home(&theme, window, cx));
+            main_body = main_body.child(self.render_home(&theme, window, cx));
         } else {
-            workspace_row = workspace_row.child(self.render_main_pane(&theme, window, cx));
+            main_body = main_body.child(self.render_main_pane(&theme, window, cx));
         }
 
         let (right_rail, right_resize_handle) = self.render_right_sidebar_slot(&theme, window, cx);
         if let Some(rail) = right_rail {
-            workspace_row = workspace_row.child(rail);
+            main_body = main_body.child(rail);
         }
 
+        main_surface = main_surface.child(main_body);
+
+        let card_frame = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .pt(px(card_inset))
+            .pr(px(card_inset))
+            .pb(px(card_inset))
+            .child(main_surface);
+
+        workspace_row = workspace_row.child(card_frame);
+
         root = root.child(workspace_row);
+        root = root.child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER))
+                .h(px(crate::ui::shell::HEADER_HEIGHT))
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(self.render_nav_cluster(&theme, "sidebar_toggle", drawer_visible, cx)),
+        );
         if let Some(handle) = right_resize_handle {
             root = root.child(handle);
         }

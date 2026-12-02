@@ -1296,7 +1296,6 @@ impl ChatView {
             .flex()
             .flex_col()
             .font_family(theme.font_sans()[0].clone())
-            .bg(theme.mockup_canvas)
             .overflow_hidden()
             .child(center)
     }
