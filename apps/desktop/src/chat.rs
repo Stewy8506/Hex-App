@@ -102,8 +102,10 @@ use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_modal_container, render_popover_container,
     render_top_popover_container, top_left_popover_geometry, AccountModal, ActiveModal,
-    BranchAction, BranchActionHandler, BranchPickerModal, ExtensionsHandler, ExtensionsInteraction,
-    ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ToolApprovalModal,
+    BranchAction, BranchActionHandler, BranchPickerModal, CreateProjectAction,
+    CreateProjectActionHandler, CreateProjectModal, ExtensionsHandler, ExtensionsInteraction,
+    ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ProjectAction, ProjectActionHandler,
+    ProjectPickerModal, ProjectPickerRow, ToolApprovalModal, PROJECT_PICKER_WIDTH,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -304,6 +306,9 @@ const PENDING_PLANNING_CAP: usize = 32;
 /// How long the `@`-mention file index stays fresh before the next popover
 /// use triggers a background rescan.
 const MENTION_RESCAN_TTL: Duration = Duration::from_secs(30);
+/// Freshness window for `claude auth status`. Inside it a harness switch reuses
+/// the cached status instead of spawning the CLI on the switch frame.
+const CLAUDE_AUTH_PROBE_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 struct KeybindCaptureTarget(Option<WeakEntity<ChatView>>);
@@ -868,7 +873,11 @@ pub struct ChatView {
     /// selection updates that backend's default instead of the HEX session.
     adapter_model_picker: Option<AdapterModelPicker>,
     claude_auth_status: Option<crate::harness::claude::ClaudeAuthStatus>,
-    harness_auth_generation: u64,
+    /// When the cached auth status was captured; older than
+    /// `CLAUDE_AUTH_PROBE_TTL` triggers a fresh probe.
+    claude_auth_probed_at: Option<Instant>,
+    /// A probe is already running; switching again must not spawn a second one.
+    claude_auth_probe_in_flight: bool,
     model_identity_generation: u64,
     settings_generation: u64,
     extensions_generation: u64,
@@ -986,6 +995,8 @@ pub struct ChatView {
     extensions_search_request: u64,
     /// Full-page Cloud Tasks destination below Extensions in the sidebar.
     show_tasks: bool,
+    /// Safari-style Tab Overview grid showing all open tabs.
+    show_tab_overview: bool,
     cloud_tasks: CloudTasksView,
     cloud_tasks_generation: u64,
     cloud_tasks_poll_active: bool,
@@ -1090,6 +1101,8 @@ pub struct ChatView {
     model_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Latest painted bounds of the sidebar agent switcher for anchoring the top-left popover.
     agent_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Latest painted bounds of the Home dock project button for anchoring the project picker.
+    project_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Pre-built sidebar click callbacks reused across frames without per-render Rc allocations.
     cached_sidebar_handlers: SidebarHandlers,
     /// Latest painted bounds of the effort scrubber tray for pointer drag-to-scrub.
@@ -1204,7 +1217,14 @@ impl ChatView {
             "No project".to_string()
         };
 
-        let mut harness = HarnessRegistry::new(bridge.clone());
+        // Test-driver views are built with `persist_preferences = false`; keep
+        // their fixture sessions in memory so they never touch the live
+        // `session_catalog.json` (or read a developer's routing choices).
+        let mut harness = if persist_preferences {
+            HarnessRegistry::new(bridge.clone())
+        } else {
+            HarnessRegistry::with_catalog_path(bridge.clone(), None)
+        };
         if !preferences.harness_instance.is_empty() {
             let resolved = harness.resolve_preferred_instance_id(&preferences.harness_instance);
             harness.set_active(&resolved);
@@ -1230,6 +1250,10 @@ impl ChatView {
         shell.sidebar.provider_status.model_name = String::new();
         shell.sidebar.active_agent_name = harness.active_instance_name();
         shell.sidebar.active_agent_id = harness.active_id().as_str().to_string();
+        shell
+            .sidebar
+            .session_list
+            .set_harness_filter(Some(harness.agent_key_for_instance(harness.active_id())));
         shell.composer.model_pill.set_loading();
 
         let cached_models = preferences.cached_models.clone();
@@ -1271,8 +1295,10 @@ impl ChatView {
                 }),
                 on_select_session: Some({
                     let weak = weak.clone();
-                    Rc::new(move |id, _, _, cx| {
-                        weak.update(cx, |this, cx| this.switch_session(id, cx)).ok();
+                    Rc::new(move |id, event, _, cx| {
+                        let new_tab = event.modifiers().platform;
+                        weak.update(cx, |this, cx| this.switch_session_tab(id, new_tab, cx))
+                            .ok();
                     })
                 }),
                 on_needs_you: Some({
@@ -1370,7 +1396,7 @@ impl ChatView {
                 on_add_project: Some({
                     let weak = weak.clone();
                     Rc::new(move |_, _, cx| {
-                        weak.update(cx, |this, cx| this.add_project_via_picker(cx))
+                        weak.update(cx, |this, cx| this.open_project_picker(cx))
                             .ok();
                     })
                 }),
@@ -1472,7 +1498,8 @@ impl ChatView {
             model_picker_generation: 0,
             adapter_model_picker: None,
             claude_auth_status: None,
-            harness_auth_generation: 0,
+            claude_auth_probed_at: None,
+            claude_auth_probe_in_flight: false,
             model_identity_generation: 0,
             settings_generation: 0,
             extensions_generation: 0,
@@ -1546,6 +1573,7 @@ impl ChatView {
             extensions_page: ExtensionsModal::new(),
             extensions_search_request: 0,
             show_tasks: false,
+            show_tab_overview: false,
             cloud_tasks: CloudTasksView::new(),
             cloud_tasks_generation: 0,
             cloud_tasks_poll_active: false,
@@ -1576,6 +1604,7 @@ impl ChatView {
             server_version: None,
             model_pill_bounds: Rc::new(std::cell::Cell::new(None)),
             agent_pill_bounds,
+            project_pill_bounds: Rc::new(std::cell::Cell::new(None)),
             cached_sidebar_handlers,
             effort_track_bounds: Rc::new(std::cell::Cell::new(None)),
             effort_drag_active: false,
@@ -2937,6 +2966,7 @@ impl ChatView {
     }
 
     /// Aggregate notification count driving the header bell badge.
+    #[cfg(test)]
     fn notification_count(&self) -> usize {
         let approvals = if self.preferences.approval_badges {
             self.pending_approval_count()
@@ -2990,7 +3020,7 @@ impl ChatView {
 
     fn open_branch_picker(&mut self, cx: &mut Context<Self>) {
         if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
-            self.add_project_via_picker(cx);
+            self.open_project_picker(cx);
             return;
         }
         let current = self.shell.sidebar.git_branch.clone();
@@ -3471,9 +3501,11 @@ impl ChatView {
         self.adopt_planning_updates(&id);
         self.reset_editor(cx);
         self.pending_edit_resend = None;
-        self.shell
-            .sidebar
-            .add_session(SessionItem::new(id.clone(), title.clone()).with_model(resp.model.clone()));
+        self.shell.sidebar.add_session(
+            SessionItem::new(id.clone(), title.clone())
+                .with_model(resp.model.clone())
+                .with_owner_agent(self.harness.agent_key_for_session(&id)),
+        );
         self.upsert_session_tab(id.clone(), true);
         self.shell.select_session(id.clone());
         self.reset_context_usage();
@@ -3744,9 +3776,11 @@ impl ChatView {
         self.force_feed_resync();
         self.adopt_planning_updates(&session_id);
         self.reset_editor(cx);
-        self.shell
-            .sidebar
-            .add_session(SessionItem::new(session_id.clone(), title).with_model(model.clone()));
+        self.shell.sidebar.add_session(
+            SessionItem::new(session_id.clone(), title)
+                .with_model(model.clone())
+                .with_owner_agent(self.harness.agent_key_for_session(&session_id)),
+        );
         self.shell.select_session(session_id.clone());
         self.upsert_session_tab(session_id, false);
         self.reset_context_usage();
@@ -4841,20 +4875,31 @@ impl ChatView {
     /// Probes authentication status for non-HEX harnesses that expose a quick
     /// local status check (currently `claude auth status`).
     fn probe_active_harness_auth(&mut self, cx: &mut Context<Self>) {
-        let adapter = self.harness.active_adapter();
-        let inst = adapter.instance().clone();
-        if inst.kind != hex_harness::HarnessKind::Claude
-            || !self.harness.contains(inst.id.as_str())
+        if self.harness.active_adapter().kind() != hex_harness::HarnessKind::Claude {
+            return;
+        }
+        self.probe_claude_auth(cx);
+    }
+
+    /// Captures `claude auth status` at most once at a time and reuses a result
+    /// younger than `CLAUDE_AUTH_PROBE_TTL`, so a harness switch does not pay
+    /// for a cold CLI start. The probe also runs ahead of a switch when the
+    /// agent picker opens, leaving only warm-cache latency behind it.
+    fn probe_claude_auth(&mut self, cx: &mut Context<Self>) {
+        if self.claude_auth_probe_in_flight {
+            return;
+        }
+        if self.claude_auth_status.is_some()
+            && self
+                .claude_auth_probed_at
+                .is_some_and(|probed| probed.elapsed() < CLAUDE_AUTH_PROBE_TTL)
         {
             return;
         }
-        let target_id = inst.id.clone();
-        let command = inst
-            .launch_spec()
-            .map(|spec| spec.command.clone())
-            .unwrap_or_else(|_| "claude".to_string());
-        self.harness_auth_generation = self.harness_auth_generation.wrapping_add(1);
-        let generation = self.harness_auth_generation;
+        let Some(command) = self.claude_auth_command() else {
+            return;
+        };
+        self.claude_auth_probe_in_flight = true;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
@@ -4863,18 +4908,19 @@ impl ChatView {
                 })
                 .await;
             this.update(cx, |view, cx| {
-                if view.harness_auth_generation != generation
-                    || *view.harness.active_id() != target_id
-                {
-                    return;
-                }
+                view.claude_auth_probe_in_flight = false;
+                let claude_active =
+                    view.harness.active_adapter().kind() == hex_harness::HarnessKind::Claude;
                 match res {
                     Ok(Ok(status)) => {
                         view.claude_auth_status = Some(status);
-                        view.sync_composer_harness_model_state(cx);
+                        view.claude_auth_probed_at = Some(Instant::now());
+                        if claude_active {
+                            view.sync_composer_harness_model_state(cx);
+                        }
                     }
                     Ok(Err(_)) | Err(_) => {
-                        if view.claude_auth_status.is_none() {
+                        if claude_active && view.claude_auth_status.is_none() {
                             let name = view.harness.active_instance_name();
                             view.shell
                                 .composer
@@ -4891,6 +4937,24 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    /// CLI command to probe: the active Claude instance, otherwise an installed
+    /// Claude adapter so the status is ready before the first switch.
+    fn claude_auth_command(&self) -> Option<String> {
+        let command_for = |id: &hex_harness::HarnessInstanceId| {
+            let adapter = self.harness.adapter_for_instance(id)?;
+            (adapter.kind() == hex_harness::HarnessKind::Claude).then(|| {
+                adapter
+                    .instance()
+                    .launch_spec()
+                    .map(|spec| spec.command.clone())
+                    .unwrap_or_else(|_| "claude".to_string())
+            })
+        };
+        command_for(self.harness.active_id())
+            .or_else(|| command_for(&hex_harness::HarnessInstanceId::new("claude-native")))
+            .or_else(|| command_for(&hex_harness::HarnessInstanceId::new("claude-acp")))
     }
 
     pub fn start_backend(&mut self, cx: &mut Context<Self>) {
@@ -5025,7 +5089,7 @@ impl ChatView {
                     return;
                 }
                 if let Some((load, feed)) = restored {
-                    view.adopt_loaded_session(load, feed, cx);
+                    view.adopt_loaded_session(load, feed, false, cx);
                 } else {
                     view.clear_session_transition(cx);
                     view.show_home = true;
@@ -5177,29 +5241,7 @@ impl ChatView {
                 .await;
             this.update(cx, |view, cx| {
                 match res {
-                    Ok(Ok(resp)) => {
-                        view.reset_workspace_sessions(cx);
-                        let active = PathBuf::from(&resp.active_workspace);
-                        if !view.shell.sidebar.projects.iter().any(|p| p.path == resp.project.path)
-                        {
-                            view.shell.sidebar.projects.insert(
-                                0,
-                                SidebarProject {
-                                    id: resp.project.id.clone(),
-                                    name: resp.project.name.clone(),
-                                    path: resp.project.path.clone(),
-                                    stack: resp.project.stack.clone(),
-                                    is_cloud: crate::ui::sidebar::is_cloud_project_location(
-                                        &resp.project.path,
-                                        &resp.project.stack,
-                                    ),
-                                },
-                            );
-                        }
-                        view.apply_active_workspace(active, cx);
-                        view.refresh_projects_and_sessions(cx);
-                        view.request_model_identity(cx);
-                    }
+                    Ok(Ok(resp)) => view.adopt_added_project(resp, cx),
                     Ok(Err(err)) => {
                         view.home_connection_error = Some(format!("Could not add project: {err}"));
                         view.shell
@@ -5216,6 +5258,189 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    /// Applies a successful `project_add` response: registers the project in the
+    /// sidebar, activates its workspace, and refreshes sessions + model identity.
+    fn adopt_added_project(
+        &mut self,
+        resp: hex_protocol::models::ProjectMutationResponse,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_workspace_sessions(cx);
+        let active = PathBuf::from(&resp.active_workspace);
+        if !self.shell.sidebar.projects.iter().any(|p| p.path == resp.project.path) {
+            self.shell.sidebar.projects.insert(
+                0,
+                SidebarProject {
+                    id: resp.project.id.clone(),
+                    name: resp.project.name.clone(),
+                    path: resp.project.path.clone(),
+                    stack: resp.project.stack.clone(),
+                    is_cloud: crate::ui::sidebar::is_cloud_project_location(
+                        &resp.project.path,
+                        &resp.project.stack,
+                    ),
+                },
+            );
+        }
+        self.apply_active_workspace(active, cx);
+        self.refresh_projects_and_sessions(cx);
+        self.request_model_identity(cx);
+    }
+
+    /// Opens the Codex-style project switcher anchored under the Home dock button.
+    fn open_project_picker(&mut self, cx: &mut Context<Self>) {
+        let active_path = self.shell.sidebar.active_project_path.clone();
+        let rows = self
+            .shell
+            .sidebar
+            .projects
+            .iter()
+            .map(|project| ProjectPickerRow {
+                id: project.id.clone(),
+                name: project.name.clone(),
+                path: project.path.clone(),
+                is_cloud: project.is_cloud,
+                active: active_path.as_deref() == Some(project.path.as_str()),
+            })
+            .collect();
+        self.shell.open_project_picker(ProjectPickerModal::new(rows));
+        cx.notify();
+    }
+
+    fn open_create_project(&mut self, cx: &mut Context<Self>) {
+        self.shell.open_create_project(CreateProjectModal::new());
+        cx.notify();
+    }
+
+    fn execute_project_action(&mut self, action: ProjectAction, cx: &mut Context<Self>) {
+        match action {
+            ProjectAction::Select { path, .. } => {
+                let already_active =
+                    self.shell.sidebar.active_project_path.as_deref() == Some(path.as_str());
+                self.shell.dismiss_modal();
+                if already_active {
+                    cx.notify();
+                } else {
+                    self.switch_project(path, cx);
+                }
+            }
+            ProjectAction::NewProject => {
+                self.shell.dismiss_modal();
+                self.open_create_project(cx);
+            }
+            ProjectAction::OpenFolder => {
+                self.shell.dismiss_modal();
+                self.add_project_via_picker(cx);
+            }
+        }
+    }
+
+    fn execute_create_project_action(
+        &mut self,
+        action: CreateProjectAction,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CreateProjectAction::ChooseFolder => {
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Choose Source Folder")
+                    .pick_folder();
+                cx.spawn(async move |this, cx| {
+                    let Some(folder) = dialog.await else {
+                        return;
+                    };
+                    let path = folder.path().to_string_lossy().to_string();
+                    this.update(cx, |view, cx| {
+                        if let ActiveModal::CreateProject(modal) = &mut view.shell.active_modal {
+                            if !modal.submitting {
+                                modal.set_folder(path);
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            CreateProjectAction::ClearFolder => {
+                if let ActiveModal::CreateProject(modal) = &mut self.shell.active_modal {
+                    modal.clear_folder();
+                    cx.notify();
+                }
+            }
+            CreateProjectAction::Cancel => {
+                if let ActiveModal::CreateProject(modal) = &self.shell.active_modal {
+                    if modal.submitting {
+                        return;
+                    }
+                }
+                self.shell.dismiss_modal();
+                self.open_project_picker(cx);
+            }
+            CreateProjectAction::Submit => {
+                let submit = match &self.shell.active_modal {
+                    ActiveModal::CreateProject(modal) if modal.can_submit() => Some((
+                        modal.name.trim().to_string(),
+                        modal.folder.clone().unwrap_or_default(),
+                    )),
+                    _ => None,
+                };
+                let Some((name, folder)) = submit else {
+                    return;
+                };
+                if let ActiveModal::CreateProject(modal) = &mut self.shell.active_modal {
+                    modal.set_submitting(true);
+                }
+                cx.notify();
+                let bridge = self.bridge.clone();
+                let rt = self.rt.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = rt
+                        .spawn(async move {
+                            bridge
+                                .project_add(&folder, Some(name.as_str()), true)
+                                .await
+                        })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        match res {
+                            Ok(Ok(resp)) => {
+                                if matches!(
+                                    view.shell.active_modal,
+                                    ActiveModal::CreateProject(_)
+                                ) {
+                                    view.shell.dismiss_modal();
+                                }
+                                view.adopt_added_project(resp, cx);
+                            }
+                            Ok(Err(err)) => {
+                                if let ActiveModal::CreateProject(modal) =
+                                    &mut view.shell.active_modal
+                                {
+                                    modal.set_error(Some(format!(
+                                        "Could not create project: {err}"
+                                    )));
+                                }
+                            }
+                            Err(err) => {
+                                if let ActiveModal::CreateProject(modal) =
+                                    &mut view.shell.active_modal
+                                {
+                                    modal.set_error(Some(format!(
+                                        "Create project task aborted: {err}"
+                                    )));
+                                }
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
     }
 
     fn reset_workspace_sessions(&mut self, cx: &mut Context<Self>) {
@@ -5421,7 +5646,8 @@ impl ChatView {
                     )
                     .with_pinned(item.pinned)
                     .with_model(item.model.clone())
-                    .with_cwd(item.cwd.clone());
+                    .with_cwd(item.cwd.clone())
+                    .with_owner_agent(view.harness.agent_key_for_session(&item.session_id));
                     session.is_archived = item.archived;
                     session.message_count = item.turns;
                     session.title_is_explicit = title_is_explicit;
@@ -6871,6 +7097,10 @@ impl ChatView {
     fn sync_sidebar_agent_pill(&mut self) {
         self.shell.sidebar.active_agent_name = self.harness.active_instance_name();
         self.shell.sidebar.active_agent_id = self.harness.active_id().as_str().to_string();
+        self.shell
+            .sidebar
+            .session_list
+            .set_harness_filter(Some(self.harness.agent_key_for_instance(self.harness.active_id())));
     }
 
     fn upsert_session_tab(&mut self, session_id: String, force_new_tab: bool) {
@@ -6884,8 +7114,15 @@ impl ChatView {
             return;
         }
         if !force_new_tab {
-            if let Some(BrowserTab::NewTab { .. }) = self.tabs.get(self.active_tab_index) {
-                self.tabs[self.active_tab_index] = BrowserTab::Session {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab_index) {
+                if let BrowserTab::Session { session_id: replaced } = tab {
+                    let replaced = replaced.clone();
+                    self.unread_tabs.remove(&replaced);
+                    if let Some(state) = self.tab_sessions.remove(&replaced) {
+                        self.sessions.put(replaced, state);
+                    }
+                }
+                *tab = BrowserTab::Session {
                     session_id: session_id.clone(),
                 };
                 self.unread_tabs.remove(&session_id);
@@ -6975,8 +7212,14 @@ impl ChatView {
         // Route this UI session to the harness instance that owns it; only
         // harnesses that advertise resume may claim it.
         if self.harness.resume_target(&id).is_none() {
-            let resume = self.harness.active_capabilities().session_resume;
-            self.harness.record_session(&id, &id, resume);
+            // The HEX bridge created this session, so it owns the routing
+            // entry no matter which agent the switcher has active.
+            self.harness.record_session_on(
+                &hex_harness::HarnessInstanceId::hex(),
+                &id,
+                &id,
+                true,
+            );
         }
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
@@ -6985,7 +7228,8 @@ impl ChatView {
         self.shell.sidebar.add_session(
             SessionItem::new(id.clone(), "New Chat")
                 .with_model(resp.model.clone())
-                .with_cwd(resp.cwd.clone()),
+                .with_cwd(resp.cwd.clone())
+                .with_owner_agent(self.harness.agent_key_for_session(&id)),
         );
         if opens_view {
             self.upsert_session_tab(id.clone(), false);
@@ -7030,6 +7274,7 @@ impl ChatView {
         &mut self,
         load: PagedSessionLoad,
         feed: MessageFeed,
+        open_in_new_tab: bool,
         cx: &mut Context<Self>,
     ) {
         self.find.reset();
@@ -7041,9 +7286,16 @@ impl ChatView {
         self.pending_session_transition = Some(transition);
         self.save_active_session();
         let id = load.session_id.clone();
-        // A resumed session keeps its routing entry on its owning harness.
+        // A resumed session keeps its routing entry on its owning harness;
+        // a legacy session loaded from the HEX bridge belongs to HEX, not
+        // to whichever agent the switcher has active.
         if self.harness.resume_target(&id).is_none() {
-            self.harness.record_session(&id, &id, true);
+            self.harness.record_session_on(
+                &hex_harness::HarnessInstanceId::hex(),
+                &id,
+                &id,
+                true,
+            );
         }
         self.running_turns.remove(&id);
         self.turn_assistants.remove(&id);
@@ -7096,8 +7348,9 @@ impl ChatView {
             Some(load.cwd.clone())
         };
         item.message_count = item.message_count.max(load.page.history_count);
+        item.owner_agent = Some(self.harness.agent_key_for_session(&id));
         self.shell.sidebar.add_session(item);
-        self.upsert_session_tab(id.clone(), false);
+        self.upsert_session_tab(id.clone(), open_in_new_tab);
         self.shell.select_session(id.clone());
         let loaded_cwd = (!load.cwd.trim().is_empty()).then_some(load.cwd.as_str());
         self.shell.sidebar.collapse_projects_except(loaded_cwd);
@@ -7125,11 +7378,16 @@ impl ChatView {
     }
 
     fn switch_session(&mut self, id: String, cx: &mut Context<Self>) {
+        self.switch_session_tab(id, false, cx);
+    }
+
+    fn switch_session_tab(&mut self, id: String, open_in_new_tab: bool, cx: &mut Context<Self>) {
         if self.creating_session {
             return;
         }
         self.pending_edit_resend = None;
         self.find.reset();
+        self.show_tab_overview = false;
         if self.shell.active_session_id.as_deref() == Some(id.as_str()) {
             if self.show_teams {
                 self.close_teams(cx);
@@ -7216,7 +7474,7 @@ impl ChatView {
                 self.current_model.clone(),
                 self.current_provider.clone(),
             );
-            self.upsert_session_tab(id.clone(), false);
+            self.upsert_session_tab(id.clone(), open_in_new_tab);
             self.shell.select_session(id.clone());
             self.reset_context_usage();
             self.restore_draft(&id, cx);
@@ -7273,7 +7531,7 @@ impl ChatView {
                             view.force_feed_resync();
                             view.adopt_planning_updates(&ui_id);
                             view.reset_editor(cx);
-                            view.upsert_session_tab(ui_id.clone(), false);
+                            view.upsert_session_tab(ui_id.clone(), open_in_new_tab);
                             view.shell.select_session(ui_id.clone());
                             view.reset_context_usage();
                             view.update_model_identity(String::new(), instance_name);
@@ -7339,7 +7597,9 @@ impl ChatView {
                     return;
                 }
                 match restored {
-                    Some((load, feed)) => view.adopt_loaded_session(load, feed, cx),
+                    Some((load, feed)) => {
+                        view.adopt_loaded_session(load, feed, open_in_new_tab, cx)
+                    }
                     None => {
                         view.deferred_session_transition = None;
                         view.shell.feed.add_system_notice(format!(
@@ -7408,6 +7668,7 @@ impl ChatView {
                 .sessions
                 .iter()
                 .filter(|s| !s.is_archived)
+                .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                 .collect();
             let total = recent.len();
             let limit = if self.home_continue_expanded {
@@ -7461,6 +7722,7 @@ impl ChatView {
         let dock_interactive = dock_retract > 0.02;
         let dock_mt = -14.0 - (1.0 - dock_retract) * 38.0;
 
+        let project_pill_bounds = Rc::clone(&self.project_pill_bounds);
         let home_dock = if dock_visible {
             let has_proj = self.shell.sidebar.has_active_project;
             let project_label = if has_proj {
@@ -7499,7 +7761,7 @@ impl ChatView {
                 .hover(|s| s.bg(theme.mockup_hover))
                 .tooltip(text_tooltip("Add or switch HEX project"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.add_project_via_picker(cx);
+                    this.open_project_picker(cx);
                 }))
                 .child(
                     crate::ui::icon_svg(
@@ -7547,7 +7809,7 @@ impl ChatView {
                     if this.shell.sidebar.has_active_project {
                         this.open_branch_picker(cx);
                     } else {
-                        this.add_project_via_picker(cx);
+                        this.open_project_picker(cx);
                     }
                 }))
                 .child(crate::ui::icon_svg("git-branch", 13.5).text_color(
@@ -7595,7 +7857,17 @@ impl ChatView {
                         .border_t_0()
                         .border_color(theme.mockup_dock_border)
                         .when(dock_interactive, |dock| {
-                            dock.child(project_button).child(branch_button)
+                            dock
+                                .child(
+                                    div()
+                                        .on_children_prepainted(move |children, _, _| {
+                                            if let Some(&bounds) = children.first() {
+                                                project_pill_bounds.set(Some(bounds));
+                                            }
+                                        })
+                                        .child(project_button),
+                                )
+                                .child(branch_button)
                         }),
                 )
         } else {
@@ -7838,6 +8110,9 @@ impl ChatView {
         if self.show_tasks {
             self.close_tasks(cx);
         }
+        if self.show_tab_overview {
+            self.show_tab_overview = false;
+        }
     }
 
     fn reset_home_surface(&mut self, cx: &mut Context<Self>) {
@@ -7908,6 +8183,7 @@ impl ChatView {
         if self.creating_session {
             return;
         }
+        self.clear_feature_overlays(cx);
         self.begin_session_navigation();
         self.clear_session_transition(cx);
         self.save_active_session();
@@ -7926,6 +8202,21 @@ impl ChatView {
                 {
                     *harness_id = self.harness.active_id().as_str().to_string();
                 }
+            } else if let Some(BrowserTab::Session { session_id }) =
+                self.tabs.get(self.active_tab_index).cloned()
+            {
+                // Reuse the current tab instead of growing the strip; the
+                // replaced session's snapshot stays in the LRU cache.
+                self.unread_tabs.remove(&session_id);
+                if let Some(state) = self.tab_sessions.remove(&session_id) {
+                    self.sessions.put(session_id, state);
+                }
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                self.tabs[self.active_tab_index] = BrowserTab::NewTab {
+                    id,
+                    harness_id: self.harness.active_id().as_str().to_string(),
+                };
             } else {
                 let id = self.next_tab_id;
                 self.next_tab_id += 1;
@@ -8088,12 +8379,457 @@ impl ChatView {
         }
     }
 
+    fn toggle_tab_overview(&mut self, cx: &mut Context<Self>) {
+        if self.show_tab_overview {
+            self.show_tab_overview = false;
+        } else {
+            self.clear_feature_overlays(cx);
+            self.show_tab_overview = true;
+        }
+        cx.notify();
+    }
+
+    fn close_tab_overview(&mut self, cx: &mut Context<Self>) {
+        if self.show_tab_overview {
+            self.show_tab_overview = false;
+            cx.notify();
+        }
+    }
+
+    fn tab_preview_text(&self, session_id: &str) -> (String, String) {
+        let (feed, draft, model) =
+            if self.shell.active_session_id.as_deref() == Some(session_id) {
+                (&self.shell.feed, self.content.as_str(), self.current_model.as_str())
+            } else if let Some(state) = self
+                .tab_sessions
+                .get(session_id)
+                .or_else(|| self.sessions.peek(session_id))
+            {
+                (&state.feed, state.draft.as_str(), state.current_model.as_str())
+            } else {
+                return ("Click to open conversation".to_string(), String::new());
+            };
+        let preview = if !draft.trim().is_empty() {
+            format!("Draft: {}", draft.trim())
+        } else if let Some(last) = feed.messages.iter().rev().find_map(|m| match m.as_ref() {
+            crate::ui::feed::MessageItem::User(card) if !card.content.trim().is_empty() => {
+                Some(card.content.trim())
+            }
+            crate::ui::feed::MessageItem::Assistant(view) if !view.content.trim().is_empty() => {
+                Some(view.content.trim())
+            }
+            crate::ui::feed::MessageItem::SystemNotice(text) if !text.trim().is_empty() => {
+                Some(text.trim())
+            }
+            _ => None,
+        }) {
+            last.to_string()
+        } else {
+            "Empty conversation".to_string()
+        };
+        let snippet: String = preview.chars().take(160).collect();
+        let snippet = if preview.chars().count() > 160 {
+            format!("{snippet}…")
+        } else {
+            snippet
+        };
+        (snippet, model.to_string())
+    }
+
+    fn render_tab_overview(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let show_close = self.tabs.len() > 1
+            || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
+        let reduced_motion = motion::MotionSystem::is_reduced(cx);
+        let tab_count_label = if self.tabs.len() == 1 {
+            "1 tab".to_string()
+        } else {
+            format!("{} tabs", self.tabs.len())
+        };
+
+        let mut grid = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(16.0));
+
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let is_active = idx == self.active_tab_index;
+            let (title, agent_id, agent_name, subtitle, preview_text, running, needs_approval, unread) =
+                match tab {
+                    BrowserTab::Session { session_id } => {
+                        let title = self
+                            .shell
+                            .sidebar
+                            .session_list
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == *session_id)
+                            .map(|s| s.title.clone())
+                            .unwrap_or_else(|| "New thread".to_string());
+                        let adapter = self.harness.adapter_for_session(session_id);
+                        let inst = adapter.instance();
+                        let (preview, model) = self.tab_preview_text(session_id);
+                        let subtitle = if model.is_empty() {
+                            inst.name.clone()
+                        } else {
+                            format!("{} · {}", inst.name, model)
+                        };
+                        (
+                            title,
+                            inst.id.as_str().to_string(),
+                            inst.name.clone(),
+                            subtitle,
+                            preview,
+                            self.running_turns.contains(session_id),
+                            self.session_has_pending_approval(session_id),
+                            self.unread_tabs.contains(session_id),
+                        )
+                    }
+                    BrowserTab::NewTab { harness_id, .. } => {
+                        let inst = self
+                            .harness
+                            .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
+                            .map(|a| a.instance().clone());
+                        let (kind, id_str, name) = inst
+                            .map(|i| (i.kind, i.id.as_str().to_string(), i.name))
+                            .unwrap_or((
+                                hex_harness::HarnessKind::Hex,
+                                "hex".to_string(),
+                                "HEX Agent".to_string(),
+                            ));
+                        let title = if kind == hex_harness::HarnessKind::Hex {
+                            "New chat".to_string()
+                        } else {
+                            format!("New · {}", Self::short_agent_label(&name))
+                        };
+                        (
+                            title,
+                            id_str,
+                            name.clone(),
+                            name,
+                            "Start a new conversation".to_string(),
+                            false,
+                            false,
+                            false,
+                        )
+                    }
+                };
+
+            let status_indicator: AnyElement = if running {
+                if reduced_motion {
+                    div()
+                        .flex_none()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .text_color(theme.accent_blue)
+                        .child(motion::spinner_frame(Duration::ZERO).to_string())
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .text_color(theme.accent_blue)
+                        .with_animation(
+                            SharedString::from(format!("overview_spin_{idx}")),
+                            Animation::new(motion::SPIN_PERIOD).repeat(),
+                            |el, phase| {
+                                let elapsed = Duration::from_secs_f32(
+                                    phase * motion::SPIN_PERIOD.as_secs_f32(),
+                                );
+                                el.child(motion::spinner_frame(elapsed).to_string())
+                            },
+                        )
+                        .into_any_element()
+                }
+            } else if needs_approval {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.5)).rounded_full().bg(theme.warning_amber))
+                    .into_any_element()
+            } else if unread {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(6.5)).rounded_full().bg(theme.accent_blue))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_none()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ui::render_agent_brand_icon(
+                        &agent_id,
+                        &agent_name,
+                        theme,
+                        13.0,
+                        !is_active,
+                    ))
+                    .into_any_element()
+            };
+
+            let mut header_row = div()
+                .h(px(34.0))
+                .px(px(10.0))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0));
+
+            if show_close {
+                header_row = header_row.child(
+                    div()
+                        .id(SharedString::from(format!("tab_overview_close_{idx}")))
+                        .debug_selector(move || format!("tab_overview_close_{idx}"))
+                        .flex_none()
+                        .size(px(18.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.mockup_text_dim)
+                        .hover(|s| {
+                            s.bg(theme.mockup_pill_hover)
+                                .text_color(theme.mockup_text_bright)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(idx, cx);
+                        }))
+                        .child(crate::ui::icon_svg("x", 11.0)),
+                );
+            }
+
+            header_row = header_row
+                .child(status_indicator)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.font(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if is_active {
+                            theme.mockup_text_bright
+                        } else {
+                            theme.mockup_text
+                        })
+                        .child(title),
+                );
+
+            let card = div()
+                .id(SharedString::from(format!("tab_overview_card_{idx}")))
+                .debug_selector(move || format!("tab_overview_card_{idx}"))
+                .w(px(272.0))
+                .h(px(168.0))
+                .rounded(px(12.0))
+                .border_1()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .cursor_pointer()
+                .when(is_active, |el| {
+                    el.bg(theme.mockup_surface)
+                        .border_color(theme.mockup_accent_border)
+                })
+                .when(!is_active, |el| {
+                    el.bg(theme.mockup_sidebar)
+                        .border_color(theme.mockup_border)
+                        .hover(|s| {
+                            s.bg(theme.mockup_surface)
+                                .border_color(theme.mockup_border_strong)
+                        })
+                })
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(idx, cx);
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_tab(idx, cx);
+                }))
+                .child(header_row)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p(px(12.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .text_size(theme.font(12.0))
+                                .line_height(px(17.0))
+                                .text_color(theme.mockup_text_muted)
+                                .child(preview_text),
+                        )
+                        .child(
+                            div()
+                                .pt(px(8.0))
+                                .truncate()
+                                .text_size(theme.font(11.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child(subtitle),
+                        ),
+                );
+
+            grid = grid.child(card);
+        }
+
+        let new_tab_card = div()
+            .id("tab_overview_new_tab")
+            .debug_selector(|| "tab_overview_new_tab".to_string())
+            .w(px(272.0))
+            .h(px(168.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.mockup_border)
+            .bg(theme.mockup_sidebar)
+            .hover(|s| {
+                s.bg(theme.mockup_surface)
+                    .border_color(theme.mockup_border_strong)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .tooltip(text_tooltip("New tab (\u{2318}T)"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_new_tab(cx)))
+            .child(
+                crate::ui::icon_svg("plus", 28.0).text_color(theme.mockup_text_muted),
+            );
+        grid = grid.child(new_tab_card);
+
+        div()
+            .debug_selector(|| "tab_overview_view".to_string())
+            .flex_1()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(theme.mockup_body)
+            .track_focus(&self.focus_handle)
+            .child(
+                div()
+                    .w_full()
+                    .px(px(28.0))
+                    .pt(px(20.0))
+                    .pb(px(16.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(theme.font(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.mockup_text_bright)
+                                    .child("Tab Overview"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(999.0))
+                                    .bg(theme.mockup_pill)
+                                    .text_size(theme.font(11.5))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(tab_count_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("tab_overview_done")
+                            .debug_selector(|| "tab_overview_done".to_string())
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(theme.mockup_border)
+                            .bg(theme.mockup_surface)
+                            .hover(|s| {
+                                s.bg(theme.mockup_pill_hover)
+                                    .border_color(theme.mockup_border_strong)
+                            })
+                            .cursor_pointer()
+                            .text_size(theme.font(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_tab_overview(cx);
+                            }))
+                            .child("Done"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("tab_overview_grid")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(28.0))
+                    .pb(px(28.0))
+                    .child(grid),
+            )
+    }
+
     fn render_tab_strip(
         &self,
         theme: &HermesTheme,
         drag_selector: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
+        let progress = motion::MotionSystem::value(cx, self.tab_strip_motion_key(cx)).clamp(0.0, 1.0);
+        let should_show = self.tabs.len() > 1 && !self.show_tab_overview;
+        if !should_show && progress <= 0.01 {
+            return div()
+                .debug_selector(|| "browser_tab_strip".to_string())
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(
+                    platform::titlebar_drag_region(drag_selector)
+                        .flex_1()
+                        .h_full(),
+                );
+        }
         let show_close = self.tabs.len() > 1
             || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
         let reduced_motion = motion::MotionSystem::is_reduced(cx);
@@ -8108,6 +8844,8 @@ impl ChatView {
             .gap(px(4.0))
             .pl(px(6.0))
             .pr(px(4.0))
+            .opacity(progress)
+            .mt(px((1.0 - progress) * -6.0))
             .overflow_hidden();
 
         for (idx, tab) in self.tabs.iter().enumerate() {
@@ -8341,26 +9079,7 @@ impl ChatView {
             row = row.child(tab_el);
         }
 
-        let new_tab_btn = div()
-            .id("browser_new_tab")
-            .debug_selector(|| "browser_new_tab".to_string())
-            .flex_none()
-            .size(px(26.0))
-            .rounded(px(7.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_color(theme.mockup_text_muted)
-            .hover(|s| {
-                s.bg(theme.mockup_row_hover)
-                    .text_color(theme.mockup_text_bright)
-            })
-            .tooltip(text_tooltip("New tab (\u{2318}T)"))
-            .on_click(cx.listener(|this, _, _, cx| this.open_new_tab(cx)))
-            .child(crate::ui::icon_svg("plus", 13.0));
-
-        row.child(new_tab_btn).child(
+        row.child(
             platform::titlebar_drag_region(drag_selector)
                 .flex_1()
                 .h_full()
@@ -8471,8 +9190,28 @@ impl ChatView {
         }
     }
 
+    fn active_supports_chat_mode(&self) -> bool {
+        if !self.show_home {
+            if let Some(session_id) = self.shell.active_session_id.as_deref() {
+                return self.harness.is_hex_session(session_id);
+            }
+        }
+        self.harness.is_hex_active()
+    }
+
     fn toggle_chat_mode(&mut self, cx: &mut Context<Self>) {
         if self.active_turn_running() {
+            return;
+        }
+        if !self.active_supports_chat_mode() {
+            if self.session_mode == SessionMode::Chat {
+                let fallback = if self.last_project_mode == SessionMode::Chat {
+                    SessionMode::Agent
+                } else {
+                    self.last_project_mode
+                };
+                self.set_session_mode(fallback, cx);
+            }
             return;
         }
         let target = if self.session_mode == SessionMode::Chat {
@@ -8505,6 +9244,9 @@ impl ChatView {
     }
 
     fn set_session_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
+        if mode == SessionMode::Chat && !self.active_supports_chat_mode() {
+            return;
+        }
         if mode != SessionMode::Chat {
             self.last_project_mode = mode;
         }
@@ -8581,6 +9323,13 @@ impl ChatView {
         self.reset_editor(cx);
         match dispatch {
             SlashDispatch::SetMode { mode, goal } => {
+                if mode == SessionMode::Chat && !self.active_supports_chat_mode() {
+                    self.shell
+                        .feed
+                        .add_system_notice("Chat mode is only available with the HEX Agent harness.");
+                    cx.notify();
+                    return true;
+                }
                 self.set_session_mode(mode, cx);
                 if goal.is_empty() {
                     let detail = match mode {
@@ -9204,6 +9953,7 @@ impl ChatView {
                     .sessions
                     .iter()
                     .filter(|s| !s.is_archived)
+                    .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                     .filter_map(|s| {
                         crate::workspace_files::fuzzy_score(&s.title, trimmed)
                             .map(|score| (score, s))
@@ -9312,6 +10062,7 @@ impl ChatView {
                     .sessions
                     .iter()
                     .filter(|s| !s.is_archived)
+                    .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                     .filter_map(|s| {
                         crate::workspace_files::fuzzy_score(&s.title, trimmed)
                             .map(|score| (score, s))
@@ -10097,6 +10848,9 @@ impl ChatView {
             cx.notify();
             return;
         }
+        // Warm Claude's auth status while the operator browses agents so the
+        // switch that follows does not pay for a cold `claude auth status`.
+        self.probe_claude_auth(cx);
         let modal = AgentPickerModal::new(self.build_agent_picker_rows());
         self.shell.open_agent_picker(modal);
         cx.notify();
@@ -10206,6 +10960,12 @@ impl ChatView {
         if !caps.modes {
             self.session_mode = SessionMode::Agent;
             self.last_project_mode = SessionMode::Agent;
+        } else if !self.harness.is_hex_active() && self.session_mode == SessionMode::Chat {
+            self.session_mode = if self.last_project_mode == SessionMode::Chat {
+                SessionMode::Agent
+            } else {
+                self.last_project_mode
+            };
         }
         if !caps.model_listing {
             self.model_catalog.clear();
@@ -10246,7 +11006,13 @@ impl ChatView {
                 )
             })
             .collect();
+        let allow_chat_mode = self.active_supports_chat_mode();
         if let ActiveModal::Palette(palette) = &mut self.shell.active_modal {
+            if !allow_chat_mode {
+                palette
+                    .items
+                    .retain(|item| !matches!(item.action, PaletteAction::SwitchMode(SessionMode::Chat)));
+            }
             for (id, name, subtitle) in rows {
                 let title = if active.as_str() == id {
                     format!("{name} (active)")
@@ -11577,6 +12343,22 @@ impl ChatView {
                 "home" | "end" => picker.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
+            ActiveModal::ProjectPicker(picker) => match plain_key {
+                "backspace" => picker.backspace(),
+                "delete" => picker.delete(),
+                "left" | "arrowleft" => picker.move_cursor(-1, selecting),
+                "right" | "arrowright" => picker.move_cursor(1, selecting),
+                "home" | "end" => picker.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
+            ActiveModal::CreateProject(modal) => match plain_key {
+                "backspace" => modal.backspace(),
+                "delete" => modal.delete(),
+                "left" | "arrowleft" => modal.move_cursor(-1, selecting),
+                "right" | "arrowright" => modal.move_cursor(1, selecting),
+                "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
+                _ => {}
+            },
             ActiveModal::ModelPicker(picker) => match plain_key {
                 "backspace" => picker.backspace_search(),
                 "delete" => picker.delete_search(),
@@ -11802,6 +12584,45 @@ impl ChatView {
                         let mut query = picker.query.clone();
                         query.pop();
                         picker.set_query(query);
+                        cx.notify();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            ActiveModal::ProjectPicker(picker) => {
+                if key == "escape" {
+                    self.shell.dismiss_modal();
+                    cx.notify();
+                    return true;
+                }
+                let action = picker.handle_key(key);
+                if let Some(action) = action {
+                    self.execute_project_action(action, cx);
+                    return true;
+                }
+                match key {
+                    "up" | "down" | "arrowup" | "arrowdown" | "enter" => {
+                        cx.notify();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            ActiveModal::CreateProject(modal) => {
+                if key == "escape" {
+                    if !modal.submitting {
+                        self.execute_create_project_action(CreateProjectAction::Cancel, cx);
+                    }
+                    return true;
+                }
+                let action = modal.handle_key(key);
+                if let Some(action) = action {
+                    self.execute_create_project_action(action, cx);
+                    return true;
+                }
+                match key {
+                    "up" | "down" | "arrowup" | "arrowdown" | "enter" | "tab" | "shift-tab" => {
                         cx.notify();
                         true
                     }
@@ -12340,6 +13161,7 @@ impl ChatView {
             || self.show_notebooks
             || self.show_extensions
             || self.show_tasks
+            || self.show_tab_overview
         {
             return;
         }
@@ -12514,6 +13336,7 @@ impl ChatView {
             || self.show_notebooks
             || self.show_extensions
             || self.show_tasks
+            || self.show_tab_overview
         {
             return;
         }
@@ -12614,6 +13437,10 @@ impl ChatView {
                 Some(interaction) => self.execute_extension_interaction(interaction, cx),
                 None => cx.notify(),
             }
+            return;
+        }
+        if self.show_tab_overview && !self.shell.active_modal.is_open() {
+            self.close_tab_overview(cx);
             return;
         }
         if self.handle_modal_key("escape", cx) || self.shell.active_modal.is_open() {
@@ -13649,6 +14476,7 @@ impl ChatView {
             ActiveModal::Palette(_) | ActiveModal::BranchPicker(_) | ActiveModal::SessionSearch(_) => {
                 true
             }
+            ActiveModal::ProjectPicker(_) | ActiveModal::CreateProject(_) => true,
             ActiveModal::Changes(_) => true,
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
@@ -13663,6 +14491,8 @@ impl ChatView {
         match &self.shell.active_modal {
             ActiveModal::Palette(modal) => Some(modal.selected_text()),
             ActiveModal::BranchPicker(modal) => Some(modal.selected_text()),
+            ActiveModal::ProjectPicker(modal) => Some(modal.selected_text()),
+            ActiveModal::CreateProject(modal) => Some(modal.selected_text()),
             ActiveModal::ModelPicker(modal) => Some(modal.selected_search_text()),
             ActiveModal::SessionSearch(modal) => Some(modal.selected_text()),
             ActiveModal::Changes(modal) => Some(modal.selected_text()),
@@ -13703,6 +14533,12 @@ impl ChatView {
             ActiveModal::Palette(modal) => Some((modal.query.clone().into(), modal.cursor, modal.anchor)),
             ActiveModal::BranchPicker(modal) => {
                 Some((modal.query.clone().into(), modal.cursor, modal.anchor))
+            }
+            ActiveModal::ProjectPicker(modal) => {
+                Some((modal.query.clone().into(), modal.cursor, modal.anchor))
+            }
+            ActiveModal::CreateProject(modal) => {
+                Some((modal.name.clone().into(), modal.cursor, modal.anchor))
             }
             ActiveModal::ModelPicker(modal) => Some((
                 modal.search_query.clone().into(),
@@ -13749,6 +14585,16 @@ impl ChatView {
                 modal.push_char(text);
             }
             ActiveModal::BranchPicker(modal) => {
+                modal.move_cursor_to(start, false);
+                modal.move_cursor_to(end, true);
+                modal.push_char(text);
+            }
+            ActiveModal::ProjectPicker(modal) => {
+                modal.move_cursor_to(start, false);
+                modal.move_cursor_to(end, true);
+                modal.push_char(text);
+            }
+            ActiveModal::CreateProject(modal) => {
                 modal.move_cursor_to(start, false);
                 modal.move_cursor_to(end, true);
                 modal.push_char(text);
@@ -13803,6 +14649,14 @@ impl ChatView {
                 modal.move_cursor_to(range.start, false);
                 modal.move_cursor_to(range.end, true);
             }
+            ActiveModal::ProjectPicker(modal) => {
+                modal.move_cursor_to(range.start, false);
+                modal.move_cursor_to(range.end, true);
+            }
+            ActiveModal::CreateProject(modal) => {
+                modal.move_cursor_to(range.start, false);
+                modal.move_cursor_to(range.end, true);
+            }
             ActiveModal::ModelPicker(modal) => {
                 modal.move_search_cursor_to(range.start, false);
                 modal.move_search_cursor_to(range.end, true);
@@ -13836,6 +14690,8 @@ impl ChatView {
     fn modal_move_cursor_to(&mut self, offset: usize, selecting: bool) {
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.move_cursor_to(offset, selecting),
+            ActiveModal::ProjectPicker(modal) => modal.move_cursor_to(offset, selecting),
+            ActiveModal::CreateProject(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::ModelPicker(modal) => modal.move_search_cursor_to(offset, selecting),
             ActiveModal::SessionSearch(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Changes(modal) => modal.move_cursor_to(offset, selecting),
@@ -13930,6 +14786,8 @@ impl ChatView {
         self.record_modal_edit(kind);
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.push_char(text),
+            ActiveModal::ProjectPicker(modal) => modal.push_char(text),
+            ActiveModal::CreateProject(modal) => modal.push_char(text),
             ActiveModal::BranchPicker(modal) => modal.push_char(text),
             ActiveModal::ModelPicker(modal) => modal.push_search_char(text),
             ActiveModal::SessionSearch(modal) => modal.push_char(text),
@@ -13949,6 +14807,8 @@ impl ChatView {
         self.modal_undo_break = true;
         match &mut self.shell.active_modal {
             ActiveModal::Palette(modal) => modal.select_all_text(),
+            ActiveModal::ProjectPicker(modal) => modal.select_all_text(),
+            ActiveModal::CreateProject(modal) => modal.select_all_text(),
             ActiveModal::BranchPicker(modal) => modal.select_all_text(),
             ActiveModal::ModelPicker(modal) => modal.select_all_search(),
             ActiveModal::SessionSearch(modal) => modal.select_all_text(),
@@ -14944,6 +15804,7 @@ impl ChatView {
         // Toolbar (mockup gap 8): attach, model pill, spacer, send. Attach
         // returned in DX4 with a real file picker; Auto/mic stay out — they
         // still do nothing honest.
+        let allow_chat_mode = self.active_supports_chat_mode();
         let toolbar = div()
             .w_full()
             .flex()
@@ -14972,7 +15833,7 @@ impl ChatView {
                     attach_values,
                 )),
             )
-            .when(!session || mode != SessionMode::Chat, |toolbar| {
+            .when(!session || mode != SessionMode::Chat || !allow_chat_mode, |toolbar| {
                 toolbar.child(
                     motion::hover_feedback(
                         motion::press_feedback(
@@ -15024,7 +15885,7 @@ impl ChatView {
                     ),
                 )
             })
-            .when(!session || mode == SessionMode::Chat, |toolbar| {
+            .when(allow_chat_mode && (!session || mode == SessionMode::Chat), |toolbar| {
                 let chat_active = mode == SessionMode::Chat;
                 let chat_motion =
                     motion::ControlMotion::for_identity(owner, "composer_control", "chat");
@@ -16411,74 +17272,44 @@ impl ChatView {
         let visible_sidebar = sidebar_width * sidebar_progress;
 
         if self.show_home {
-            let search_button = div()
-                .id("home_search_button")
-                .debug_selector(|| "home_search_button".to_string())
-                .tooltip(text_tooltip("Command palette (\u{2318}K)"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.on_toggle_palette(&shortcuts::ToggleCommandPalette, window, cx);
-                }))
-                .child(mockup_icon_button(
-                    theme,
-                    "search",
-                    home::TOP_BAR_ICON_SIZE,
-                    theme.mockup_text_muted,
-                    None,
-                ));
-            let bell_button = div()
-                .id("home_bell_button")
-                .debug_selector(|| "home_bell_button".to_string())
-                .tooltip(text_tooltip("Pending approvals & notifications"))
+            let new_tab_button = div()
+                .id("home_new_tab_button")
+                .debug_selector(|| "home_new_tab_button".to_string())
+                .cursor_pointer()
+                .tooltip(text_tooltip("New tab (\u{2318}T)"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_first_pending_approval(cx);
+                    this.open_new_tab(cx);
                 }))
                 .child(mockup_icon_button(
                     theme,
-                    "bell",
+                    "plus",
                     home::TOP_BAR_ICON_SIZE,
                     theme.mockup_text_muted,
                     None,
                 ));
-            let settings_button = div()
-                .id("home_settings_button")
-                .debug_selector(|| "home_settings_button".to_string())
-                .tooltip(text_tooltip("Settings (\u{2318},)"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.on_open_settings(&shortcuts::OpenSettings, window, cx);
-                }))
-                .child(mockup_icon_button(
-                    theme,
-                    "settings",
-                    home::TOP_BAR_ICON_SIZE,
-                    theme.mockup_text_muted,
-                    None,
-                ));
-            let bell_dot = if self.shell.sidebar.pending_approvals > 0 {
-                let dot = div()
-                    .absolute()
-                    .top(px(6.0))
-                    .right(px(7.0))
-                    .size(px(home::CONTINUE_DOT_SIZE))
-                    .rounded_full()
-                    .bg(theme.accent_blue);
-                if motion::MotionSystem::is_reduced(cx) {
-                    dot.into_any_element()
+            let tab_overview_button = div()
+                .id("home_tab_overview_button")
+                .debug_selector(|| "home_tab_overview_button".to_string())
+                .cursor_pointer()
+                .tooltip(text_tooltip(if self.show_tab_overview {
+                    "Hide tab overview"
                 } else {
-                    dot.with_animation(
-                        "home_bell_pl",
-                        Animation::new(motion::PULSE_PERIOD).repeat(),
-                        |el, phase| {
-                            let elapsed = std::time::Duration::from_secs_f32(
-                                phase * motion::PULSE_PERIOD.as_secs_f32(),
-                            );
-                            el.opacity(motion::pulse_opacity(elapsed))
-                        },
-                    )
-                    .into_any_element()
-                }
-            } else {
-                div().into_any_element()
-            };
+                    "Show tab overview"
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_tab_overview(cx);
+                }))
+                .child(mockup_icon_button(
+                    theme,
+                    "tabs",
+                    home::TOP_BAR_ICON_SIZE,
+                    if self.show_tab_overview {
+                        theme.mockup_text
+                    } else {
+                        theme.mockup_text_muted
+                    },
+                    None,
+                ));
 
             return div()
                 .debug_selector(|| "home_top_bar".to_string())
@@ -16529,9 +17360,8 @@ impl ChatView {
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .child(search_button)
-                        .child(div().relative().child(bell_button).child(bell_dot))
-                        .child(settings_button),
+                        .child(new_tab_button)
+                        .child(tab_overview_button),
                 );
         }
 
@@ -16587,63 +17417,45 @@ impl ChatView {
                     .items_center()
                     .justify_end()
                     .pr(px(crate::ui::shell::HEADER_PADDING_X))
-                    .child({
-                        let bell_count = self.notification_count();
+                    .child(
                         div()
-                            .id("header_bell")
-                            .debug_selector(|| "header_bell".to_string())
-                            .relative()
+                            .id("header_new_tab")
+                            .debug_selector(|| "header_new_tab".to_string())
                             .cursor_pointer()
-                            .tooltip(text_tooltip("Pending approvals & notifications"))
+                            .tooltip(text_tooltip("New tab (\u{2318}T)"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.pending_approval_count() > 0 {
-                                    this.open_first_pending_approval(cx);
-                                } else {
-                                    this.open_account_modal(cx);
-                                }
+                                this.open_new_tab(cx);
                             }))
                             .child(mockup_icon_button(
                                 theme,
-                                "bell",
+                                "plus",
                                 crate::ui::shell::HEADER_ICON,
                                 theme.mockup_text_muted,
                                 None,
-                            ))
-                            .when(bell_count > 0, |c| {
-                                c.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(-3.0))
-                                        .right(px(-3.0))
-                                        .min_w(px(14.0))
-                                        .h(px(14.0))
-                                        .px(px(3.0))
-                                        .rounded_full()
-                                        .bg(theme.accent_blue)
-                                        .text_color(theme.mockup_body)
-                                        .text_size(px(9.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(SharedString::from(bell_count.to_string())),
-                                )
-                            })
-                    })
+                            )),
+                    )
                     .child(
                         div()
-                            .id("header_more")
-                            .debug_selector(|| "header_more".to_string())
+                            .id("header_tab_overview")
+                            .debug_selector(|| "header_tab_overview".to_string())
                             .cursor_pointer()
-                            .tooltip(text_tooltip("Settings (\u{2318},)"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_open_settings(&shortcuts::OpenSettings, window, cx);
+                            .tooltip(text_tooltip(if self.show_tab_overview {
+                                "Hide tab overview"
+                            } else {
+                                "Show tab overview"
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_tab_overview(cx);
                             }))
                             .child(mockup_icon_button(
                                 theme,
-                                "settings",
+                                "tabs",
                                 crate::ui::shell::HEADER_ICON,
-                                theme.mockup_text_muted,
+                                if self.show_tab_overview {
+                                    theme.mockup_text
+                                } else {
+                                    theme.mockup_text_muted
+                                },
                                 None,
                             )),
                     )
@@ -19660,6 +20472,21 @@ impl ChatView {
         )
     }
 
+    fn tab_strip_motion_key(&self, cx: &Context<Self>) -> motion::SpringKey {
+        motion::SpringKey::new(cx.entity().entity_id(), "tab_strip_visibility")
+    }
+
+    fn sync_tab_strip_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.tab_strip_motion_key(cx);
+        let visible = self.tabs.len() > 1 && !self.show_tab_overview;
+        let target = f32::from(visible);
+        if !motion::MotionSystem::has(&*cx, key) {
+            motion::MotionSystem::snap(window, cx, key, target, motion::SNAPPY);
+        } else {
+            motion::MotionSystem::set_target(window, cx, key, target, motion::SNAPPY);
+        }
+    }
+
     fn sync_sidebar_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
         let (width, opacity) = self.sidebar_motion_keys(cx);
         let target = f32::from(!self.shell.sidebar_collapsed);
@@ -19811,6 +20638,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_tasks
+            && !self.show_tab_overview
             && self.is_right_sidebar_visible();
         let target = f32::from(visible);
         if !motion::MotionSystem::has(&*cx, width) {
@@ -19837,6 +20665,7 @@ impl ChatView {
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_tasks
+            && !self.show_tab_overview
             && !self.show_home
             && (self.is_right_sidebar_visible()
                 || right_progress > 0.0
@@ -20028,6 +20857,7 @@ impl Render for ChatView {
         }
         self.sync_sidebar_live_state();
         self.sync_sidebar_motion(window, cx);
+        self.sync_tab_strip_motion(window, cx);
         self.sync_sidebar_folder_motion(window, cx);
         self.sync_right_sidebar_data();
         self.ensure_sidebar_process_poll(cx);
@@ -20193,7 +21023,9 @@ impl Render for ChatView {
         }
         self.last_modal_open = modal_open;
 
-        if self.show_extensions {
+        if self.show_tab_overview {
+            workspace_row = workspace_row.child(self.render_tab_overview(&theme, cx));
+        } else if self.show_extensions {
             workspace_row = workspace_row.child(self.render_extensions(&theme, window, cx));
         } else if self.show_tasks {
             workspace_row = workspace_row.child(
@@ -20936,6 +21768,32 @@ impl ChatView {
                     });
                 div().child(modal.render(theme, motion, &on_action))
             }
+            ActiveModal::ProjectPicker(picker) => {
+                let view = cx.entity().downgrade();
+                let on_action: ProjectActionHandler =
+                    std::rc::Rc::new(move |action, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::ProjectPicker(_)) {
+                                this.execute_project_action(action, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                picker.render(theme, motion, &on_action)
+            }
+            ActiveModal::CreateProject(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: CreateProjectActionHandler =
+                    std::rc::Rc::new(move |action, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::CreateProject(_)) {
+                                this.execute_create_project_action(action, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                div().child(modal.render(theme, motion, &on_action))
+            }
             ActiveModal::SessionSearch(_) => unreachable!("handled above"),
         }
     }
@@ -21026,6 +21884,34 @@ impl ChatView {
                         dismiss_view
                             .update(cx, |this, cx| {
                                 if matches!(this.shell.active_modal, ActiveModal::AgentPicker(_)) {
+                                    this.shell.dismiss_modal();
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    },
+                );
+                stack = stack.child(render_top_popover_container(
+                    content,
+                    card_progress,
+                    scrim_progress,
+                    top_offset,
+                    left_offset,
+                    instance,
+                    Some(on_dismiss),
+                ));
+            } else if matches!(active, ActiveModal::ProjectPicker(_)) {
+                let (top_offset, left_offset, _) = top_left_popover_geometry(
+                    window.viewport_size(),
+                    self.project_pill_bounds.get(),
+                    PROJECT_PICKER_WIDTH,
+                );
+                let dismiss_view = cx.entity().downgrade();
+                let on_dismiss = std::rc::Rc::new(
+                    move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        dismiss_view
+                            .update(cx, |this, cx| {
+                                if matches!(this.shell.active_modal, ActiveModal::ProjectPicker(_)) {
                                     this.shell.dismiss_modal();
                                     cx.notify();
                                 }
@@ -23520,6 +24406,76 @@ mod tests {
     }
 
     #[gpui::test]
+    fn hex_bridge_adoption_stays_hex_while_claude_is_active(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let empty_path = tempfile::tempdir().unwrap();
+                view.harness = HarnessRegistry::with_catalog_and_path(
+                    view.bridge.clone(),
+                    None,
+                    empty_path.path().as_os_str(),
+                );
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let instance = hex_harness::HarnessInstance::new(
+                    claude_id.clone(),
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        instance,
+                    )));
+                assert!(view.harness.set_active(&claude_id));
+
+                view.adopt_session(
+                    SessionNewResponse {
+                        session_id: "ses_bridge_new".to_string(),
+                        cwd: String::new(),
+                        model: "test-model".to_string(),
+                        mode: Some(SessionMode::Agent),
+                        provider: None,
+                        tools_count: None,
+                        skills_count: None,
+                        cow_backend: None,
+                        splash_text: None,
+                    },
+                    true,
+                    cx,
+                );
+                assert!(view.harness.is_hex_session("ses_bridge_new"));
+
+                view.adopt_loaded_session(
+                    PagedSessionLoad {
+                        session_id: "ses_bridge_legacy".to_string(),
+                        cwd: String::new(),
+                        model: "test-model".to_string(),
+                        mode: None,
+                        page: hex_protocol::models::HistoryPage {
+                            history: Vec::new(),
+                            history_count: 0,
+                            next_before: None,
+                        },
+                    },
+                    MessageFeed::new(),
+                    false,
+                    cx,
+                );
+                assert!(view.harness.is_hex_session("ses_bridge_legacy"));
+                assert_eq!(
+                    view.harness
+                        .catalog_entry("ses_bridge_legacy")
+                        .unwrap()
+                        .kind,
+                    hex_harness::HarnessKind::Hex,
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
     fn early_planning_notifications_survive_session_adoption(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, false);
         vc.update(|_, app| {
@@ -24896,6 +25852,94 @@ mod tests {
     }
 
     #[gpui::test]
+    fn plain_session_switch_reuses_active_tab_and_platform_click_opens_new(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                for id in ["ses_reuse_a", "ses_reuse_b"] {
+                    view.shell.sidebar.add_session(SessionItem::new(id, "Chat"));
+                    view.sessions.put(
+                        id.to_string(),
+                        SessionState {
+                            feed: MessageFeed::new(),
+                            draft: String::new(),
+                            attachments: Vec::new(),
+                            model_id: None,
+                            current_model: String::new(),
+                            current_provider: String::new(),
+                            mode: SessionMode::Agent,
+                            planning: PlanningState::default(),
+                        },
+                    );
+                }
+                view.switch_session("ses_reuse_a".to_string(), cx);
+                assert_eq!(view.tabs.len(), 1);
+
+                view.switch_session("ses_reuse_b".to_string(), cx);
+                assert_eq!(view.tabs.len(), 1, "plain click reuses the active tab");
+                assert!(matches!(
+                    &view.tabs[0],
+                    BrowserTab::Session { session_id } if session_id == "ses_reuse_b"
+                ));
+                assert!(
+                    view.sessions.peek(&"ses_reuse_a".to_string()).is_some(),
+                    "the replaced session stays cached for reopening"
+                );
+
+                view.switch_session_tab("ses_reuse_a".to_string(), true, cx);
+                assert_eq!(view.tabs.len(), 2, "platform-click opens a new tab");
+                assert_eq!(view.active_tab_index, 1);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn new_chat_reuses_active_session_tab(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_new_chat", "Chat"));
+                view.sessions.put(
+                    "ses_new_chat".to_string(),
+                    SessionState {
+                        feed: MessageFeed::new(),
+                        draft: String::new(),
+                        attachments: Vec::new(),
+                        model_id: None,
+                        current_model: String::new(),
+                        current_provider: String::new(),
+                        mode: SessionMode::Agent,
+                        planning: PlanningState::default(),
+                    },
+                );
+                view.switch_session("ses_new_chat".to_string(), cx);
+                assert_eq!(view.tabs.len(), 1);
+
+                view.request_new_chat(cx);
+                assert_eq!(
+                    view.tabs.len(),
+                    1,
+                    "new chat replaces the active session tab"
+                );
+                assert!(matches!(view.tabs[0], BrowserTab::NewTab { .. }));
+                assert!(
+                    view.sessions.peek(&"ses_new_chat".to_string()).is_some(),
+                    "the replaced session stays cached for reopening"
+                );
+
+                view.request_new_chat(cx);
+                assert_eq!(view.tabs.len(), 1, "repeated new chat keeps the strip stable");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn agent_picker_deduplicates_claude_and_uses_acp_as_fallback(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, true);
         vc.update(|_window, app| {
@@ -25045,11 +26089,14 @@ mod tests {
                 assert!(view.shell.composer.model_pill.reasoning_effort.is_empty());
             });
 
-            // Global theme updated to Claude Code terracotta + Inter/Charter.
+            // Global theme updated to Claude Code terracotta; typography stays
+            // put so the crossfade never re-measures the sidebar or feed.
             let claude_theme = crate::theme::HermesTheme::get(app);
             assert_eq!(claude_theme.accent_blue, gpui::rgb(0xd97757));
-            assert_eq!(claude_theme.font_sans()[0].as_ref(), "Inter");
-            assert_eq!(claude_theme.font_serif()[0].as_ref(), "Charter");
+            assert_eq!(
+                claude_theme.typography,
+                crate::theme::HermesTheme::default().typography
+            );
 
             // Switching back to HEX restores HEX theme + reasoning effort.
             view.update(app, |view, cx| {
@@ -25058,7 +26105,10 @@ mod tests {
             });
             let hex_theme = crate::theme::HermesTheme::get(app);
             assert_eq!(hex_theme.accent_blue, gpui::rgb(0x7aa7ff));
-            assert_eq!(hex_theme.font_sans()[0].as_ref(), "Apfel Grotezk");
+            assert_eq!(
+                hex_theme.typography,
+                crate::theme::HermesTheme::default().typography
+            );
         });
     }
 
@@ -25110,6 +26160,289 @@ mod tests {
                 assert_eq!(done.accent_blue, gpui::rgb(0xd97757));
                 assert!(view.harness_transition.is_none());
                 assert!(view.skip_hero_entrance);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn project_picker_filters_projects_and_routes_selection(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.shell.sidebar.projects = vec![
+                    SidebarProject {
+                        id: "p1".into(),
+                        name: "alpha".into(),
+                        path: "/Users/dev/alpha".into(),
+                        stack: String::new(),
+                        is_cloud: false,
+                    },
+                    SidebarProject {
+                        id: "p2".into(),
+                        name: "beta".into(),
+                        path: "/Users/dev/beta".into(),
+                        stack: String::new(),
+                        is_cloud: false,
+                    },
+                ];
+                view.shell.sidebar.active_project_path = Some("/Users/dev/alpha".into());
+                view.open_project_picker(cx);
+                let ActiveModal::ProjectPicker(picker) = &view.shell.active_modal else {
+                    panic!("expected project picker");
+                };
+                assert_eq!(picker.projects.len(), 2);
+                assert!(picker.projects[0].active);
+                assert!(!picker.projects[1].active);
+
+                view.modal_insert_text("bet", cx);
+                let ActiveModal::ProjectPicker(picker) = &view.shell.active_modal else {
+                    panic!("expected project picker");
+                };
+                assert_eq!(picker.query, "bet");
+                assert_eq!(picker.filtered_projects().len(), 1);
+
+                // Down moves off "New project" onto the single filtered match.
+                assert!(view.handle_modal_key("down", cx));
+                assert!(view.handle_modal_key("enter", cx));
+                assert!(matches!(view.shell.active_modal, ActiveModal::None));
+
+                view.open_project_picker(cx);
+                assert!(view.handle_modal_key("enter", cx));
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::CreateProject(_)
+                ));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn create_project_requires_folder_and_cancel_returns_to_picker(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.open_create_project(cx);
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::CreateProject(_)
+                ));
+
+                view.modal_insert_text("demo", cx);
+                let ActiveModal::CreateProject(modal) = &view.shell.active_modal else {
+                    panic!("expected create project");
+                };
+                assert_eq!(modal.name, "demo");
+                assert!(!modal.can_submit());
+
+                let ActiveModal::CreateProject(modal) = &mut view.shell.active_modal else {
+                    panic!("expected create project");
+                };
+                modal.set_folder("/Users/dev/demo");
+                assert!(modal.can_submit());
+
+                assert!(view.handle_modal_key("escape", cx));
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::ProjectPicker(_)
+                ));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn switching_agents_scopes_project_chats(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id.clone(),
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                view.shell.sidebar.add_session(
+                    SessionItem::new("ses_hex_chat", "Hex chat")
+                        .with_cwd("/tmp/project")
+                        .with_owner_agent("hex"),
+                );
+                view.shell.sidebar.add_session(
+                    SessionItem::new("ses_claude_chat", "Claude chat")
+                        .with_cwd("/tmp/project")
+                        .with_owner_agent("claude"),
+                );
+                view.shell
+                    .sidebar
+                    .add_session(SessionItem::new("ses_legacy", "Legacy chat"));
+
+                let visible = |view: &ChatView| -> Vec<String> {
+                    view.shell
+                        .sidebar
+                        .session_list
+                        .filter_sessions()
+                        .iter()
+                        .map(|session| session.id.clone())
+                        .collect()
+                };
+
+                // Created with the default HEX agent selected: legacy chats
+                // without an owner count as HEX.
+                assert_eq!(visible(&view), vec!["ses_legacy", "ses_hex_chat"]);
+
+                view.set_active_harness("claude-native", cx);
+                assert_eq!(
+                    view.shell.sidebar.session_list.harness_filter.as_deref(),
+                    Some("claude")
+                );
+                assert_eq!(visible(&view), vec!["ses_claude_chat"]);
+
+                view.set_active_harness("hex", cx);
+                assert_eq!(visible(&view), vec!["ses_legacy", "ses_hex_chat"]);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn fresh_claude_auth_cache_skips_the_switch_probe(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id,
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                view.claude_auth_status =
+                    Some(crate::harness::claude::ClaudeAuthStatus {
+                        logged_in: true,
+                        auth_method: "oauth".to_string(),
+                        api_provider: "firstParty".to_string(),
+                    });
+                view.claude_auth_probed_at = Some(Instant::now());
+                view.claude_auth_probe_in_flight = false;
+
+                view.probe_claude_auth(cx);
+                assert!(
+                    !view.claude_auth_probe_in_flight,
+                    "a fresh status must not spawn the CLI again"
+                );
+
+                view.claude_auth_probed_at = Instant::now()
+                    .checked_sub(CLAUDE_AUTH_PROBE_TTL + Duration::from_secs(1));
+                view.probe_claude_auth(cx);
+                assert!(view.claude_auth_probe_in_flight, "a stale status re-probes");
+                view.claude_auth_probe_in_flight = false;
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn tab_overview_toggles_and_selecting_tab_opens_it_and_closes_overview(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                for id in ["ses_ov_a", "ses_ov_b"] {
+                    view.shell.sidebar.add_session(SessionItem::new(id, id));
+                    view.sessions.put(
+                        id.to_string(),
+                        SessionState {
+                            feed: MessageFeed::new(),
+                            draft: String::new(),
+                            attachments: Vec::new(),
+                            model_id: None,
+                            current_model: String::new(),
+                            current_provider: String::new(),
+                            mode: SessionMode::Agent,
+                            planning: PlanningState::default(),
+                        },
+                    );
+                }
+
+                view.switch_session("ses_ov_a".to_string(), cx);
+                view.open_new_tab(cx);
+                view.switch_session("ses_ov_b".to_string(), cx);
+                assert_eq!(view.tabs.len(), 2);
+                assert_eq!(view.active_tab_index, 1);
+
+                view.toggle_tab_overview(cx);
+                assert!(view.show_tab_overview);
+
+                view.select_tab(0, cx);
+                assert!(!view.show_tab_overview);
+                assert_eq!(view.active_tab_index, 0);
+                assert_eq!(view.shell.active_session_id.as_deref(), Some("ses_ov_a"));
+
+                view.toggle_tab_overview(cx);
+                assert!(view.show_tab_overview);
+                view.open_new_tab(cx);
+                assert!(!view.show_tab_overview);
+                assert_eq!(view.tabs.len(), 3);
+                assert!(view.show_home);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn chat_mode_is_restricted_to_hex_harness(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.persist_preferences = false;
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_inst = hex_harness::HarnessInstance::new(
+                    claude_id,
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_inst,
+                    )));
+
+                assert!(view.active_supports_chat_mode());
+                view.toggle_chat_mode(cx);
+                assert_eq!(view.session_mode, SessionMode::Chat);
+
+                view.set_active_harness("claude-native", cx);
+                assert!(!view.active_supports_chat_mode());
+                assert_ne!(view.session_mode, SessionMode::Chat);
+
+                view.toggle_chat_mode(cx);
+                assert_ne!(view.session_mode, SessionMode::Chat);
+                view.set_session_mode(SessionMode::Chat, cx);
+                assert_ne!(view.session_mode, SessionMode::Chat);
+
+                view.shell.open_command_palette();
+                view.inject_harness_palette_items();
+                if let ActiveModal::Palette(palette) = &view.shell.active_modal {
+                    assert!(
+                        !palette.items.iter().any(|item| matches!(
+                            item.action,
+                            PaletteAction::SwitchMode(SessionMode::Chat)
+                        )),
+                        "Chat mode must not appear in command palette for non-HEX harnesses"
+                    );
+                } else {
+                    panic!("expected Palette modal");
+                }
             });
         });
     }

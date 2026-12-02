@@ -225,6 +225,40 @@ impl HarnessRegistry {
         self.adapter_for_session(session_id).kind()
     }
 
+    /// Stable identity of the agent a session or instance belongs to, used to
+    /// scope chat lists to the active agent. Claude's native CLI and its ACP
+    /// fallback are one agent; other ACP agents stay distinct per instance.
+    pub fn agent_key_for_instance(&self, id: &HarnessInstanceId) -> String {
+        let kind = self.adapter_for_instance(id).map(|adapter| adapter.kind());
+        Self::agent_key(kind, id.as_str())
+    }
+
+    /// Agent identity for the harness that owns `session_id`; unrouted
+    /// sessions are HEX's.
+    pub fn agent_key_for_session(&self, session_id: &str) -> String {
+        if let Ok(catalog) = self.catalog.lock() {
+            if let Some(entry) = catalog.get(session_id) {
+                return Self::agent_key(Some(entry.kind), entry.instance_id.as_str());
+            }
+        }
+        Self::agent_key(Some(HarnessKind::Hex), HarnessInstanceId::hex().as_str())
+    }
+
+    fn agent_key(kind: Option<HarnessKind>, instance_id: &str) -> String {
+        match kind {
+            Some(HarnessKind::Claude) => "claude".to_string(),
+            Some(HarnessKind::Codex) => "codex".to_string(),
+            Some(HarnessKind::Acp) => {
+                if Self::primary_for_fallback(instance_id) == Some("claude-native") {
+                    "claude".to_string()
+                } else {
+                    instance_id.to_string()
+                }
+            }
+            _ => "hex".to_string(),
+        }
+    }
+
     /// Resolve a session on its owning adapter for a resume attempt.
     pub fn resume_target(&self, session_id: &str) -> Option<CatalogEntry> {
         self.catalog
@@ -373,30 +407,9 @@ impl HarnessRegistry {
         self.bus.subscribe()
     }
 
-    /// Record (or refresh) the routing entry for a UI session and persist.
-    pub fn record_session(
-        &self,
-        session_id: &str,
-        native_session_id: &str,
-        can_resume: bool,
-    ) {
-        let kind = self
-            .adapter_for_instance(&self.active)
-            .map(|adapter| adapter.kind())
-            .unwrap_or(HarnessKind::Hex);
-        if let Ok(mut catalog) = self.catalog.lock() {
-            catalog.record_session(
-                session_id,
-                &self.active,
-                kind,
-                native_session_id,
-                can_resume,
-            );
-        }
-        self.persist();
-    }
-
-    /// Record a session for an explicit instance (used by non-active pickers).
+    /// Record (or refresh) the routing entry for a UI session on its owning
+    /// instance and persist. The owner must be explicit: the active switcher
+    /// agent is not evidence of which harness served a session.
     pub fn record_session_on(
         &self,
         instance_id: &HarnessInstanceId,
@@ -543,8 +556,8 @@ mod tests {
         let path = dir.path().join("session_catalog.json");
         {
             let registry = registry(&dir);
-            registry.record_session("ui-1", "native-1", true);
-            registry.record_session("ui-2", "native-2", false);
+            registry.record_session_on(&HarnessInstanceId::hex(), "ui-1", "native-1", true);
+            registry.record_session_on(&HarnessInstanceId::hex(), "ui-2", "native-2", false);
             assert!(registry.can_resume("ui-1"));
             assert!(!registry.can_resume("ui-2"));
             assert!(registry.catalog_error().is_none());
@@ -558,7 +571,7 @@ mod tests {
     fn forgetting_a_session_removes_routing() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(&dir);
-        registry.record_session("ui-1", "native-1", true);
+        registry.record_session_on(&HarnessInstanceId::hex(), "ui-1", "native-1", true);
         registry.forget_session("ui-1");
         assert!(registry.catalog_entry("ui-1").is_none());
         assert_eq!(registry.session_count(), 0);
@@ -568,7 +581,7 @@ mod tests {
     fn resume_flag_can_be_corrected_after_handshake() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(&dir);
-        registry.record_session("ui-1", "native-1", false);
+        registry.record_session_on(&HarnessInstanceId::hex(), "ui-1", "native-1", false);
         registry.set_can_resume("ui-1", true);
         assert!(registry.can_resume("ui-1"));
     }

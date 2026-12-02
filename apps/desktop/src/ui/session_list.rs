@@ -118,6 +118,9 @@ pub struct SessionItem {
     pub cwd: Option<String>,
     pub title_is_explicit: bool,
     pub is_cloud: bool,
+    /// Agent identity that owns this chat (`hex`, `claude`, ACP instance id…).
+    /// `None` means an unrouted legacy HEX session.
+    pub owner_agent: Option<String>,
 }
 
 impl SessionItem {
@@ -135,6 +138,7 @@ impl SessionItem {
             cwd: None,
             title_is_explicit: false,
             is_cloud: false,
+            owner_agent: None,
         }
     }
 
@@ -165,6 +169,7 @@ impl SessionItem {
             cwd: None,
             title_is_explicit: false,
             is_cloud: false,
+            owner_agent: None,
         }
     }
 
@@ -213,6 +218,11 @@ impl SessionItem {
         self.is_cloud = is_cloud;
         self
     }
+
+    pub fn with_owner_agent(mut self, agent: impl Into<String>) -> Self {
+        self.owner_agent = Some(agent.into());
+        self
+    }
 }
 
 /// Classifies a target timestamp into a date group relative to `now`.
@@ -237,6 +247,8 @@ pub struct SessionListView {
     pub sessions: Vec<SessionItem>,
     pub selected_session_id: Option<String>,
     pub search_query: String,
+    /// Active agent identity; only chats owned by it are listed.
+    pub harness_filter: Option<String>,
 }
 
 impl Default for SessionListView {
@@ -251,6 +263,7 @@ impl SessionListView {
             sessions: Vec::new(),
             selected_session_id: None,
             search_query: String::new(),
+            harness_filter: None,
         }
     }
 
@@ -260,7 +273,24 @@ impl SessionListView {
             sessions,
             selected_session_id: selected,
             search_query: String::new(),
+            harness_filter: None,
         }
+    }
+
+    pub fn set_harness_filter(&mut self, agent: Option<String>) {
+        self.harness_filter = agent;
+    }
+
+    /// Whether a chat belongs to the active agent's list. Legacy sessions with
+    /// no recorded owner were created by HEX, so they only appear in HEX mode.
+    pub fn harness_allows(&self, session: &SessionItem) -> bool {
+        let Some(key) = self.harness_filter.as_deref() else {
+            return true;
+        };
+        session
+            .owner_agent
+            .as_deref()
+            .map_or(key == "hex", |owner| owner == key)
     }
 
     pub fn add_session(&mut self, session: SessionItem) {
@@ -292,6 +322,7 @@ impl SessionListView {
         self.sessions
             .iter()
             .filter(|s| !s.is_archived)
+            .filter(|s| self.harness_allows(s))
             .filter(|s| {
                 if q.is_empty() {
                     true
@@ -739,5 +770,35 @@ mod tests {
         let ordered = sort_project_sessions(&items);
         let ids: Vec<&str> = ordered.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["mmm_updated", "zzz_recent", "aaa_old"]);
+    }
+
+    #[test]
+    fn test_harness_filter_scopes_chats_to_the_active_agent() {
+        let hex = SessionItem::new("hex_chat", "Hex chat").with_owner_agent("hex");
+        let claude = SessionItem::new("claude_chat", "Claude chat").with_owner_agent("claude");
+        let legacy = SessionItem::new("legacy_chat", "Legacy chat");
+        let mut list = SessionListView::with_sessions(vec![hex, claude, legacy]);
+
+        let ids = |list: &SessionListView| -> Vec<String> {
+            list.filter_sessions()
+                .iter()
+                .map(|session| session.id.clone())
+                .collect()
+        };
+
+        assert_eq!(list.filter_sessions().len(), 3, "no filter lists everything");
+
+        list.set_harness_filter(Some("claude".to_string()));
+        assert_eq!(ids(&list), vec!["claude_chat"]);
+
+        list.set_harness_filter(Some("hex".to_string()));
+        assert_eq!(
+            ids(&list),
+            vec!["hex_chat", "legacy_chat"],
+            "legacy chats with no owner belong to HEX"
+        );
+
+        list.set_harness_filter(None);
+        assert_eq!(list.filter_sessions().len(), 3);
     }
 }

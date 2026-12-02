@@ -1475,12 +1475,13 @@ impl SidebarView {
                 .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        let archived: Vec<&SessionItem> = if self.session_list.sessions.iter().any(|s| s.is_archived)
-        {
+        let archived: Vec<&SessionItem> = if self.session_list.sessions.iter().any(|s| {
+            s.is_archived && self.session_list.harness_allows(s)
+        }) {
             self.session_list
                 .sessions
                 .iter()
-                .filter(|s| s.is_archived)
+                .filter(|s| s.is_archived && self.session_list.harness_allows(s))
                 .collect()
         } else {
             Vec::new()
