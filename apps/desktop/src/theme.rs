@@ -212,7 +212,7 @@ pub struct TypographyTokens {
     pub font_mono: std::sync::Arc<[SharedString]>,
     /// Sans-serif system font family stack.
     pub font_sans: std::sync::Arc<[SharedString]>,
-    /// Editorial serif font family stack (used by Claude Code branding).
+    /// Editorial serif font family stack.
     pub font_serif: std::sync::Arc<[SharedString]>,
     /// Title size in pixels (default 15px).
     pub title_size: Pixels,
@@ -492,9 +492,11 @@ impl HermesTheme {
         self
     }
 
-    /// Applies the signature palette and typography of the active coding-agent
-    /// harness across the entire desktop workspace while leaving the default
-    /// `hex` harness untouched.
+    /// Applies the signature palette of the active coding-agent harness across
+    /// the entire desktop workspace while leaving the default `hex` harness
+    /// untouched. Typography is deliberately harness-invariant: swapping font
+    /// families mid-crossfade re-measures every glyph, so the sidebar and feed
+    /// would resize and re-rasterize partway through the transition.
     pub fn with_harness_branding(mut self, harness_id: &str) -> Self {
         let lower = harness_id.to_ascii_lowercase();
         if lower.contains("claude") {
@@ -528,33 +530,12 @@ impl HermesTheme {
             self.mockup_session_inactive = rgb(0xc6c1b6);
             self.mockup_text_base = rgb(0xdfdbd2);
             self.mockup_inline_code_bg = rgb(0x282622);
-
-            self.typography.font_sans = std::sync::Arc::from([
-                "Inter".into(),
-                "-apple-system".into(),
-                "SF Pro Text".into(),
-                "Helvetica Neue".into(),
-                "sans-serif".into(),
-            ]);
-            self.typography.font_serif = std::sync::Arc::from([
-                "Charter".into(),
-                "Georgia".into(),
-                "Baskerville".into(),
-                "serif".into(),
-            ]);
         } else if lower.contains("codex") {
             let emerald = rgb(0x10b981);
             self.accent_blue = emerald;
             self.focus_ring = rgba(0x10b9818c);
             self.mockup_accent_border = rgba(0x10b9814d);
             self.mockup_accent_chip_bg = rgba(0x10b98124);
-            self.typography.font_sans = std::sync::Arc::from([
-                "Inter".into(),
-                "-apple-system".into(),
-                "SF Pro Text".into(),
-                "Helvetica Neue".into(),
-                "sans-serif".into(),
-            ]);
         } else if lower.contains("gemini") {
             let gemini_blue = rgb(0x4285f4);
             self.accent_blue = gemini_blue;
@@ -942,16 +923,16 @@ mod tests {
     }
 
     #[test]
-    fn claude_harness_branding_switches_palette_fonts_and_preserves_contrast() {
+    fn claude_harness_branding_switches_palette_but_never_typography() {
         let base = HermesTheme::default();
         let hex = base.clone().with_harness_branding("hex");
         assert_eq!(hex, base);
 
         let claude = base.with_harness_branding("claude-native");
         assert_eq!(claude.accent_blue, rgb(0xd97757));
-        assert_eq!(claude.font_sans()[0].as_ref(), "Inter");
-        assert_eq!(claude.font_serif()[0].as_ref(), "Charter");
         assert_ne!(claude.mockup_canvas, hex.mockup_canvas);
+        // Metrics must stay identical so a harness switch cannot reflow text.
+        assert_eq!(claude.typography, hex.typography);
 
         // WCAG legibility checks across Claude warm obsidian surfaces.
         for bg in [

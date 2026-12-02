@@ -25632,11 +25632,14 @@ mod tests {
                 assert!(view.shell.composer.model_pill.reasoning_effort.is_empty());
             });
 
-            // Global theme updated to Claude Code terracotta + Inter/Charter.
+            // Global theme updated to Claude Code terracotta; typography stays
+            // put so the crossfade never re-measures the sidebar or feed.
             let claude_theme = crate::theme::HermesTheme::get(app);
             assert_eq!(claude_theme.accent_blue, gpui::rgb(0xd97757));
-            assert_eq!(claude_theme.font_sans()[0].as_ref(), "Inter");
-            assert_eq!(claude_theme.font_serif()[0].as_ref(), "Charter");
+            assert_eq!(
+                claude_theme.typography,
+                crate::theme::HermesTheme::default().typography
+            );
 
             // Switching back to HEX restores HEX theme + reasoning effort.
             view.update(app, |view, cx| {
@@ -25645,7 +25648,10 @@ mod tests {
             });
             let hex_theme = crate::theme::HermesTheme::get(app);
             assert_eq!(hex_theme.accent_blue, gpui::rgb(0x7aa7ff));
-            assert_eq!(hex_theme.font_sans()[0].as_ref(), "Apfel Grotezk");
+            assert_eq!(
+                hex_theme.typography,
+                crate::theme::HermesTheme::default().typography
+            );
         });
     }
 
