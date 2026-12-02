@@ -500,7 +500,7 @@ impl SidebarView {
             .px(theme.space(ROW_PADDING_X))
             .py(theme.space(ROW_PADDING_Y))
             .rounded(px(ROW_RADIUS))
-            .hover(|s| s.bg(theme.mockup_row_hover))
+            .hover(|s| s.bg(theme.mockup_pill_hover))
     }
 
     /// Tints an SVG icon through a colored wrapper (SVGs inherit the
@@ -1011,9 +1011,9 @@ impl SidebarView {
         let running = self.running_sessions.contains(&session.id);
         let chip = session_chip(self.review_sessions.contains(&session.id));
         let hover_bg = if is_active {
-            theme.mockup_hover
+            theme.mockup_seg_active
         } else {
-            theme.mockup_row_hover
+            theme.mockup_pill_hover
         };
 
         let slot = if running {
@@ -1053,7 +1053,7 @@ impl SidebarView {
             .py(px(0.0))
             .cursor_pointer()
             .when(indented, |s| s.pl(px(16.0)))
-            .when(is_active, |s| s.bg(theme.mockup_hover))
+            .when(is_active, |s| s.bg(theme.mockup_seg_active))
             .child(
                 div()
                     .flex_1()

@@ -559,7 +559,6 @@ impl ChatView {
         // Toolbar (mockup gap 8): attach, model pill, spacer, send. Attach
         // returned in DX4 with a real file picker; Auto/mic stay out — they
         // still do nothing honest.
-        let allow_chat_mode = self.active_supports_chat_mode();
         let toolbar = div()
             .w_full()
             .flex()
@@ -588,7 +587,7 @@ impl ChatView {
                     attach_values,
                 )),
             )
-            .when(!session || mode != SessionMode::Chat || !allow_chat_mode, |toolbar| {
+            .when(!session || mode != SessionMode::Chat, |toolbar| {
                 toolbar.child(
                     motion::hover_feedback(
                         motion::press_feedback(
@@ -637,59 +636,6 @@ impl ChatView {
                             } else {
                                 self.render_mode_label(theme, cx)
                             }),
-                    ),
-                )
-            })
-            .when(allow_chat_mode && (!session || mode == SessionMode::Chat), |toolbar| {
-                let chat_active = mode == SessionMode::Chat;
-                let chat_motion =
-                    motion::ControlMotion::for_identity(owner, "composer_control", "chat");
-                let chat_values = chat_motion.values(cx);
-                toolbar.child(
-                    motion::hover_feedback(
-                        motion::press_feedback(
-                            div()
-                                .id("composer_chat_toggle")
-                                .debug_selector(|| "composer_chat_toggle".into())
-                                .tooltip(text_tooltip(if chat_active {
-                                    "General chat (no project) — click to switch back to project mode"
-                                } else {
-                                    "Switch to projectless Chat mode"
-                                })),
-                            chat_motion,
-                            cx,
-                        ),
-                        chat_motion,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.active_turn_running() && this.show_home {
-                            this.toggle_chat_mode(cx);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .rounded(px(8.0))
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .bg(if chat_active {
-                                theme.mockup_seg_active.into()
-                            } else {
-                                chat_values.color(
-                                    gpui::rgba(0x00000000).into(),
-                                    theme.mockup_hover.into(),
-                                )
-                            })
-                            .text_size(px(12.5))
-                            .line_height(px(17.0))
-                            .text_color(if chat_active {
-                                theme.mockup_text
-                            } else {
-                                theme.mockup_text_dim
-                            })
-                            .child("Chat"),
                     ),
                 )
             })

@@ -57,6 +57,7 @@ impl ChatView {
             } else {
                 "Hide sidebar (\u{2318}B)"
             }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_sidebar_and_save(cx);
             }))
@@ -65,6 +66,7 @@ impl ChatView {
         let mut back_btn = div()
             .id("nav_back")
             .debug_selector(|| "nav_back".to_string())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .tooltip(text_tooltip("Back"))
             .child(mockup_icon_button(
                 theme,
@@ -88,6 +90,7 @@ impl ChatView {
         let mut forward_btn = div()
             .id("nav_forward")
             .debug_selector(|| "nav_forward".to_string())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .tooltip(text_tooltip("Forward"))
             .child(mockup_icon_button(
                 theme,
@@ -126,7 +129,20 @@ impl ChatView {
             .w_full()
             .h(px(crate::ui::shell::HEADER_HEIGHT))
             .flex_none()
-            .child(platform::titlebar_drag_region("sidebar_top_drag").size_full())
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(
+                div()
+                    .w(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER + 104.0))
+                    .h_full()
+                    .flex_none(),
+            )
+            .child(
+                platform::titlebar_drag_region("sidebar_top_drag")
+                    .flex_1()
+                    .h_full(),
+            )
     }
 
     pub(super) fn render_card_titlebar(
@@ -139,14 +155,15 @@ impl ChatView {
             .debug_selector(|| if self.show_home { "home_top_bar" } else { "session_header" }.to_string())
             .relative()
             .w_full()
-            .h(px(38.0))
+            .h(px(42.0))
+            .pt(px(2.0))
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .pl(px(8.0))
-            .pr(px(12.0));
+            .pr(px(14.0));
 
         if collapsed_progress > 0.01 {
             let gutter_w = (crate::ui::shell::TRAFFIC_LIGHT_GUTTER
@@ -154,13 +171,14 @@ impl ChatView {
                 .max(0.0);
             let nav_cluster_w = gutter_w + 100.0;
             bar = bar.child(
-                platform::titlebar_drag_region("card_nav_spacer")
+                div()
                     .h_full()
                     .w(px(nav_cluster_w * collapsed_progress))
                     .flex_none(),
             );
         }
 
+        const TITLEBAR_ACTION_ICON: f32 = 17.5;
         let new_tab_button = div()
             .id(if self.show_home {
                 "home_new_tab_button"
@@ -183,7 +201,7 @@ impl ChatView {
             .child(mockup_icon_button(
                 theme,
                 "plus",
-                crate::ui::shell::HEADER_ICON,
+                TITLEBAR_ACTION_ICON,
                 theme.mockup_text_muted,
                 None,
             ));
@@ -214,9 +232,9 @@ impl ChatView {
             .child(mockup_icon_button(
                 theme,
                 "tabs",
-                crate::ui::shell::HEADER_ICON,
+                TITLEBAR_ACTION_ICON,
                 if self.show_tab_overview {
-                    theme.mockup_text
+                    theme.mockup_text_bright
                 } else {
                     theme.mockup_text_muted
                 },
@@ -225,11 +243,74 @@ impl ChatView {
 
         let mut actions = div()
             .h_full()
+            .pt(px(2.0))
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(3.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if self.active_supports_chat_mode()
+            && (self.show_home || self.session_mode == SessionMode::Chat)
+        {
+            let chat_active = self.session_mode == SessionMode::Chat;
+            let chat_btn_bg = if chat_active {
+                Some(theme.mockup_seg_active)
+            } else {
+                None
+            };
+            let chat_btn_inner = mockup_icon_button(
+                theme,
+                "chat",
+                TITLEBAR_ACTION_ICON,
+                if chat_active {
+                    theme.mockup_text_bright
+                } else {
+                    theme.mockup_text_muted
+                },
+                chat_btn_bg,
+            );
+            let chat_btn_visual: AnyElement = if motion::MotionSystem::is_reduced(cx) {
+                chat_btn_inner.into_any_element()
+            } else {
+                chat_btn_inner
+                    .with_animation(
+                        ("header_chat_mode_anim", u64::from(chat_active)),
+                        Animation::new(Duration::from_millis(240)),
+                        move |el, phase| {
+                            // Crisp neutral nudge + settle on toggle.
+                            let bump = (std::f32::consts::PI * phase).sin();
+                            el.mt(px(if chat_active { -1.5 * bump } else { 1.5 * bump }))
+                                .opacity(if chat_active {
+                                    0.72 + 0.28 * phase
+                                } else {
+                                    0.85 + 0.15 * phase
+                                })
+                        },
+                    )
+                    .into_any_element()
+            };
+            actions = actions.child(
+                div()
+                    .id("header_chat_mode")
+                    .debug_selector(|| "header_chat_mode".to_string())
+                    .cursor_pointer()
+                    .tooltip(text_tooltip(if chat_active {
+                        "General chat (no project) — click to switch back to project mode"
+                    } else {
+                        "Switch to projectless Chat mode"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.active_turn_running() && this.show_home {
+                            this.toggle_chat_mode(cx);
+                        }
+                    }))
+                    .child(chat_btn_visual),
+            );
+        }
+
+        actions = actions
             .child(new_tab_button)
             .child(tab_overview_button);
 
@@ -250,9 +331,9 @@ impl ChatView {
                     .child(mockup_icon_button(
                         theme,
                         "sidebar-right",
-                        crate::ui::shell::HEADER_ICON,
+                        TITLEBAR_ACTION_ICON,
                         if self.is_right_sidebar_visible() {
-                            theme.mockup_text
+                            theme.mockup_text_bright
                         } else {
                             theme.mockup_text_muted
                         },

@@ -277,6 +277,24 @@ pub fn glow_card_with_accent(inner: Div, theme: &HermesTheme, reduced: bool, acc
     glow_card_with_bloom(inner, theme, reduced, accent, 0)
 }
 
+/// Tight, zero-spread shadow stack for a sharp border-hugging glow.
+pub fn glow_crisp_shadow_stack(accent: Rgba) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: rgba_to_hsla(accent, 0.52),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+        },
+        BoxShadow {
+            color: rgba_to_hsla(accent, 0.24),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+        },
+    ]
+}
+
 pub fn glow_card_with_bloom(
     inner: Div,
     theme: &HermesTheme,
@@ -285,7 +303,7 @@ pub fn glow_card_with_bloom(
     bloom_generation: u64,
 ) -> Div {
     let border_color = Rgba {
-        a: theme.mockup_accent_border.a,
+        a: theme.mockup_accent_border.a.max(0.42),
         ..accent
     };
     let card = div()
@@ -306,9 +324,8 @@ pub fn glow_card_with_bloom(
         .bottom(px(-HALO_INSET))
         .left(px(-HALO_INSET))
         .right(px(-HALO_INSET))
-        .rounded(px(HALO_RADIUS))
-        .bg(glow_halo_gradient(accent))
-        .shadow(glow_shadow_stack(accent));
+        .rounded(px(CARD_RADIUS + HALO_INSET))
+        .shadow(glow_crisp_shadow_stack(accent));
 
     let halo = if reduced {
         halo.opacity(HALO_STATIC_OPACITY).into_any_element()
@@ -323,7 +340,7 @@ pub fn glow_card_with_bloom(
     } else {
         halo.with_animation(
             ("glow-bloom", bloom_generation),
-            Animation::new(std::time::Duration::from_millis(GLOW_BLOOM_DURATION_MS)),
+            Animation::new(std::time::Duration::from_millis(420)),
             move |el, phase| {
                 let envelope = glow_bloom_envelope(phase);
                 el.opacity(HALO_STATIC_OPACITY + 0.34 * envelope)

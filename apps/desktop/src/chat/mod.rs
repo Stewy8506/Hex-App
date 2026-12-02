@@ -7146,12 +7146,13 @@ impl ChatView {
             self.glow_from_color = Some(current_color);
             self.glow_mode_from = self.glow_mode_to;
             self.glow_mode_to = self.session_mode;
+            let preset = motion::SNAPPY.with_duration(0.32);
             if motion::MotionSystem::is_reduced(cx) {
-                motion::MotionSystem::snap(window, cx, key, 1.0, motion::SMOOTH);
+                motion::MotionSystem::snap(window, cx, key, 1.0, preset);
                 self.glow_from_color = None;
             } else {
-                motion::MotionSystem::snap(window, cx, key, 0.0, motion::SMOOTH);
-                motion::MotionSystem::set_target(window, cx, key, 1.0, motion::SMOOTH);
+                motion::MotionSystem::snap(window, cx, key, 0.0, preset);
+                motion::MotionSystem::set_target(window, cx, key, 1.0, preset);
             }
         } else if motion::MotionSystem::has(&*cx, key) && motion::MotionSystem::is_settled(&*cx, key) {
             motion::MotionSystem::remove(cx, key);
@@ -7182,7 +7183,7 @@ impl ChatView {
 
     fn sync_mode_text_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.mode_text_key(cx);
-        let preset = motion::SNAPPY.with_duration(0.26);
+        let preset = motion::SNAPPY.with_duration(0.32);
         if self.session_mode != self.mode_text_to {
             self.mode_text_from = self.mode_text_to;
             self.mode_text_to = self.session_mode;

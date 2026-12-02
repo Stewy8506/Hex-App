@@ -685,6 +685,12 @@ impl ChatView {
             self.model_id = model_id;
             self.current_provider = current_provider;
             self.session_mode = mode;
+            self.glow_mode_from = mode;
+            self.glow_mode_to = mode;
+            self.glow_from_color = None;
+            self.mode_text_from = mode;
+            self.mode_text_to = mode;
+            self.composer_bloom_gen = 0;
             self.planning = planning;
             self.todos_expanded = default_todos_expanded(&self.planning.todos);
             self.update_model_identity(
@@ -1349,6 +1355,12 @@ impl ChatView {
             self.skip_hero_entrance = false;
         }
         self.session_mode = SessionMode::Agent;
+        self.glow_mode_from = SessionMode::Agent;
+        self.glow_mode_to = SessionMode::Agent;
+        self.glow_from_color = None;
+        self.mode_text_from = SessionMode::Agent;
+        self.mode_text_to = SessionMode::Agent;
+        self.composer_bloom_gen = 0;
         self.planning = PlanningState::default();
         self.todos_expanded = true;
         self.home_connection_error = None;
