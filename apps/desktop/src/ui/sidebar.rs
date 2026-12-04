@@ -1254,6 +1254,7 @@ impl SidebarView {
             theme,
             "sidebar_rail_chats",
             "chat",
+            "Chats",
             chats_active,
             false,
             handlers.on_new_chat.clone(),
@@ -1262,6 +1263,7 @@ impl SidebarView {
             theme,
             "feature_notebooks",
             "notebooks",
+            "Notebooks",
             self.notebooks_active,
             false,
             handlers.on_notebooks.clone(),
@@ -1270,6 +1272,7 @@ impl SidebarView {
             theme,
             "feature_teams",
             "team",
+            "Teams",
             self.team_active,
             false,
             handlers.on_teams.clone(),
@@ -1278,6 +1281,7 @@ impl SidebarView {
             theme,
             "feature_extensions",
             "extensions",
+            "Extensions",
             self.extensions_active,
             false,
             handlers.on_extensions.clone(),
@@ -1286,6 +1290,7 @@ impl SidebarView {
             theme,
             "feature_tasks",
             "bolt",
+            "Tasks",
             self.tasks_active,
             false,
             handlers.on_tasks.clone(),
@@ -1294,6 +1299,7 @@ impl SidebarView {
             theme,
             "feature_needs_you_row",
             "bell",
+            "Needs you",
             false,
             self.pending_approvals_visible && self.pending_approvals > 0,
             handlers.on_needs_you.clone(),
@@ -1310,6 +1316,7 @@ impl SidebarView {
                 theme,
                 "sidebar_settings_gear",
                 "settings",
+                "Settings",
                 false,
                 false,
                 handlers.on_settings.clone(),
@@ -1318,6 +1325,7 @@ impl SidebarView {
                 theme,
                 "sidebar_account_gear",
                 "device",
+                "Account",
                 false,
                 false,
                 handlers.on_account.clone(),
@@ -1356,11 +1364,13 @@ impl SidebarView {
         theme: &HermesTheme,
         id: &str,
         icon: &str,
+        tooltip_label: &str,
         active: bool,
         badge_dot: bool,
         on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     ) -> Stateful<Div> {
         let debug_id = id.to_string();
+        let tooltip_label = tooltip_label.to_string();
         let tint = if active {
             theme.mockup_text_bright
         } else {
@@ -1369,6 +1379,7 @@ impl SidebarView {
         let mut btn = div()
             .id(SharedString::from(debug_id.clone()))
             .debug_selector(move || debug_id)
+            .tooltip(crate::ui::pill::text_tooltip(tooltip_label))
             .relative()
             .size(px(36.0))
             .rounded(px(10.0))

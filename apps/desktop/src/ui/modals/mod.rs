@@ -114,6 +114,47 @@ pub enum ActiveModal {
     CreateProject(CreateProjectModal),
     /// Confirmation before closing a tab/window or quitting while a turn runs.
     ConfirmClose(CloseConfirmModal),
+    /// Searchable keyboard shortcuts cheat sheet (`Cmd+/`).
+    Shortcuts(ShortcutsModal),
+}
+
+/// Searchable keyboard shortcuts reference sheet (`Cmd+/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutsModal {
+    pub query: String,
+    pub rows: Vec<crate::shortcuts::ShortcutHelpRow>,
+}
+
+impl ShortcutsModal {
+    pub fn new(rows: Vec<crate::shortcuts::ShortcutHelpRow>) -> Self {
+        Self {
+            query: String::new(),
+            rows,
+        }
+    }
+
+    pub fn push_char(&mut self, text: &str) {
+        self.query.push_str(text);
+    }
+
+    pub fn backspace(&mut self) {
+        self.query.pop();
+    }
+
+    pub fn filtered_rows(&self) -> Vec<&crate::shortcuts::ShortcutHelpRow> {
+        let needle = self.query.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.rows.iter().collect();
+        }
+        self.rows
+            .iter()
+            .filter(|row| {
+                row.label.to_ascii_lowercase().contains(&needle)
+                    || row.category.to_ascii_lowercase().contains(&needle)
+                    || row.keys.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
 }
 
 /// Target action guarded by [`CloseConfirmModal`].
@@ -701,6 +742,171 @@ pub fn render_close_confirm(
                 .gap(px(10.0))
                 .child(cancel_btn)
                 .child(proceed_btn),
+        )
+}
+
+/// Callback for dismissing [`render_shortcuts_modal`].
+pub type ShortcutsCloseHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Renders the searchable [`ActiveModal::Shortcuts`] cheat sheet.
+pub fn render_shortcuts_modal(
+    modal: &ShortcutsModal,
+    theme: &HermesTheme,
+    motion: ModalMotion<'_>,
+    on_close: &ShortcutsCloseHandler,
+) -> Div {
+    let filtered = modal.filtered_rows();
+    let close_cb = on_close.clone();
+
+    let mut list = div()
+        .id("shortcuts_modal_list")
+        .w_full()
+        .max_h(px(360.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(4.0));
+
+    if filtered.is_empty() {
+        list = list.child(
+            div()
+                .py(px(24.0))
+                .flex()
+                .justify_center()
+                .text_size(theme.font(13.0))
+                .text_color(theme.mockup_text_dim)
+                .child("No matching shortcuts"),
+        );
+    } else {
+        let mut last_category: Option<&'static str> = None;
+        for row in filtered {
+            if last_category != Some(row.category) {
+                last_category = Some(row.category);
+                list = list.child(
+                    div()
+                        .pt(px(8.0))
+                        .pb(px(2.0))
+                        .text_size(theme.font(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.mockup_text_dim)
+                        .child(row.category.to_ascii_uppercase()),
+                );
+            }
+            list = list.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(theme.mockup_body)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme.font(13.0))
+                            .text_color(theme.mockup_text)
+                            .child(row.label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(theme.mockup_pill)
+                            .border_1()
+                            .border_color(theme.mockup_border_strong)
+                            .font_family(theme.font_mono()[0].clone())
+                            .text_size(theme.font(11.5))
+                            .text_color(theme.mockup_text_bright)
+                            .child(row.keys.clone()),
+                    ),
+            );
+        }
+    }
+
+    div()
+        .w(px(520.0))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .px(px(22.0))
+        .py(px(20.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(theme.font(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.mockup_text_bright)
+                        .child("Keyboard Shortcuts"),
+                )
+                .child(modal_press(
+                    div()
+                        .id("shortcuts_modal_close")
+                        .debug_selector(|| "shortcuts_modal_close".to_string())
+                        .tooltip(crate::ui::pill::text_tooltip("Close"))
+                        .cursor_pointer()
+                        .p(px(4.0))
+                        .rounded(px(6.0))
+                        .hover(|style| style.bg(theme.mockup_row_hover))
+                        .on_click(move |event, window, cx| close_cb(event, window, cx))
+                        .child(crate::ui::icon_svg("x", 14.0).text_color(theme.mockup_text_dim)),
+                    "shortcuts_modal_close",
+                    motion,
+                )),
+        )
+        .child(
+            div()
+                .id("shortcuts_filter_box")
+                .debug_selector(|| "shortcuts_filter_box".to_string())
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(theme.mockup_body)
+                .border_1()
+                .border_color(theme.mockup_border_strong)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(crate::ui::icon_svg("search", 13.0).text_color(theme.mockup_text_dim))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.font(13.0))
+                        .text_color(if modal.query.is_empty() {
+                            theme.mockup_text_dim
+                        } else {
+                            theme.mockup_text
+                        })
+                        .child(if modal.query.is_empty() {
+                            "Filter shortcuts…".to_string()
+                        } else {
+                            modal.query.clone()
+                        }),
+                ),
+        )
+        .child(list)
+        .child(
+            div()
+                .text_size(theme.font(11.5))
+                .text_color(theme.mockup_text_dim)
+                .child("Customize global bindings in Settings → Keyboard · Press Esc to close"),
         )
 }
 

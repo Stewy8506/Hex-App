@@ -324,6 +324,7 @@ impl ChangesModal {
                 let button = div()
                     .id("changes_close")
                     .debug_selector(|| "changes_close".to_string())
+                    .tooltip(crate::ui::pill::text_tooltip("Close"))
                     .cursor_pointer()
                     .p(px(4.0))
                     .rounded(px(6.0))

@@ -1990,6 +1990,7 @@ impl ExtensionsModal {
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
+                                        .tooltip(crate::ui::pill::text_tooltip("Clear search"))
                                         .hover(|style| style.bg(theme.mockup_hover))
                                         .on_click({
                                             let on_action = on_action.clone();

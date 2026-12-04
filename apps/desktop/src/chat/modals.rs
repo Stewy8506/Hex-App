@@ -1318,6 +1318,11 @@ impl ChatView {
                 "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
+            ActiveModal::Shortcuts(modal) => {
+                if plain_key == "backspace" {
+                    modal.backspace();
+                }
+            }
             ActiveModal::SessionAction(modal) => match plain_key {
                 "backspace" => modal.backspace(),
                 "delete" => modal.delete(),
@@ -1887,6 +1892,23 @@ impl ChatView {
                 } else {
                     false
                 }
+            }
+            ActiveModal::Shortcuts(modal) => match key {
+                "escape" => {
+                    if modal.query.is_empty() {
+                        self.shell.dismiss_modal();
+                    } else {
+                        modal.query.clear();
+                    }
+                    cx.notify();
+                    true
+                }
+                "backspace" => {
+                    modal.backspace();
+                    cx.notify();
+                    true
+                }
+                _ => false,
             }
             ActiveModal::ConfirmClose(modal) => match key {
                 "escape" => {

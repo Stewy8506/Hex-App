@@ -4107,3 +4107,39 @@
             });
         });
     }
+
+    #[gpui::test]
+    fn shortcuts_modal_opens_filters_and_closes_on_escape(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.simulate_keystrokes("cmd-/");
+        vc.run_until_parked();
+        vc.read(|app| {
+            let v = view.read(app);
+            assert!(
+                matches!(v.shell.active_modal, ActiveModal::Shortcuts(_)),
+                "expected Shortcuts modal to open on Cmd+/"
+            );
+        });
+
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.modal_insert_text("Close tab", cx);
+                let ActiveModal::Shortcuts(modal) = &view.shell.active_modal else {
+                    panic!("expected Shortcuts modal");
+                };
+                assert_eq!(modal.query, "Close tab");
+                assert!(
+                    modal
+                        .filtered_rows()
+                        .iter()
+                        .any(|row| row.label.contains("Close tab")),
+                    "filtered rows should include Close tab"
+                );
+                // First Escape clears filter; second Escape dismisses modal.
+                assert!(view.handle_modal_key("escape", cx));
+                assert!(matches!(view.shell.active_modal, ActiveModal::Shortcuts(_)));
+                assert!(view.handle_modal_key("escape", cx));
+                assert_eq!(view.shell.active_modal, ActiveModal::None);
+            });
+        });
+    }

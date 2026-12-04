@@ -218,6 +218,13 @@ impl AppShell {
         self.push_modal(ActiveModal::About);
     }
 
+    /// Open the searchable keyboard shortcuts cheat sheet (`Cmd+/`).
+    pub fn open_shortcuts(&mut self, rows: Vec<crate::shortcuts::ShortcutHelpRow>) {
+        self.push_modal(ActiveModal::Shortcuts(
+            crate::ui::modals::ShortcutsModal::new(rows),
+        ));
+    }
+
     /// Surface a close/quit guard immediately in front of any existing modal.
     pub fn open_confirm_close(&mut self, modal: crate::ui::modals::CloseConfirmModal) {
         if matches!(self.active_modal, ActiveModal::ConfirmClose(_)) {

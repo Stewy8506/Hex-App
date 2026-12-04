@@ -200,6 +200,7 @@ impl CheckpointsModal {
                     div()
                         .id("checkpoints_close")
                         .debug_selector(|| "checkpoints_close".to_string())
+                        .tooltip(crate::ui::pill::text_tooltip("Close"))
                         .cursor_pointer()
                         .p(px(4.0))
                         .rounded(px(6.0))

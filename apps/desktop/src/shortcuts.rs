@@ -105,6 +105,8 @@ declare_actions!(
     CheckForUpdates,
     /// Open the rolling desktop log directory in the OS file manager.
     RevealLogs,
+    /// Open the searchable keyboard shortcuts cheat sheet (Cmd+/).
+    ShowShortcuts,
 );
 
 /// User-customizable global desktop shortcuts persisted via [`DesktopPreferences::keybindings`].
@@ -330,6 +332,7 @@ const FIXED_KEYBINDINGS: &[(&str, &str)] = &[
     ("secondary-w", "Close tab"),
     ("ctrl-tab", "Next tab"),
     ("ctrl-shift-tab", "Previous tab"),
+    ("secondary-/", "Keyboard shortcuts"),
 ];
 
 /// Returns the conflicting action label if `source` collides with fixed editing keys or another shortcut.
@@ -469,6 +472,7 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("secondary-w", CloseTab, None),
+        KeyBinding::new("secondary-/", ShowShortcuts, None),
     ];
     #[cfg(target_os = "windows")]
     {
@@ -499,6 +503,69 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
             }),
     );
     bindings
+}
+
+/// Categorized shortcut entry displayed in the `⌘/` cheat sheet modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutHelpRow {
+    pub category: &'static str,
+    pub label: &'static str,
+    pub keys: String,
+}
+
+/// Builds the complete list of desktop, tab, composer, and approval shortcuts
+/// reflecting the user's current keybinding overrides.
+pub fn shortcut_catalog(preferences: &DesktopPreferences) -> Vec<ShortcutHelpRow> {
+    let mut rows = Vec::new();
+    for id in ShortcutId::ALL {
+        if !id.available() {
+            continue;
+        }
+        let keys = effective_keystroke(preferences, id)
+            .map(|src| display_keystroke(&src))
+            .unwrap_or_else(|| "Unbound".to_string());
+        rows.push(ShortcutHelpRow {
+            category: "Global",
+            label: id.label(),
+            keys,
+        });
+    }
+    for (category, label, chord) in [
+        ("Tabs & Windows", "New window", "secondary-shift-n"),
+        ("Tabs & Windows", "New tab", "secondary-t"),
+        ("Tabs & Windows", "Close tab (or last window)", "secondary-w"),
+        ("Tabs & Windows", "Next tab", "ctrl-tab"),
+        ("Tabs & Windows", "Previous tab", "ctrl-shift-tab"),
+        ("Workspace", "Find in conversation", "secondary-f"),
+        ("Workspace", "Quick ask", "secondary-shift-k"),
+        ("Workspace", "Quote selection", "secondary-shift-q"),
+        ("Workspace", "Review changes", "secondary-shift-g"),
+        ("Workspace", "Checkpoints", "secondary-shift-h"),
+        ("Workspace", "Background processes", "secondary-shift-j"),
+        ("Workspace", "Keyboard shortcuts", "secondary-/"),
+        ("Composer", "Insert newline", "shift-enter"),
+        ("Composer", "Cycle Plan / Agent / Code", "shift-tab"),
+    ] {
+        rows.push(ShortcutHelpRow {
+            category,
+            label,
+            keys: display_keystroke(chord),
+        });
+    }
+    for (label, keys) in [
+        ("Approve once", "y / 1"),
+        ("Approve for session", "a / 2"),
+        ("Deny tool call", "n / 3"),
+        ("Toggle approval lease", "l"),
+        ("Dismiss modal / cancel", "Esc"),
+    ] {
+        rows.push(ShortcutHelpRow {
+            category: "Approvals & Modals",
+            label,
+            keys: keys.to_string(),
+        });
+    }
+    rows
 }
 
 /// Register desktop keyboard bindings on the GPUI application context.

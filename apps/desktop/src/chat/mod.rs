@@ -110,12 +110,13 @@ use crate::ui::modals::settings::{
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_close_confirm, render_modal_container,
-    render_popover_container, render_top_popover_container, top_left_popover_geometry,
-    AccountModal, ActiveModal, BranchAction, BranchActionHandler, BranchPickerModal,
-    CloseConfirmHandler, CloseConfirmModal, CloseConfirmTarget, CreateProjectAction,
-    CreateProjectActionHandler, CreateProjectModal, ExtensionsHandler, ExtensionsInteraction,
-    ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ProjectAction, ProjectActionHandler,
-    ProjectPickerModal, ProjectPickerRow, ToolApprovalModal, PROJECT_PICKER_WIDTH,
+    render_popover_container, render_shortcuts_modal, render_top_popover_container,
+    top_left_popover_geometry, AccountModal, ActiveModal, BranchAction, BranchActionHandler,
+    BranchPickerModal, CloseConfirmHandler, CloseConfirmModal, CloseConfirmTarget,
+    CreateProjectAction, CreateProjectActionHandler, CreateProjectModal, ExtensionsHandler,
+    ExtensionsInteraction, ExtensionsModal, ModalMotion, ModelEntry, PaletteAction,
+    ProjectAction, ProjectActionHandler, ProjectPickerModal, ProjectPickerRow,
+    ShortcutsCloseHandler, ToolApprovalModal, PROJECT_PICKER_WIDTH,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -377,8 +378,8 @@ pub fn app_runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .max_blocking_threads(1)
+            .worker_threads(2)
+            .max_blocking_threads(4)
             .enable_io()
             .enable_time()
             .build()
@@ -8023,9 +8024,7 @@ impl ChatView {
                     })
                     .ok();
             })),
-            on_select_subagent: Some(Rc::new(move |_id, _window, _cx| {
-                // Reserved for future jump-to-delegate-card action.
-            })),
+            on_select_subagent: None,
             on_select_process: {
                 let weak_process = weak.clone();
                 Some(Rc::new(move |id, _window, cx| {
@@ -8216,6 +8215,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_about))
+            .on_action(cx.listener(Self::on_show_shortcuts))
             .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_reveal_logs))
             .on_action(cx.listener(Self::on_undo))
@@ -9191,6 +9191,18 @@ impl ChatView {
                 let ws = (!self.workspace.as_os_str().is_empty())
                     .then(|| self.workspace.to_string_lossy().to_string());
                 render_about_with_context(theme, ws.as_deref(), self.server_version.as_deref())
+            }
+            ActiveModal::Shortcuts(modal) => {
+                let view = cx.entity().downgrade();
+                let on_close: ShortcutsCloseHandler =
+                    std::rc::Rc::new(move |_event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.shell.dismiss_modal();
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                render_shortcuts_modal(modal, theme, motion, &on_close)
             }
             ActiveModal::ConfirmClose(modal) => {
                 let view = cx.entity().downgrade();

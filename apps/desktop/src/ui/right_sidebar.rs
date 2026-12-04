@@ -1002,7 +1002,6 @@ fn render_environment_section(
         let mut row = compact_row(theme)
             .id("right_sidebar_review")
             .debug_selector(|| "right_sidebar_review".to_string())
-            .cursor_pointer()
             .child(icon_badge(
                 theme,
                 "git-branch",
@@ -1041,16 +1040,18 @@ fn render_environment_section(
                     ),
             );
         }
-        row = row.child(
-            div()
-                .flex_none()
-                .text_size(px(11.0))
-                .text_color(theme.mockup_text_dim)
-                .child("Review"),
-        );
         if let Some(review) = &handlers.on_review_changes {
             let review = review.clone();
-            row = row.on_click(move |_, window, cx| review(window, cx));
+            row = row
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.0))
+                        .text_color(theme.mockup_text_dim)
+                        .child("Review"),
+                )
+                .on_click(move |_, window, cx| review(window, cx));
         }
         section = section.child(row);
     }
@@ -1258,34 +1259,32 @@ fn render_subagents_section(
 
         let on_select = handlers.on_select_subagent.clone();
         let id_owned = entry.id.clone();
-        section = section.child(
-            compact_row(theme)
-                .id(("right_sidebar_subagent", idx))
+        let mut row = compact_row(theme)
+            .id(("right_sidebar_subagent", idx))
+            .child(
+                div()
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .flex_none()
+                    .bg(subagent_orb_color(theme, &entry.role)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme.mockup_text)
+                    .child(label),
+            )
+            .child(status_badge);
+        if let Some(cb) = on_select {
+            row = row
                 .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    if let Some(cb) = &on_select {
-                        cb(&id_owned, window, cx);
-                    }
-                })
-                .child(
-                    div()
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .rounded_full()
-                        .flex_none()
-                        .bg(subagent_orb_color(theme, &entry.role)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(theme.mockup_text)
-                        .child(label),
-                )
-                .child(status_badge),
-        );
+                .on_click(move |_, window, cx| cb(&id_owned, window, cx));
+        }
+        section = section.child(row);
     }
 
     if let Some(fold) = show_more_row(

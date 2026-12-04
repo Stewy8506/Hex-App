@@ -114,6 +114,21 @@ impl ChatView {
         cx.notify();
     }
 
+    pub(super) fn on_show_shortcuts(
+        &mut self,
+        _: &shortcuts::ShowShortcuts,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.shell.active_modal, ActiveModal::Shortcuts(_)) {
+            self.shell.dismiss_modal();
+        } else {
+            let rows = shortcuts::shortcut_catalog(&self.preferences);
+            self.shell.open_shortcuts(rows);
+        }
+        cx.notify();
+    }
+
     pub(super) fn on_reveal_logs(
         &mut self,
         _: &shortcuts::RevealLogs,
@@ -1591,6 +1606,7 @@ impl ChatView {
                 true
             }
             ActiveModal::ProjectPicker(_) | ActiveModal::CreateProject(_) => true,
+            ActiveModal::Shortcuts(_) => true,
             ActiveModal::Changes(_) => true,
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
@@ -1911,6 +1927,7 @@ impl ChatView {
             ActiveModal::Extensions(modal) => modal.push_char(text),
             ActiveModal::Settings(modal) => modal.push_char(text),
             ActiveModal::QuickAsk(modal) => modal.push_char(text),
+            ActiveModal::Shortcuts(modal) => modal.push_char(text),
             _ => {}
         }
         cx.notify();

@@ -348,6 +348,10 @@ impl PlanArtifactCard {
                 button = button.on_click(move |event, window, cx| {
                     handler(&action_path, action, event, window, cx)
                 });
+            } else {
+                button = button.tooltip(crate::ui::pill::text_tooltip(
+                    "Action unavailable for this plan preview",
+                ));
             }
             actions = actions.child(button);
         }

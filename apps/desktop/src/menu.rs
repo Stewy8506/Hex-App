@@ -5,14 +5,14 @@
 //! - File Menu: New Window (⇧⌘N), New Chat (⌘N), Close Window (⇧⌘W) (`⌘W` closes active tab)
 //! - Edit Menu: Undo (⌘Z), Redo (⇧⌘Z), Cut (⌘X), Copy (⌘C), Paste (⌘V), Select All (⌘A)
 //! - View Menu: Quick Ask, Background Processes, Toggle Sidebar (⌘B), Command Palette (⌘K)
-//! - Help Menu: Reveal Logs, Check for Updates..., About HEX Desktop
+//! - Help Menu: Keyboard Shortcuts (⌘/), Reveal Logs, Check for Updates..., About HEX Desktop
 
 use gpui::*;
 
 use crate::shortcuts::{
     About, CheckForUpdates, CloseWindow, Copy, Cut, Hide, NewChat, NewWindow, OpenProcesses,
-    OpenSettings, Paste, Quit, QuickAsk, Redo, RevealLogs, SelectAll, ToggleCommandPalette,
-    ToggleRightSidebar, ToggleSidebar, Undo,
+    OpenSettings, Paste, Quit, QuickAsk, Redo, RevealLogs, SelectAll, ShowShortcuts,
+    ToggleCommandPalette, ToggleRightSidebar, ToggleSidebar, Undo,
 };
 
 /// Constructs the full macOS application menu hierarchy.
@@ -65,6 +65,7 @@ pub fn application_menus() -> Vec<Menu> {
         Menu {
             name: "Help".into(),
             items: vec![
+                MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                 MenuItem::action("Reveal Logs", RevealLogs),
                 MenuItem::separator(),
                 MenuItem::action("Check for Updates...", CheckForUpdates),

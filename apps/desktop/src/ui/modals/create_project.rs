@@ -213,6 +213,7 @@ impl CreateProjectModal {
                         div()
                             .id("create_project_clear_folder")
                             .debug_selector(|| "create_project_clear_folder".to_string())
+                            .tooltip(crate::ui::pill::text_tooltip("Clear folder"))
                             .flex_none()
                             .cursor_pointer()
                             .rounded(px(4.0))

@@ -214,6 +214,7 @@ impl QuickAskModal {
                     div()
                         .id("quick_ask_close")
                         .debug_selector(|| "quick_ask_close".to_string())
+                        .tooltip(crate::ui::pill::text_tooltip("Close"))
                         .cursor_pointer()
                         .p(px(4.0))
                         .rounded(px(6.0))

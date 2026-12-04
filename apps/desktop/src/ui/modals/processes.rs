@@ -434,6 +434,7 @@ impl ProcessesModal {
                     div()
                         .id("processes_close")
                         .debug_selector(|| "processes_close".to_string())
+                        .tooltip(crate::ui::pill::text_tooltip("Close"))
                         .cursor_pointer()
                         .p(px(4.0))
                         .rounded(px(6.0))
