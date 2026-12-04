@@ -371,11 +371,12 @@ async fn test_desktop_cockpit_shortcuts_and_menus(cx: &mut TestAppContext) {
 
     // 3. Test application menus
     let menus = application_menus();
-    assert_eq!(menus.len(), 4);
+    assert_eq!(menus.len(), 5);
     assert_eq!(menus[0].name.as_ref(), "HEX Desktop");
     assert_eq!(menus[1].name.as_ref(), "File");
     assert_eq!(menus[2].name.as_ref(), "Edit");
     assert_eq!(menus[3].name.as_ref(), "View");
+    assert_eq!(menus[4].name.as_ref(), "Help");
 
     // 4. Test AppShell state (P6: the legacy DesktopWindow root view was
     // retired; ChatView owns layout and rendering).

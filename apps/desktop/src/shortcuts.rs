@@ -61,7 +61,7 @@ declare_actions!(
     NextTab,
     /// Switch to the previous open tab (Ctrl+Shift+Tab).
     PrevTab,
-    /// Close the active browser tab (Cmd+Shift+W).
+    /// Close the active browser tab (Cmd+W).
     CloseTab,
     /// Open another independent cockpit window (Cmd+Shift+N).
     NewWindow,
@@ -101,6 +101,10 @@ declare_actions!(
     Quit,
     Hide,
     About,
+    /// Check for HEX Desktop / runtime updates on demand.
+    CheckForUpdates,
+    /// Open the rolling desktop log directory in the OS file manager.
+    RevealLogs,
 );
 
 /// User-customizable global desktop shortcuts persisted via [`DesktopPreferences::keybindings`].

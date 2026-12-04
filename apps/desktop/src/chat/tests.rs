@@ -4086,3 +4086,24 @@
             });
         });
     }
+
+    #[gpui::test]
+    fn check_for_updates_reports_offline_status_with_version_and_channel(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.preferences.update_channel = "beta".to_string();
+                view.on_check_for_updates(&shortcuts::CheckForUpdates, window, cx);
+                assert!(view.toast_is_error);
+                let msg = view.toast_message.as_deref().unwrap_or("");
+                assert!(msg.contains("offline"), "expected offline notice, got {msg}");
+                assert!(msg.contains("beta"), "expected channel name, got {msg}");
+                assert!(
+                    msg.contains(env!("CARGO_PKG_VERSION")),
+                    "expected package version, got {msg}"
+                );
+            });
+        });
+    }

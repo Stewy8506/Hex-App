@@ -551,7 +551,12 @@ pub fn render_about_with_context(
                 .font_family(theme.font_mono()[0].clone())
                 .text_size(px(12.0))
                 .text_color(theme.mockup_text_dim)
-                .child(format!("Version      {}", env!("CARGO_PKG_VERSION")))
+                .child(format!(
+                    "Version      {} ({} · {})",
+                    env!("CARGO_PKG_VERSION"),
+                    env!("HEX_GIT_SHA"),
+                    env!("HEX_BUILD_PROFILE")
+                ))
                 .child("Engine       GPUI 0.2.2 · Metal")
                 .when_some(runtime_version, |c, ver| {
                     c.child(format!("Runtime      {ver}"))

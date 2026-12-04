@@ -8207,6 +8207,8 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_about))
+            .on_action(cx.listener(Self::on_check_for_updates))
+            .on_action(cx.listener(Self::on_reveal_logs))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_toggle_palette))

@@ -11,6 +11,7 @@
 
 pub mod acp_bridge;
 pub mod chat;
+pub mod diagnostics;
 pub mod drafts;
 pub mod fonts;
 pub mod git_checkpoints;

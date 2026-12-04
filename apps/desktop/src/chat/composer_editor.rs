@@ -114,6 +114,104 @@ impl ChatView {
         cx.notify();
     }
 
+    pub(super) fn on_reveal_logs(
+        &mut self,
+        _: &shortcuts::RevealLogs,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::diagnostics::reveal_logs() {
+            Ok(dir) => {
+                self.show_toast(format!("Opened logs folder: {}", dir.display()), cx);
+            }
+            Err(error) => {
+                self.show_toast_error(error, cx);
+            }
+        }
+    }
+
+    pub(super) fn on_check_for_updates(
+        &mut self,
+        _: &shortcuts::CheckForUpdates,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let channel = self.preferences.update_channel.clone();
+        let version = env!("CARGO_PKG_VERSION");
+        if !self.bridge.is_connected() {
+            self.show_toast_error(
+                format!(
+                    "Cannot check for updates while offline (v{version}, {channel} channel)."
+                ),
+                cx,
+            );
+            return;
+        }
+        self.show_toast(format!("Checking for updates ({channel} channel)…"), cx);
+        let bridge = self.bridge.clone();
+        let rt = self.rt.clone();
+        let channel_param = channel.clone();
+        cx.spawn(async move |this, cx| {
+            let params = hex_protocol::models::CloudUpdateCheckParams {
+                installed_versions: std::collections::BTreeMap::from([(
+                    "hex-desktop".to_string(),
+                    version.to_string(),
+                )]),
+                channel: Some(channel_param),
+                platform: Some(platform_tag()),
+            };
+            let res = rt
+                .spawn(async move { bridge.cloud_update_check_with(params).await })
+                .await;
+            this.update(cx, |view, cx| match res {
+                Ok(Ok(plan)) => {
+                    view.cloud_update = Some(plan);
+                    view.update_banner_dismissed = None;
+                    if let Some((line, _)) = view.update_notification_line() {
+                        view.show_toast(
+                            format!("Update available ({channel}): {line}. Apply via `hex update`."),
+                            cx,
+                        );
+                    } else {
+                        view.show_toast(
+                            format!("HEX Desktop v{version} is up to date ({channel} channel)."),
+                            cx,
+                        );
+                    }
+                }
+                Ok(Err(error)) => {
+                    let detail = error.to_string();
+                    let lower = detail.to_ascii_lowercase();
+                    if lower.contains("sign in")
+                        || lower.contains("auth")
+                        || lower.contains("unauthorized")
+                        || lower.contains("401")
+                    {
+                        view.show_toast_error(
+                            format!(
+                                "Sign in via Account to check for updates (v{version}, {channel} channel)."
+                            ),
+                            cx,
+                        );
+                    } else {
+                        view.show_toast_error(
+                            format!("Update check failed (v{version}, {channel}): {detail}"),
+                            cx,
+                        );
+                    }
+                }
+                Err(join_error) => {
+                    view.show_toast_error(
+                        format!("Update check failed (v{version}, {channel}): {join_error}"),
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn on_submit(&mut self, _: &shortcuts::SubmitPrompt, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_teams {
             self.run_team_action("start", cx);

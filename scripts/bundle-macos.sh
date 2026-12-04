@@ -25,8 +25,13 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
+APP_VERSION="$(awk -F'"' '/^version =/{print $2; exit}' "${DESKTOP_DIR}/Cargo.toml")"
+BUILD_SHA="$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo "1")"
+
 cp "${BIN_PATH}" "${MACOS_DIR}/hex-desktop"
 cp "${DESKTOP_DIR}/assets/Info.plist" "${CONTENTS_DIR}/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VERSION}" "${CONTENTS_DIR}/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_SHA}" "${CONTENTS_DIR}/Info.plist"
 cp "${DESKTOP_DIR}/assets/branding/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 cp -R "${DESKTOP_DIR}/assets" "${RESOURCES_DIR}/assets"
 find "${RESOURCES_DIR}/assets" -name '.DS_Store' -delete
