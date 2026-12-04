@@ -1765,9 +1765,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
     assert_px_close(
         narrow_main.size.width,
-        narrow_card.size.width
-            - px(2.0)
-            - px(hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+        narrow_card.size.width - px(2.0),
     );
     assert_px_close(
         narrow[0].card.size.width,
@@ -1796,9 +1794,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     assert!(vc.debug_bounds("sidebar_toggle").unwrap().left() >= px(80.0));
     assert_px_close(
         vc.debug_bounds("session_main_pane").unwrap().size.width,
-        px(900.0
-            - hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH
-            - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+        px(900.0 - hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH),
     );
     click_debug_element(vc, "sidebar_toggle");
     finish_motion(vc, &view);
@@ -4723,13 +4719,15 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
 
         let main = vc.debug_bounds("session_main_pane").unwrap();
         let feed = vc.debug_bounds("feed_column").unwrap();
+        let expected_right_sidebar_w =
+            if width >= hex_desktop::ui::RIGHT_SIDEBAR_BREAKPOINT_WIDTH {
+                hex_desktop::ui::RIGHT_SIDEBAR_WIDTH
+            } else {
+                0.0
+            };
         assert_px_close(
             main.size.width,
-            px(width
-                - effective_sidebar_w
-                - card_inset
-                - card_border
-                - hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+            px(width - effective_sidebar_w - card_inset - card_border - expected_right_sidebar_w),
         );
         assert_px_close(main.left(), px(effective_sidebar_w + card_border_left));
         assert_px_close(feed.size.width, session_column_width(main.size.width.into()));

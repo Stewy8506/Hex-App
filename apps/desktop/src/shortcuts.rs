@@ -107,6 +107,18 @@ declare_actions!(
     RevealLogs,
     /// Open the searchable keyboard shortcuts cheat sheet (Cmd+/).
     ShowShortcuts,
+    /// Reopen the most recently closed browser tab (Shift+Cmd+T).
+    ReopenClosedTab,
+    /// Switch directly to tab 1–9 (Cmd+1..9).
+    SelectTab1,
+    SelectTab2,
+    SelectTab3,
+    SelectTab4,
+    SelectTab5,
+    SelectTab6,
+    SelectTab7,
+    SelectTab8,
+    SelectTab9,
 );
 
 /// User-customizable global desktop shortcuts persisted via [`DesktopPreferences::keybindings`].
@@ -329,9 +341,19 @@ const FIXED_KEYBINDINGS: &[(&str, &str)] = &[
     ("secondary-shift-k", "Quick ask"),
     ("secondary-shift-n", "New window"),
     ("secondary-t", "New tab"),
+    ("secondary-shift-t", "Reopen closed tab"),
     ("secondary-w", "Close tab"),
     ("ctrl-tab", "Next tab"),
     ("ctrl-shift-tab", "Previous tab"),
+    ("secondary-1", "Switch to tab 1"),
+    ("secondary-2", "Switch to tab 2"),
+    ("secondary-3", "Switch to tab 3"),
+    ("secondary-4", "Switch to tab 4"),
+    ("secondary-5", "Switch to tab 5"),
+    ("secondary-6", "Switch to tab 6"),
+    ("secondary-7", "Switch to tab 7"),
+    ("secondary-8", "Switch to tab 8"),
+    ("secondary-9", "Switch to last tab"),
     ("secondary-/", "Keyboard shortcuts"),
 ];
 
@@ -469,9 +491,19 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-shift-k", QuickAsk, None),
         KeyBinding::new("secondary-shift-n", NewWindow, None),
         KeyBinding::new("secondary-t", NewTab, None),
+        KeyBinding::new("secondary-shift-t", ReopenClosedTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("secondary-w", CloseTab, None),
+        KeyBinding::new("secondary-1", SelectTab1, None),
+        KeyBinding::new("secondary-2", SelectTab2, None),
+        KeyBinding::new("secondary-3", SelectTab3, None),
+        KeyBinding::new("secondary-4", SelectTab4, None),
+        KeyBinding::new("secondary-5", SelectTab5, None),
+        KeyBinding::new("secondary-6", SelectTab6, None),
+        KeyBinding::new("secondary-7", SelectTab7, None),
+        KeyBinding::new("secondary-8", SelectTab8, None),
+        KeyBinding::new("secondary-9", SelectTab9, None),
         KeyBinding::new("secondary-/", ShowShortcuts, None),
     ];
     #[cfg(target_os = "windows")]
@@ -533,7 +565,9 @@ pub fn shortcut_catalog(preferences: &DesktopPreferences) -> Vec<ShortcutHelpRow
     for (category, label, chord) in [
         ("Tabs & Windows", "New window", "secondary-shift-n"),
         ("Tabs & Windows", "New tab", "secondary-t"),
+        ("Tabs & Windows", "Reopen closed tab", "secondary-shift-t"),
         ("Tabs & Windows", "Close tab (or last window)", "secondary-w"),
+        ("Tabs & Windows", "Switch to tab 1–8 / last", "secondary-1"),
         ("Tabs & Windows", "Next tab", "ctrl-tab"),
         ("Tabs & Windows", "Previous tab", "ctrl-shift-tab"),
         ("Workspace", "Find in conversation", "secondary-f"),

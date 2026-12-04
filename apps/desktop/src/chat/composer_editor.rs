@@ -307,6 +307,51 @@ impl ChatView {
         self.cycle_tab(-1, cx);
     }
 
+    pub(super) fn on_reopen_closed_tab(
+        &mut self,
+        _: &shortcuts::ReopenClosedTab,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reopen_closed_tab(cx);
+    }
+
+    pub(super) fn on_select_tab_1(&mut self, _: &shortcuts::SelectTab1, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(0, cx);
+    }
+
+    pub(super) fn on_select_tab_2(&mut self, _: &shortcuts::SelectTab2, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(1, cx);
+    }
+
+    pub(super) fn on_select_tab_3(&mut self, _: &shortcuts::SelectTab3, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(2, cx);
+    }
+
+    pub(super) fn on_select_tab_4(&mut self, _: &shortcuts::SelectTab4, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(3, cx);
+    }
+
+    pub(super) fn on_select_tab_5(&mut self, _: &shortcuts::SelectTab5, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(4, cx);
+    }
+
+    pub(super) fn on_select_tab_6(&mut self, _: &shortcuts::SelectTab6, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(5, cx);
+    }
+
+    pub(super) fn on_select_tab_7(&mut self, _: &shortcuts::SelectTab7, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(6, cx);
+    }
+
+    pub(super) fn on_select_tab_8(&mut self, _: &shortcuts::SelectTab8, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(7, cx);
+    }
+
+    pub(super) fn on_select_tab_9(&mut self, _: &shortcuts::SelectTab9, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_slot(8, cx);
+    }
+
     pub(super) fn on_close_tab(
         &mut self,
         _: &shortcuts::CloseTab,

@@ -29,6 +29,7 @@ use crate::ui::tool_card::{tool_icon, ToolCallCard, ToolStatus};
 pub const RIGHT_SIDEBAR_WIDTH: f32 = 264.0;
 pub const RIGHT_SIDEBAR_MIN_WIDTH: f32 = 220.0;
 pub const RIGHT_SIDEBAR_MAX_WIDTH: f32 = 380.0;
+pub const RIGHT_SIDEBAR_BREAKPOINT_WIDTH: f32 = 1040.0;
 pub const RIGHT_SIDEBAR_FOLD_LIMIT: usize = 5;
 
 const SECTION_PAD_X: f32 = 12.0;

@@ -55,7 +55,8 @@ pub use planning::{
 pub use reasoning::{format_reasoning_elapsed, ThinkingDisclosure};
 pub use right_sidebar::{
     RightSidebarData, RightSidebarHandlers, RightSidebarSection, RightSidebarView,
-    RIGHT_SIDEBAR_MAX_WIDTH, RIGHT_SIDEBAR_MIN_WIDTH, RIGHT_SIDEBAR_WIDTH,
+    RIGHT_SIDEBAR_BREAKPOINT_WIDTH, RIGHT_SIDEBAR_MAX_WIDTH, RIGHT_SIDEBAR_MIN_WIDTH,
+    RIGHT_SIDEBAR_WIDTH,
 };
 pub use selectable_text::{
     copy_image_bytes_to_clipboard, copy_image_file_to_clipboard, SelectableText,

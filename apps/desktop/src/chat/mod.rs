@@ -904,6 +904,7 @@ pub struct ChatView {
     /// never lose feed/streaming state regardless of tab count.
     tab_sessions: HashMap<String, SessionState>,
     tabs: Vec<BrowserTab>,
+    closed_tabs: Vec<BrowserTab>,
     active_tab_index: usize,
     next_tab_id: u64,
     unread_tabs: HashSet<String>,
@@ -1553,6 +1554,7 @@ impl ChatView {
                 id: 1,
                 harness_id: active_harness_id,
             }],
+            closed_tabs: Vec::new(),
             active_tab_index: 0,
             next_tab_id: 2,
             unread_tabs: HashSet::new(),
@@ -7895,12 +7897,15 @@ impl ChatView {
 
     fn sync_right_sidebar_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
         let (width, opacity) = self.right_sidebar_motion_keys(cx);
+        let wide_enough =
+            f32::from(window.viewport_size().width) >= crate::ui::RIGHT_SIDEBAR_BREAKPOINT_WIDTH;
         let visible = !self.show_home
             && !self.show_extensions
             && !self.show_teams
             && !self.show_notebooks
             && !self.show_tasks
             && !self.show_tab_overview
+            && (wide_enough || self.right_sidebar_force_open)
             && self.is_right_sidebar_visible();
         let target = f32::from(visible);
         if !motion::MotionSystem::has(&*cx, width) {
@@ -8209,6 +8214,16 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_reopen_closed_tab))
+            .on_action(cx.listener(Self::on_select_tab_1))
+            .on_action(cx.listener(Self::on_select_tab_2))
+            .on_action(cx.listener(Self::on_select_tab_3))
+            .on_action(cx.listener(Self::on_select_tab_4))
+            .on_action(cx.listener(Self::on_select_tab_5))
+            .on_action(cx.listener(Self::on_select_tab_6))
+            .on_action(cx.listener(Self::on_select_tab_7))
+            .on_action(cx.listener(Self::on_select_tab_8))
+            .on_action(cx.listener(Self::on_select_tab_9))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_open_quick_ask))
             .on_action(cx.listener(Self::on_new_window))

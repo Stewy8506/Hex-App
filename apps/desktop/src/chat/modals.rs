@@ -1582,6 +1582,8 @@ impl ChatView {
                     ChangesKey::Dismiss => {
                         if !busy {
                             self.shell.dismiss_modal();
+                        } else {
+                            self.show_toast("Busy — wait for the current git operation to finish", cx);
                         }
                         cx.notify();
                         true
@@ -1605,6 +1607,8 @@ impl ChatView {
                     CheckpointsKey::Dismiss => {
                         if !busy {
                             self.shell.dismiss_modal();
+                        } else {
+                            self.show_toast("Busy — wait for the checkpoint operation to finish", cx);
                         }
                         cx.notify();
                         true

@@ -86,6 +86,11 @@ impl ChatView {
         }
         let was_active = index == self.active_tab_index;
         let removed = self.tabs.remove(index);
+        self.closed_tabs.push(removed.clone());
+        if self.closed_tabs.len() > 20 {
+            let overflow = self.closed_tabs.len() - 20;
+            self.closed_tabs.drain(..overflow);
+        }
         if let BrowserTab::Session { ref session_id } = removed {
             self.unread_tabs.remove(session_id);
             if was_active {
@@ -141,6 +146,75 @@ impl ChatView {
         let len = self.tabs.len() as isize;
         let target = (self.active_tab_index as isize + delta).rem_euclid(len) as usize;
         self.select_tab(target, cx);
+    }
+
+    pub(super) fn select_tab_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let target = if slot >= 8 {
+            self.tabs.len() - 1
+        } else if slot < self.tabs.len() {
+            slot
+        } else {
+            return;
+        };
+        self.select_tab(target, cx);
+    }
+
+    pub(super) fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
+        if self.creating_session {
+            return;
+        }
+        let Some(tab) = self.closed_tabs.pop() else {
+            return;
+        };
+        self.clear_feature_overlays(cx);
+        match tab {
+            BrowserTab::Session { session_id } => {
+                self.switch_session_tab(session_id, true, cx);
+            }
+            BrowserTab::NewTab { harness_id, .. } => {
+                self.begin_session_navigation();
+                self.clear_session_transition(cx);
+                self.save_active_session();
+                let id = self.next_tab_id;
+                self.next_tab_id += 1;
+                let insert_at = if self.tabs.is_empty() {
+                    0
+                } else {
+                    (self.active_tab_index + 1).min(self.tabs.len())
+                };
+                self.tabs.insert(
+                    insert_at,
+                    BrowserTab::NewTab {
+                        id,
+                        harness_id: harness_id.clone(),
+                    },
+                );
+                self.active_tab_index = insert_at;
+                self.activate_tab_harness(&harness_id, cx);
+                self.reset_home_surface(cx);
+            }
+        }
+    }
+
+    pub(super) fn tab_has_unsaved_draft(&self, tab: &BrowserTab, is_active: bool) -> bool {
+        match tab {
+            BrowserTab::Session { session_id } => {
+                if is_active && self.shell.active_session_id.as_deref() == Some(session_id) {
+                    !self.content.trim().is_empty() || self.drafts.get(session_id).is_some()
+                } else {
+                    self.tab_sessions
+                        .get(session_id)
+                        .is_some_and(|state| !state.draft.trim().is_empty())
+                        || self.drafts.get(session_id).is_some()
+                }
+            }
+            BrowserTab::NewTab { .. } => {
+                is_active && self.show_home && !self.content.trim().is_empty()
+            }
+        }
     }
 
     pub(super) fn session_has_pending_approval(&self, session_id: &str) -> bool {
@@ -634,6 +708,7 @@ impl ChatView {
                 && !self.show_notebooks
                 && !self.show_extensions
                 && !self.show_tasks;
+            let has_draft = self.tab_has_unsaved_draft(tab, is_active);
             let (title, agent_id, agent_name, agent_tag, running, needs_approval, unread, tooltip_text) =
                 match tab {
                     BrowserTab::Session { session_id } => {
@@ -815,7 +890,17 @@ impl ChatView {
                             FontWeight::NORMAL
                         })
                         .child(title),
-                );
+                )
+                .when(has_draft, |el| {
+                    el.child(
+                        div()
+                            .debug_selector(move || format!("browser_tab_draft_{idx}"))
+                            .flex_none()
+                            .size(px(5.0))
+                            .rounded_full()
+                            .bg(theme.mockup_text_dim),
+                    )
+                });
 
             if let Some(tag) = agent_tag {
                 tab_el = tab_el.child(

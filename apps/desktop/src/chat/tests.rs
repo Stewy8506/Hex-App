@@ -4143,3 +4143,34 @@
             });
         });
     }
+
+    #[gpui::test]
+    fn tab_slot_shortcuts_reopen_closed_and_draft_dot_work(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.open_new_tab(cx);
+                view.open_new_tab(cx);
+                assert_eq!(view.tabs.len(), 3);
+
+                // Cmd+1 jumps to first tab; Cmd+9 jumps to last tab.
+                view.on_select_tab_1(&shortcuts::SelectTab1, window, cx);
+                assert_eq!(view.active_tab_index, 0);
+                view.on_select_tab_9(&shortcuts::SelectTab9, window, cx);
+                assert_eq!(view.active_tab_index, 2);
+
+                // Draft dot tracks unsaved composer text on the active tab.
+                view.content = "unsaved draft".to_string();
+                assert!(view.tab_has_unsaved_draft(&view.tabs[2], true));
+                assert!(!view.tab_has_unsaved_draft(&view.tabs[0], false));
+
+                // Closing a tab records it; Shift+Cmd+T reopens it.
+                view.close_tab(2, cx);
+                assert_eq!(view.tabs.len(), 2);
+                assert_eq!(view.closed_tabs.len(), 1);
+                view.on_reopen_closed_tab(&shortcuts::ReopenClosedTab, window, cx);
+                assert_eq!(view.tabs.len(), 3);
+                assert!(view.closed_tabs.is_empty());
+            });
+        });
+    }

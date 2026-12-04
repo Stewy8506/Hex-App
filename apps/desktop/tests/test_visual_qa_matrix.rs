@@ -244,5 +244,10 @@ async fn test_qa_matrix_themes_density_and_large_text_variants(cx: &mut TestAppC
         });
         assert_bounds_inside(vc, "session_header", 1280.0, 800.0);
         assert_bounds_inside(vc, "session_feed_incoming", 1280.0, 800.0);
+
+        // Minimum supported window size (900x600) keeps header, feed, and extra-large text inside viewport.
+        vc.simulate_resize(size(px(900.0), px(600.0)));
+        assert_bounds_inside(vc, "session_header", 900.0, 600.0);
+        assert_bounds_inside(vc, "session_feed_incoming", 900.0, 600.0);
     }
 }

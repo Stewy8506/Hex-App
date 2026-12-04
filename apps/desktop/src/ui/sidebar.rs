@@ -1779,6 +1779,39 @@ impl SidebarView {
                         ));
                     }
                     project_list = project_list.child(children_box);
+                } else if open_progress > 0.01
+                    && project_sessions.is_empty()
+                    && self.session_list.search_query.is_empty()
+                {
+                    let mut empty_row = div()
+                        .id(SharedString::from(format!("sidebar_proj_empty_{}", project.id)))
+                        .debug_selector({
+                            let id = project.id.clone();
+                            move || format!("sidebar_proj_empty_{id}")
+                        })
+                        .w_full()
+                        .h(px(SESSION_ROW_HEIGHT))
+                        .pl(px(SESSION_ROW_INDENT))
+                        .pr(px(ROW_PADDING_X))
+                        .rounded(px(ROW_RADIUS))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_dim)
+                        .child("No chats yet — start one");
+                    if is_active {
+                        if let Some(on_new_chat) = &handlers.on_new_chat {
+                            let on_new_chat = on_new_chat.clone();
+                            empty_row = empty_row
+                                .cursor_pointer()
+                                .hover(|s| {
+                                    s.bg(theme.mockup_row_hover).text_color(theme.mockup_text)
+                                })
+                                .on_click(move |event, window, cx| on_new_chat(event, window, cx));
+                        }
+                    }
+                    project_list = project_list.child(empty_row);
                 }
             }
 

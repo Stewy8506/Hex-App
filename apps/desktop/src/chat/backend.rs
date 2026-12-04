@@ -1665,6 +1665,7 @@ impl ChatView {
                 risk_level,
                 command,
                 description,
+                cx,
             );
             return;
         }
@@ -1698,6 +1699,7 @@ impl ChatView {
                 "R3".to_string(),
                 command,
                 description,
+                cx,
             );
             return;
         }
@@ -2126,6 +2128,7 @@ impl ChatView {
         risk_level: String,
         command: String,
         description: Option<String>,
+        cx: &mut Context<Self>,
     ) {
         let owns_request = self.shell.active_session_id.as_deref() == Some(session_id.as_str())
             || self.cached_session_exists(&session_id);
@@ -2143,7 +2146,14 @@ impl ChatView {
         if let Some(desc) = description.clone() {
             modal = modal.with_description(desc);
         }
+        let queued_behind_modal = self.shell.active_modal.is_open();
         self.shell.open_approval(modal);
+        if queued_behind_modal {
+            self.show_toast(
+                format!("Approval queued ({tool_name}) — check Needs you"),
+                cx,
+            );
+        }
         self.notify_approval_needed(&tool_name, &command, description.as_deref());
 
         let summary_source = if command.trim().is_empty() {
