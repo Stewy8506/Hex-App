@@ -155,17 +155,29 @@ impl ChatView {
     /// and the reasoning/tool disclosures. Built per render because they
     /// capture message state and the weak entity handle.
     pub(super) fn show_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_toast_with(message.into(), false, cx);
+    }
+
+    /// Shows an error toast. Errors dwell longer so they can be read.
+    pub(super) fn show_toast_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_toast_with(message.into(), true, cx);
+    }
+
+    fn show_toast_with(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
         self.toast_generation = self.toast_generation.wrapping_add(1);
         let gen = self.toast_generation;
-        self.toast_message = Some(message.into());
+        self.toast_message = Some(message);
+        self.toast_is_error = is_error;
         cx.notify();
+        let dwell = if is_error { 6_500 } else { 3_200 };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(1800))
+                .timer(Duration::from_millis(dwell))
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.toast_generation == gen {
                     view.toast_message = None;
+                    view.toast_is_error = false;
                     cx.notify();
                 }
             });
@@ -553,8 +565,10 @@ impl ChatView {
         let send_values = send.values(cx);
         let send_background: Hsla = if running {
             theme.rose_fg().into()
-        } else {
+        } else if can_send {
             rgb(0x2a2a2a).into()
+        } else {
+            theme.mockup_track.into()
         };
 
         // Toolbar (mockup gap 8): attach, model pill, spacer, send. Attach
@@ -734,7 +748,14 @@ impl ChatView {
                     motion::press_feedback(
                         div()
                             .id("composer_send")
-                            .debug_selector(|| "composer_send".into()),
+                            .debug_selector(|| "composer_send".into())
+                            .tooltip(text_tooltip(if running {
+                                "Stop turn"
+                            } else if can_send {
+                                "Send message"
+                            } else {
+                                "Type a message to send"
+                            })),
                         send,
                         cx,
                     ),

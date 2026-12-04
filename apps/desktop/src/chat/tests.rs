@@ -3921,3 +3921,168 @@
         });
         assert!(vc.debug_bounds("home_transition_stage").is_some());
     }
+
+    #[gpui::test]
+    fn native_window_title_tracks_active_session_and_project(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                // Default Home with no active project falls back to app name.
+                view.show_home = true;
+                view.shell.sidebar.active_project_path = None;
+                view.shell.sidebar.projects.clear();
+                assert_eq!(view.native_window_title(), "HEX Desktop");
+
+                // Home with an active project shows "<Project> — HEX Desktop".
+                view.shell.sidebar.active_project_path = Some("/tmp/alpha".to_string());
+                view.shell.sidebar.projects.push(SidebarProject {
+                    id: "proj-alpha".to_string(),
+                    name: "Alpha".to_string(),
+                    path: "/tmp/alpha".to_string(),
+                    stack: "Rust".to_string(),
+                    is_cloud: false,
+                });
+                assert_eq!(view.native_window_title(), "Alpha — HEX Desktop");
+
+                // Active session tab formats "<Session> — <Project>".
+                view.show_home = false;
+                view.tabs = vec![BrowserTab::Session {
+                    session_id: "sess-1".to_string(),
+                }];
+                view.active_tab_index = 0;
+                view.shell.sidebar.session_list.sessions = vec![SessionItem {
+                    id: "sess-1".to_string(),
+                    title: "Fix shortcut convention".to_string(),
+                    created_at: None,
+                    updated_at: None,
+                    is_pinned: false,
+                    is_archived: false,
+                    message_count: 2,
+                    model_name: None,
+                    cwd: None,
+                    title_is_explicit: true,
+                    is_cloud: false,
+                    owner_agent: None,
+                }];
+                assert_eq!(
+                    view.native_window_title(),
+                    "Fix shortcut convention — Alpha"
+                );
+
+                // Startup notice sets both feed notice and error toast.
+                view.show_startup_notice("Preferences backup kept".to_string(), cx);
+                assert_eq!(
+                    view.toast_message.as_deref(),
+                    Some("Preferences backup kept")
+                );
+                assert!(view.toast_is_error);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn close_and_quit_guard_prompts_while_turn_runs_and_dismisses_on_escape(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.tabs = vec![
+                    BrowserTab::Session {
+                        session_id: "ses_run".to_string(),
+                    },
+                    BrowserTab::NewTab {
+                        id: 2,
+                        harness_id: "hex".to_string(),
+                    },
+                ];
+                view.active_tab_index = 0;
+                view.running_turns.insert("ses_run".to_string());
+
+                // Closing a running tab prompts with ConfirmClose instead of dropping the turn.
+                view.on_close_tab(&shortcuts::CloseTab, window, cx);
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::ConfirmClose(CloseConfirmModal {
+                        target: CloseConfirmTarget::CloseTab(0),
+                        running_count: 1,
+                        ..
+                    })
+                ));
+                assert_eq!(view.tabs.len(), 2);
+
+                // Escape cancels and keeps the tab + running turn intact.
+                assert!(view.handle_modal_key("escape", cx));
+                assert_eq!(view.shell.active_modal, ActiveModal::None);
+                assert_eq!(view.tabs.len(), 2);
+                assert!(view.running_turns.contains("ses_run"));
+
+                // CloseWindow while running prompts instead of removing the window.
+                view.on_close_window(&CloseWindow, window, cx);
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::ConfirmClose(CloseConfirmModal {
+                        target: CloseConfirmTarget::CloseWindow,
+                        running_count: 1,
+                        ..
+                    })
+                ));
+                assert!(view.handle_modal_key("escape", cx));
+
+                // Quit while running prompts instead of quitting the app.
+                view.on_quit(&Quit, window, cx);
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::ConfirmClose(CloseConfirmModal {
+                        target: CloseConfirmTarget::Quit,
+                        running_count: 1,
+                        ..
+                    })
+                ));
+
+                // Confirming CloseTab via Enter cancels that session's running turn and closes the tab.
+                view.shell.dismiss_modal();
+                view.on_close_tab(&shortcuts::CloseTab, window, cx);
+                assert!(view.handle_modal_key("right", cx));
+                assert!(view.handle_modal_key("enter", cx));
+                assert_eq!(view.shell.active_modal, ActiveModal::None);
+                assert_eq!(view.tabs.len(), 1);
+                assert!(!view.running_turns.contains("ses_run"));
+            });
+        });
+        vc.run_until_parked();
+        vc.read(|app| assert!(!app.windows().is_empty()));
+    }
+
+    #[gpui::test]
+    fn request_remove_project_requires_second_click_confirm(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.shell.sidebar.projects.push(SidebarProject {
+                    id: "p1".to_string(),
+                    name: "Beta".to_string(),
+                    path: "/tmp/beta".to_string(),
+                    stack: "Rust".to_string(),
+                    is_cloud: false,
+                });
+
+                // First click arms removal and shows a toast without removing.
+                view.request_remove_project("/tmp/beta".to_string(), cx);
+                assert_eq!(view.pending_project_remove.as_deref(), Some("/tmp/beta"));
+                assert_eq!(view.shell.sidebar.projects.len(), 1);
+                assert!(
+                    view.toast_message
+                        .as_deref()
+                        .is_some_and(|msg| msg.contains("Beta")),
+                    "expected toast naming Beta, got {:?}",
+                    view.toast_message
+                );
+
+                // Second click disarms and attempts removal (offline shows error toast).
+                view.request_remove_project("/tmp/beta".to_string(), cx);
+                assert_eq!(view.pending_project_remove, None);
+                assert!(view.toast_is_error);
+            });
+        });
+    }

@@ -784,7 +784,8 @@ impl SendButton {
     }
 
     pub fn render_with_background(&self, bg_color: Hsla) -> Div {
-        div()
+        let enabled = self.is_streaming || self.can_send;
+        let mut button = div()
             .w(px(36.0))
             .h(px(36.0))
             .flex()
@@ -792,7 +793,6 @@ impl SendButton {
             .justify_center()
             .rounded_full()
             .bg(bg_color)
-            .cursor_pointer()
             .child(
                 // Mockup: 16px stroke arrow-up (#cfcfcf), stop glyph while streaming.
                 if self.is_streaming {
@@ -808,7 +808,13 @@ impl SendButton {
                         .justify_center()
                         .child(icon_svg("arrow-up", 16.0).text_color(rgb(0xcfcfcf)))
                 },
-            )
+            );
+        if enabled {
+            button = button.cursor_pointer();
+        } else {
+            button = button.opacity(0.45).cursor_default();
+        }
+        button
     }
 }
 

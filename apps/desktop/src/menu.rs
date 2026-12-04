@@ -2,7 +2,7 @@
 //!
 //! Provides the standard macOS menu structure matching Apple HIG and Hermes Desktop:
 //! - App Menu: About, Preferences (⌘,), Hide (⌘H), Quit (⌘Q)
-//! - File Menu: New Chat (⌘N), Close Window (⌘W)
+//! - File Menu: New Window (⇧⌘N), New Chat (⌘N), Close Window (⇧⌘W) (`⌘W` closes active tab)
 //! - Edit Menu: Undo (⌘Z), Redo (⇧⌘Z), Cut (⌘X), Copy (⌘C), Paste (⌘V), Select All (⌘A)
 //! - View Menu: Toggle Sidebar (⌘B), Command Palette (⌘K)
 

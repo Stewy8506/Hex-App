@@ -1,12 +1,14 @@
 //! Durable per-session composer drafts persisted to `drafts.json`.
 //!
-//! Drafts are disposable local state: corrupt files fall back to empty, empty
-//! drafts are never stored, and writes go through a temporary sibling file so
-//! a crash mid-flush cannot truncate the previous revision.
+//! Corrupt files are backed up aside as `drafts.json.corrupt-<unix-seconds>`
+//! before falling back to empty, empty drafts are never stored, and writes go
+//! through a temporary sibling file so a crash mid-flush cannot truncate the
+//! previous revision.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +20,7 @@ const DRAFT_ENTRY_RETAIN: usize = 128;
 /// so an accidental paste of a huge log cannot bloat `drafts.json`.
 const DRAFT_PERSIST_LIMIT: usize = 256 * 1024;
 
-/// Human-facing size of [`DRAFT_PERSIST_LIMIT`] for UI notices.
+/// Human-facing size of [`persist_limit`] for UI notices.
 pub fn persist_limit_display() -> String {
     if DRAFT_PERSIST_LIMIT % 1024 == 0 {
         format!("{} KB", DRAFT_PERSIST_LIMIT / 1024)
@@ -62,9 +64,21 @@ impl DraftStore {
     fn load_from(path: Option<PathBuf>) -> Self {
         let entries = path
             .as_deref()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<DraftFile>(&bytes).ok())
-            .map(|file| file.drafts)
+            .and_then(|path| match fs::read(path) {
+                Ok(bytes) => match serde_json::from_slice::<DraftFile>(&bytes) {
+                    Ok(file) => Some(file.drafts),
+                    Err(error) => {
+                        if let Some(backup) = backup_corrupt_drafts(path) {
+                            log::warn!(
+                                "corrupt drafts file moved to {} ({error})",
+                                backup.display()
+                            );
+                        }
+                        None
+                    }
+                },
+                Err(_) => None,
+            })
             .unwrap_or_default();
         Self {
             path,
@@ -203,6 +217,19 @@ impl DraftStore {
     }
 }
 
+fn backup_corrupt_drafts(path: &Path) -> Option<PathBuf> {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let file_name = path.file_name()?.to_string_lossy();
+    let mut candidate = path.with_file_name(format!("{file_name}.corrupt-{stamp}"));
+    let mut suffix = 1u32;
+    while candidate.exists() {
+        candidate = path.with_file_name(format!("{file_name}.corrupt-{stamp}-{suffix}"));
+        suffix = suffix.saturating_add(1);
+    }
+    fs::rename(path, &candidate).ok()?;
+    Some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +273,17 @@ mod tests {
         fs::write(&path, b"not json").expect("write corrupt drafts");
         let mut store = DraftStore::load_from(Some(path));
         assert_eq!(store.get("session-a"), None);
+        let backups: Vec<_> = fs::read_dir(directory.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("drafts.json.corrupt-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "corrupt drafts file must be backed up");
         assert!(store.set("session-a", "recovered"));
         store.flush().expect("flush over corrupt file");
         assert_eq!(

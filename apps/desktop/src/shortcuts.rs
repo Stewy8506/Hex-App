@@ -198,7 +198,7 @@ impl ShortcutId {
             Self::ToggleSidebar => "secondary-b",
             Self::ToggleRightSidebar => "secondary-shift-b",
             Self::OpenSettings => "secondary-,",
-            Self::CloseWindow => "secondary-w",
+            Self::CloseWindow => "secondary-shift-w",
             Self::Quit => "secondary-q",
             Self::Hide => "secondary-h",
         }
@@ -322,6 +322,10 @@ const FIXED_KEYBINDINGS: &[(&str, &str)] = &[
     ("secondary-shift-j", "Background processes"),
     ("secondary-shift-k", "Quick ask"),
     ("secondary-shift-n", "New window"),
+    ("secondary-t", "New tab"),
+    ("secondary-w", "Close tab"),
+    ("ctrl-tab", "Next tab"),
+    ("ctrl-shift-tab", "Previous tab"),
 ];
 
 /// Returns the conflicting action label if `source` collides with fixed editing keys or another shortcut.
@@ -460,7 +464,7 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-t", NewTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("secondary-shift-w", CloseTab, None),
+        KeyBinding::new("secondary-w", CloseTab, None),
     ];
     #[cfg(target_os = "windows")]
     {
@@ -617,5 +621,18 @@ mod tests {
             keybind_conflict(ShortcutId::CommandPalette, "secondary-n", &overrides).as_deref(),
             Some("New chat")
         );
+        assert_eq!(
+            keybind_conflict(ShortcutId::CommandPalette, "secondary-w", &overrides).as_deref(),
+            Some("Close tab")
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn close_tab_and_close_window_follow_platform_convention() {
+        let bindings = desktop_keybindings(&DesktopPreferences::default());
+        assert!(binds(&bindings, "CloseTab", "secondary-w"));
+        assert!(!binds(&bindings, "CloseTab", "secondary-shift-w"));
+        assert!(binds(&bindings, "CloseWindow", "secondary-shift-w"));
+        assert!(!binds(&bindings, "CloseWindow", "secondary-w"));
     }
 }

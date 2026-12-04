@@ -5,10 +5,108 @@ impl ChatView {
     // Action handlers
     // ------------------------------------------------------------------
 
-    pub(super) fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+    fn active_work_counts_for_window(&self) -> (usize, usize) {
+        (self.running_turns.len(), self.pending_approval_count())
+    }
+
+    pub(super) fn pending_approvals_for_session(&self, session_id: &str) -> usize {
+        let active = matches!(
+            &self.shell.active_modal,
+            ActiveModal::Approval(modal) if modal.session_id.as_deref() == Some(session_id)
+        ) as usize;
+        let queued = self
+            .shell
+            .modal_queue
+            .iter()
+            .filter(|modal| {
+                matches!(
+                    modal,
+                    ActiveModal::Approval(approval)
+                        if approval.session_id.as_deref() == Some(session_id)
+                )
+            })
+            .count();
+        active + queued
+    }
+
+    pub(super) fn execute_close_confirm(
+        &mut self,
+        target: CloseConfirmTarget,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell.dismiss_modal();
+        match target {
+            CloseConfirmTarget::CloseTab(index) => {
+                if let Some(BrowserTab::Session { session_id }) = self.tabs.get(index).cloned() {
+                    if self.running_turns.remove(&session_id) {
+                        self.cancel_session_background(session_id.clone());
+                    }
+                    self.shell.dismiss_approvals_for_session(&session_id);
+                }
+                self.close_tab(index, cx);
+            }
+            CloseConfirmTarget::CloseWindow => {
+                let running: Vec<String> = self.running_turns.drain().collect();
+                for session_id in running {
+                    self.cancel_session_background(session_id);
+                }
+                self.fold_queues_into_drafts();
+                self.flush_drafts();
+                if let Some(window) = window {
+                    window.remove_window();
+                } else {
+                    self.pending_close_window = true;
+                    cx.notify();
+                }
+            }
+            CloseConfirmTarget::Quit => {
+                let running: Vec<String> = self.running_turns.drain().collect();
+                for session_id in running {
+                    self.cancel_session_background(session_id);
+                }
+                self.fold_queues_into_drafts();
+                self.flush_drafts();
+                cx.quit();
+            }
+        }
+    }
+
+    pub(super) fn on_close_window(
+        &mut self,
+        _: &CloseWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (running_count, pending_approvals) = self.active_work_counts_for_window();
+        if running_count > 0 || pending_approvals > 0 {
+            self.shell.open_confirm_close(CloseConfirmModal::new(
+                CloseConfirmTarget::CloseWindow,
+                running_count,
+                pending_approvals,
+            ));
+            cx.notify();
+            return;
+        }
         self.fold_queues_into_drafts();
         self.flush_drafts();
         window.remove_window();
+    }
+
+    pub(super) fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        let (running_count, pending_approvals) = self.active_work_counts_for_window();
+        if running_count > 0 || pending_approvals > 0 {
+            self.shell.open_confirm_close(CloseConfirmModal::new(
+                CloseConfirmTarget::Quit,
+                running_count,
+                pending_approvals,
+            ));
+            cx.notify();
+            return;
+        }
+        self.fold_queues_into_drafts();
+        self.flush_drafts();
+        cx.quit();
     }
 
     pub(super) fn on_about(&mut self, _: &About, _: &mut Window, cx: &mut Context<Self>) {
@@ -96,8 +194,17 @@ impl ChatView {
         self.cycle_tab(-1, cx);
     }
 
-    pub(super) fn on_close_tab(&mut self, _: &shortcuts::CloseTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab(self.active_tab_index, cx);
+    pub(super) fn on_close_tab(
+        &mut self,
+        _: &shortcuts::CloseTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.len() <= 1 {
+            self.on_close_window(&CloseWindow, window, cx);
+            return;
+        }
+        self.request_close_tab(self.active_tab_index, cx);
     }
 
     pub(super) fn on_toggle_palette(

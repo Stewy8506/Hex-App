@@ -109,9 +109,10 @@ use crate::ui::modals::settings::{
 };
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
-    popover_geometry, render_about_with_context, render_modal_container, render_popover_container,
-    render_top_popover_container, top_left_popover_geometry, AccountModal, ActiveModal,
-    BranchAction, BranchActionHandler, BranchPickerModal, CreateProjectAction,
+    popover_geometry, render_about_with_context, render_close_confirm, render_modal_container,
+    render_popover_container, render_top_popover_container, top_left_popover_geometry,
+    AccountModal, ActiveModal, BranchAction, BranchActionHandler, BranchPickerModal,
+    CloseConfirmHandler, CloseConfirmModal, CloseConfirmTarget, CreateProjectAction,
     CreateProjectActionHandler, CreateProjectModal, ExtensionsHandler, ExtensionsInteraction,
     ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ProjectAction, ProjectActionHandler,
     ProjectPickerModal, ProjectPickerRow, ToolApprovalModal, PROJECT_PICKER_WIDTH,
@@ -394,6 +395,19 @@ pub fn open_chat_window(
     workspace: PathBuf,
     preferences: DesktopPreferences,
 ) -> anyhow::Result<WindowHandle<ChatView>> {
+    open_chat_window_with_notice(cx, bridge, rt, workspace, preferences, None)
+}
+
+/// Open the real chat window, surfacing an optional startup notice (for example
+/// when corrupt preferences were backed up and reset to defaults).
+pub fn open_chat_window_with_notice(
+    cx: &mut App,
+    bridge: AcpBridge,
+    rt: Handle,
+    workspace: PathBuf,
+    preferences: DesktopPreferences,
+    startup_notice: Option<String>,
+) -> anyhow::Result<WindowHandle<ChatView>> {
     cx.set_global(HermesTheme::configured_with_text_scale(
         preferences.theme,
         preferences.density,
@@ -407,7 +421,15 @@ pub fn open_chat_window(
     let bounds = cx
         .primary_display()
         .map(|display| config.centered_on_display(display.bounds()));
-    let handle = spawn_chat_window(cx, bridge, rt, workspace, preferences, bounds)?;
+    let handle = spawn_chat_window(
+        cx,
+        bridge,
+        rt,
+        workspace,
+        preferences,
+        bounds,
+        startup_notice,
+    )?;
     cx.activate(true);
     Ok(handle)
 }
@@ -421,6 +443,7 @@ fn spawn_chat_window(
     workspace: PathBuf,
     preferences: DesktopPreferences,
     bounds: Option<Bounds<Pixels>>,
+    startup_notice: Option<String>,
 ) -> anyhow::Result<WindowHandle<ChatView>> {
     let config = WindowConfig::default();
     let options = config.window_options(bounds);
@@ -434,7 +457,12 @@ fn spawn_chat_window(
                 cx,
             )
         });
-        view.update(cx, |view, cx| view.start_backend(cx));
+        view.update(cx, |view, cx| {
+            view.start_backend(cx);
+            if let Some(notice) = startup_notice.clone() {
+                view.show_startup_notice(notice, cx);
+            }
+        });
         window.activate_window();
         view
     })
@@ -866,6 +894,9 @@ pub struct ChatView {
     workspace: PathBuf,
     preferences: DesktopPreferences,
     persist_preferences: bool,
+    /// Project path armed by the first click on its remove control; the second
+    /// click confirms removal. Prevents one-click destructive project removal.
+    pending_project_remove: Option<String>,
 
     sessions: lru::LruCache<String, SessionState>,
     /// Open background tabs kept pinned outside the LRU so parallel agents
@@ -1134,6 +1165,12 @@ pub struct ChatView {
     /// Transient toast notification message + generation counter.
     toast_message: Option<String>,
     toast_generation: u64,
+    /// Whether the current toast reports an error (longer dwell, error styling).
+    toast_is_error: bool,
+    /// Last native window title pushed to the platform, to avoid redundant updates.
+    last_window_title: Option<String>,
+    /// Deferred `window.remove_window()` triggered from modal keyboard confirm.
+    pending_close_window: bool,
     /// True when the user scrolled up away from the bottom of the feed.
     feed_scrolled_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
     feed_scroll_anim: Option<(f32, f32)>,
@@ -1424,7 +1461,7 @@ impl ChatView {
                 on_remove_project: Some({
                     let weak = weak.clone();
                     Rc::new(move |path, _, _, cx| {
-                        weak.update(cx, |this, cx| this.remove_project(path, cx)).ok();
+                        weak.update(cx, |this, cx| this.request_remove_project(path, cx)).ok();
                     })
                 }),
                 on_account: Some({
@@ -1496,6 +1533,7 @@ impl ChatView {
             workspace,
             preferences,
             persist_preferences,
+            pending_project_remove: None,
             sessions: lru::LruCache::new(
                 NonZeroUsize::new(SESSION_CACHE_CAPACITY)
                     .expect("session cache capacity must be non-zero"),
@@ -1633,6 +1671,9 @@ impl ChatView {
             connection_popup_generation: 0,
             toast_message: None,
             toast_generation: 0,
+            toast_is_error: false,
+            last_window_title: None,
+            pending_close_window: false,
             feed_scrolled_up,
             feed_scroll_anim: None,
             action_bar_handlers: Rc::new(std::cell::RefCell::new(HashMap::new())),
@@ -3590,6 +3631,7 @@ impl ChatView {
             self.workspace.clone(),
             self.preferences.clone(),
             Some(bounds),
+            None,
         ) {
             self.shell
                 .feed
@@ -8052,8 +8094,63 @@ fn compute_git_diff_stats(ws: &std::path::Path) -> (usize, usize) {
     )
 }
 
+impl ChatView {
+    /// Surfaces a startup warning (such as corrupt-preferences recovery) both
+    /// as an error toast and as a persistent feed notice.
+    pub(super) fn show_startup_notice(&mut self, notice: String, cx: &mut Context<Self>) {
+        self.shell.feed.add_system_notice(notice.clone());
+        self.show_toast_error(notice, cx);
+    }
+
+    /// Title shown in Mission Control, the window switcher, and the title bar.
+    /// Prefers the active session title, then the active project, then the app name.
+    fn native_window_title(&self) -> String {
+        let session_title = match self.tabs.get(self.active_tab_index) {
+            Some(BrowserTab::Session { session_id }) if !self.show_home => self
+                .shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .find(|session| &session.id == session_id)
+                .map(|session| session.title.trim().to_string())
+                .filter(|title| !title.is_empty()),
+            _ => None,
+        };
+        let project_name = self
+            .shell
+            .sidebar
+            .active_project_path
+            .as_deref()
+            .and_then(|path| {
+                self.shell
+                    .sidebar
+                    .projects
+                    .iter()
+                    .find(|project| project.path == path)
+            })
+            .map(|project| project.name.clone())
+            .filter(|name| !name.trim().is_empty());
+        match (session_title, project_name) {
+            (Some(title), Some(project)) => format!("{title} — {project}"),
+            (Some(title), None) => title,
+            (None, Some(project)) => format!("{project} — HEX Desktop"),
+            (None, None) => "HEX Desktop".to_string(),
+        }
+    }
+}
+
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_close_window {
+            self.pending_close_window = false;
+            window.remove_window();
+        }
+        let native_title = self.native_window_title();
+        if self.last_window_title.as_deref() != Some(native_title.as_str()) {
+            window.set_window_title(&native_title);
+            self.last_window_title = Some(native_title);
+        }
         self.sync_nav_history();
         self.update_window_activation(window.is_window_active());
         // Phase 3: badge + bell reflect the live approval queue every frame
@@ -8108,6 +8205,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_open_quick_ask))
             .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_close_window))
+            .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_about))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
@@ -8427,17 +8525,28 @@ impl Render for ChatView {
             root = root.child(modal);
         }
         if let Some(toast) = self.toast_message.clone() {
+            let is_error = self.toast_is_error;
+            let (icon, icon_color) = if is_error {
+                ("x", theme.rose_fg())
+            } else {
+                ("check", theme.sage_fg())
+            };
             root = root.child(
                 div()
                     .absolute()
                     .bottom(px(20.0))
                     .right(px(20.0))
+                    .max_w(px(420.0))
                     .px(px(12.0))
                     .py(px(7.0))
                     .rounded(px(8.0))
                     .bg(theme.mockup_surface)
                     .border_1()
-                    .border_color(theme.mockup_border_strong)
+                    .border_color(if is_error {
+                        theme.rose_fg()
+                    } else {
+                        theme.mockup_border_strong
+                    })
                     .shadow_md()
                     .flex()
                     .flex_row()
@@ -8445,7 +8554,7 @@ impl Render for ChatView {
                     .gap(px(6.0))
                     .text_size(px(12.5))
                     .text_color(theme.mockup_text)
-                    .child(crate::ui::icon_svg("check", 13.0).text_color(theme.sage_fg()))
+                    .child(crate::ui::icon_svg(icon, 13.0).text_color(icon_color))
                     .child(toast),
             );
         }
@@ -9072,6 +9181,23 @@ impl ChatView {
                 let ws = (!self.workspace.as_os_str().is_empty())
                     .then(|| self.workspace.to_string_lossy().to_string());
                 render_about_with_context(theme, ws.as_deref(), self.server_version.as_deref())
+            }
+            ActiveModal::ConfirmClose(modal) => {
+                let view = cx.entity().downgrade();
+                let target = modal.target;
+                let on_action: CloseConfirmHandler =
+                    std::rc::Rc::new(move |proceed, _event, window, cx| {
+                        view.update(cx, |this, cx| {
+                            if proceed {
+                                this.execute_close_confirm(target, Some(window), cx);
+                            } else {
+                                this.shell.dismiss_modal();
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    });
+                render_close_confirm(modal, theme, motion, &on_action)
             }
             ActiveModal::AgentPicker(modal) => {
                 let view = cx.entity().downgrade();

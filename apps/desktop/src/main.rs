@@ -4,7 +4,7 @@
 
 use gpui::*;
 use hex_desktop::acp_bridge::AcpBridge;
-use hex_desktop::chat::{app_runtime, init_app, open_chat_window};
+use hex_desktop::chat::{app_runtime, init_app, open_chat_window_with_notice};
 use hex_desktop::preferences::{resolve_startup_workspace, DesktopPreferences};
 
 /// Filesystem asset source so `svg().path("icons/…")` resolves against the
@@ -82,10 +82,11 @@ fn main() {
             .nth(1)
             .map(std::path::PathBuf::from);
         let cwd = std::env::current_dir().ok();
-        let prefs = DesktopPreferences::load().unwrap_or_else(|error| {
-            eprintln!("{error}; using default desktop preferences");
-            DesktopPreferences::default()
-        });
+        let (prefs, startup_notice) = DesktopPreferences::load_with_notice();
+        if let Some(ref notice) = startup_notice {
+            log::warn!("{notice}");
+            eprintln!("{notice}");
+        }
         let resolved = resolve_startup_workspace(cli_workspace, cwd, &prefs);
         let (bridge, workspace) = match resolved {
             Some(ws) => (AcpBridge::with_workspace(ws.clone()), ws),
@@ -93,7 +94,9 @@ fn main() {
         };
         let rt = app_runtime().handle().clone();
 
-        if let Err(err) = open_chat_window(cx, bridge, rt, workspace, prefs) {
+        if let Err(err) =
+            open_chat_window_with_notice(cx, bridge, rt, workspace, prefs, startup_notice)
+        {
             eprintln!("HEX Desktop failed to open its window: {err}");
         }
     });

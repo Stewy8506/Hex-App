@@ -38,12 +38,22 @@ pub use hex_harness::{
     HarnessEvent as AcpEvent, HarnessEventBus as AcpEventBus, HarnessKind,
 };
 
+/// Explicit connection lifecycle state exposed to the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionState {
+    Disconnected,
+    Connecting,
+    Connected,
+    Reconnecting,
+}
+
 /// ACP client bridge connecting the desktop cockpit to `harness_core`.
 #[derive(Clone)]
 pub struct AcpBridge {
     client: Arc<Mutex<Option<AcpClient>>>,
     event_tx: AcpEventBus,
     is_connected: Arc<AtomicBool>,
+    state: Arc<std::sync::Mutex<ConnectionState>>,
     workspace_root: Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 
@@ -75,6 +85,7 @@ impl AcpBridge {
             client: Arc::new(Mutex::new(None)),
             event_tx: AcpEventBus::default(),
             is_connected: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(std::sync::Mutex::new(ConnectionState::Disconnected)),
             workspace_root: Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -85,6 +96,7 @@ impl AcpBridge {
             client: Arc::new(Mutex::new(None)),
             event_tx: AcpEventBus::default(),
             is_connected: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(std::sync::Mutex::new(ConnectionState::Disconnected)),
             workspace_root: Arc::new(std::sync::Mutex::new(Some(workspace_root.into()))),
         }
     }
@@ -115,6 +127,20 @@ impl AcpBridge {
     /// Check whether the bridge is actively connected.
     pub fn is_connected(&self) -> bool {
         self.is_connected.load(Ordering::SeqCst)
+    }
+
+    /// Current connection lifecycle state.
+    pub fn connection_state(&self) -> ConnectionState {
+        self.state
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(ConnectionState::Disconnected)
+    }
+
+    fn set_connection_state(&self, next: ConnectionState) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = next;
+        }
     }
 
     /// Check an optional feature advertised by the connected runtime.
@@ -209,13 +235,17 @@ impl AcpBridge {
         let mut closed_rx = client.subscribe_closed();
         let event_tx = self.event_tx.clone();
         let is_connected = Arc::clone(&self.is_connected);
+        let state = Arc::clone(&self.state);
+        let client_slot = Arc::clone(&self.client);
 
         {
             let mut lock = self.client.lock().await;
             *lock = Some(client);
+            is_connected.store(true, Ordering::SeqCst);
+            if let Ok(mut guard) = state.lock() {
+                *guard = ConnectionState::Connected;
+            }
         }
-
-        is_connected.store(true, Ordering::SeqCst);
         let _ = event_tx.send(AcpEvent::Connected {
             kind: HarnessKind::Hex,
             server_name: server_name.to_string(),
@@ -234,9 +264,16 @@ impl AcpBridge {
         // Authoritative disconnect: fires once when the transport reader ends.
         let close_tx = event_tx.clone();
         let close_connected = Arc::clone(&is_connected);
+        let close_state = Arc::clone(&state);
         tokio::spawn(async move {
             if closed_rx.recv().await.is_ok() {
+                let mut lock = client_slot.lock().await;
+                *lock = None;
                 close_connected.store(false, Ordering::SeqCst);
+                if let Ok(mut guard) = close_state.lock() {
+                    *guard = ConnectionState::Disconnected;
+                }
+                drop(lock);
                 let _ = close_tx.send(AcpEvent::Disconnected {
                     kind: HarnessKind::Hex,
                     reason: "ACP connection closed".to_string(),
@@ -1606,16 +1643,52 @@ impl AcpBridge {
         }
     }
 
+    /// Exponential-backoff reconnect loop that stops after `max_attempts`
+    /// failed connection attempts and returns the last error.
+    pub async fn reconnect_with_attempts(
+        &self,
+        max_delay: Duration,
+        max_attempts: usize,
+    ) -> Result<(), AcpError> {
+        let mut delay = Duration::from_millis(500);
+        let attempts = max_attempts.max(1);
+        let mut last_error = None;
+        self.set_connection_state(ConnectionState::Reconnecting);
+        for _attempt in 0..attempts {
+            if self.is_connected() {
+                self.set_connection_state(ConnectionState::Connected);
+                return Ok(());
+            }
+            tokio::time::sleep(delay).await;
+            // Another path may have reconnected while we slept; never clobber it.
+            if self.is_connected() {
+                self.set_connection_state(ConnectionState::Connected);
+                return Ok(());
+            }
+            match self.connect_auto().await {
+                Ok(()) => return Ok(()),
+                Err(error) => last_error = Some(error),
+            }
+            delay = (delay * 2).min(max_delay);
+        }
+        if !self.is_connected() {
+            self.set_connection_state(ConnectionState::Disconnected);
+        }
+        Err(last_error.unwrap_or(AcpError::ConnectionClosed))
+    }
+
     /// Retry connecting with exponential backoff until the transport is up.
     ///
     /// B28: the caller supervises this loop and re-arms it on every later
     /// disconnect; session recovery happens after it returns.
     pub async fn reconnect_with_backoff(&self, max_delay: Duration) {
         let mut delay = Duration::from_millis(500);
+        self.set_connection_state(ConnectionState::Reconnecting);
         while !self.is_connected() {
             tokio::time::sleep(delay).await;
             // Another path may have reconnected while we slept; never clobber it.
             if self.is_connected() {
+                self.set_connection_state(ConnectionState::Connected);
                 return;
             }
             if self.connect_auto().await.is_ok() {
@@ -2375,5 +2448,76 @@ mod tests {
         let text = bridge.fetch_canonical_final("ses_page", &resp).await.unwrap();
         assert_eq!(text, "inline answer");
         assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_disconnect_clears_client_slot_and_updates_connection_state() {
+        let (bridge, _requests) = bridge_with_history_pages(vec![]).await;
+        assert_eq!(bridge.connection_state(), ConnectionState::Connected);
+        assert!(bridge.is_connected());
+        assert!(bridge.client.lock().await.is_some());
+
+        // Drop the underlying mock server after connect_streams completes.
+        let (client_read, server_write) = tokio::io::duplex(1024);
+        let (server_read, client_write) = tokio::io::duplex(1024);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            if let Ok(Some(line)) = lines.next_line().await {
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "protocolDialect": "hex-private-acp/1",
+                        "hexContractVersion": 1,
+                        "capabilities": {
+                            "session": {
+                                "streaming": true,
+                                "cancel": true,
+                                "history": true
+                            },
+                            "tools": {
+                                "listChanged": false
+                            }
+                        },
+                        "serverInfo": {
+                            "name": "harness_core_mock",
+                            "version": "1.0.0"
+                        }
+                    }
+                });
+                let mut sw = server_write;
+                sw.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+                sw.flush().await.unwrap();
+                let _ = shutdown_rx.await;
+                drop(sw);
+            }
+        });
+
+        let bridge = AcpBridge::new();
+        let mut events = bridge.subscribe();
+        bridge.connect_streams(client_read, client_write).await.unwrap();
+        let _ = shutdown_tx.send(());
+        server.await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while bridge.is_connected() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!bridge.is_connected());
+        assert_eq!(bridge.connection_state(), ConnectionState::Disconnected);
+        assert!(
+            bridge.client.lock().await.is_none(),
+            "client slot must be cleared on disconnect so is_connected and client cannot disagree"
+        );
+        let mut saw_disconnected = false;
+        while let Ok(ev) = events.try_recv() {
+            if matches!(ev, AcpEvent::Disconnected { .. }) {
+                saw_disconnected = true;
+            }
+        }
+        assert!(saw_disconnected);
     }
 }

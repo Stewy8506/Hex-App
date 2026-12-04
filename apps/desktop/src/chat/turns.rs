@@ -1898,6 +1898,24 @@ impl ChatView {
         }
     }
 
+    /// Fires a best-effort cancel RPC for `session_id` without waiting for UI
+    /// updates, used when confirming close/quit while turns are in flight.
+    pub(super) fn cancel_session_background(&self, session_id: String) {
+        if !self.harness.is_hex_session(&session_id) {
+            let adapter = self.harness.adapter_for_session(&session_id);
+            let session =
+                hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id);
+            self.rt.spawn(async move {
+                let _ = adapter.cancel(&session).await;
+            });
+            return;
+        }
+        let bridge = self.bridge.clone();
+        self.rt.spawn(async move {
+            let _ = bridge.cancel_session(&session_id).await;
+        });
+    }
+
     pub(super) fn cancel_turn(&mut self, cx: &mut Context<Self>) {
         if !self.active_turn_running() {
             return;

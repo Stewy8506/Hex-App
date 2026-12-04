@@ -7,7 +7,7 @@
 //! - Model Picker (`model_picker.rs`): Provider-grouped live model catalog.
 //! - Account (`account.rs`): Cloud sign-in, registration, and device revocation.
 //! - Session Actions & Search (`session_actions.rs`): Rename, pin, archive, delete, and search.
-//! - Settings (`settings.rs`): 14-section runtime, tool/skill/provider, and local preference editor.
+//! - Settings (`settings.rs`): 16-section runtime, tool/skill/provider, and local preference editor.
 //! - Shared Input & Buttons (`text_input.rs`): Grapheme-aware modal input and button helpers.
 //! - About (`render_about`): Application identity and version dialog.
 
@@ -112,6 +112,56 @@ pub enum ActiveModal {
     ProjectPicker(ProjectPickerModal),
     /// Create-project form (name + source folder) opened from the picker.
     CreateProject(CreateProjectModal),
+    /// Confirmation before closing a tab/window or quitting while a turn runs.
+    ConfirmClose(CloseConfirmModal),
+}
+
+/// Target action guarded by [`CloseConfirmModal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseConfirmTarget {
+    /// Close the tab at the given index.
+    CloseTab(usize),
+    /// Close the active window.
+    CloseWindow,
+    /// Quit the application.
+    Quit,
+}
+
+/// Confirmation state shown before dropping running turns or pending approvals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseConfirmModal {
+    pub target: CloseConfirmTarget,
+    pub running_count: usize,
+    pub pending_approvals: usize,
+    /// 0 = Cancel ("Keep Running"), 1 = Stop & Proceed.
+    pub selected: usize,
+}
+
+impl CloseConfirmModal {
+    pub fn new(target: CloseConfirmTarget, running_count: usize, pending_approvals: usize) -> Self {
+        Self {
+            target,
+            running_count,
+            pending_approvals,
+            selected: 0,
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self.target {
+            CloseConfirmTarget::CloseTab(_) => "Stop active turn and close tab?",
+            CloseConfirmTarget::CloseWindow => "Stop active work and close window?",
+            CloseConfirmTarget::Quit => "Stop active work and quit HEX?",
+        }
+    }
+
+    pub fn proceed_label(&self) -> &'static str {
+        match self.target {
+            CloseConfirmTarget::CloseTab(_) => "Stop & Close Tab",
+            CloseConfirmTarget::CloseWindow => "Stop & Close Window",
+            CloseConfirmTarget::Quit => "Stop & Quit",
+        }
+    }
 }
 
 impl ActiveModal {
@@ -521,6 +571,131 @@ pub fn render_about_with_context(
                 .text_size(px(11.5))
                 .text_color(theme.mockup_text_dim)
                 .child("Press Enter or Esc to close"),
+        )
+}
+
+/// Callback for [`render_close_confirm`]: `true` to stop active work and proceed, `false` to cancel.
+pub type CloseConfirmHandler =
+    std::rc::Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
+
+/// Renders the [`ActiveModal::ConfirmClose`] confirmation card.
+pub fn render_close_confirm(
+    modal: &CloseConfirmModal,
+    theme: &HermesTheme,
+    motion: ModalMotion<'_>,
+    on_action: &CloseConfirmHandler,
+) -> Div {
+    let mut details = Vec::new();
+    if modal.running_count > 0 {
+        details.push(if modal.running_count == 1 {
+            "1 turn is still running".to_string()
+        } else {
+            format!("{} turns are still running", modal.running_count)
+        });
+    }
+    if modal.pending_approvals > 0 {
+        details.push(if modal.pending_approvals == 1 {
+            "1 approval is waiting for a decision".to_string()
+        } else {
+            format!(
+                "{} approvals are waiting for a decision",
+                modal.pending_approvals
+            )
+        });
+    }
+    let summary = if details.is_empty() {
+        "Active work is still in progress. Drafts will be saved before stopping.".to_string()
+    } else {
+        format!(
+            "{}. Proceeding cancels running work and saves your drafts.",
+            details.join(" and ")
+        )
+    };
+
+    let cancel_handler = on_action.clone();
+    let proceed_handler = on_action.clone();
+
+    let cancel_btn = modal_press(
+        div()
+            .id("close_confirm_cancel")
+            .debug_selector(|| "close_confirm_cancel".into())
+            .px(px(14.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(theme.mockup_pill)
+            .border_1()
+            .border_color(if modal.selected == 0 {
+                theme.focus_ring
+            } else {
+                theme.mockup_border_strong
+            })
+            .text_size(theme.font(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.mockup_text)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.mockup_pill_hover))
+            .on_click(move |event, window, cx| cancel_handler(false, event, window, cx))
+            .child("Keep Running"),
+        "close_confirm_cancel",
+        motion,
+    );
+
+    let proceed_btn = modal_press(
+        div()
+            .id("close_confirm_proceed")
+            .debug_selector(|| "close_confirm_proceed".into())
+            .px(px(14.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(theme.rose_bg)
+            .border_1()
+            .border_color(if modal.selected == 1 {
+                theme.focus_ring
+            } else {
+                theme.rose_fg()
+            })
+            .text_size(theme.font(13.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.rose_fg())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.mockup_diff_del_bg))
+            .on_click(move |event, window, cx| proceed_handler(true, event, window, cx))
+            .child(modal.proceed_label()),
+        "close_confirm_proceed",
+        motion,
+    );
+
+    div()
+        .w(px(440.0))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .px(px(24.0))
+        .py(px(22.0))
+        .child(
+            div()
+                .text_size(theme.font(17.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.mockup_text_bright)
+                .child(modal.title()),
+        )
+        .child(
+            div()
+                .text_size(theme.font(13.5))
+                .text_color(theme.mockup_text_muted)
+                .child(summary),
+        )
+        .child(
+            div()
+                .mt(px(4.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(10.0))
+                .child(cancel_btn)
+                .child(proceed_btn),
         )
 }
 

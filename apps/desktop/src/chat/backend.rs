@@ -439,27 +439,45 @@ impl ChatView {
         self.supervisor_active = true;
         self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
         self.shell.sidebar.provider_status.state = ProviderState::Reconnecting;
+        self.shell
+            .feed
+            .set_reconnect_notice(Some("Connection lost — reconnecting to HEX runtime…".to_string()));
         cx.notify();
 
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let b = bridge.clone();
-            let reconnected = rt
+            let result = rt
                 .spawn(async move {
-                    b.reconnect_with_backoff(Duration::from_secs(30)).await;
+                    b.reconnect_with_attempts(Duration::from_secs(16), 5).await
                 })
-                .await
-                .is_ok();
-            if !reconnected {
-                return;
-            }
+                .await;
             this.update(cx, |view, cx| {
                 view.supervisor_active = false;
-                view.shell
-                    .feed
-                    .add_system_notice("Reconnected to the HEX runtime.");
-                view.recover_session(cx);
+                match result {
+                    Ok(Ok(())) => {
+                        view.shell.feed.set_reconnect_notice(None);
+                        view.shell
+                            .feed
+                            .add_system_notice("Reconnected to the HEX runtime.");
+                        view.recover_session(cx);
+                    }
+                    Ok(Err(error)) => {
+                        view.shell.sidebar.provider_status.state = ProviderState::Offline;
+                        let notice = format!("Disconnected from HEX runtime: {error}");
+                        view.shell.feed.set_reconnect_notice(Some(notice.clone()));
+                        view.shell.feed.add_system_notice(notice.clone());
+                        view.show_toast_error(notice, cx);
+                    }
+                    Err(join_error) => {
+                        view.shell.sidebar.provider_status.state = ProviderState::Offline;
+                        let notice = format!("Reconnect task failed: {join_error}");
+                        view.shell.feed.set_reconnect_notice(Some(notice.clone()));
+                        view.shell.feed.add_system_notice(notice.clone());
+                        view.show_toast_error(notice, cx);
+                    }
+                }
             })
             .ok();
         })
@@ -949,8 +967,30 @@ impl ChatView {
         .detach();
     }
 
+    /// First click arms a project for removal; a second click on the same
+    /// project confirms it. Prevents a single stray click from unregistering a
+    /// project (and losing its place in the sidebar) with no undo.
+    pub(super) fn request_remove_project(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.pending_project_remove.as_deref() == Some(path.as_str()) {
+            self.pending_project_remove = None;
+            self.remove_project(path, cx);
+            return;
+        }
+        let name = self
+            .shell
+            .sidebar
+            .projects
+            .iter()
+            .find(|project| project.path == path)
+            .map(|project| project.name.clone())
+            .unwrap_or_else(|| path.clone());
+        self.pending_project_remove = Some(path);
+        self.show_toast(format!("Click × again to remove “{name}”"), cx);
+    }
+
     pub(super) fn remove_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {
         if !self.bridge.is_connected() {
+            self.show_toast_error("Not connected — the project was not removed.", cx);
             return;
         }
         let bridge = self.bridge.clone();
@@ -959,8 +999,8 @@ impl ChatView {
             let res = rt
                 .spawn(async move { bridge.project_remove(&path_or_id).await })
                 .await;
-            this.update(cx, |view, cx| {
-                if let Ok(Ok(resp)) = res {
+            this.update(cx, |view, cx| match res {
+                Ok(Ok(resp)) => {
                     view.shell.sidebar.projects = resp
                         .projects
                         .iter()
@@ -978,6 +1018,12 @@ impl ChatView {
                     view.shell.sidebar.active_project_is_cloud =
                         view.shell.sidebar.active_project_is_cloud();
                     cx.notify();
+                }
+                Ok(Err(error)) => {
+                    view.show_toast_error(format!("Could not remove project: {error}"), cx);
+                }
+                Err(error) => {
+                    view.show_toast_error(format!("Could not remove project: {error}"), cx);
                 }
             })
             .ok();

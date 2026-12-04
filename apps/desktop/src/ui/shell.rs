@@ -218,6 +218,19 @@ impl AppShell {
         self.push_modal(ActiveModal::About);
     }
 
+    /// Surface a close/quit guard immediately in front of any existing modal.
+    pub fn open_confirm_close(&mut self, modal: crate::ui::modals::CloseConfirmModal) {
+        if matches!(self.active_modal, ActiveModal::ConfirmClose(_)) {
+            self.active_modal = ActiveModal::ConfirmClose(modal);
+            return;
+        }
+        if self.active_modal.is_open() {
+            let previous = std::mem::take(&mut self.active_modal);
+            self.modal_queue.push_front(previous);
+        }
+        self.active_modal = ActiveModal::ConfirmClose(modal);
+    }
+
     /// Open Tool Approval modal.
     ///
     /// B29: a second approval (or any modal opened over an unresolved one) is

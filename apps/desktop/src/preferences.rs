@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -204,12 +205,56 @@ impl DesktopPreferences {
         }
     }
 
+    /// Loads preferences from `path`, renaming any unreadable file aside as
+    /// `preferences.json.corrupt-<unix-seconds>` so the user's setup is never
+    /// destroyed, and returning `(defaults, Some(notice))` for the caller to
+    /// surface.
+    pub fn load_or_recover_from(path: &Path) -> (Self, Option<String>) {
+        match Self::read_from(path) {
+            Ok(preferences) => (preferences, None),
+            Err(error) => {
+                let message = match backup_corrupt_preferences(path) {
+                    Some(backup) => format!(
+                        "Preferences file was unreadable and reset to defaults; backup kept at {}",
+                        backup.display()
+                    ),
+                    None => {
+                        format!("Preferences file was unreadable ({error}); using defaults")
+                    }
+                };
+                (Self::default(), Some(message))
+            }
+        }
+    }
+
+    /// Loads preferences from the OS-specific `preferences.json` path, returning
+    /// defaults plus an optional recovery notice if a corrupt file was backed up.
+    pub fn load_with_notice() -> (Self, Option<String>) {
+        let Some(path) = default_path() else {
+            return (Self::default(), None);
+        };
+        Self::load_or_recover_from(&path)
+    }
+
     /// Loads preferences from the OS-specific `preferences.json` path, returning defaults if absent.
+    ///
+    /// If the file exists but cannot be parsed, the original is renamed aside as
+    /// `preferences.json.corrupt-<unix-seconds>` so the user's setup is never
+    /// destroyed, and the error is returned for the caller to surface.
     pub fn load() -> Result<Self, String> {
         let Some(path) = default_path() else {
             return Ok(Self::default());
         };
-        Self::read_from(&path)
+        match Self::read_from(&path) {
+            Ok(preferences) => Ok(preferences),
+            Err(error) => match backup_corrupt_preferences(&path) {
+                Some(backup) => Err(format!(
+                    "{error}; the unreadable file was kept at {}",
+                    backup.display()
+                )),
+                None => Err(error),
+            },
+        }
     }
 
     /// Saves preferences atomically to the OS-specific `preferences.json` path.
@@ -259,6 +304,21 @@ impl DesktopPreferences {
         }
         Ok(())
     }
+}
+
+/// Renames an unreadable preferences file aside instead of letting the caller
+/// overwrite it with defaults. Returns the backup path when the rename succeeds.
+fn backup_corrupt_preferences(path: &Path) -> Option<PathBuf> {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let file_name = path.file_name()?.to_string_lossy();
+    let mut candidate = path.with_file_name(format!("{file_name}.corrupt-{stamp}"));
+    let mut suffix = 1u32;
+    while candidate.exists() {
+        candidate = path.with_file_name(format!("{file_name}.corrupt-{stamp}-{suffix}"));
+        suffix = suffix.saturating_add(1);
+    }
+    fs::rename(path, &candidate).ok()?;
+    Some(candidate)
 }
 
 fn default_path() -> Option<PathBuf> {
@@ -331,6 +391,54 @@ mod tests {
         fs::write(&path, b"not json").expect("write invalid preferences");
         let error = DesktopPreferences::read_from(&path).expect_err("invalid json");
         assert!(error.contains("could not parse"));
+    }
+
+    #[test]
+    fn corrupt_preferences_are_backed_up_not_destroyed() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("preferences.json");
+        let corrupt_bytes = b"{not valid json!!!";
+        fs::write(&path, corrupt_bytes).expect("write corrupt preferences");
+
+        let (prefs, notice) = DesktopPreferences::load_or_recover_from(&path);
+        assert_eq!(prefs, DesktopPreferences::default());
+        assert!(!path.exists(), "corrupt file should be moved aside");
+
+        let notice = notice.expect("expected recovery notice");
+        assert!(notice.contains("corrupt-"), "notice should cite backup: {notice}");
+
+        let backups: Vec<_> = fs::read_dir(directory.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("preferences.json.corrupt-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one corrupt backup file");
+        assert_eq!(
+            fs::read(&backups[0]).expect("read backup"),
+            corrupt_bytes,
+            "backup must preserve original corrupt bytes"
+        );
+
+        // A second corrupt file in the same second gets a distinct suffix.
+        fs::write(&path, b"{also corrupt").expect("write second corrupt file");
+        let (_prefs, second_notice) = DesktopPreferences::load_or_recover_from(&path);
+        assert!(second_notice.is_some());
+        let backups: Vec<_> = fs::read_dir(directory.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("preferences.json.corrupt-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 2, "second backup must not overwrite first");
     }
 
     #[test]

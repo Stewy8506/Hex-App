@@ -543,7 +543,7 @@ impl ChatView {
                     .await;
                 if let Ok(Err(err)) = res {
                     let _ = this.update(cx, |view, cx| {
-                        view.show_toast(format!("Reasoning effort update failed: {err}"), cx);
+                        view.show_toast_error(format!("Reasoning effort update failed: {err}"), cx);
                     });
                 }
             })
@@ -1887,6 +1887,30 @@ impl ChatView {
                 } else {
                     false
                 }
+            }
+            ActiveModal::ConfirmClose(modal) => match key {
+                "escape" => {
+                    self.shell.dismiss_modal();
+                    cx.notify();
+                    true
+                }
+                "left" | "arrowleft" | "right" | "arrowright" | "tab" | "shift-tab" => {
+                    modal.selected = if modal.selected == 0 { 1 } else { 0 };
+                    cx.notify();
+                    true
+                }
+                "enter" => {
+                    let proceed = modal.selected == 1;
+                    let target = modal.target;
+                    if proceed {
+                        self.execute_close_confirm(target, None, cx);
+                    } else {
+                        self.shell.dismiss_modal();
+                        cx.notify();
+                    }
+                    true
+                }
+                _ => false,
             }
             ActiveModal::AgentPicker(modal) => match key {
                 "escape" => {

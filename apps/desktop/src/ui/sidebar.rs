@@ -826,6 +826,8 @@ impl SidebarView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .cursor_pointer()
+                            .tooltip(crate::ui::pill::text_tooltip("Remove project"))
                             .hover(|s| s.bg(theme.mockup_hover))
                             .child(Self::tinted_icon("x", 11.0, theme.mockup_text_dim));
                         if let Some(on_remove) = &handlers.on_remove_project {

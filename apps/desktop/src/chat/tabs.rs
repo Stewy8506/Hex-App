@@ -63,6 +63,23 @@ impl ChatView {
         }
     }
 
+    pub(super) fn request_close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(BrowserTab::Session { session_id }) = self.tabs.get(index) {
+            let running_count = usize::from(self.running_turns.contains(session_id));
+            let pending_approvals = self.pending_approvals_for_session(session_id);
+            if running_count > 0 || pending_approvals > 0 {
+                self.shell.open_confirm_close(CloseConfirmModal::new(
+                    CloseConfirmTarget::CloseTab(index),
+                    running_count,
+                    pending_approvals,
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        self.close_tab(index, cx);
+    }
+
     pub(super) fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() || self.creating_session {
             return;
@@ -381,7 +398,7 @@ impl ChatView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.close_tab(idx, cx);
+                            this.request_close_tab(idx, cx);
                         }))
                         .child(crate::ui::icon_svg("x", 11.0)),
                 );
@@ -429,7 +446,7 @@ impl ChatView {
                 })
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.close_tab(idx, cx);
+                    this.request_close_tab(idx, cx);
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_tab(idx, cx);
@@ -780,7 +797,7 @@ impl ChatView {
                 })
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.close_tab(idx, cx);
+                    this.request_close_tab(idx, cx);
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_tab(idx, cx);
@@ -833,7 +850,7 @@ impl ChatView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.close_tab(idx, cx);
+                            this.request_close_tab(idx, cx);
                         }))
                         .child(crate::ui::icon_svg("x", 10.5)),
                 );

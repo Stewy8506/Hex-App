@@ -2248,6 +2248,32 @@ async fn test_cmd_w_closes_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_cmd_w_closes_tab_and_cmd_shift_w_closes_window(cx: &mut TestAppContext) {
+    let (_rt, _view, vc) = launch_connected_chat(cx);
+    // Open a second tab with Cmd+T: Cmd+W should close only the active tab, not the window.
+    vc.simulate_keystrokes("cmd-t");
+    vc.run_until_parked();
+    vc.simulate_keystrokes("cmd-w");
+    vc.run_until_parked();
+    vc.read(|app| {
+        assert!(
+            !app.windows().is_empty(),
+            "Cmd+W closed the whole window while a second tab was open"
+        );
+    });
+
+    // Open a second tab again, then Cmd+Shift+W must close the entire window.
+    vc.simulate_keystrokes("cmd-t");
+    vc.run_until_parked();
+    vc.simulate_keystrokes("cmd-shift-w");
+    vc.run_until_parked();
+    assert!(
+        cx.windows().is_empty(),
+        "Cmd+Shift+W left the window open"
+    );
+}
+
+#[gpui::test]
 async fn test_about_action_opens_and_dismisses(cx: &mut TestAppContext) {
     let (_rt, view, vc) = launch_connected_chat(cx);
     vc.dispatch_action(About);
