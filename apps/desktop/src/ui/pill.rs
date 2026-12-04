@@ -97,7 +97,7 @@ pub fn mockup_pill_chevron() -> Svg {
         .w(px(PILL_CHEVRON_SIZE))
         .h(px(PILL_CHEVRON_SIZE))
         .flex_none()
-        .text_color(rgb(0x858585))
+        .text_color(crate::theme::PILL_CHEVRON_COLOR)
 }
 
 /// Mockup `.ib` icon button: 32×32, radius 8, icon tinted `tint`; hover bg

@@ -17,6 +17,13 @@ use crate::theme::{InterfaceDensity, InterfaceTextSize, ThemePreset};
 use crate::ui::modals::ModelEntry;
 use crate::ui::motion::MotionPreference;
 
+/// Current `preferences.json` schema revision.
+pub const PREFERENCES_SCHEMA_VERSION: u32 = 1;
+
+fn default_preferences_version() -> u32 {
+    PREFERENCES_SCHEMA_VERSION
+}
+
 /// Default share of the context window where the gauge turns amber.
 pub const DEFAULT_CONTEXT_WARNING_PERCENT: u8 = 70;
 /// Default share of the context window where the gauge turns rose.
@@ -42,6 +49,9 @@ pub struct HarnessDefaults {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopPreferences {
+    /// Schema revision for explicit forward migrations.
+    #[serde(default = "default_preferences_version")]
+    pub version: u32,
     /// Whether the left navigation sidebar starts collapsed.
     pub sidebar_collapsed: bool,
     /// Optional user-resized sidebar width in logical pixels.
@@ -103,6 +113,7 @@ pub struct DesktopPreferences {
 impl Default for DesktopPreferences {
     fn default() -> Self {
         Self {
+            version: PREFERENCES_SCHEMA_VERSION,
             sidebar_collapsed: false,
             sidebar_width: None,
             right_sidebar_collapsed: false,
@@ -264,11 +275,28 @@ impl DesktopPreferences {
         self.write_to(&path)
     }
 
+    /// Applies explicit schema migrations after deserializing `preferences.json`.
+    pub fn migrate(&mut self) {
+        if self.version < PREFERENCES_SCHEMA_VERSION {
+            if self.update_channel.trim().is_empty() {
+                self.update_channel = "stable".to_string();
+            }
+            if self.harness_instance.trim().is_empty() {
+                self.harness_instance = "hex".to_string();
+            }
+            self.version = PREFERENCES_SCHEMA_VERSION;
+        }
+    }
+
     /// Reads and parses preferences from `path`, falling back to defaults when missing.
     pub fn read_from(path: &Path) -> Result<Self, String> {
         match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| format!("could not parse {}: {error}", path.display())),
+            Ok(bytes) => {
+                let mut prefs: Self = serde_json::from_slice(&bytes)
+                    .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+                prefs.migrate();
+                Ok(prefs)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(format!("could not read {}: {error}", path.display())),
         }
@@ -464,6 +492,7 @@ mod tests {
         fs::write(&path, br#"{"sidebar_collapsed":true}"#).expect("write older preferences");
 
         let preferences = DesktopPreferences::read_from(&path).expect("read preferences");
+        assert_eq!(preferences.version, PREFERENCES_SCHEMA_VERSION);
         assert!(preferences.sidebar_collapsed);
         assert_eq!(preferences.motion, MotionPreference::System);
         assert_eq!(preferences.theme, ThemePreset::Hermes);

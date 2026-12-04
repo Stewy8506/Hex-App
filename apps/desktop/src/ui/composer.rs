@@ -377,7 +377,7 @@ pub fn context_label(fraction: f64) -> String {
 pub fn context_bar(fraction: f64, band: GaugeThreshold, theme: &HermesTheme) -> Div {
     let fill = fraction.clamp(0.0, 1.0) as f32;
     let fill_color = match band {
-        GaugeThreshold::Normal => rgb(0xcfcfcf),
+        GaugeThreshold::Normal => crate::theme::PILL_TEXT_COLOR,
         GaugeThreshold::Warning => theme.warning_amber(),
         GaugeThreshold::Critical => theme.rose_fg(),
     };

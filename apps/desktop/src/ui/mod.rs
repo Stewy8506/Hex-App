@@ -75,7 +75,7 @@ pub use tool_card::{tool_icon, ToolCallCard, ToolStatus};
 /// Renders a bundled stroke SVG icon at the given pixel size, tinted via
 /// `text_color` on the parent (SVGs use `stroke="currentColor"`).
 pub fn icon_svg(name: &str, size: f32) -> gpui::Svg {
-    use gpui::{px, rgb, svg, Styled};
+    use gpui::{px, svg, Styled};
     // GPUI only paints an SVG when the style has a text color (it maps to
     // `stroke="currentColor"` in the mockups). Callers may override via
     // `.text_color(...)`; the mockup's default muted icon tone is #9a9a9a.
@@ -84,17 +84,17 @@ pub fn icon_svg(name: &str, size: f32) -> gpui::Svg {
         .w(px(size))
         .h(px(size))
         .flex_none()
-        .text_color(rgb(0x9a9a9a))
+        .text_color(crate::theme::DEFAULT_ICON_TINT)
 }
 
 /// Renders a bundled monochrome brand SVG from `assets/brands/{name}.svg`,
 /// tinted via `text_color` on the returned `Svg` element.
 pub fn brand_icon_svg(name: &str, size: f32) -> gpui::Svg {
-    use gpui::{px, rgb, svg, Styled};
+    use gpui::{px, svg, Styled};
     svg()
         .path(format!("brands/{name}.svg"))
         .w(px(size))
         .h(px(size))
         .flex_none()
-        .text_color(rgb(0x9a9a9a))
+        .text_color(crate::theme::DEFAULT_ICON_TINT)
 }

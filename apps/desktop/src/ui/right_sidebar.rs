@@ -855,9 +855,9 @@ fn file_kind_badge(theme: &HermesTheme, kind: RightFileKind) -> Div {
             .w(px(BADGE_SIZE))
             .h(px(BADGE_SIZE))
             .rounded(px(BADGE_RADIUS))
-            .bg(rgba(0x2563eb33))
+            .bg(theme.mockup_accent_chip_bg)
             .border_1()
-            .border_color(rgba(0x3b82f655))
+            .border_color(theme.mockup_accent_border)
             .flex_none()
             .flex()
             .items_center()
@@ -1092,15 +1092,8 @@ fn render_environment_section(
     section
 }
 
-fn subagent_orb_color(role: &str) -> Rgba {
-    match role.to_ascii_lowercase().as_str() {
-        "researcher" => rgb(0x60a5fa),
-        "coder" => rgb(0x34d399),
-        "tester" => rgb(0xfbbf24),
-        "reviewer" => rgb(0xa78bfa),
-        "planner" => rgb(0xf472b6),
-        _ => rgb(0x94a3b8),
-    }
+fn subagent_orb_color(theme: &HermesTheme, role: &str) -> Rgba {
+    theme.agent_role_color(role)
 }
 
 fn process_status_badge(theme: &HermesTheme, status: RightProcessStatus) -> Div {
@@ -1280,7 +1273,7 @@ fn render_subagents_section(
                         .h(px(18.0))
                         .rounded_full()
                         .flex_none()
-                        .bg(subagent_orb_color(&entry.role)),
+                        .bg(subagent_orb_color(theme, &entry.role)),
                 )
                 .child(
                     div()

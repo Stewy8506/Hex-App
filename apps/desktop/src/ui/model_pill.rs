@@ -15,12 +15,12 @@ use crate::ui::{brand_icon_svg, icon_svg};
 /// Provider brand dot color mapping.
 pub fn provider_dot_color(provider_name: &str, theme: &HermesTheme) -> Rgba {
     match provider_name.to_lowercase().as_str() {
-        "anthropic" | "claude" => rgb(0xd97706), // Amber-600
-        "openai" | "gpt" => rgb(0x10b981),       // Emerald-500
-        "google" | "gemini" => rgb(0x3b82f6),    // Blue-500
-        "qwen" => rgb(0x7c7cff),                 // Indigo/Violet
+        "anthropic" | "claude" => theme.brand_color("anthropic"),
+        "openai" | "gpt" => theme.brand_color("openai"),
+        "google" | "gemini" => theme.brand_color("google"),
+        "qwen" => theme.brand_color("qwen"),
         "local" | "ollama" | "lmstudio" => theme.sage_fg(),
-        _ => theme.accent_blue(),                // Electric Blue #7aa7ff
+        _ => theme.accent_blue(),
     }
 }
 
@@ -62,16 +62,16 @@ impl ModelBrand {
     /// Signature tint color for the brand mark.
     pub fn color(self, provider_name: &str, theme: &HermesTheme) -> Rgba {
         match self {
-            Self::Nvidia => rgb(0x76b900),
-            Self::OpenAi => rgb(0x10b981),
-            Self::Google => rgb(0x3b82f6),
-            Self::Anthropic => rgb(0xd97706),
-            Self::Glm => rgb(0x5b6cff),
-            Self::Qwen => rgb(0x7c7cff),
-            Self::DeepSeek => rgb(0x4d6bfe),
-            Self::Meta => rgb(0x0ea5e9),
-            Self::Mistral => rgb(0xf97316),
-            Self::XAi => rgb(0xd4d4d8),
+            Self::Nvidia => theme.brand_color("nvidia"),
+            Self::OpenAi => theme.brand_color("openai"),
+            Self::Google => theme.brand_color("google"),
+            Self::Anthropic => theme.brand_color("anthropic"),
+            Self::Glm => theme.brand_color("glm"),
+            Self::Qwen => theme.brand_color("qwen"),
+            Self::DeepSeek => theme.brand_color("deepseek"),
+            Self::Meta => theme.brand_color("meta"),
+            Self::Mistral => theme.brand_color("mistral"),
+            Self::XAi => theme.brand_color("xai"),
             Self::Local => theme.sage_fg(),
             Self::Unknown => provider_dot_color(provider_name, theme),
         }
@@ -223,13 +223,13 @@ pub fn render_agent_brand_icon(
         return icon_svg("hex", size).text_color(tint(theme.mockup_text_bright));
     }
     if lower_id.contains("claude") || lower_name.contains("claude") {
-        return brand_icon_svg("anthropic", size).text_color(tint(rgb(0xd97757)));
+        return brand_icon_svg("anthropic", size).text_color(tint(theme.brand_color("claude")));
     }
     if lower_id.contains("codex") || lower_name.contains("codex") || lower_name.contains("openai") {
         return brand_icon_svg("openai", size).text_color(tint(theme.mockup_text_bright));
     }
     if lower_id.contains("gemini") || lower_name.contains("gemini") {
-        return brand_icon_svg("gemini", size).text_color(tint(rgb(0x4285f4)));
+        return brand_icon_svg("gemini", size).text_color(tint(theme.brand_color("gemini")));
     }
     if lower_id.contains("qwen") || lower_name.contains("qwen") {
         return brand_icon_svg("qwen", size).text_color(tint(ModelBrand::Qwen.color("qwen", theme)));
@@ -799,14 +799,14 @@ impl SendButton {
                     div()
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0xcfcfcf))
+                        .text_color(crate::theme::PILL_TEXT_COLOR)
                         .child("■")
                 } else {
                     div()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon_svg("arrow-up", 16.0).text_color(rgb(0xcfcfcf)))
+                        .child(icon_svg("arrow-up", 16.0).text_color(crate::theme::PILL_TEXT_COLOR))
                 },
             );
         if enabled {

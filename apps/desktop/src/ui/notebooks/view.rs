@@ -139,7 +139,7 @@ fn multiline_input_content(
                 .child(raw_line[..s_start].to_string())
                 .child(
                     div()
-                        .bg(rgba(0x7aa7ff40))
+                        .bg(theme.selection_tint())
                         .rounded(px(2.0))
                         .child(raw_line[s_start..s_end].to_string()),
                 )
@@ -1433,7 +1433,10 @@ impl NotebookWorkspace {
                                 )
                             })
                             .when(src.included, |c| {
-                                c.child(icon_svg("check", 11.0).text_color(rgb(0xffffff)))
+                                c.child(
+                                    icon_svg("check", 11.0)
+                                        .text_color(theme.accent_contrast_fg()),
+                                )
                             }),
                     )
                     .child(

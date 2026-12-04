@@ -686,7 +686,7 @@ fn render_file_row(
         .bg(if selected {
             theme_row.mockup_row_hover
         } else {
-            gpui::rgba(0x00000000)
+            theme_row.transparent()
         })
         .hover(|style| style.bg(theme_row.mockup_row_hover))
         .cursor_pointer()

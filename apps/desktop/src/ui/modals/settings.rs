@@ -4554,7 +4554,7 @@ impl SettingsModal {
                     theme.mockup_border_strong
                 })
                 .text_color(if save_ready {
-                    rgb(0x0b0b0c)
+                    theme.accent_contrast_fg()
                 } else {
                     theme.mockup_text_dim
                 })
@@ -4785,7 +4785,7 @@ fn render_toggle_switch(
                 .h(px(14.0))
                 .rounded_full()
                 .bg(if checked {
-                    rgb(0x0b0b0c)
+                    theme.accent_contrast_fg()
                 } else {
                     theme.mockup_text_muted
                 }),

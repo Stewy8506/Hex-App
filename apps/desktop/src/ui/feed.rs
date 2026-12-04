@@ -64,6 +64,7 @@ pub struct EmptyStateContext {
 pub struct EmptyStateActions {
     pub on_starter_prompt: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     pub on_add_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    pub on_retry_connect: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 /// Items rendered within the conversation feed.
@@ -211,7 +212,7 @@ impl ApprovalCard {
         };
         let pending = self.state == ApprovalCardState::Pending;
         let card_border: Rgba = if pending {
-            rgba(0xf59e0b59)
+            theme.warning_border()
         } else {
             theme.mockup_border
         };
@@ -710,20 +711,40 @@ impl MessageFeed {
             .overflow_hidden();
 
         // Reconnect notice: inline above the feed while the supervised
-        // reconnect with backoff is in progress.
+        // reconnect with backoff is in progress or failed.
         if let Some(notice) = &self.reconnect_notice {
-            root = root.child(
-                div().w_full().flex().justify_center().pb_2().child(
+            let mut banner = div()
+                .rounded(px(8.0))
+                .bg(theme.mockup_diff_del_bg)
+                .px_3()
+                .py(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.rose_fg())
+                .child(notice.clone());
+            if let Some(on_retry) = &empty_actions.on_retry_connect {
+                let on_retry = on_retry.clone();
+                banner = banner.child(
                     div()
-                        .rounded(px(8.0))
-                        .bg(theme.mockup_diff_del_bg)
-                        .px_3()
-                        .py(px(6.0))
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.rose_fg())
-                        .child(notice.clone()),
-                ),
-            );
+                        .id("feed_reconnect_retry")
+                        .debug_selector(|| "feed_reconnect_retry".to_string())
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0))
+                        .bg(theme.mockup_pill)
+                        .border_1()
+                        .border_color(theme.mockup_border_strong)
+                        .text_color(theme.mockup_text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.mockup_pill_hover))
+                        .on_click(move |event, window, cx| on_retry(event, window, cx))
+                        .child("Retry now"),
+                );
+            }
+            root = root.child(div().w_full().flex().justify_center().pb_2().child(banner));
         }
 
         let count = self.messages.len();

@@ -438,7 +438,7 @@ impl SessionListView {
         let bg_color = if is_selected {
             theme.mockup_row_hover
         } else {
-            rgb(0x00000000) // transparent
+            theme.transparent()
         };
 
         let mut row = div()

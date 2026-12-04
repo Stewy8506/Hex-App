@@ -566,7 +566,7 @@ impl ChatView {
         let send_background: Hsla = if running {
             theme.rose_fg().into()
         } else if can_send {
-            rgb(0x2a2a2a).into()
+            theme.mockup_track.into()
         } else {
             theme.mockup_track.into()
         };
@@ -634,7 +634,7 @@ impl ChatView {
                             .py(px(5.0))
                             .overflow_hidden()
                             .bg(mode_values.color(
-                                gpui::rgba(0x00000000).into(),
+                                theme.transparent().into(),
                                 theme.mockup_hover.into(),
                             ))
                             .text_size(px(12.5))
@@ -698,7 +698,7 @@ impl ChatView {
                                 .border_color(if picker_open {
                                     theme.mockup_accent_border
                                 } else {
-                                    gpui::rgba(0x00000000).into()
+                                    theme.transparent().into()
                                 })
                                 .text_size(px(13.5))
                                 .line_height(px(18.0))
@@ -707,7 +707,7 @@ impl ChatView {
                                     theme.mockup_pill.into()
                                 } else {
                                     model_values
-                                        .color(gpui::rgba(0x00000000).into(), theme.mockup_hover.into())
+                                        .color(theme.transparent().into(), theme.mockup_hover.into())
                                 })
                                 .child(render_model_brand_icon(
                                     &self.shell.composer.model_pill.provider_name,
@@ -820,7 +820,7 @@ impl ChatView {
                 .border_1()
                 .border_color(theme.mockup_accent_border)
                 .shadow(vec![BoxShadow {
-                    color: gpui::rgba(0x00000066).into(),
+                    color: theme.scrim_shadow().into(),
                     offset: point(px(0.0), px(8.0)),
                     blur_radius: px(24.0),
                     spread_radius: px(0.0),
@@ -842,7 +842,7 @@ impl ChatView {
                         .bg(if is_selected {
                             theme.mockup_accent_chip_bg
                         } else {
-                            gpui::rgba(0x00000000)
+                            theme.transparent()
                         })
                         .hover(|this| this.bg(theme.mockup_hover))
                         .cursor_pointer()
@@ -911,7 +911,7 @@ impl ChatView {
                 .border_1()
                 .border_color(theme.mockup_border_strong)
                 .shadow(vec![BoxShadow {
-                    color: gpui::rgba(0x00000066).into(),
+                    color: theme.scrim_shadow().into(),
                     offset: point(px(0.0), px(8.0)),
                     blur_radius: px(24.0),
                     spread_radius: px(0.0),
@@ -1013,7 +1013,7 @@ impl ChatView {
                             .bg(if is_selected {
                                 theme.mockup_row_hover
                             } else {
-                                gpui::rgba(0x00000000)
+                                theme.transparent()
                             })
                             .hover(|this| this.bg(theme.mockup_hover))
                             .cursor_pointer()
@@ -1480,6 +1480,7 @@ impl ChatView {
         let item_at: Rc<dyn Fn(usize, &App) -> Option<Rc<MessageItem>>> =
             Rc::new(move |ix, cx| view_entity.read(cx).shell.feed.messages.get(ix).cloned());
         let handler_weak = weak.clone();
+        let retry_weak = weak.clone();
         let plan_weak = weak;
         let handler_cache = self.action_bar_handlers.clone();
         let handlers_for: Rc<dyn Fn(&str, &App) -> ActionBarHandlers> = Rc::new(move |id, _| {
@@ -1527,6 +1528,15 @@ impl ChatView {
                     .update(cx, |this, cx| this.add_project_via_picker(cx))
                     .ok();
             })),
+            on_retry_connect: if !self.bridge.is_connected() && !self.supervisor_active {
+                Some(Rc::new(move |_, _, cx| {
+                    retry_weak
+                        .update(cx, |this, cx| this.begin_supervision(cx))
+                        .ok();
+                }))
+            } else {
+                None
+            },
         };
         let motion_owner = cx.entity().entity_id();
         let feed = self.shell.feed.render_scrolled_lazy_with_empty(

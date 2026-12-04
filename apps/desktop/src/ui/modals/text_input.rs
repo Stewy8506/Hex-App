@@ -316,7 +316,7 @@ pub fn input_content(
         .child(value[..range.start].to_string())
         .child(
             div()
-                .bg(rgba(0x7aa7ff40))
+                .bg(theme.selection_tint())
                 .rounded(px(2.0))
                 .child(value[range.clone()].to_string()),
         )
@@ -418,7 +418,7 @@ pub fn button(
 ) -> Stateful<Div> {
     let (background, foreground, border) = match tone {
         ButtonTone::Neutral => (theme.mockup_hover, theme.mockup_text, theme.mockup_border_strong),
-        ButtonTone::Accent => (theme.accent_blue, gpui::rgb(0xffffff), theme.accent_blue),
+        ButtonTone::Accent => (theme.accent_blue, theme.accent_contrast_fg(), theme.accent_blue),
         ButtonTone::Destructive => (theme.mockup_hover, theme.rose_fg(), theme.rose_fg()),
     };
     let button_id = format!(

@@ -2945,7 +2945,7 @@ impl Element for ComposerElement {
                                     point(bounds.left() + x0, y),
                                     point(bounds.left() + x1, y + line_height),
                                 ),
-                                rgba(0x7aa7ff40),
+                                theme.selection_tint(),
                             ));
                         }
                     }

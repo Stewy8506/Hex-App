@@ -73,7 +73,7 @@ impl ClarificationState {
     pub fn render(&self, theme: &HermesTheme, handlers: &ClarificationHandlers) -> Stateful<Div> {
         let request = &self.request;
         let selector = format!("clarification_{}", motion::slot(&request.clarify_id));
-        let pending_border: Rgba = rgba(0xf59e0b59);
+        let pending_border: Rgba = theme.warning_border();
         let mut card = div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)

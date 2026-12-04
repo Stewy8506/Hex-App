@@ -565,7 +565,7 @@ fn render_inline_tokens_styled(
                 format!("sel_inline_{id_prefix}"),
                 full_text,
                 Some(runs),
-                rgba(0x7aa7ff40).into(),
+                theme.selection_tint().into(),
             ));
     }
 
@@ -672,7 +672,7 @@ fn render_inline_markdown_styled(
                 format!("sel_inline_{id_prefix}"),
                 full_text,
                 Some(runs),
-                rgba(0x7aa7ff40).into(),
+                theme.selection_tint().into(),
             ));
     }
     render_inline_tokens_styled(
@@ -1090,7 +1090,7 @@ fn render_code_block(
                     format!("sel_code_{id}"),
                     preview,
                     None,
-                    rgba(0x7aa7ff40).into(),
+                    theme.selection_tint().into(),
                 ));
             if estimated_height > PAYLOAD_MAX_HEIGHT {
                 body.max_h(px(PAYLOAD_MAX_HEIGHT))
@@ -1134,7 +1134,7 @@ fn render_math_block(
             format!("sel_math_{id}"),
             text,
             None,
-            rgba(0x7aa7ff40).into(),
+            theme.selection_tint().into(),
         ))
         .child(
             div()
@@ -1598,7 +1598,7 @@ impl UserMessageCard {
             format!("sel_user_{}", self.id),
             self.content.clone(),
             None,
-            rgba(0x7aa7ff40).into(),
+            theme.selection_tint().into(),
         ));
 
         let mut row = div()
@@ -2197,7 +2197,7 @@ impl AssistantMessageView {
                 .pl(px(12.0))
                 .py(px(2.0))
                 .border_l_1()
-                .border_color(gpui::rgba(0xffffff12))
+                .border_color(theme.spine_border())
                 .flex()
                 .flex_col()
                 .gap(px(2.0));

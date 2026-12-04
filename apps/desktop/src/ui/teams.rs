@@ -642,7 +642,7 @@ impl TeamWorkspace {
                         } else if transport == "connecting" {
                             theme.mockup_text_dim
                         } else {
-                            rgb(0x5bc98a)
+                            theme.sage_fg()
                         }),
                 )
                 .child(
@@ -851,7 +851,7 @@ impl TeamWorkspace {
                                         div()
                                             .size(px(8.0))
                                             .rounded_full()
-                                            .bg(if peer.closed { theme.rose_fg() } else { rgb(0x5bc98a) }),
+                                            .bg(if peer.closed { theme.rose_fg() } else { theme.sage_fg() }),
                                     )
                                     .child(
                                         div()

@@ -809,7 +809,7 @@ fn render_process_row(
         .bg(if selected {
             theme_row.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme_row.transparent()
         })
         .hover(|style| style.bg(theme_row.mockup_row_hover))
         .when(!busy, |row| row.cursor_pointer())

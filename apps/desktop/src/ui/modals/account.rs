@@ -784,12 +784,12 @@ fn render_device_row(
         .border_color(if selected {
             theme.mockup_accent_border
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .bg(if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .when(!busy, |this| {
             this.cursor_pointer()
@@ -884,12 +884,12 @@ fn render_sign_out_row(
         .border_color(if selected {
             theme.mockup_accent_border
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .bg(if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .when(!busy, |this| {
             this.cursor_pointer()

@@ -1470,10 +1470,19 @@ impl ChatView {
                         weak.update(cx, |this, cx| this.open_account_modal(cx)).ok();
                     })
                 }),
-                on_session_actions: Some(Rc::new(move |id, _, _, cx| {
-                    weak.update(cx, |this, cx| this.open_session_actions(id, cx))
-                        .ok();
-                })),
+                on_session_actions: {
+                    let weak = weak.clone();
+                    Some(Rc::new(move |id, _, _, cx| {
+                        weak.update(cx, |this, cx| this.open_session_actions(id, cx))
+                            .ok();
+                    }))
+                },
+                on_retry_connect: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.begin_supervision(cx)).ok();
+                    })
+                }),
             }
         };
         let mut view = Self {
@@ -8331,7 +8340,7 @@ impl Render for ChatView {
                         .w_full()
                         .overflow_hidden()
                         .border_r_1()
-                        .border_color(gpui::Hsla::from(gpui::rgba(0xffffffff)).opacity(rail_divider_alpha))
+                        .border_color(gpui::Hsla::from(theme.mockup_text).opacity(rail_divider_alpha))
                         .child(self.shell.sidebar.render_rail(&theme, &sidebar_handlers)),
                 ),
         );
@@ -8392,11 +8401,10 @@ impl Render for ChatView {
             .when(drawer_visible > 0.01, |card| {
                 card.border_1()
                     .border_color(
-                        gpui::Hsla::from(gpui::rgba(0xffffffff)).opacity(card_border_alpha),
+                        gpui::Hsla::from(theme.mockup_text).opacity(card_border_alpha),
                     )
                     .shadow(vec![BoxShadow {
-                        color: gpui::Hsla::from(gpui::rgba(0x000000ff))
-                            .opacity(0.28 * drawer_visible),
+                        color: gpui::black().opacity(0.28 * drawer_visible),
                         offset: point(px(0.0), px(2.0)),
                         blur_radius: px(14.0),
                         spread_radius: px(0.0),

@@ -923,7 +923,7 @@ impl ToolCallCard {
                         ),
                         preview,
                         None,
-                        rgba(0x7aa7ff40).into(),
+                        theme.selection_tint().into(),
                     )),
             );
         if truncated {
@@ -1031,7 +1031,7 @@ impl ToolCallCard {
             .flex_col()
             .rounded(px(6.0))
             .border_1()
-            .border_color(gpui::rgba(0xffffff0e))
+            .border_color(theme.spine_border())
             .bg(theme.mockup_surface)
             .overflow_hidden()
             .child(self.render_input_fold(

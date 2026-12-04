@@ -1096,9 +1096,9 @@ impl ModelPickerModal {
                         .size(px(4.0))
                         .rounded_full()
                         .bg(if is_passed {
-                            rgba(0xffffff77)
+                            theme.mockup_text_muted
                         } else {
-                            theme.mockup_text_dim.into()
+                            theme.mockup_text_dim
                         })
                         .opacity(if is_passed { 1.0 } else { 0.55 }),
                 );
@@ -1139,7 +1139,7 @@ impl ModelPickerModal {
                 .left(px(knob_left))
                 .size(px(knob_d))
                 .rounded_full()
-                .bg(rgb(0xf5f5f5))
+                .bg(theme.mockup_text_bright)
                 .shadow_sm(),
         );
 
@@ -1332,7 +1332,7 @@ fn render_model_row(
         .hover(|s| s.bg(theme.mockup_seg_active))
         .child(
             icon_svg("star", 12.0).text_color(if is_favorite {
-                rgb(0xf59e0b)
+                theme.warning_amber()
             } else {
                 theme.mockup_text_dim
             }),
@@ -1442,7 +1442,7 @@ fn render_model_row(
         .bg(if is_highlighted {
             theme.mockup_hover
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .hover(|s| s.bg(theme.mockup_hover))
         .child(left)

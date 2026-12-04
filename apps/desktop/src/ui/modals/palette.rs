@@ -616,12 +616,12 @@ fn render_palette_row(
         .border_color(if selected {
             theme.mockup_accent_border
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .bg(if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .hover(|this| this.bg(theme.mockup_row_hover))
         .cursor_pointer()

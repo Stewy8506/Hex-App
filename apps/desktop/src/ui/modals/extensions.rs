@@ -1886,7 +1886,7 @@ impl ExtensionsModal {
                             .border_color(if active {
                                 theme.accent_blue()
                             } else {
-                                rgba(0x00000000)
+                                theme.transparent()
                             })
                             .text_color(if active {
                                 theme.mockup_text_bright
@@ -3958,8 +3958,8 @@ impl ExtensionsModal {
                                             .text_color(theme.mockup_text_bright)
                                             .child(server.id.clone()),
                                     )
-                                    .child(mcp_chip(transport, theme.accent_blue()))
-                                    .child(mcp_chip(&scope, theme.mockup_text_muted)),
+                                    .child(mcp_chip(theme, transport, theme.accent_blue()))
+                                    .child(mcp_chip(theme, &scope, theme.mockup_text_muted)),
                             )
                             .child(
                                 div()
@@ -4262,7 +4262,7 @@ impl ExtensionsModal {
                             )))
                             .size(px(25.0))
                             .rounded(px(13.0))
-                            .bg(rgba(0x8fbf9318))
+                            .bg(theme.sage_bg())
                             .flex()
                             .items_center()
                             .justify_center()
@@ -5083,6 +5083,7 @@ pub(crate) fn render_logo_badge(
     } else {
         size
     };
+    let fallback_bg = theme.accent_tint_subtle();
     let image = img(source)
         .size(px(img_size))
         .rounded(px(if framed && valid_local_path.is_none() {
@@ -5095,7 +5096,7 @@ pub(crate) fn render_logo_badge(
             div()
                 .size(px(size))
                 .rounded(px((size * 0.24).max(3.0)))
-                .bg(rgba(0x7aa7ff14))
+                .bg(fallback_bg)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -5163,7 +5164,7 @@ fn verified_seal(theme: &HermesTheme) -> Div {
         .size(px(14.0))
         .flex_none()
         .rounded(px(7.0))
-        .bg(rgba(0x7aa7ff26))
+        .bg(theme.accent_tint_soft())
         .flex()
         .items_center()
         .justify_center()
@@ -5191,12 +5192,12 @@ fn is_mcp_tool(name: &str) -> bool {
     name.starts_with("mcp_") || name.contains("__") || name.contains(':')
 }
 
-fn mcp_chip(label: &str, color: Rgba) -> Div {
+fn mcp_chip(theme: &HermesTheme, label: &str, color: Rgba) -> Div {
     div()
         .px(px(7.0))
         .py(px(2.0))
         .rounded(px(6.0))
-        .bg(rgba(0xffffff08))
+        .bg(theme.subtle_surface_tint())
         .text_size(px(9.5))
         .text_color(color)
         .child(label.to_string())
@@ -5301,7 +5302,7 @@ fn status_chip(theme: &HermesTheme, status: &str) -> Div {
         .px(px(7.0))
         .py(px(3.0))
         .rounded(px(6.0))
-        .bg(rgba(0xffffff08))
+        .bg(theme.subtle_surface_tint())
         .text_size(px(9.5))
         .text_color(color)
         .child(label.to_string())
@@ -5397,7 +5398,7 @@ fn primary_button(
         .justify_center()
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0x0a101d))
+        .text_color(theme.accent_contrast_fg())
         .when(enabled, |view| {
             view.cursor_pointer()
                 .hover(|style| style.opacity(0.90))

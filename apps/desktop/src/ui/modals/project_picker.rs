@@ -396,7 +396,7 @@ fn row_shell(
         .border_color(if selected {
             theme.mockup_accent_border
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .cursor_pointer()
 }
@@ -434,7 +434,7 @@ fn render_new_project_row(
         if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         },
         if selected {
             theme.mockup_accent_chip_bg
@@ -522,7 +522,7 @@ fn render_project_row(
         if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         },
         if selected {
             theme.mockup_accent_chip_bg
@@ -570,7 +570,7 @@ fn render_open_folder_row(
         if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         },
         if selected {
             theme.mockup_accent_chip_bg

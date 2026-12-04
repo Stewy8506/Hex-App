@@ -263,6 +263,8 @@ pub struct SidebarHandlers {
     pub on_account: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Per-session row "more" affordance: opens the session action modal.
     pub on_session_actions: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
+    /// Manual reconnect trigger shown when the runtime is offline.
+    pub on_retry_connect: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 /// State and rendering container for the mockup project navigator.
@@ -1551,7 +1553,7 @@ impl SidebarView {
 
         let project_list = self.render_project_list_inner(theme, handlers, ordered, archived, reduced);
 
-        let drawer = div()
+        let mut drawer = div()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1561,10 +1563,91 @@ impl SidebarView {
             .px(theme.space(SIDEBAR_PADDING_X))
             .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
             .child(self.render_top_header(theme, handlers))
-            .child(project_list)
-            .child(self.render_account_footer(theme, handlers));
+            .child(project_list);
+        if let Some(status_bar) = self.render_connection_status_strip(theme, handlers) {
+            drawer = drawer.child(status_bar);
+        }
+        drawer = drawer.child(self.render_account_footer(theme, handlers));
         root = root.child(drawer);
         root
+    }
+
+    fn render_connection_status_strip(
+        &self,
+        theme: &HermesTheme,
+        handlers: &SidebarHandlers,
+    ) -> Option<Stateful<Div>> {
+        if !matches!(
+            self.provider_status.state,
+            ProviderState::Reconnecting | ProviderState::Offline
+        ) {
+            return None;
+        }
+        let is_offline = self.provider_status.state == ProviderState::Offline;
+        let label = if is_offline {
+            "Runtime offline"
+        } else {
+            "Reconnecting…"
+        };
+        let mut strip = div()
+            .id("sidebar_connection_status")
+            .debug_selector(|| "sidebar_connection_status".to_string())
+            .w_full()
+            .mt(px(4.0))
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(7.0))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .flex_none()
+                            .bg(self.provider_status.state.dot_color(theme)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme.font(11.5))
+                            .text_color(theme.mockup_text_muted)
+                            .child(label),
+                    ),
+            );
+        if is_offline {
+            if let Some(on_retry) = &handlers.on_retry_connect {
+                let on_retry = on_retry.clone();
+                strip = strip.child(
+                    div()
+                        .id("sidebar_retry_connect")
+                        .debug_selector(|| "sidebar_retry_connect".to_string())
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(theme.mockup_pill)
+                        .text_size(theme.font(11.0))
+                        .text_color(theme.mockup_text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.mockup_pill_hover))
+                        .on_click(move |event, window, cx| on_retry(event, window, cx))
+                        .child("Retry"),
+                );
+            }
+        }
+        Some(strip)
     }
 
     fn render_project_list_inner(

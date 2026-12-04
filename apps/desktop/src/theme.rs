@@ -654,6 +654,146 @@ impl HermesTheme {
         self.warning_amber
     }
 
+    /// Fully transparent color (`rgba(0, 0, 0, 0)`).
+    #[inline]
+    pub fn transparent(&self) -> Rgba {
+        TRANSPARENT
+    }
+
+    /// Selection highlight tint derived from the active accent color.
+    #[inline]
+    pub fn selection_tint(&self) -> Rgba {
+        Rgba {
+            a: 0.25,
+            ..self.accent_blue
+        }
+    }
+
+    /// Subtle accent tint (~9% alpha) for icon fallback tiles and gentle highlights.
+    #[inline]
+    pub fn accent_tint_subtle(&self) -> Rgba {
+        Rgba {
+            a: 0.09,
+            ..self.accent_blue
+        }
+    }
+
+    /// Soft accent tint (~14% alpha) for active badges and verified seals.
+    #[inline]
+    pub fn accent_tint_soft(&self) -> Rgba {
+        Rgba {
+            a: 0.14,
+            ..self.accent_blue
+        }
+    }
+
+    /// Strong accent border/tint (~35% alpha) for selected option frames.
+    #[inline]
+    pub fn accent_tint_strong(&self) -> Rgba {
+        Rgba {
+            a: 0.35,
+            ..self.accent_blue
+        }
+    }
+
+    /// Amber background tint (~15% alpha) for medium-risk badges.
+    #[inline]
+    pub fn warning_bg(&self) -> Rgba {
+        Rgba {
+            a: 0.15,
+            ..self.warning_amber
+        }
+    }
+
+    /// Amber border tint (~35% alpha) for pending approval/clarification cards.
+    #[inline]
+    pub fn warning_border(&self) -> Rgba {
+        Rgba {
+            a: 0.35,
+            ..self.warning_amber
+        }
+    }
+
+    /// Rose border tint (~40% alpha) for destructive confirmation actions.
+    #[inline]
+    pub fn danger_border(&self) -> Rgba {
+        Rgba {
+            a: 0.40,
+            ..self.rose_fg
+        }
+    }
+
+    /// Faint neutral fill (~4% foreground) for compact metadata chips.
+    #[inline]
+    pub fn subtle_surface_tint(&self) -> Rgba {
+        Rgba {
+            a: 0.04,
+            ..self.mockup_text
+        }
+    }
+
+    /// Hairline timeline spine/drawer border (~7% foreground).
+    #[inline]
+    pub fn spine_border(&self) -> Rgba {
+        Rgba {
+            a: 0.07,
+            ..self.mockup_text
+        }
+    }
+
+    /// Soft popover drop-shadow color (40% black).
+    #[inline]
+    pub fn scrim_shadow(&self) -> Rgba {
+        Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.40,
+        }
+    }
+
+    /// High-contrast foreground ink for solid `accent_blue` buttons and toggles.
+    #[inline]
+    pub fn accent_contrast_fg(&self) -> Rgba {
+        if relative_luminance(self.accent_blue) > 0.25 {
+            rgb(0x0b0b0c)
+        } else {
+            rgb(0xffffff)
+        }
+    }
+
+    /// Semantic color for background subagent role orbs.
+    pub fn agent_role_color(&self, role: &str) -> Rgba {
+        match role.to_ascii_lowercase().as_str() {
+            "researcher" => rgb(0x60a5fa),
+            "coder" => rgb(0x34d399),
+            "tester" => rgb(0xfbbf24),
+            "reviewer" => rgb(0xa78bfa),
+            "planner" => rgb(0xf472b6),
+            _ => rgb(0x94a3b8),
+        }
+    }
+
+    /// Canonical maker/provider brand color for model pills and agent badges.
+    pub fn brand_color(&self, brand: &str) -> Rgba {
+        match brand.to_ascii_lowercase().as_str() {
+            "nvidia" => rgb(0x76b900),
+            "openai" | "gpt" => rgb(0x10b981),
+            "google" => rgb(0x3b82f6),
+            "gemini" => rgb(0x4285f4),
+            "anthropic" | "claude-brand" => rgb(0xd97706),
+            "claude" => rgb(0xd97757),
+            "glm" => rgb(0x5b6cff),
+            "qwen" => rgb(0x7c7cff),
+            "deepseek" => rgb(0x4d6bfe),
+            "meta" => rgb(0x0ea5e9),
+            "mistral" => rgb(0xf97316),
+            "xai" => rgb(0xd4d4d8),
+            "local" | "ollama" | "lmstudio" => self.sage_fg,
+            _ => self.accent_blue,
+        }
+    }
+
     // --- Typography Getters ---
 
     #[inline]
@@ -966,4 +1106,109 @@ mod tests {
         assert_ne!(mid.mockup_canvas, hex.mockup_canvas);
         assert_ne!(mid.mockup_canvas, claude.mockup_canvas);
     }
+
+    #[test]
+    fn no_raw_color_literals_outside_theme() {
+        fn scan_dir(dir: &std::path::Path, violations: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let entry = entry.expect("dir entry");
+                let path = entry.path();
+                if path.is_dir() {
+                    scan_dir(&path, violations);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if file_name == "theme.rs" || file_name == "tests.rs" {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("read source file");
+                let mut pending_test = false;
+                let mut in_test = false;
+                let mut test_depth: usize = 0;
+                for (idx, line) in text.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if trimmed.contains("#[cfg(test)]") {
+                        pending_test = true;
+                        continue;
+                    }
+                    if pending_test && !in_test {
+                        let opens = trimmed.matches('{').count();
+                        let closes = trimmed.matches('}').count();
+                        if opens > 0 {
+                            in_test = true;
+                            test_depth = opens.saturating_sub(closes);
+                            pending_test = false;
+                            if test_depth == 0 {
+                                in_test = false;
+                            }
+                            continue;
+                        }
+                        if trimmed.ends_with(';') {
+                            pending_test = false;
+                        }
+                        continue;
+                    }
+                    if in_test {
+                        test_depth = test_depth
+                            .saturating_add(trimmed.matches('{').count())
+                            .saturating_sub(trimmed.matches('}').count());
+                        if test_depth == 0 {
+                            in_test = false;
+                        }
+                        continue;
+                    }
+                    if trimmed.starts_with("//") {
+                        continue;
+                    }
+                    if line.contains("rgb(0x") || line.contains("rgba(0x") {
+                        violations.push(format!("{}:{}: {}", path.display(), idx + 1, trimmed));
+                    }
+                }
+            }
+        }
+
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut violations = Vec::new();
+        scan_dir(&src_dir, &mut violations);
+        assert!(
+            violations.is_empty(),
+            "raw rgb(0x/rgba(0x literals found outside theme.rs:\n{}",
+            violations.join("\n")
+        );
+    }
 }
+
+/// Shared transparent RGBA value (`#00000000`).
+pub const TRANSPARENT: Rgba = Rgba {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 0.0,
+};
+
+/// Default muted tint (`#9a9a9a`) for standalone SVG icons without an explicit override.
+pub const DEFAULT_ICON_TINT: Rgba = Rgba {
+    r: 0x9a as f32 / 255.0,
+    g: 0x9a as f32 / 255.0,
+    b: 0x9a as f32 / 255.0,
+    a: 1.0,
+};
+
+/// Default pill foreground / primary send icon tint (`#cfcfcf`).
+pub const PILL_TEXT_COLOR: Rgba = Rgba {
+    r: 0xcf as f32 / 255.0,
+    g: 0xcf as f32 / 255.0,
+    b: 0xcf as f32 / 255.0,
+    a: 1.0,
+};
+
+/// Pill chevron tint (`#888888`) calibrated above 4.5:1 AA on `#1f1f1f`.
+pub const PILL_CHEVRON_COLOR: Rgba = Rgba {
+    r: 0x88 as f32 / 255.0,
+    g: 0x88 as f32 / 255.0,
+    b: 0x88 as f32 / 255.0,
+    a: 1.0,
+};

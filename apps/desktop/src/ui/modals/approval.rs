@@ -192,7 +192,7 @@ impl ToolApprovalModal {
         let badge_bg = if is_high_risk {
             theme.rose_bg()
         } else {
-            rgba(0xf59e0b26)
+            theme.warning_bg()
         };
         let badge_fg = if is_high_risk {
             theme.rose_fg()
@@ -312,13 +312,13 @@ impl ToolApprovalModal {
             .py_2()
             .rounded(px(6.0))
             .bg(if lease_active {
-                rgba(0x7aa7ff1a)
+                theme.accent_tint_soft()
             } else {
                 theme.mockup_hover
             })
             .border_1()
             .border_color(if lease_active {
-                rgba(0x7aa7ff59)
+                theme.accent_tint_strong()
             } else {
                 theme.mockup_border
             })
@@ -415,7 +415,7 @@ impl ToolApprovalModal {
                     .py_1p5()
                     .rounded(px(6.0))
                     .border_1()
-                    .border_color(rgba(0xc98b8b66))
+                    .border_color(theme.danger_border())
                     .bg(theme.rose_bg())
                     .cursor_pointer()
                     .on_click({
@@ -547,7 +547,7 @@ impl ToolApprovalModal {
             .bg(if is_selected {
                 theme.mockup_body
             } else {
-                gpui::rgba(0x00000000)
+                theme.transparent()
             })
             .cursor_pointer()
             .id(match option {
@@ -596,7 +596,7 @@ impl ToolApprovalModal {
                                     .bg(if is_selected {
                                         active_fg
                                     } else {
-                                        gpui::rgba(0x00000000)
+                                        theme.transparent()
                                     }),
                             ),
                     )

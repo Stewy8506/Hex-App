@@ -310,7 +310,7 @@ impl BranchPickerModal {
                 .bg(if self.create_mode {
                     theme.mockup_accent_chip_bg
                 } else {
-                    gpui::rgba(0x00000000)
+                    theme.transparent()
                 })
                 .hover(|s| s.bg(theme.mockup_row_hover))
                 .text_size(px(13.0))
@@ -535,12 +535,12 @@ fn render_branch_row(
         .border_color(if selected {
             theme.mockup_accent_border
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .bg(if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .hover(|this| this.bg(theme.mockup_row_hover))
         .cursor_pointer()
@@ -601,12 +601,12 @@ fn render_create_row(
         .border_color(if selected {
             theme.mockup_accent_border
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .bg(if selected {
             theme.mockup_accent_chip_bg
         } else {
-            gpui::rgba(0x00000000)
+            theme.transparent()
         })
         .hover(|this| this.bg(theme.mockup_row_hover))
         .cursor_pointer()
