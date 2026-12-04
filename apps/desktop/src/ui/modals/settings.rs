@@ -1,4 +1,4 @@
-//! Editable settings surface spanning 14 sections across ACP `config/get` /
+//! Editable settings surface spanning 16 sections across ACP `config/get` /
 //! `config/set`, live `tools/policy/*`, `/skills` & `/skill`, `providers/*`,
 //! `maintenance/gcPreview`, and local [`DesktopPreferences`].
 
@@ -7490,5 +7490,29 @@ mod tests {
             .fields
             .iter()
             .any(|field| field.key() == "desktop.action.agent.claude-acp"));
+    }
+
+    #[test]
+    fn configuration_doc_matches_section_and_descriptor_counts() {
+        let doc_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/configuration.md");
+        let doc = std::fs::read_to_string(&doc_path).expect("read docs/configuration.md");
+        let expected_sections = format!("**{} sections**", SettingsSection::ALL.len());
+        let expected_descriptors = format!("**{} setting descriptors**", SETTING_DESCRIPTORS.len());
+        assert!(
+            doc.contains(&expected_sections),
+            "docs/configuration.md must document {expected_sections}"
+        );
+        assert!(
+            doc.contains(&expected_descriptors),
+            "docs/configuration.md must document {expected_descriptors}"
+        );
+        for section in SettingsSection::ALL {
+            assert!(
+                doc.to_lowercase().contains(&section.title().to_lowercase()),
+                "docs/configuration.md missing settings section {:?}",
+                section.title()
+            );
+        }
     }
 }

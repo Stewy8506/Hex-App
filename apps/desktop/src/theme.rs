@@ -2,7 +2,8 @@
 //!
 //! Canonical palette is the mockup token language (plan P0/P6); the semantic
 //! accent/diff tints below are shared with it:
-//! - Canvas: `#141414`, Body: `#0a0a0a`, Sidebar: `#101010`, Surface: `#171717`
+//! - Canvas: `#141414`, Body: `#141414`, Sidebar: `#1c1c1c`, Surface: `#171717`
+//! - Raised surface: `#1f1f1f`
 //! - Hover: `#1e1e1e`, Chip: `#1d1d1d`, Borders: `#222222` / `#262626`
 //! - Text: `#e6e6e6` / bright `#f2f2f2` / muted `#9a9a9a` / dim `#858585`
 //! - Electric Blue Accent: `#7aa7ff`
@@ -298,9 +299,9 @@ pub struct HermesTheme {
     // --- Mockup palette (docs/design/mockups-desktop) ---
     /// Window canvas (#141414).
     pub mockup_canvas: Rgba,
-    /// Deep body background (#0a0a0a).
+    /// Deep body background (#141414).
     pub mockup_body: Rgba,
-    /// Sidebar background (#101010).
+    /// Sidebar background (#1c1c1c).
     pub mockup_sidebar: Rgba,
     /// Composer / card surface (#171717).
     pub mockup_surface: Rgba,

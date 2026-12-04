@@ -6,7 +6,7 @@ Hex Desktop is a native GPUI cockpit for HEX Agent. This document covers the acc
 
 ## Keyboard operation
 
-Primary surfaces are keyboard-driven. Composer bindings match `src/chat.rs`:
+Primary surfaces are keyboard-driven. Composer bindings match `src/chat/mod.rs`:
 
 | Surface | Keys |
 |:---|:---|
@@ -44,7 +44,7 @@ Math and Mermaid diagrams render as ordinary text: math is converted to Unicode 
 
 ## Contrast and typography
 
-The shipped palettes (`Hermes`, `Midnight`, and `Mono`) pair color with icons and text labels — no state is conveyed by hue alone. Interactive states (`hover`, `press`, `focus`, `disabled`, `loading`, `success`, `error`, `selected`) and standardized corner radii (`6px` controls, `10px` rows, `14px` panels, `18px` composer) live in `src/ui/interaction.rs` and `RadiusTokens` (`src/theme.rs`). Focus outlines use each theme's `focus_ring` token.
+The shipped palettes (`Hermes`, `Midnight`, and `Mono`) pair color with icons and text labels — no state is conveyed by hue alone. Interactive states (`hover`, `press`, `focus`, `disabled`, `loading`, `success`, `error`, `selected`) and standardized corner radii (`6px` controls, `10px` rows, `14px` panels, `18px` composer) live in `src/ui/interaction.rs` and `RadiusTokens` (`src/theme.rs`). Focus-ring tokens (`focus_ring` in `src/theme.rs`) are defined across all three themes and applied to interactive pill and planning controls in `src/ui/interaction.rs`.
 
 Comfortable (1.0×) and Compact (0.82×) density scale spacing independently from text size. Interface text scaling (`Standard` 1.0×, `Large` 1.125×, `Extra large` 1.25×) is configurable via **Settings → Appearance → Text size** (`InterfaceTextSize`) and flows through `HermesTheme::font(...)` and `HermesTheme::line_height(...)`. Automated contrast assertions verify text, semantic status colors, focus rings, and button label legibility across **all three themes** in `tests/test_theme_and_window.rs`.
 

@@ -27,9 +27,24 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
-      - name: Build native Rust desktop
-        run: cargo build --manifest-path Hex-App/Cargo.toml -p hex-desktop
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "Hex-App -> target"
 
-      - name: Test Rust desktop crate
-        run: cargo test --manifest-path Hex-App/Cargo.toml -p hex-desktop
+      - name: Clippy library crates
+        run: cargo clippy --manifest-path Hex-App/Cargo.toml -p acp-client -p claude-client -p codex-client -p hex-harness --all-targets --locked -- -D warnings
+
+      - name: Clippy desktop crate
+        run: cargo clippy --manifest-path Hex-App/Cargo.toml -p hex-desktop --all-targets --locked
+
+      - name: Check workspace rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --manifest-path Hex-App/Cargo.toml --workspace --no-deps --locked
+
+      - name: Test full workspace
+        run: cargo test --manifest-path Hex-App/Cargo.toml --workspace --locked

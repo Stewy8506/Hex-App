@@ -29,5 +29,6 @@ cp "${BIN_PATH}" "${MACOS_DIR}/hex-desktop"
 cp "${DESKTOP_DIR}/assets/Info.plist" "${CONTENTS_DIR}/Info.plist"
 cp "${DESKTOP_DIR}/assets/branding/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 cp -R "${DESKTOP_DIR}/assets" "${RESOURCES_DIR}/assets"
+find "${RESOURCES_DIR}/assets" -name '.DS_Store' -delete
 
 echo "Bundled: ${APP_BUNDLE}"

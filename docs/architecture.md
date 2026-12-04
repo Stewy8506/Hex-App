@@ -33,7 +33,7 @@ The desktop does not execute agent tools, own the Teams replication protocol, or
 main.rs
   │  Font and asset registration, logging, application initialization
   ▼
-ChatView (apps/desktop/src/chat.rs)
+ChatView (apps/desktop/src/chat/mod.rs)
   ├── Cross-session shell
   │     ├── SidebarView and SessionListView
   │     ├── Registered-project navigation

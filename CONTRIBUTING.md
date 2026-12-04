@@ -45,16 +45,17 @@ Run everything from the `Hex-App` root:
 
 ```bash
 # Type-check
-cargo check -p hex-desktop
+cargo check --workspace --locked
 
-# Lint (must be clean)
-cargo clippy -p hex-desktop --all-targets
+# Lint (library crates fail on warnings; desktop warnings should not grow)
+cargo clippy -p acp-client -p claude-client -p codex-client -p hex-harness --all-targets --locked -- -D warnings
+cargo clippy -p hex-desktop --all-targets --locked
 
 # Build docs (zero warnings required)
-cargo doc -p hex-desktop --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 # Full test suite
-cargo test -p hex-desktop
+cargo test --workspace --locked
 
 # Launch the app
 cargo run -p hex-desktop

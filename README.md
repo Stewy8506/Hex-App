@@ -144,7 +144,9 @@ See [Architecture](docs/architecture.md) and [ACP Integration](docs/acp-integrat
 | `Enter` or `⌘Enter` | Submit prompt in the composer | `⌘Enter` binding is customizable |
 | `Shift+Enter` | Insert a newline in the composer | Context binding |
 | `Shift+Tab` | Cycle Plan → Agent → Code → Plan | Composer context binding |
-| `⌘W` | Close window | Yes |
+| `⌘T` | New tab | Fixed |
+| `⌘W` | Close active tab (closes window on last tab) | Fixed |
+| `⇧⌘W` | Close window | Yes |
 | `⌘H` | Hide app on macOS | Yes |
 | `⌘Q` | Quit on macOS | Yes |
 | `Esc` | Dismiss a modal or cancel a turn | Context action |
@@ -154,11 +156,12 @@ Approval controls: `y`/`1` approve once, `a`/`2` approve with an optional lease,
 ## Testing
 
 ```bash
-cargo test -p hex-desktop
+cargo test --workspace --locked
 cargo test -p hex-desktop --lib
 cargo test -p hex-desktop --tests
-cargo clippy -p hex-desktop --all-targets
-cargo doc -p hex-desktop --no-deps
+cargo clippy -p acp-client -p claude-client -p codex-client -p hex-harness --all-targets --locked -- -D warnings
+cargo clippy -p hex-desktop --all-targets --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
 The repository has unit tests beside implementation modules and GPUI acceptance suites under `apps/desktop/tests/`. CI builds and tests on macOS and compiles against the sibling Harness checkout. Automated tests do not establish native rendering quality; manual visual QA remains required.
@@ -196,7 +199,7 @@ Remaining or deferred:
 - Windows and Linux CI coverage and native verification.
 - Manual native visual QA and assistive-technology validation.
 - Screen-reader support across custom GPUI elements.
-- Future Files, Terminal, Browser, Notebook, Automations, and Extensions product scope. These are not shipping panes and are not presented as placeholders.
+- Future Files, Terminal, and Browser panes (Notebooks, Extensions, and Cloud Tasks ship today).
 
 ## Repository Layout
 
@@ -206,7 +209,7 @@ Hex-App/
 │   ├── desktop/                # Native GPUI desktop app (hex-desktop)
 │   │   ├── src/
 │   │   │   ├── main.rs         # Binary entrypoint
-│   │   │   ├── chat.rs         # ChatView and cross-session state
+│   │   │   ├── chat/           # ChatView, tabs, backend, and session modules
 │   │   │   ├── acp_bridge.rs   # Supervised ACP transport
 │   │   │   ├── ui/
 │   │   │   │   ├── motion/     # Spring engine and interaction helpers

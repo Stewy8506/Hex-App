@@ -30,19 +30,17 @@ fn parse_svg(name: &str) -> Result<(), String> {
 
 #[test]
 fn test_missing_mockup_icons_now_exist() {
-    // The 15 assets added from the parity plan §2.5 manifest.
+    // Active icons added from the parity plan §2.5 manifest (unused icons such
+    // as hamburger/thumbs-up/thumbs-down were pruned for asset hygiene).
     let added = [
         "folder",
         "chevron-right",
-        "hamburger",
         "chat",
         "files",
         "browser",
         "terminal",
         "device",
         "more",
-        "thumbs-up",
-        "thumbs-down",
         "retry",
         "trash",
         "check",

@@ -98,24 +98,26 @@ OS detection: `NSWorkspace.accessibilityDisplayShouldReduceMotion` on macOS, `SP
 
 ## 5. Settings Modal (⌘,)
 
-The Settings modal organizes **14 sections** with **39 setting descriptors**, all searchable via the Command Palette (⌘K):
+The Settings modal organizes **16 sections** with **73 setting descriptors**, all searchable via the Command Palette (⌘K):
 
 | # | Section | Backend | Key Settings |
 |---:|:---|:---|:---|
-| 1 | **Models** | ACP config | Cloud provider, model ID, reasoning effort, profile, compressor mode |
-| 2 | **Sessions** | Action | Search, resume, rename, pin, archive, delete sessions |
-| 3 | **Cloud** | ACP config | Base URL, account & devices management |
-| 4 | **Tools** | ACP tools API | Per-tool risk class and policy (allow / ask / deny) |
-| 5 | **Skills** | ACP commands | Skill inventory with enable/disable toggles |
-| 6 | **Providers** | ACP providers | Write-only API key entry, custom endpoints |
-| 7 | **Runtime** | ACP config | Max turns (1–1000) |
-| 8 | **Web Search** | ACP config | Provider selection (auto, DuckDuckGo, Tavily, Brave) |
-| 9 | **Learning** | ACP config | Auto-reflect mode (cloud_only, idle, off) |
-| 10 | **Retention** | ACP config + maintenance | TTL settings, auto-vacuum, cleanup preview |
-| 11 | **Appearance** | Local prefs | Theme and density |
-| 12 | **Motion & Display** | Local prefs | Motion preference, sidebar state |
-| 13 | **Keyboard** | Local prefs | Shortcut capture with conflict detection |
-| 14 | **Notifications** | Local + ACP | Badge/banner toggles, webhook configuration |
+| 1 | **Models** | ACP config | Cloud provider, model ID, local model ID, reasoning effort, profile, compressor mode |
+| 2 | **Context** | Local prefs | Warning/critical gauge thresholds and fallback context window |
+| 3 | **Sessions** | Action | Search, resume, rename, pin, archive, delete sessions |
+| 4 | **Cloud** | ACP config | Base URL, account & devices management |
+| 5 | **Tools** | ACP tools API | Per-tool risk class and policy (allow / ask / deny) |
+| 6 | **Skills** | ACP commands | Skill inventory with enable/disable toggles |
+| 7 | **Agents** | Local + discovery | Active harness backend, per-harness model/mode defaults, rescan |
+| 8 | **Providers** | ACP providers | Write-only API key entry, custom endpoints |
+| 9 | **Runtime** | ACP config | Max turns (1–1000) |
+| 10 | **Web Search** | ACP config | Provider selection (auto, DuckDuckGo, Tavily, Brave) |
+| 11 | **Learning** | ACP config | Auto-reflect mode (cloud_only, idle, off) |
+| 12 | **Retention** | ACP config + maintenance | TTL settings, auto-vacuum, cleanup preview |
+| 13 | **Appearance** | Local prefs | Theme, density, and text size |
+| 14 | **Motion & Display** | Local prefs | Motion preference, sidebar state |
+| 15 | **Keyboard** | Local prefs | Shortcut capture with conflict detection |
+| 16 | **Notifications** | Local + ACP | Badge/banner toggles, update channel, telemetry opt-in, webhooks |
 
 > [!NOTE]
 > Backend `config/set` requests include the loaded `revision` token. Concurrent edits trigger an explicit conflict notice instead of silently overwriting.
@@ -133,7 +135,7 @@ The Settings modal organizes **14 sections** with **39 setting descriptors**, al
 | `desktop.keybind.submit_prompt` | Submit Prompt | `⌘Enter` |
 | `desktop.keybind.toggle_sidebar` | Toggle Sidebar | `⌘B` |
 | `desktop.keybind.open_settings` | Open Settings | `⌘,` |
-| `desktop.keybind.close_window` | Close Window | `⌘W` / `Alt+F4` |
+| `desktop.keybind.close_window` | Close Window | `⇧⌘W` / `Alt+F4` |
 | `desktop.keybind.quit` | Quit App | `⌘Q` *(macOS only)* |
 | `desktop.keybind.hide` | Hide App | `⌘H` *(macOS only)* |
 
@@ -150,6 +152,7 @@ Shortcut capture enforces `validate_keybinding` so the following cannot be rebou
 
 | Context | Controls |
 |:---|:---|
+| **Tabs** | `⌘T` new tab, `⌘W` close tab (or window on last tab), `Ctrl+Tab` / `Ctrl+Shift+Tab` cycle tabs |
 | **Composer** | `Enter` submit, `Shift+Enter` newline, `⌘Enter` submit through the customizable submit binding |
 | **Tool Approval** | `y`/`1` Once, `a`/`2` Session, `n`/`3` Deny, `l` toggle lease, `Enter` confirm, `Esc` deny |
 | **Settings & Pickers** | Arrow/Tab navigation, section switching |
