@@ -1157,6 +1157,7 @@ impl ChatView {
                         .then_with(|| a.id.cmp(&b.id))
                 });
                 view.shell.sidebar.session_list.sessions = sessions;
+                view.sync_session_list_metadata();
                 view.shell.sidebar.session_list.selected_session_id = view
                     .shell
                     .active_session_id

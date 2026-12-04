@@ -1538,6 +1538,15 @@ impl ChatView {
                 None
             },
         };
+        self.shell.feed.find_highlight = if self.find.is_open() && !self.find.query().trim().is_empty()
+        {
+            Some(crate::ui::feed::FeedFindHighlight {
+                active_row: self.find.current(),
+                matched_rows: self.find.matched_rows(),
+            })
+        } else {
+            None
+        };
         let motion_owner = cx.entity().entity_id();
         let feed = self.shell.feed.render_scrolled_lazy_with_empty(
             theme,

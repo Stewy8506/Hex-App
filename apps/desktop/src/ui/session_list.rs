@@ -121,6 +121,10 @@ pub struct SessionItem {
     /// Agent identity that owns this chat (`hex`, `claude`, ACP instance id…).
     /// `None` means an unrouted legacy HEX session.
     pub owner_agent: Option<String>,
+    /// Recent user/assistant message text snippet for in-conversation session search.
+    pub search_preview: Option<String>,
+    /// True when this session has unsent draft text or staged attachments.
+    pub has_draft: bool,
 }
 
 impl SessionItem {
@@ -139,6 +143,8 @@ impl SessionItem {
             title_is_explicit: false,
             is_cloud: false,
             owner_agent: None,
+            search_preview: None,
+            has_draft: false,
         }
     }
 
@@ -170,7 +176,41 @@ impl SessionItem {
             title_is_explicit: false,
             is_cloud: false,
             owner_agent: None,
+            search_preview: None,
+            has_draft: false,
         }
+    }
+
+    pub fn with_search_preview(mut self, preview: impl Into<String>) -> Self {
+        let preview = preview.into();
+        self.search_preview = if preview.trim().is_empty() {
+            None
+        } else {
+            Some(preview)
+        };
+        self
+    }
+
+    pub fn with_has_draft(mut self, has_draft: bool) -> Self {
+        self.has_draft = has_draft;
+        self
+    }
+
+    /// Returns true if `needle_lower` matches the chat title, project folder/path,
+    /// or cached recent message text.
+    pub fn matches_search(&self, needle_lower: &str) -> bool {
+        self.title.to_lowercase().contains(needle_lower)
+            || self
+                .project_name()
+                .is_some_and(|name| name.to_lowercase().contains(needle_lower))
+            || self
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| cwd.to_lowercase().contains(needle_lower))
+            || self
+                .search_preview
+                .as_deref()
+                .is_some_and(|preview| preview.to_lowercase().contains(needle_lower))
     }
 
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
@@ -327,7 +367,7 @@ impl SessionListView {
                 if q.is_empty() {
                     true
                 } else {
-                    s.title.to_lowercase().contains(&q)
+                    s.matches_search(&q)
                 }
             })
             .collect()
@@ -800,5 +840,27 @@ mod tests {
 
         list.set_harness_filter(None);
         assert_eq!(list.filter_sessions().len(), 3);
+    }
+
+    #[test]
+    fn test_session_search_matches_title_project_and_message_preview() {
+        let by_title = SessionItem::new("s1", "Refactor parser");
+        let by_project = SessionItem::new("s2", "Daily notes").with_cwd("/Users/dev/billing-api");
+        let by_preview = SessionItem::new("s3", "Quick chat")
+            .with_search_preview("Investigated deadlock in connection pool");
+        let list = SessionListView::with_sessions(vec![by_title, by_project, by_preview]);
+
+        let matching_ids = |query: &str| -> Vec<String> {
+            let mut copy = list.clone();
+            copy.set_search_query(query);
+            copy.filter_sessions()
+                .into_iter()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+
+        assert_eq!(matching_ids("parser"), vec!["s1"]);
+        assert_eq!(matching_ids("billing-api"), vec!["s2"]);
+        assert_eq!(matching_ids("deadlock"), vec!["s3"]);
     }
 }

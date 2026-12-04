@@ -712,6 +712,13 @@ impl SessionSearchModal {
                 None,
             ));
 
+        card = card.child(
+            div()
+                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .child("Scope: chat titles, project names & loaded messages"),
+        );
+
         if results.is_empty() {
             card = card.child(
                 div()
@@ -806,8 +813,39 @@ fn render_search_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .child(session.title.clone()),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(session.title.clone()),
+                )
+                .when(session.has_draft, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded(px(99.0))
+                            .bg(gpui::Hsla::from(theme.accent_blue()).opacity(0.16))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent_blue())
+                            .child("Draft"),
+                    )
+                })
+                .when_some(session.project_name(), |el, project| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_color(theme.mockup_text_dim)
+                            .child(project.to_string()),
+                    )
+                }),
         )
         .child(
             div()

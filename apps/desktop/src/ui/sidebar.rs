@@ -1100,6 +1100,19 @@ impl SidebarView {
                     .when(session.is_pinned, |s| s.font_weight(FontWeight::MEDIUM))
                     .child(session.title.clone()),
             )
+            .when(session.has_draft, |s| {
+                let draft_selector = format!("sidebar_session_draft_{}", session.id);
+                s.child(
+                    div()
+                        .id(SharedString::from(draft_selector.clone()))
+                        .debug_selector(move || draft_selector.clone())
+                        .size(px(6.0))
+                        .rounded_full()
+                        .flex_none()
+                        .bg(theme.accent_blue())
+                        .tooltip(crate::ui::pill::text_tooltip("Unsaved draft")),
+                )
+            })
             .when(running, |s| {
                 s.child(
                     div()

@@ -6725,6 +6725,73 @@ impl ChatView {
         .detach();
     }
 
+    /// Synchronizes `has_draft` and cached `search_preview` onto `session_list.sessions`
+    /// so session rows show draft indicators and search scans titles, projects, and recent messages.
+    pub(super) fn sync_session_list_metadata(&mut self) {
+        let active_id = self.shell.active_session_id.clone();
+        let active_has_draft = !self.content.trim().is_empty() || !self.attachments.is_empty();
+        for session in &mut self.shell.sidebar.session_list.sessions {
+            let sid = &session.id;
+            let draft_stored = self
+                .drafts
+                .get(sid)
+                .is_some_and(|text| !text.trim().is_empty())
+                || !self.drafts.get_attachments(sid).is_empty();
+            let draft_cached = self
+                .tab_sessions
+                .get(sid)
+                .or_else(|| self.sessions.peek(sid))
+                .is_some_and(|st| !st.draft.trim().is_empty() || !st.attachments.is_empty());
+            session.has_draft = if active_id.as_deref() == Some(sid.as_str()) {
+                active_has_draft || draft_stored
+            } else {
+                draft_stored || draft_cached
+            };
+
+            let feed_opt = if active_id.as_deref() == Some(sid.as_str()) {
+                Some(&self.shell.feed)
+            } else {
+                self.tab_sessions
+                    .get(sid)
+                    .or_else(|| self.sessions.peek(sid))
+                    .map(|st| &st.feed)
+            };
+            if let Some(feed) = feed_opt {
+                let mut snippet = String::new();
+                for item in feed.messages.iter().rev() {
+                    let piece = match item.as_ref() {
+                        MessageItem::User(card) => Some(card.content.as_str()),
+                        MessageItem::Assistant(view) => Some(view.content.as_str()),
+                        MessageItem::PlanArtifact(card) => Some(card.plan.title.as_str()),
+                        _ => None,
+                    };
+                    if let Some(text) = piece.map(str::trim).filter(|t| !t.is_empty()) {
+                        if !snippet.is_empty() {
+                            snippet.push(' ');
+                        }
+                        let remaining = 600usize.saturating_sub(snippet.len());
+                        if remaining == 0 {
+                            break;
+                        }
+                        if text.len() <= remaining {
+                            snippet.push_str(text);
+                        } else {
+                            let mut end = remaining;
+                            while !text.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            snippet.push_str(&text[..end]);
+                            break;
+                        }
+                    }
+                }
+                if !snippet.is_empty() {
+                    session.search_preview = Some(snippet);
+                }
+            }
+        }
+    }
+
     /// Search results matching the modal query, from the same
     /// `filter_sessions` the sidebar renders. The sidebar's own query stays
     /// empty — the modal owns the search text while it is open.
@@ -6732,6 +6799,7 @@ impl ChatView {
         &mut self,
         modal: &SessionSearchModal,
     ) -> Vec<crate::ui::session_list::SessionItem> {
+        self.sync_session_list_metadata();
         self.shell
             .sidebar
             .session_list
@@ -8285,27 +8353,10 @@ impl Render for ChatView {
                     this.finish_effort_drag(None, cx);
                 }),
             )
+            .group("chat_drop_zone")
+            .drag_over::<ExternalPaths>(|style, _, _, _| style)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                let mut added = 0usize;
-                for path in paths.paths() {
-                    if path.is_file() {
-                        this.stage_attachment(
-                            path.to_string_lossy().to_string(),
-                            window,
-                            cx,
-                        );
-                        added += 1;
-                    }
-                }
-                if added > 0 {
-                    this.show_toast(
-                        format!(
-                            "Attached {added} file{}",
-                            if added == 1 { "" } else { "s" }
-                        ),
-                        cx,
-                    );
-                }
+                this.stage_dropped_attachments(paths.paths(), window, cx);
             }));
 
         let sidebar_width = self.effective_sidebar_width(window);
@@ -8549,6 +8600,50 @@ impl Render for ChatView {
         if let Some(modal) = self.render_modal_layer(&theme, window, cx) {
             root = root.child(modal);
         }
+        root = root.child(
+            div()
+                .debug_selector(|| "file_drop_overlay".to_string())
+                .absolute()
+                .inset_0()
+                .p(px(18.0))
+                .bg(gpui::Hsla::from(theme.mockup_canvas).opacity(0.76))
+                .flex()
+                .items_center()
+                .justify_center()
+                .invisible()
+                .group_drag_over::<ExternalPaths>("chat_drop_zone", |s| s.visible())
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(16.0))
+                        .border_2()
+                        .border_dashed()
+                        .border_color(theme.accent_blue())
+                        .bg(gpui::Hsla::from(theme.accent_blue()).opacity(0.08))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .child(
+                            crate::ui::icon_svg("files", 24.0)
+                                .text_color(theme.accent_blue()),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.font(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text_bright)
+                                .child("Drop to attach"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.font(12.5))
+                                .text_color(theme.mockup_text_muted)
+                                .child("Files up to 50 MiB • duplicates skipped automatically"),
+                        ),
+                ),
+        );
         if let Some(toast) = self.toast_message.clone() {
             let is_error = self.toast_is_error;
             let (icon, icon_color) = if is_error {

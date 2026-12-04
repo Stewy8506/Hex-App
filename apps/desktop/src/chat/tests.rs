@@ -3963,6 +3963,8 @@
                     title_is_explicit: true,
                     is_cloud: false,
                     owner_agent: None,
+                    search_preview: None,
+                    has_draft: false,
                 }];
                 assert_eq!(
                     view.native_window_title(),

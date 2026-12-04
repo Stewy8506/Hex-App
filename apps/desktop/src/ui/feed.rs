@@ -292,6 +292,13 @@ impl ApprovalCard {
     }
 }
 
+/// Optional in-conversation find highlights applied to rendered feed rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedFindHighlight {
+    pub active_row: Option<usize>,
+    pub matched_rows: HashSet<usize>,
+}
+
 /// Message feed state shared with `ChatView`; rendering happens through
 /// [`MessageFeed::render_scrolled`] (session screen) or [`MessageFeed::render`]
 /// (static shell path).
@@ -309,6 +316,8 @@ pub struct MessageFeed {
     pub reconnect_notice: Option<String>,
     /// Project state surfaced in the empty feed state when no messages exist yet.
     pub empty_context: EmptyStateContext,
+    /// Active find-in-conversation row highlights.
+    pub find_highlight: Option<FeedFindHighlight>,
     pending_entrances: HashSet<usize>,
     revision: u64,
 }
@@ -328,6 +337,7 @@ impl MessageFeed {
             is_connecting: false,
             reconnect_notice: None,
             empty_context: EmptyStateContext::default(),
+            find_highlight: None,
             pending_entrances: HashSet::new(),
             revision: 0,
         }
@@ -343,6 +353,7 @@ impl MessageFeed {
             is_connecting: false,
             reconnect_notice: None,
             empty_context: EmptyStateContext::default(),
+            find_highlight: None,
             pending_entrances: HashSet::new(),
             revision: 0,
         }
@@ -750,6 +761,7 @@ impl MessageFeed {
         let count = self.messages.len();
         let list_theme = theme.clone();
         let token_count = token_count.clone();
+        let find_highlight = self.find_highlight.clone();
 
         let area = div()
             .relative()
@@ -919,6 +931,35 @@ impl MessageFeed {
                     .into_any_element()
                 } else {
                     item.into_any_element()
+                };
+                let item: AnyElement = if let Some(highlight) = &find_highlight {
+                    if highlight.active_row == Some(ix) {
+                        div()
+                            .debug_selector(|| "feed_find_active_match".to_string())
+                            .w_full()
+                            .rounded(px(8.0))
+                            .border_l_2()
+                            .border_color(theme.accent_blue())
+                            .bg(gpui::Hsla::from(theme.accent_blue()).opacity(0.08))
+                            .pl(px(10.0))
+                            .py(px(4.0))
+                            .child(item)
+                            .into_any_element()
+                    } else if highlight.matched_rows.contains(&ix) {
+                        div()
+                            .debug_selector(move || format!("feed_find_match_{ix}"))
+                            .w_full()
+                            .rounded(px(6.0))
+                            .border_l_2()
+                            .border_color(gpui::Hsla::from(theme.accent_blue()).opacity(0.45))
+                            .pl(px(10.0))
+                            .child(item)
+                            .into_any_element()
+                    } else {
+                        item
+                    }
+                } else {
+                    item
                 };
                 if ix + 1 >= count {
                     div()

@@ -1,15 +1,19 @@
 //! In-conversation find bar (Cmd+F).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, ClickEvent, Div, InteractiveElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window,
+    div, px, App, CursorStyle, ClickEvent, Div, InteractiveElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::theme::HermesTheme;
 use crate::ui::feed::MessageItem;
 use crate::ui::icon_svg;
+use crate::ui::message::WorkStep;
+use crate::ui::planning::ClarifyOutcome;
 
 /// Actions emitted by the find bar buttons; keyboard input is handled by the
 /// owning view so the composer keeps platform text editing.
@@ -74,7 +78,7 @@ impl ConversationFind {
             return;
         }
         for (index, item) in messages.iter().enumerate() {
-            if message_text(item).is_some_and(|text| text.to_lowercase().contains(&needle)) {
+            if item_matches_query(item, &needle) {
                 self.matches.push(index);
             }
         }
@@ -104,6 +108,14 @@ impl ConversationFind {
         self.matches.get(self.active).copied()
     }
 
+    pub fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
+    pub fn matched_rows(&self) -> HashSet<usize> {
+        self.matches.iter().copied().collect()
+    }
+
     fn status(&self) -> String {
         if self.query.trim().is_empty() {
             "Find in conversation".to_string()
@@ -121,6 +133,53 @@ impl ConversationFind {
         let close = on_action;
         let has_matches = !self.matches.is_empty();
 
+        let accent = theme.accent_blue();
+        let caret = move || {
+            div()
+                .debug_selector(|| "find_input_caret".to_string())
+                .w(px(1.5))
+                .h(px(14.0))
+                .flex_none()
+                .rounded(px(1.0))
+                .bg(accent)
+        };
+
+        let prev_btn = div()
+            .id("find_prev")
+            .debug_selector(|| "find_prev".to_string())
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
+            .p(px(4.0))
+            .when(has_matches, move |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(theme.mockup_hover))
+                    .tooltip(crate::ui::pill::text_tooltip("Previous match (↑)"))
+                    .on_click(move |event, window, cx| prev(FindAction::Previous, event, window, cx))
+            })
+            .when(!has_matches, |el| {
+                el.cursor(CursorStyle::OperationNotAllowed)
+                    .opacity(0.35)
+                    .tooltip(crate::ui::pill::text_tooltip("No matching results"))
+            })
+            .child(icon_svg("chevron-up", 11.0).text_color(theme.mockup_text_dim));
+
+        let next_btn = div()
+            .id("find_next")
+            .debug_selector(|| "find_next".to_string())
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
+            .p(px(4.0))
+            .when(has_matches, move |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(theme.mockup_hover))
+                    .tooltip(crate::ui::pill::text_tooltip("Next match (↓)"))
+                    .on_click(move |event, window, cx| next(FindAction::Next, event, window, cx))
+            })
+            .when(!has_matches, |el| {
+                el.cursor(CursorStyle::OperationNotAllowed)
+                    .opacity(0.35)
+                    .tooltip(crate::ui::pill::text_tooltip("No matching results"))
+            })
+            .child(icon_svg("chevron-down", 11.0).text_color(theme.mockup_text_dim));
+
         div()
             .debug_selector(|| "conversation_find_bar".to_string())
             .absolute()
@@ -134,7 +193,7 @@ impl ConversationFind {
             .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
-            .border_color(theme.mockup_border_strong)
+            .border_color(theme.accent_blue())
             .shadow_md()
             .child(icon_svg("search", 12.0).text_color(theme.mockup_text_dim))
             .child(
@@ -143,17 +202,20 @@ impl ConversationFind {
                     .min_w(px(90.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(1.0))
                     .text_size(px(12.5))
                     .text_color(if placeholder {
                         theme.mockup_text_dim
                     } else {
                         theme.mockup_text
                     })
-                    .child(if placeholder {
-                        "Find in conversation".to_string()
-                    } else {
-                        self.query.clone()
-                    }),
+                    .when(placeholder, |el| {
+                        el.child(caret()).child("Find in conversation")
+                    })
+                    .when(!placeholder, |el| el.child(self.query.clone()).child(caret())),
             )
             .child(
                 div()
@@ -177,38 +239,15 @@ impl ConversationFind {
                     .flex_none()
                     .bg(theme.mockup_border),
             )
-            .child(
-                div()
-                    .id("find_prev")
-                    .cursor_pointer()
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .p(px(4.0))
-                    .opacity(if has_matches { 1.0 } else { 0.35 })
-                    .hover(|s| s.bg(theme.mockup_hover))
-                    .on_click(move |event, window, cx| {
-                        prev(FindAction::Previous, event, window, cx)
-                    })
-                    .child(icon_svg("chevron-up", 11.0).text_color(theme.mockup_text_dim)),
-            )
-            .child(
-                div()
-                    .id("find_next")
-                    .cursor_pointer()
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .p(px(4.0))
-                    .opacity(if has_matches { 1.0 } else { 0.35 })
-                    .hover(|s| s.bg(theme.mockup_hover))
-                    .on_click(move |event, window, cx| {
-                        next(FindAction::Next, event, window, cx)
-                    })
-                    .child(icon_svg("chevron-down", 11.0).text_color(theme.mockup_text_dim)),
-            )
+            .child(prev_btn)
+            .child(next_btn)
             .child(
                 div()
                     .id("find_close")
                     .cursor_pointer()
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .p(px(4.0))
+                    .tooltip(crate::ui::pill::text_tooltip("Close find (Esc)"))
                     .hover(|s| s.bg(theme.mockup_hover))
                     .on_click(move |event, window, cx| {
                         close(FindAction::Close, event, window, cx)
@@ -218,12 +257,79 @@ impl ConversationFind {
     }
 }
 
-fn message_text(item: &MessageItem) -> Option<&str> {
+fn contains_ignore_case(text: &str, needle_lower: &str) -> bool {
+    !text.is_empty() && text.to_lowercase().contains(needle_lower)
+}
+
+fn item_matches_query(item: &MessageItem, needle_lower: &str) -> bool {
     match item {
-        MessageItem::User(card) => Some(card.content.as_str()),
-        MessageItem::Assistant(view) => Some(view.content.as_str()),
-        MessageItem::SystemNotice(notice) => Some(notice.as_str()),
-        _ => None,
+        MessageItem::User(card) => contains_ignore_case(&card.content, needle_lower),
+        MessageItem::SystemNotice(notice) => contains_ignore_case(notice, needle_lower),
+        MessageItem::Approval(card) => {
+            contains_ignore_case(&card.tool_name, needle_lower)
+                || contains_ignore_case(&card.summary, needle_lower)
+                || contains_ignore_case(&card.risk_level, needle_lower)
+                || contains_ignore_case(card.state.label(), needle_lower)
+        }
+        MessageItem::Clarify(card) => {
+            contains_ignore_case(&card.request.question, needle_lower)
+                || contains_ignore_case(&card.request.context, needle_lower)
+                || card
+                    .request
+                    .options
+                    .iter()
+                    .any(|option| contains_ignore_case(option, needle_lower))
+                || match &card.outcome {
+                    ClarifyOutcome::Answered(answer) => contains_ignore_case(answer, needle_lower),
+                    ClarifyOutcome::Closed(reason) => contains_ignore_case(reason, needle_lower),
+                    ClarifyOutcome::Skipped => false,
+                }
+        }
+        MessageItem::PlanArtifact(card) => {
+            contains_ignore_case(&card.plan.title, needle_lower)
+                || contains_ignore_case(&card.plan.path, needle_lower)
+                || card
+                    .plan
+                    .markdown
+                    .as_deref()
+                    .is_some_and(|md| contains_ignore_case(md, needle_lower))
+        }
+        MessageItem::Assistant(view) => {
+            if contains_ignore_case(&view.content, needle_lower)
+                || contains_ignore_case(&view.model_name, needle_lower)
+                || view
+                    .reasoning
+                    .as_ref()
+                    .is_some_and(|r| contains_ignore_case(&r.thought_text, needle_lower))
+            {
+                return true;
+            }
+            if view.work_steps.iter().any(|step| match step {
+                WorkStep::Thought(disclosure) => {
+                    contains_ignore_case(&disclosure.thought_text, needle_lower)
+                }
+                WorkStep::Tool { .. } => false,
+            }) {
+                return true;
+            }
+            view.tool_calls.iter().any(|tool| {
+                contains_ignore_case(&tool.tool_name, needle_lower)
+                    || contains_ignore_case(&tool.arguments_json, needle_lower)
+                    || contains_ignore_case(tool.summary_preview(), needle_lower)
+                    || tool
+                        .output_text
+                        .as_deref()
+                        .is_some_and(|out| contains_ignore_case(out, needle_lower))
+                    || tool
+                        .diff
+                        .as_ref()
+                        .is_some_and(|diff| contains_ignore_case(&diff.patch_text(), needle_lower))
+                    || tool
+                        .presentation
+                        .as_ref()
+                        .is_some_and(|pres| contains_ignore_case(&pres.title, needle_lower))
+            })
+        }
     }
 }
 
@@ -291,5 +397,65 @@ mod tests {
         let shrunk = feed(vec![MessageItem::User(UserMessageCard::new("u1", "target"))]);
         find.recompute_preserving_active(&shrunk);
         assert_eq!(find.current(), Some(0));
+    }
+
+    #[test]
+    fn searches_tools_diffs_reasoning_approvals_clarify_and_plans() {
+        use crate::ui::diff_view::DiffView;
+        use crate::ui::feed::ApprovalCard;
+        use crate::ui::planning::{ClarifyCard, ClarifyOutcome, PlanArtifactCard};
+        use crate::ui::reasoning::ThinkingDisclosure;
+        use crate::ui::tool_card::ToolCallCard;
+        use hex_protocol::models::{ClarifyRequestNotification, PlanArtifact};
+
+        let mut tool = ToolCallCard::new("tc1", "run_shell", r#"{"cmd":"cargo test"}"#);
+        tool.set_output("all green in auth_module", false);
+        tool = tool.with_diff(DiffView::from_patch(
+            "--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-old_token\n+fresh_token\n",
+        ));
+
+        let assistant_with_work = AssistantMessageView::new("a1", "Done.")
+            .with_reasoning(ThinkingDisclosure::new("Checking edge_case_matrix"))
+            .with_tool_call(tool);
+
+        let approval = ApprovalCard::new("ap1", "write_file", "Updating Cargo.lock", "medium");
+        let clarify = ClarifyCard {
+            request: ClarifyRequestNotification {
+                session_id: "s1".into(),
+                clarify_id: "c1".into(),
+                question: "Pick database backend?".into(),
+                context: "Migrations differ".into(),
+                options: vec!["sqlite".into(), "postgres".into()],
+                allow_freeform: true,
+            },
+            outcome: ClarifyOutcome::Answered("postgres".into()),
+        };
+        let plan = PlanArtifactCard::new(PlanArtifact {
+            path: ".hex/plans/cache-layer.md".into(),
+            title: "Cache Rollout".into(),
+            markdown: Some("Add LRU eviction".into()),
+        });
+
+        let messages = feed(vec![
+            MessageItem::Assistant(assistant_with_work),
+            MessageItem::Approval(approval),
+            MessageItem::Clarify(clarify),
+            MessageItem::PlanArtifact(plan),
+        ]);
+
+        let mut find = ConversationFind::default();
+        for (needle, expected_row) in [
+            ("edge_case_matrix", 0),
+            ("auth_module", 0),
+            ("fresh_token", 0),
+            ("cargo.lock", 1),
+            ("postgres", 2),
+            ("cache rollout", 3),
+            ("lru eviction", 3),
+        ] {
+            find.query = needle.to_string();
+            find.recompute(&messages);
+            assert_eq!(find.current(), Some(expected_row), "needle={needle}");
+        }
     }
 }

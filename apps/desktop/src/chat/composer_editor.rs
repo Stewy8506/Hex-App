@@ -1389,6 +1389,7 @@ impl ChatView {
         } else {
             self.draft_oversize_warned = false;
         }
+        self.sync_session_list_metadata();
         // An oversize draft removes any previously persisted entry; the flush
         // must still run so that removal reaches disk.
         if self.drafts.is_dirty() && !self.draft_flush_pending {
@@ -2087,19 +2088,71 @@ impl ChatView {
             if let Some(paths) = dialog.await {
                 let _ = cx.update(|window, cx| {
                     let _ = this.update(cx, |view, cx| {
-                        for path in paths {
-                            view.stage_attachment(
-                                path.path().to_string_lossy().to_string(),
-                                window,
-                                cx,
-                            );
-                        }
-                        cx.notify();
+                        let selected: Vec<std::path::PathBuf> =
+                            paths.into_iter().map(|p| p.path().to_path_buf()).collect();
+                        view.stage_dropped_attachments(&selected, window, cx);
                     });
                 });
             }
         })
         .detach();
+    }
+
+    pub(super) fn stage_dropped_attachments(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let batch = classify_attachment_paths(paths, &self.attachments, MAX_ATTACHMENT_BYTES);
+        let added = batch.accepted.len();
+        for path in batch.accepted {
+            self.stage_attachment(path, window, cx);
+        }
+        if added > 0 {
+            let mut summary = format!(
+                "Attached {added} file{}",
+                if added == 1 { "" } else { "s" }
+            );
+            if batch.duplicates > 0 {
+                summary.push_str(&format!(
+                    " ({} duplicate{} skipped)",
+                    batch.duplicates,
+                    if batch.duplicates == 1 { "" } else { "s" }
+                ));
+            }
+            if let Some(first_reason) = batch.rejected.first() {
+                if batch.rejected.len() == 1 {
+                    summary.push_str(&format!("; skipped {first_reason}"));
+                } else {
+                    summary.push_str(&format!(
+                        "; skipped {} (+{} more)",
+                        first_reason,
+                        batch.rejected.len() - 1
+                    ));
+                }
+            }
+            self.show_toast(summary, cx);
+        } else if let Some(first_reason) = batch.rejected.first() {
+            let msg = if batch.rejected.len() == 1 {
+                format!("Could not attach {first_reason}")
+            } else {
+                format!(
+                    "Could not attach {first_reason} (+{} more)",
+                    batch.rejected.len() - 1
+                )
+            };
+            self.show_toast_error(msg, cx);
+        } else if batch.duplicates > 0 {
+            self.show_toast(
+                format!(
+                    "Already attached ({} duplicate{} skipped)",
+                    batch.duplicates,
+                    if batch.duplicates == 1 { "" } else { "s" }
+                ),
+                cx,
+            );
+        }
     }
 
     pub(super) fn stage_attachment(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -3094,6 +3147,108 @@ impl Element for ComposerElement {
             view.last_line_height = line_height;
             view.last_scroll_y = scroll_y;
         });
+    }
+}
+
+pub(super) const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct AttachmentBatchResult {
+    pub(super) accepted: Vec<String>,
+    pub(super) duplicates: usize,
+    pub(super) rejected: Vec<String>,
+}
+
+fn canonical_or_raw(path: &std::path::Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .to_string()
+}
+
+pub(super) fn classify_attachment_paths(
+    paths: &[std::path::PathBuf],
+    existing: &[String],
+    max_bytes: u64,
+) -> AttachmentBatchResult {
+    let mut seen: std::collections::HashSet<String> = existing
+        .iter()
+        .map(|raw| canonical_or_raw(std::path::Path::new(raw)))
+        .collect();
+    let mut out = AttachmentBatchResult::default();
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| path.to_string_lossy().to_string());
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                out.rejected
+                    .push(format!("{name} (file not found or unreadable)"));
+                continue;
+            }
+        };
+        if meta.is_dir() {
+            out.rejected
+                .push(format!("{name} (folders cannot be attached)"));
+            continue;
+        }
+        if !meta.is_file() {
+            out.rejected.push(format!("{name} (unsupported item type)"));
+            continue;
+        }
+        if meta.len() > max_bytes {
+            let max_mib = (max_bytes / (1024 * 1024)).max(1);
+            out.rejected
+                .push(format!("{name} (exceeds {max_mib} MiB limit)"));
+            continue;
+        }
+        let key = canonical_or_raw(path);
+        if !seen.insert(key) {
+            out.duplicates += 1;
+            continue;
+        }
+        out.accepted.push(path.to_string_lossy().to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod attachment_validation_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn validates_dedupes_and_reports_specific_rejection_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let subdir = dir.path().join("folder");
+        std::fs::create_dir_all(&subdir).unwrap();
+        let small = dir.path().join("notes.txt");
+        std::fs::write(&small, b"hello").unwrap();
+        let large = dir.path().join("huge.bin");
+        std::fs::write(&large, vec![b'x'; 2048]).unwrap();
+        let missing = dir.path().join("ghost.txt");
+
+        let batch = classify_attachment_paths(
+            &[
+                small.clone(),
+                small.clone(),
+                subdir,
+                large,
+                missing,
+            ],
+            &[],
+            1024,
+        );
+        assert_eq!(batch.accepted, vec![small.to_string_lossy().to_string()]);
+        assert_eq!(batch.duplicates, 1);
+        assert_eq!(batch.rejected.len(), 3);
+        assert!(batch.rejected[0].contains("folders cannot be attached"));
+        assert!(batch.rejected[1].contains("exceeds"));
+        assert!(batch.rejected[2].contains("not found or unreadable"));
     }
 }
 
