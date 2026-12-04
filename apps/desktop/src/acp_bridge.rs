@@ -27,7 +27,7 @@ use hex_protocol::models::{
     VaultTransferParams, VaultTransferResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 
 use crate::ui::modals::approval::ToolApprovalChoice;
 
@@ -35,7 +35,8 @@ use crate::ui::modals::approval::ToolApprovalChoice;
 // superset variants (modes, todos, plan artifacts, clarification, teams, cloud,
 // extensions) that other harnesses never produce.
 pub use hex_harness::{
-    HarnessEvent as AcpEvent, HarnessEventBus as AcpEventBus, HarnessKind,
+    HarnessEvent as AcpEvent, HarnessEventBus as AcpEventBus,
+    HarnessEventReceiver as AcpEventReceiver, HarnessKind,
 };
 
 /// Explicit connection lifecycle state exposed to the UI.
@@ -78,6 +79,16 @@ impl Default for AcpBridge {
     }
 }
 
+fn emit_bus_event(event_tx: &AcpEventBus, event: AcpEvent) {
+    let dropped = event_tx.send_tracked(event);
+    if dropped > 0 {
+        log::warn!(
+            "acp_bridge event bus saturated: dropped {dropped} subscriber delivery(s) (total dropped: {})",
+            event_tx.dropped_count()
+        );
+    }
+}
+
 impl AcpBridge {
     /// Construct a new detached ACP bridge.
     pub fn new() -> Self {
@@ -114,7 +125,7 @@ impl AcpBridge {
     }
 
     /// Subscribe to high-level UI events (tokens, tool cards, approvals).
-    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<AcpEvent> {
+    pub fn subscribe(&self) -> AcpEventReceiver {
         self.event_tx.subscribe()
     }
 
@@ -246,11 +257,14 @@ impl AcpBridge {
                 *guard = ConnectionState::Connected;
             }
         }
-        let _ = event_tx.send(AcpEvent::Connected {
-            kind: HarnessKind::Hex,
-            server_name: server_name.to_string(),
-            server_version: server_version.to_string(),
-        });
+        emit_bus_event(
+            &event_tx,
+            AcpEvent::Connected {
+                kind: HarnessKind::Hex,
+                server_name: server_name.to_string(),
+                server_version: server_version.to_string(),
+            },
+        );
 
         // Demux JSON-RPC notifications into AcpEvent. The lossless ACP path
         // waits for capacity instead of discarding streamed deltas.
@@ -274,10 +288,13 @@ impl AcpBridge {
                     *guard = ConnectionState::Disconnected;
                 }
                 drop(lock);
-                let _ = close_tx.send(AcpEvent::Disconnected {
-                    kind: HarnessKind::Hex,
-                    reason: "ACP connection closed".to_string(),
-                });
+                emit_bus_event(
+                    &close_tx,
+                    AcpEvent::Disconnected {
+                        kind: HarnessKind::Hex,
+                        reason: "ACP connection closed".to_string(),
+                    },
+                );
             }
         });
     }
@@ -297,50 +314,68 @@ impl AcpBridge {
                         if update.update_type == "agent_thought" {
                             if let Some(delta) = update.delta.clone() {
                                 if !delta.is_empty() {
-                                    let _ = event_tx.send(AcpEvent::ThoughtChunk {
-                                        session_id: update.session_id.clone(),
-                                        text: delta,
-                                    });
+                                    emit_bus_event(
+                                        event_tx,
+                                        AcpEvent::ThoughtChunk {
+                                            session_id: update.session_id.clone(),
+                                            text: delta,
+                                        },
+                                    );
                                 }
                             }
                         } else if let Some(delta) = update.delta.clone() {
                             if !delta.is_empty() {
-                                let _ = event_tx.send(AcpEvent::TokenChunk {
-                                    session_id: update.session_id.clone(),
-                                    text: delta,
-                                });
+                                emit_bus_event(
+                                    event_tx,
+                                    AcpEvent::TokenChunk {
+                                        session_id: update.session_id.clone(),
+                                        text: delta,
+                                    },
+                                );
                             }
                         }
 
                         if let Some(mode) = update.mode {
-                            let _ = event_tx.send(AcpEvent::ModeChanged {
-                                session_id: update.session_id.clone(),
-                                mode,
-                            });
+                            emit_bus_event(
+                                event_tx,
+                                AcpEvent::ModeChanged {
+                                    session_id: update.session_id.clone(),
+                                    mode,
+                                },
+                            );
                         }
 
                         if let Some(title) = update.title.clone() {
                             let trimmed = title.trim();
                             if !trimmed.is_empty() {
-                                let _ = event_tx.send(AcpEvent::SessionTitleUpdated {
-                                    session_id: update.session_id.clone(),
-                                    title: trimmed.to_string(),
-                                });
+                                emit_bus_event(
+                                    event_tx,
+                                    AcpEvent::SessionTitleUpdated {
+                                        session_id: update.session_id.clone(),
+                                        title: trimmed.to_string(),
+                                    },
+                                );
                             }
                         }
 
                         if let Some(todos) = update.todos {
-                            let _ = event_tx.send(AcpEvent::TodosUpdated {
-                                session_id: update.session_id.clone(),
-                                todos,
-                            });
+                            emit_bus_event(
+                                event_tx,
+                                AcpEvent::TodosUpdated {
+                                    session_id: update.session_id.clone(),
+                                    todos,
+                                },
+                            );
                         }
 
                         if let Some(plan) = update.plan {
-                            let _ = event_tx.send(AcpEvent::PlanArtifactReady {
-                                session_id: update.session_id.clone(),
-                                plan,
-                            });
+                            emit_bus_event(
+                                event_tx,
+                                AcpEvent::PlanArtifactReady {
+                                    session_id: update.session_id.clone(),
+                                    plan,
+                                },
+                            );
                         }
 
                         if update.update_type == "tool" {
@@ -348,21 +383,27 @@ impl AcpBridge {
                                 if let Ok(tool) = serde_json::from_value::<hex_protocol::models::ToolUpdate>(tool_val) {
                                     match tool.event_type.as_str() {
                                         "start" => {
-                                            let _ = event_tx.send(AcpEvent::ToolCall {
-                                                session_id: update.session_id.clone(),
-                                                call_id: tool.call_id,
-                                                tool_name: tool.tool_id,
-                                                arguments_json: tool.payload,
-                                            });
+                                            emit_bus_event(
+                                                event_tx,
+                                                AcpEvent::ToolCall {
+                                                    session_id: update.session_id.clone(),
+                                                    call_id: tool.call_id,
+                                                    tool_name: tool.tool_id,
+                                                    arguments_json: tool.payload,
+                                                },
+                                            );
                                         }
                                         "complete" | "error" => {
-                                            let _ = event_tx.send(AcpEvent::ToolResult {
-                                                session_id: update.session_id.clone(),
-                                                call_id: tool.call_id,
-                                                output_text: tool.payload,
-                                                is_error: tool.event_type == "error",
-                                                diff: tool.diff,
-                                            });
+                                            emit_bus_event(
+                                                event_tx,
+                                                AcpEvent::ToolResult {
+                                                    session_id: update.session_id.clone(),
+                                                    call_id: tool.call_id,
+                                                    output_text: tool.payload,
+                                                    is_error: tool.event_type == "error",
+                                                    diff: tool.diff,
+                                                },
+                                            );
                                         }
                                         _ => {}
                                     }
@@ -372,17 +413,23 @@ impl AcpBridge {
 
                         if turn_terminal {
                             if let Some(usage) = update.usage.clone() {
-                                let _ = event_tx.send(AcpEvent::TurnUsage {
-                                    session_id: update.session_id.clone(),
-                                    input_tokens: usage.input_tokens,
-                                    output_tokens: usage.output_tokens,
-                                    model_id: usage.model_id,
-                                    context_limit: usage.context_limit,
-                                });
+                                emit_bus_event(
+                                    event_tx,
+                                    AcpEvent::TurnUsage {
+                                        session_id: update.session_id.clone(),
+                                        input_tokens: usage.input_tokens,
+                                        output_tokens: usage.output_tokens,
+                                        model_id: usage.model_id,
+                                        context_limit: usage.context_limit,
+                                    },
+                                );
                             }
-                            let _ = event_tx.send(AcpEvent::TurnComplete {
-                                session_id: update.session_id,
-                            });
+                            emit_bus_event(
+                                event_tx,
+                                AcpEvent::TurnComplete {
+                                    session_id: update.session_id,
+                                },
+                            );
                         }
                     }
                 }
@@ -392,21 +439,24 @@ impl AcpBridge {
                     if let Ok(request) =
                         serde_json::from_value::<ClarifyRequestNotification>(params_val.clone())
                     {
-                        let _ = event_tx.send(AcpEvent::ClarificationRequested(request));
+                        emit_bus_event(event_tx, AcpEvent::ClarificationRequested(request));
                     }
                 }
             }
             "session/approvalRequest" | "approval/request" => {
                 if let Some(ref params_val) = notif.params {
                     if let Ok(appr) = serde_json::from_value::<ApprovalRequestNotification>(params_val.clone()) {
-                        let _ = event_tx.send(AcpEvent::ApprovalRequest {
-                            session_id: appr.session_id,
-                            approval_id: appr.approval_id,
-                            tool_name: appr.tool_name,
-                            risk_level: if appr.risk_level.is_empty() { "R3".to_string() } else { appr.risk_level },
-                            command: appr.parameters,
-                            description: if appr.reason.is_empty() { None } else { Some(appr.reason) },
-                        });
+                        emit_bus_event(
+                            event_tx,
+                            AcpEvent::ApprovalRequest {
+                                session_id: appr.session_id,
+                                approval_id: appr.approval_id,
+                                tool_name: appr.tool_name,
+                                risk_level: if appr.risk_level.is_empty() { "R3".to_string() } else { appr.risk_level },
+                                command: appr.parameters,
+                                description: if appr.reason.is_empty() { None } else { Some(appr.reason) },
+                            },
+                        );
                     }
                 }
             }
@@ -416,11 +466,14 @@ impl AcpBridge {
                     let is_healthy = params.get("isHealthy").or_else(|| params.get("connected")).and_then(|v| v.as_bool()).unwrap_or(true);
                     let latency_ms = params.get("latencyMs").and_then(|v| v.as_u64());
 
-                    let _ = event_tx.send(AcpEvent::StatusUpdate {
-                        provider_name,
-                        is_healthy,
-                        latency_ms,
-                    });
+                    emit_bus_event(
+                        event_tx,
+                        AcpEvent::StatusUpdate {
+                            provider_name,
+                            is_healthy,
+                            latency_ms,
+                        },
+                    );
                 }
             }
             "extensions/changed" => {
@@ -431,9 +484,12 @@ impl AcpBridge {
                     .and_then(|revision| revision.as_str())
                     .filter(|revision| !revision.is_empty())
                 {
-                    event_tx.send(AcpEvent::ExtensionsChanged {
-                        revision: revision.to_string(),
-                    });
+                    emit_bus_event(
+                        event_tx,
+                        AcpEvent::ExtensionsChanged {
+                            revision: revision.to_string(),
+                        },
+                    );
                 }
             }
             "cloud/event" => {
@@ -441,10 +497,10 @@ impl AcpBridge {
                     if let Ok(event) = serde_json::from_value::<hex_protocol::models::CloudEvent>(params_val.clone()) {
                         if event.kind.starts_with("team/") {
                             if let Ok(team) = serde_json::from_value::<hex_protocol::models::TeamEvent>(params_val.clone()) {
-                                let _ = event_tx.send(AcpEvent::Team(team));
+                                emit_bus_event(event_tx, AcpEvent::Team(team));
                             }
                         } else {
-                            let _ = event_tx.send(AcpEvent::CloudAccount(event));
+                            emit_bus_event(event_tx, AcpEvent::CloudAccount(event));
                         }
                     }
                 }

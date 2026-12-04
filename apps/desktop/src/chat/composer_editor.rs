@@ -53,6 +53,7 @@ impl ChatView {
                 }
                 self.fold_queues_into_drafts();
                 self.flush_drafts();
+                let _ = self.flush_desktop_preferences_sync();
                 if let Some(window) = window {
                     window.remove_window();
                 } else {
@@ -67,6 +68,7 @@ impl ChatView {
                 }
                 self.fold_queues_into_drafts();
                 self.flush_drafts();
+                let _ = self.flush_desktop_preferences_sync();
                 cx.quit();
             }
         }
@@ -90,6 +92,7 @@ impl ChatView {
         }
         self.fold_queues_into_drafts();
         self.flush_drafts();
+        let _ = self.flush_desktop_preferences_sync();
         window.remove_window();
     }
 
@@ -106,6 +109,7 @@ impl ChatView {
         }
         self.fold_queues_into_drafts();
         self.flush_drafts();
+        let _ = self.flush_desktop_preferences_sync();
         cx.quit();
     }
 
@@ -1398,13 +1402,34 @@ impl ChatView {
                 cx.background_executor()
                     .timer(Duration::from_millis(1200))
                     .await;
-                this.update(cx, |view, _cx| {
-                    view.draft_flush_pending = false;
-                    if let Err(error) = view.drafts.flush() {
+                let pending = this
+                    .update(cx, |view, _cx| {
+                        view.draft_flush_pending = false;
+                        if !view.persist_preferences {
+                            return None;
+                        }
+                        let rt = view.rt.clone();
+                        match view.drafts.snapshot_for_flush() {
+                            Ok(Some((path, bytes))) => Some((rt, path, bytes)),
+                            Ok(None) => None,
+                            Err(error) => {
+                                log::warn!("failed to serialize drafts: {error}");
+                                None
+                            }
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                if let Some((rt, path, bytes)) = pending {
+                    let res = rt
+                        .spawn_blocking(move || crate::drafts::DraftStore::write_snapshot(&path, &bytes))
+                        .await;
+                    if let Ok(Err(error)) = res {
                         log::warn!("failed to persist drafts: {error}");
+                    } else if let Err(error) = res {
+                        log::warn!("draft persistence task aborted: {error}");
                     }
-                })
-                .ok();
+                }
             })
             .detach();
         }

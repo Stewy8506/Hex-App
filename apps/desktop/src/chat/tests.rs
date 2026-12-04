@@ -4176,3 +4176,36 @@
             });
         });
     }
+
+    #[gpui::test]
+    fn toast_queue_and_undo_action_work(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, false);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                // Info/success bursts queue instead of clobbering.
+                view.show_toast("First toast", cx);
+                view.show_toast("Second toast", cx);
+                assert_eq!(view.toast_message.as_deref(), Some("First toast"));
+                assert_eq!(view.toast_queue.len(), 1);
+                view.dismiss_active_toast(cx);
+                assert_eq!(view.toast_message.as_deref(), Some("Second toast"));
+                view.dismiss_active_toast(cx);
+                assert_eq!(view.toast_message, None);
+
+                // Pinning surfaces an Undo toast whose handler reverts the flag.
+                view.shell.sidebar.session_list.sessions =
+                    vec![SessionItem::new("ses_undo", "Undoable chat")];
+                view.apply_session_pin("ses_undo", true, cx);
+                assert!(view.shell.sidebar.session_list.sessions[0].is_pinned);
+                assert_eq!(view.toast_message.as_deref(), Some("Pinned chat"));
+                let action = view
+                    .toast_active
+                    .as_ref()
+                    .and_then(|t| t.action.clone())
+                    .expect("pin toast should carry an Undo action");
+                (action.handler)(view, window, cx);
+                view.dismiss_active_toast(cx);
+                assert!(!view.shell.sidebar.session_list.sessions[0].is_pinned);
+            });
+        });
+    }

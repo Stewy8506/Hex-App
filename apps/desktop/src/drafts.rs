@@ -156,45 +156,61 @@ impl DraftStore {
         self.dirty
     }
 
-    pub fn flush(&mut self) -> Result<(), String> {
+    /// Serializes dirty drafts and returns `(path, bytes)` so callers can offload
+    /// the blocking file write to a background executor while clearing `dirty`.
+    pub fn snapshot_for_flush(&mut self) -> Result<Option<(PathBuf, Vec<u8>)>, String> {
         if !self.dirty {
-            return Ok(());
+            return Ok(None);
         }
         let Some(path) = self.path.clone() else {
             self.dirty = false;
-            return Ok(());
+            return Ok(None);
         };
-        let parent = path
-            .parent()
-            .ok_or_else(|| format!("drafts path has no parent: {}", path.display()))?;
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
         let file = DraftFile {
             drafts: self.entries.clone(),
         };
         let bytes = serde_json::to_vec(&file)
             .map_err(|error| format!("could not serialize drafts: {error}"))?;
+        self.dirty = false;
+        Ok(Some((path, bytes)))
+    }
+
+    /// Writes a serialized draft snapshot atomically to `path`.
+    pub fn write_snapshot(path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("drafts path has no parent: {}", path.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
         let temporary = path.with_extension("json.tmp");
         fs::write(&temporary, bytes)
             .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
-        if let Err(error) = fs::rename(&temporary, &path) {
+        if let Err(error) = fs::rename(&temporary, path) {
             #[cfg(windows)]
             if path.exists() {
-                fs::remove_file(&path)
-                    .and_then(|_| fs::rename(&temporary, &path))
+                fs::remove_file(path)
+                    .and_then(|_| fs::rename(&temporary, path))
                     .map_err(|replace| {
                         format!(
                             "could not replace {} after {error}: {replace}",
                             path.display()
                         )
                     })?;
-                self.dirty = false;
                 return Ok(());
             }
             let _ = fs::remove_file(&temporary);
             return Err(format!("could not replace {}: {error}", path.display()));
         }
-        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        if let Some((path, bytes)) = self.snapshot_for_flush()? {
+            if let Err(error) = Self::write_snapshot(&path, &bytes) {
+                self.dirty = true;
+                return Err(error);
+            }
+        }
         Ok(())
     }
 

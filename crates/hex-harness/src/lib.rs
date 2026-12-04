@@ -31,8 +31,8 @@ pub use capabilities::HarnessCapabilities;
 pub use catalog::{default_path as default_catalog_path, CatalogEntry, SessionCatalog, CATALOG_VERSION};
 pub use error::HarnessError;
 pub use event::{
-    AuthState, HarnessEvent, HarnessEventBus, ModeOption, PermissionOption, PlanEntry,
-    PlanEntryStatus,
+    AuthState, HarnessEvent, HarnessEventBus, HarnessEventReceiver, ModeOption, PermissionOption,
+    PlanEntry, PlanEntryStatus, DEFAULT_EVENT_HIGH_WATERMARK,
 };
 pub use instance::{
     HarnessInstance, HarnessInstanceId, HarnessKind, InstanceDefaults, LaunchDistribution,

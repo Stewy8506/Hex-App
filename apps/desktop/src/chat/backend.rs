@@ -655,20 +655,17 @@ impl ChatView {
         self.apply_active_workspace(path, cx);
     }
 
-    pub(super) fn add_project_via_picker(&mut self, cx: &mut Context<Self>) {
-        let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Add HEX Project")
-            .pick_folder();
+    pub(super) fn add_project_path(
+        &mut self,
+        path_str: String,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let Some(folder) = dialog.await else {
-                return;
-            };
-            let path = folder.path().to_path_buf();
-            let path_str = path.to_string_lossy().to_string();
             let res = rt
-                .spawn(async move { bridge.project_add(&path_str, None, true).await })
+                .spawn(async move { bridge.project_add(&path_str, name.as_deref(), true).await })
                 .await;
             this.update(cx, |view, cx| {
                 match res {
@@ -687,6 +684,22 @@ impl ChatView {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn add_project_via_picker(&mut self, cx: &mut Context<Self>) {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Add HEX Project")
+            .pick_folder();
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = dialog.await else {
+                return;
+            };
+            let path_str = folder.path().to_string_lossy().to_string();
+            let _ = this.update(cx, |view, cx| {
+                view.add_project_path(path_str, None, cx);
+            });
         })
         .detach();
     }
@@ -993,6 +1006,13 @@ impl ChatView {
             self.show_toast_error("Not connected — the project was not removed.", cx);
             return;
         }
+        let snapshot = self
+            .shell
+            .sidebar
+            .projects
+            .iter()
+            .find(|p| p.id == path_or_id || p.path == path_or_id)
+            .cloned();
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -1017,6 +1037,22 @@ impl ChatView {
                         .collect();
                     view.shell.sidebar.active_project_is_cloud =
                         view.shell.sidebar.active_project_is_cloud();
+                    if let Some(removed) = snapshot {
+                        let restore_path = removed.path.clone();
+                        let restore_name = removed.name.clone();
+                        view.show_undo_toast(
+                            format!("Removed {}", removed.name),
+                            "Undo",
+                            std::rc::Rc::new(move |view, _, cx| {
+                                view.add_project_path(
+                                    restore_path.clone(),
+                                    Some(restore_name.clone()),
+                                    cx,
+                                );
+                            }),
+                            cx,
+                        );
+                    }
                     cx.notify();
                 }
                 Ok(Err(error)) => {

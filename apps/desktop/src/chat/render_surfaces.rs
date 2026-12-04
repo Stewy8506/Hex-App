@@ -155,32 +155,133 @@ impl ChatView {
     /// and the reasoning/tool disclosures. Built per render because they
     /// capture message state and the weak entity handle.
     pub(super) fn show_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.show_toast_with(message.into(), false, cx);
+        self.enqueue_toast(
+            ToastItem {
+                message: message.into(),
+                severity: ToastSeverity::Success,
+                action: None,
+                dwell_ms: 3_200,
+            },
+            cx,
+        );
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn show_toast_info(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.enqueue_toast(
+            ToastItem {
+                message: message.into(),
+                severity: ToastSeverity::Info,
+                action: None,
+                dwell_ms: 3_200,
+            },
+            cx,
+        );
     }
 
     /// Shows an error toast. Errors dwell longer so they can be read.
     pub(super) fn show_toast_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.show_toast_with(message.into(), true, cx);
+        self.enqueue_toast(
+            ToastItem {
+                message: message.into(),
+                severity: ToastSeverity::Error,
+                action: None,
+                dwell_ms: 6_500,
+            },
+            cx,
+        );
     }
 
-    fn show_toast_with(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
+    /// Shows a 5-second toast with an interactive Undo/action button.
+    pub(super) fn show_undo_toast(
+        &mut self,
+        message: impl Into<String>,
+        label: impl Into<String>,
+        handler: Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.enqueue_toast(
+            ToastItem {
+                message: message.into(),
+                severity: ToastSeverity::Info,
+                action: Some(ToastAction {
+                    label: label.into(),
+                    handler,
+                }),
+                dwell_ms: 5_000,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn dismiss_active_toast(&mut self, cx: &mut Context<Self>) {
+        self.toast_generation = self.toast_generation.wrapping_add(1);
+        self.toast_paused = false;
+        if let Some(next) = self.toast_queue.pop_front() {
+            self.activate_toast(next, cx);
+        } else {
+            self.toast_active = None;
+            self.toast_message = None;
+            self.toast_is_error = false;
+            cx.notify();
+        }
+    }
+
+    fn enqueue_toast(&mut self, item: ToastItem, cx: &mut Context<Self>) {
+        let should_preempt = item.action.is_some()
+            || (item.severity == ToastSeverity::Error
+                && self
+                    .toast_active
+                    .as_ref()
+                    .is_some_and(|active| active.action.is_none() && active.severity != ToastSeverity::Error));
+        if self.toast_active.is_some() && !should_preempt {
+            if self.toast_queue.len() >= 6 {
+                self.toast_queue.pop_back();
+            }
+            self.toast_queue.push_back(item);
+            return;
+        }
+        self.activate_toast(item, cx);
+    }
+
+    fn activate_toast(&mut self, item: ToastItem, cx: &mut Context<Self>) {
         self.toast_generation = self.toast_generation.wrapping_add(1);
         let gen = self.toast_generation;
-        self.toast_message = Some(message);
-        self.toast_is_error = is_error;
+        let dwell = item.dwell_ms;
+        self.toast_paused = false;
+        self.toast_message = Some(item.message.clone());
+        self.toast_is_error = item.severity == ToastSeverity::Error;
+        self.toast_active = Some(item);
         cx.notify();
-        let dwell = if is_error { 6_500 } else { 3_200 };
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(dwell))
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if view.toast_generation == gen {
-                    view.toast_message = None;
-                    view.toast_is_error = false;
-                    cx.notify();
+            let mut remaining = dwell;
+            loop {
+                let slice = remaining.min(400);
+                cx.background_executor()
+                    .timer(Duration::from_millis(slice))
+                    .await;
+                let outcome = this
+                    .update(cx, |view, cx| {
+                        if view.toast_generation != gen {
+                            return None;
+                        }
+                        if view.toast_paused {
+                            return Some(remaining.max(400));
+                        }
+                        remaining = remaining.saturating_sub(slice);
+                        if remaining == 0 {
+                            view.dismiss_active_toast(cx);
+                            return None;
+                        }
+                        Some(remaining)
+                    })
+                    .ok()
+                    .flatten();
+                match outcome {
+                    Some(next_remaining) => remaining = next_remaining,
+                    None => break,
                 }
-            });
+            }
         })
         .detach();
     }

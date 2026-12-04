@@ -6,9 +6,11 @@
 //! plan/permission updates, so the UI renders what each harness can actually
 //! produce.
 
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use crate::instance::HarnessKind;
 
@@ -249,33 +251,221 @@ impl HarnessEvent {
     }
 }
 
-/// Lossless fan-out for UI events. The transport already applies backpressure;
-/// the desktop queue must not introduce a second dropping hop.
-#[derive(Debug, Clone, Default)]
+/// Default per-subscriber high-watermark for bounded event delivery.
+/// Coalescible token/thought chunks merge into the queue tail before triggering
+/// drops, and critical control/approval events are never dropped.
+pub const DEFAULT_EVENT_HIGH_WATERMARK: usize = 2048;
+
+impl HarnessEvent {
+    /// Returns `true` when this event is a control, lifecycle, approval, or
+    /// tool/plan event that must never be dropped even under UI backpressure.
+    pub fn is_lossless(&self) -> bool {
+        !matches!(
+            self,
+            Self::TokenChunk { .. }
+                | Self::ThoughtChunk { .. }
+                | Self::StatusUpdate { .. }
+                | Self::TurnUsage { .. }
+                | Self::Diagnostic { .. }
+        )
+    }
+
+    fn is_coalescible_delta(&self) -> bool {
+        matches!(self, Self::TokenChunk { .. } | Self::ThoughtChunk { .. })
+    }
+}
+
+#[derive(Debug)]
+struct SubscriberQueue {
+    queue: VecDeque<HarnessEvent>,
+    closed: bool,
+}
+
+#[derive(Debug)]
+struct SubscriberChannel {
+    state: StdMutex<SubscriberQueue>,
+    notify: Notify,
+}
+
+impl SubscriberChannel {
+    fn new() -> Self {
+        Self {
+            state: StdMutex::new(SubscriberQueue {
+                queue: VecDeque::new(),
+                closed: false,
+            }),
+            notify: Notify::new(),
+        }
+    }
+}
+
+/// Bounded fan-out receiver returned by [`HarnessEventBus::subscribe`].
+#[derive(Debug)]
+pub struct HarnessEventReceiver {
+    channel: Arc<SubscriberChannel>,
+}
+
+impl HarnessEventReceiver {
+    /// Receive the next queued event, or `None` once all senders close and the queue drains.
+    pub async fn recv(&mut self) -> Option<HarnessEvent> {
+        loop {
+            let notified = self.channel.notify.notified();
+            {
+                let mut guard = self.channel.state.lock().unwrap();
+                if let Some(event) = guard.queue.pop_front() {
+                    return Some(event);
+                }
+                if guard.closed {
+                    return None;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    /// Attempt to receive an event without blocking.
+    pub fn try_recv(&mut self) -> Result<HarnessEvent, mpsc::error::TryRecvError> {
+        let mut guard = self.channel.state.lock().unwrap();
+        if let Some(event) = guard.queue.pop_front() {
+            Ok(event)
+        } else if guard.closed {
+            Err(mpsc::error::TryRecvError::Disconnected)
+        } else {
+            Err(mpsc::error::TryRecvError::Empty)
+        }
+    }
+
+    /// Returns `true` when closed and no queued events remain.
+    pub fn is_closed(&self) -> bool {
+        self.channel
+            .state
+            .lock()
+            .map(|guard| guard.closed && guard.queue.is_empty())
+            .unwrap_or(true)
+    }
+}
+
+impl Drop for HarnessEventReceiver {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.channel.state.lock() {
+            guard.closed = true;
+            guard.queue.clear();
+        }
+        self.channel.notify.notify_waiters();
+    }
+}
+
+/// Bounded fan-out event bus for UI events with adjacent delta coalescing,
+/// lossless delivery for approvals/lifecycle/tool events, and drop accounting
+/// for saturated token/status streams.
+#[derive(Debug, Clone)]
 pub struct HarnessEventBus {
-    subscribers: Arc<StdMutex<Vec<mpsc::UnboundedSender<HarnessEvent>>>>,
+    subscribers: Arc<StdMutex<Vec<Arc<SubscriberChannel>>>>,
+    high_watermark: usize,
+    dropped_events: Arc<AtomicU64>,
+}
+
+impl Default for HarnessEventBus {
+    fn default() -> Self {
+        Self::with_high_watermark(DEFAULT_EVENT_HIGH_WATERMARK)
+    }
 }
 
 impl HarnessEventBus {
-    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<HarnessEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.subscribers.lock().unwrap().push(tx);
-        rx
+    pub fn with_high_watermark(high_watermark: usize) -> Self {
+        Self {
+            subscribers: Arc::new(StdMutex::new(Vec::new())),
+            high_watermark: high_watermark.max(1),
+            dropped_events: Arc::new(AtomicU64::new(0)),
+        }
     }
 
+    pub fn subscribe(&self) -> HarnessEventReceiver {
+        let channel = Arc::new(SubscriberChannel::new());
+        self.subscribers.lock().unwrap().push(channel.clone());
+        HarnessEventReceiver { channel }
+    }
+
+    /// Push `event` to all live subscribers without tracking per-call drops.
     pub fn send(&self, event: HarnessEvent) {
-        self.subscribers.lock().unwrap().retain(|tx| {
-            if tx.is_closed() {
-                false
-            } else {
-                tx.send(event.clone()).is_ok()
+        let _ = self.send_tracked(event);
+    }
+
+    /// Push `event` to all live subscribers and return how many subscriber
+    /// deliveries were dropped due to queue saturation above high-watermark.
+    pub fn send_tracked(&self, event: HarnessEvent) -> u64 {
+        let mut dropped_this_call = 0u64;
+        let lossless = event.is_lossless();
+        let coalescible = event.is_coalescible_delta();
+        self.subscribers.lock().unwrap().retain(|channel| {
+            let mut guard = channel.state.lock().unwrap();
+            if guard.closed {
+                return false;
             }
+            if !lossless && guard.queue.len() >= self.high_watermark {
+                if coalescible {
+                    if let Some(back) = guard.queue.back_mut() {
+                        if back.coalesce(&event) {
+                            drop(guard);
+                            channel.notify.notify_one();
+                            return true;
+                        }
+                    }
+                    // Coalesce into an earlier delta for the same session if present
+                    // rather than dropping text under a mixed burst.
+                    if let Some(existing) = guard
+                        .queue
+                        .iter_mut()
+                        .rev()
+                        .find(|candidate| candidate.session_id() == event.session_id() && candidate.is_coalescible_delta())
+                    {
+                        if existing.coalesce(&event) {
+                            drop(guard);
+                            channel.notify.notify_one();
+                            return true;
+                        }
+                    }
+                    // Evict one older low-priority StatusUpdate/TurnUsage/Diagnostic
+                    // if available before giving up on a delta.
+                    if let Some(pos) = guard.queue.iter().position(|queued| {
+                        matches!(
+                            queued,
+                            HarnessEvent::StatusUpdate { .. }
+                                | HarnessEvent::TurnUsage { .. }
+                                | HarnessEvent::Diagnostic { .. }
+                        )
+                    }) {
+                        guard.queue.remove(pos);
+                        guard.queue.push_back(event.clone());
+                        dropped_this_call += 1;
+                        drop(guard);
+                        channel.notify.notify_one();
+                        return true;
+                    }
+                }
+                dropped_this_call += 1;
+                return true;
+            }
+            guard.queue.push_back(event.clone());
+            drop(guard);
+            channel.notify.notify_one();
+            true
         });
+        if dropped_this_call > 0 {
+            self.dropped_events
+                .fetch_add(dropped_this_call, Ordering::Relaxed);
+        }
+        dropped_this_call
     }
 
     /// Number of live subscribers (diagnostics/tests).
     pub fn subscriber_count(&self) -> usize {
         self.subscribers.lock().unwrap().len()
+    }
+
+    /// Total number of non-critical events dropped after hitting high-watermark.
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped_events.load(Ordering::Relaxed)
     }
 }
 
@@ -360,5 +550,55 @@ mod tests {
         };
         assert!(allow.allows());
         assert!(!reject.allows());
+    }
+
+    #[test]
+    fn high_watermark_coalesces_tokens_drops_telemetry_and_keeps_approvals_lossless() {
+        let bus = HarnessEventBus::with_high_watermark(4);
+        let mut rx = bus.subscribe();
+
+        // Status floods past high-watermark are bounded and accounted for.
+        for idx in 0..10 {
+            bus.send(HarnessEvent::StatusUpdate {
+                provider_name: format!("p{idx}"),
+                is_healthy: true,
+                latency_ms: Some(idx),
+            });
+        }
+        assert!(bus.dropped_count() >= 6);
+
+        // Adjacent token chunks coalesce even when full if one sits at the tail
+        // or inside the queue after evicting telemetry.
+        bus.send(HarnessEvent::TokenChunk {
+            session_id: "s1".into(),
+            text: "hello ".into(),
+        });
+        bus.send(HarnessEvent::TokenChunk {
+            session_id: "s1".into(),
+            text: "world".into(),
+        });
+
+        // Lossless control/approval events always enqueue regardless of watermark.
+        bus.send(HarnessEvent::ApprovalRequest {
+            session_id: "s1".into(),
+            approval_id: "ap_crit".into(),
+            tool_name: "run_shell".into(),
+            risk_level: "high".into(),
+            command: "rm -rf".into(),
+            description: None,
+        });
+
+        let mut drained = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            drained.push(ev);
+        }
+        assert!(drained.iter().any(|ev| matches!(
+            ev,
+            HarnessEvent::ApprovalRequest { approval_id, .. } if approval_id == "ap_crit"
+        )));
+        assert!(drained.iter().any(|ev| matches!(
+            ev,
+            HarnessEvent::TokenChunk { text, .. } if text == "hello world"
+        )));
     }
 }

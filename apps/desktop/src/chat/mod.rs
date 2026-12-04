@@ -478,6 +478,27 @@ struct PendingEditResend {
     title: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToastSeverity {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone)]
+pub(super) struct ToastAction {
+    pub(super) label: String,
+    pub(super) handler: Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>,
+}
+
+#[derive(Clone)]
+pub(super) struct ToastItem {
+    pub(super) message: String,
+    pub(super) severity: ToastSeverity,
+    pub(super) action: Option<ToastAction>,
+    pub(super) dwell_ms: u64,
+}
+
 /// Saved state for an inactive session.
 #[derive(Debug, Clone, Default)]
 struct SessionState {
@@ -1164,11 +1185,17 @@ pub struct ChatView {
     connection_popup_shown_once: bool,
     /// Generation counter cancelling stale auto-dismiss timers for the popup.
     connection_popup_generation: u64,
-    /// Transient toast notification message + generation counter.
+    /// Transient toast notification queue, active item, pause state, and generation.
     toast_message: Option<String>,
     toast_generation: u64,
     /// Whether the current toast reports an error (longer dwell, error styling).
     toast_is_error: bool,
+    toast_active: Option<ToastItem>,
+    toast_queue: std::collections::VecDeque<ToastItem>,
+    toast_paused: bool,
+    /// Monotonic sequence & serialization mutex for non-blocking background prefs saves.
+    prefs_save_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    prefs_save_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// Last native window title pushed to the platform, to avoid redundant updates.
     last_window_title: Option<String>,
     /// Deferred `window.remove_window()` triggered from modal keyboard confirm.
@@ -1258,6 +1285,7 @@ impl ChatView {
         cx.on_app_quit(|view, _cx| {
             view.fold_queues_into_drafts();
             view.flush_drafts();
+            let _ = view.flush_desktop_preferences_sync();
             async {}
         })
         .detach();
@@ -1684,6 +1712,11 @@ impl ChatView {
             toast_message: None,
             toast_generation: 0,
             toast_is_error: false,
+            toast_active: None,
+            toast_queue: std::collections::VecDeque::new(),
+            toast_paused: false,
+            prefs_save_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            prefs_save_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             last_window_title: None,
             pending_close_window: false,
             feed_scrolled_up,
@@ -1715,12 +1748,40 @@ impl ChatView {
         view
     }
 
+    /// Queues a coalesced, non-blocking write of desktop preferences to disk so
+    /// UI handlers never stall on synchronous file I/O.
     fn save_desktop_preferences(&mut self) -> Result<(), String> {
-        if self.persist_preferences {
-            self.preferences.save()
-        } else {
-            Ok(())
+        if !self.persist_preferences {
+            return Ok(());
         }
+        let seq = self
+            .prefs_save_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let latest_seq = std::sync::Arc::clone(&self.prefs_save_seq);
+        let lock = std::sync::Arc::clone(&self.prefs_save_lock);
+        let prefs = self.preferences.clone();
+        self.rt.spawn_blocking(move || {
+            let _guard = lock.lock();
+            if latest_seq.load(std::sync::atomic::Ordering::SeqCst) != seq {
+                return;
+            }
+            if let Err(error) = prefs.save() {
+                log::warn!("failed to save desktop preferences asynchronously: {error}");
+            }
+        });
+        Ok(())
+    }
+
+    /// Synchronous preference write used strictly on close/quit shutdown paths.
+    pub(super) fn flush_desktop_preferences_sync(&mut self) -> Result<(), String> {
+        if !self.persist_preferences {
+            return Ok(());
+        }
+        self.prefs_save_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _guard = self.prefs_save_lock.lock();
+        self.preferences.save()
     }
 
     fn persist_team_selection(&mut self) {
@@ -7026,10 +7087,49 @@ impl ChatView {
         {
             item.is_pinned = pinned;
         }
+        let sid_undo = session_id.to_string();
+        let label = if pinned { "Pinned chat" } else { "Unpinned chat" };
+        self.show_undo_toast(
+            label,
+            "Undo",
+            Rc::new(move |view, _, cx| {
+                view.apply_session_pin_without_toast(&sid_undo, !pinned, cx);
+            }),
+            cx,
+        );
+        self.spawn_session_flag(session_id, pinned, cx, "Pin", "pin_session");
+    }
+
+    fn apply_session_pin_without_toast(
+        &mut self,
+        session_id: &str,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = self
+            .shell
+            .sidebar
+            .session_list
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            item.is_pinned = pinned;
+        }
         self.spawn_session_flag(session_id, pinned, cx, "Pin", "pin_session");
     }
 
     fn apply_session_archive(&mut self, session_id: &str, archived: bool, cx: &mut Context<Self>) {
+        self.apply_session_archive_inner(session_id, archived, true, cx);
+    }
+
+    fn apply_session_archive_inner(
+        &mut self,
+        session_id: &str,
+        archived: bool,
+        announce_undo: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(item) = self
             .shell
             .sidebar
@@ -7049,6 +7149,22 @@ impl ChatView {
             self.feed_synced_count = 0;
             self.feed_synced_revision = 0;
             self.sync_transport_state();
+        }
+        if announce_undo {
+            let sid_undo = session_id.to_string();
+            let label = if archived {
+                "Archived chat"
+            } else {
+                "Restored chat from archive"
+            };
+            self.show_undo_toast(
+                label,
+                "Undo",
+                Rc::new(move |view, _, cx| {
+                    view.apply_session_archive_inner(&sid_undo, !archived, false, cx);
+                }),
+                cx,
+            );
         }
         self.spawn_session_flag(session_id, archived, cx, "Archive", "archive_session");
     }
@@ -8645,38 +8761,91 @@ impl Render for ChatView {
                 ),
         );
         if let Some(toast) = self.toast_message.clone() {
-            let is_error = self.toast_is_error;
-            let (icon, icon_color) = if is_error {
-                ("x", theme.rose_fg())
-            } else {
-                ("check", theme.sage_fg())
+            let severity = self
+                .toast_active
+                .as_ref()
+                .map(|t| t.severity)
+                .unwrap_or(if self.toast_is_error {
+                    ToastSeverity::Error
+                } else {
+                    ToastSeverity::Success
+                });
+            let (icon, icon_color, border_color) = match severity {
+                ToastSeverity::Error => ("x", theme.rose_fg(), theme.rose_fg()),
+                ToastSeverity::Success => ("check", theme.sage_fg(), theme.mockup_border_strong),
+                ToastSeverity::Info => ("check", theme.accent_blue(), theme.mockup_border_strong),
             };
-            root = root.child(
+            let action = self.toast_active.as_ref().and_then(|t| t.action.clone());
+            let mut card = div()
+                .id("toast_banner")
+                .debug_selector(|| "toast_banner".to_string())
+                .absolute()
+                .bottom(px(20.0))
+                .right(px(20.0))
+                .max_w(px(440.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(theme.mockup_surface)
+                .border_1()
+                .border_color(border_color)
+                .shadow_md()
+                .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                    this.toast_paused = *hovered;
+                }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.5))
+                .text_color(theme.mockup_text)
+                .child(
+                    crate::ui::icon_svg(icon, 13.0)
+                        .flex_none()
+                        .text_color(icon_color),
+                )
+                .child(div().flex_1().min_w_0().child(toast));
+            if let Some(action) = action {
+                let handler = action.handler;
+                card = card.child(
+                    div()
+                        .id("toast_action_btn")
+                        .debug_selector(|| "toast_action_btn".to_string())
+                        .flex_none()
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .bg(theme.mockup_pill)
+                        .border_1()
+                        .border_color(theme.mockup_border_strong)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent_blue())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.mockup_pill_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            handler(this, window, cx);
+                            this.dismiss_active_toast(cx);
+                        }))
+                        .child(action.label),
+                );
+            }
+            card = card.child(
                 div()
-                    .absolute()
-                    .bottom(px(20.0))
-                    .right(px(20.0))
-                    .max_w(px(420.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(8.0))
-                    .bg(theme.mockup_surface)
-                    .border_1()
-                    .border_color(if is_error {
-                        theme.rose_fg()
-                    } else {
-                        theme.mockup_border_strong
-                    })
-                    .shadow_md()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.mockup_text)
-                    .child(crate::ui::icon_svg(icon, 13.0).text_color(icon_color))
-                    .child(toast),
+                    .id("toast_close_btn")
+                    .debug_selector(|| "toast_close_btn".to_string())
+                    .flex_none()
+                    .p(px(3.0))
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .tooltip(crate::ui::pill::text_tooltip("Dismiss notification"))
+                    .hover(|s| s.bg(theme.mockup_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dismiss_active_toast(cx);
+                    }))
+                    .child(crate::ui::icon_svg("x", 11.0).text_color(theme.mockup_text_dim)),
             );
+            root = root.child(card);
         }
 
         root.into_any_element()

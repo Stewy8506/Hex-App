@@ -15,16 +15,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::mpsc;
-
 pub use acp::AcpAdapter;
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
 pub use hex::HexAdapter;
 
 use hex_harness::{
-    default_catalog_path, CatalogEntry, HarnessAdapter, HarnessCapabilities, HarnessEvent,
-    HarnessEventBus, HarnessInstance, HarnessInstanceId, HarnessKind, SessionCatalog,
+    default_catalog_path, CatalogEntry, HarnessAdapter, HarnessCapabilities, HarnessEventBus,
+    HarnessInstance, HarnessInstanceId, HarnessKind, SessionCatalog,
 };
 
 /// Owns every configured adapter and the durable session catalog.
@@ -406,7 +404,7 @@ impl HarnessRegistry {
     }
 
     /// Merged event stream for the cockpit's tick pump.
-    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<HarnessEvent> {
+    pub fn subscribe(&self) -> hex_harness::HarnessEventReceiver {
         self.bus.subscribe()
     }
 
