@@ -1534,7 +1534,8 @@ impl SidebarView {
             .flex_col()
             .flex_none()
             .overflow_hidden()
-            .bg(theme.mockup_sidebar)
+            // Backdrop comes from workspace_row/sidebar_content so the main card's
+            // left shadow blur isn't painted over below HEADER_HEIGHT.
             .font_family(theme.font_sans()[0].clone());
 
         if !self.is_chats_mode() {
