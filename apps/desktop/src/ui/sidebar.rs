@@ -265,6 +265,8 @@ pub struct SidebarHandlers {
     pub on_session_actions: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     /// Manual reconnect trigger shown when the runtime is offline.
     pub on_retry_connect: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Retry trigger shown when loading the session list fails.
+    pub on_retry_sessions: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 /// State and rendering container for the mockup project navigator.
@@ -321,6 +323,8 @@ pub struct SidebarView {
     pub extensions_count: usize,
     /// Whether the Cloud Tasks workspace is the active destination.
     pub tasks_active: bool,
+    /// Error shown when loading the session list fails, with a retry action.
+    pub session_list_error: Option<String>,
 }
 
 impl Default for SidebarView {
@@ -360,6 +364,7 @@ impl SidebarView {
             extensions_active: false,
             extensions_count: 0,
             tasks_active: false,
+            session_list_error: None,
         }
     }
 
@@ -396,6 +401,7 @@ impl SidebarView {
             extensions_active: false,
             extensions_count: 0,
             tasks_active: false,
+            session_list_error: None,
         }
     }
 
@@ -1694,6 +1700,51 @@ impl SidebarView {
             .overflow_y_scroll()
             .child(self.render_projects_header(theme, handlers));
 
+        if let Some(error) = &self.session_list_error {
+            let mut retry_row = div()
+                .id("sidebar_sessions_retry")
+                .debug_selector(|| "sidebar_sessions_retry".to_string())
+                .w_full()
+                .px(px(ROW_PADDING_X))
+                .py(px(6.0))
+                .rounded(px(ROW_RADIUS))
+                .bg(theme.mockup_diff_del_bg)
+                .border_1()
+                .border_color(theme.mockup_border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .tooltip(crate::ui::pill::text_tooltip(error.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.font(11.5))
+                        .text_color(theme.rose_fg())
+                        .child("Could not load chats"),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(theme.font(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent_blue())
+                        .child("Retry"),
+                );
+            if let Some(on_retry) = &handlers.on_retry_sessions {
+                let on_retry = on_retry.clone();
+                retry_row = retry_row
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.mockup_row_hover))
+                    .on_click(move |event, window, cx| on_retry(event, window, cx));
+            }
+            project_list = project_list.child(retry_row);
+        }
+
+        let ordered_empty = ordered.is_empty();
         let mut recents: Vec<&SessionItem> = Vec::new();
         if !self.projects.is_empty() {
             let active_path = self.active_project_path.as_deref();
@@ -1932,6 +1983,18 @@ impl SidebarView {
                     self.render_recent_session_row(theme, session, handlers, reduced),
                 );
             }
+        }
+        if ordered_empty && !self.session_list.search_query.is_empty() {
+            project_list = project_list.child(
+                div()
+                    .debug_selector(|| "sidebar_search_empty".to_string())
+                    .w_full()
+                    .px(px(ROW_PADDING_X))
+                    .py(px(10.0))
+                    .text_size(theme.font(12.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child("No matching chats"),
+            );
         }
         if !archived.is_empty() {
             let mut archived_block = div()

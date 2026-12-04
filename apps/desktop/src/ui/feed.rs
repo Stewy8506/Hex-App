@@ -822,12 +822,43 @@ impl MessageFeed {
             };
             column = column.child(
                 div()
+                    .debug_selector(|| "feed_loading_skeleton".to_string())
                     .flex_1()
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(460.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .w(px(180.0))
+                                    .h(px(28.0))
+                                    .rounded(px(14.0))
+                                    .bg(theme.mockup_surface),
+                            )
+                            .child(
+                                div()
+                                    .w(px(340.0))
+                                    .h(px(14.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.mockup_surface),
+                            )
+                            .child(
+                                div()
+                                    .w(px(260.0))
+                                    .h(px(14.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.mockup_surface),
+                            ),
+                    )
                     .child(spinner_el)
                     .child(
                         div()

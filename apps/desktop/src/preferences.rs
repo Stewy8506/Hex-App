@@ -31,6 +31,23 @@ pub const DEFAULT_CONTEXT_CRITICAL_PERCENT: u8 = 90;
 /// Token window assumed when the runtime does not report one.
 pub const DEFAULT_CONTEXT_LIMIT_TOKENS: u64 = 128_000;
 
+/// Persisted desktop window geometry in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Persisted workspace tab entry restored on next launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedTab {
+    Session { session_id: String },
+    NewTab { harness_id: String },
+}
+
 /// Per-backend defaults applied when a session starts on that harness.
 ///
 /// An empty value means "let the agent decide"; the adapter receives the value
@@ -108,6 +125,12 @@ pub struct DesktopPreferences {
     pub context_critical_percent: u8,
     /// Token window used when the runtime reports no context limit.
     pub context_limit_tokens: u64,
+    /// Last saved main window bounds (validated against active display on relaunch).
+    pub window_bounds: Option<SavedWindowBounds>,
+    /// Open workspace tabs saved across launches.
+    pub open_tabs: Vec<SavedTab>,
+    /// Index of the active tab within `open_tabs`.
+    pub active_tab: usize,
 }
 
 impl Default for DesktopPreferences {
@@ -139,6 +162,9 @@ impl Default for DesktopPreferences {
             context_warning_percent: DEFAULT_CONTEXT_WARNING_PERCENT,
             context_critical_percent: DEFAULT_CONTEXT_CRITICAL_PERCENT,
             context_limit_tokens: DEFAULT_CONTEXT_LIMIT_TOKENS,
+            window_bounds: None,
+            open_tabs: Vec::new(),
+            active_tab: 0,
         }
     }
 }

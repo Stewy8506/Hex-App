@@ -1159,7 +1159,12 @@ impl ChatView {
                 } else {
                     self.submit_cloud_task(cx);
                 }
-            } else if self.cloud_tasks.handle_key(key, text.as_deref()) {
+            } else if self.cloud_tasks.handle_key_with_modifiers(
+                key,
+                text.as_deref(),
+                event.keystroke.modifiers.shift,
+                event.keystroke.modifiers.platform,
+            ) {
                 cx.notify();
             }
             cx.stop_propagation();

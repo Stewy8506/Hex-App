@@ -4209,3 +4209,36 @@
             });
         });
     }
+
+    #[gpui::test]
+    fn tab_drag_reorder_and_task_draft_editing_work(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.open_new_tab(cx);
+                view.open_new_tab(cx);
+                let original_ids: Vec<BrowserTab> = view.tabs.clone();
+                view.select_tab(0, cx);
+                assert_eq!(view.active_tab_index, 0);
+
+                // Dragging tab 0 to index 2 moves the active tab with it.
+                view.reorder_tab(0, 2, cx);
+                assert_eq!(view.active_tab_index, 2);
+                assert_eq!(view.tabs[2], original_ids[0]);
+
+                // Task draft delete removes forward character; Shift+Left + Cmd+A select properly.
+                view.cloud_tasks.signed_in = true;
+                view.cloud_tasks.open_draft();
+                view.cloud_tasks.handle_key_with_modifiers("r", Some("r2://b/k"), false, false);
+                view.cloud_tasks.handle_key_with_modifiers("home", None, false, false);
+                view.cloud_tasks.handle_key_with_modifiers("delete", None, false, false);
+                assert_eq!(
+                    view.cloud_tasks.draft.as_ref().unwrap().payload_ref,
+                    "2://b/k"
+                );
+                view.cloud_tasks.handle_key_with_modifiers("a", None, false, true);
+                view.cloud_tasks.handle_key_with_modifiers("backspace", None, false, false);
+                assert_eq!(view.cloud_tasks.draft.as_ref().unwrap().payload_ref, "");
+            });
+        });
+    }

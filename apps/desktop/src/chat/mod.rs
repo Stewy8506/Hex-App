@@ -419,9 +419,27 @@ pub fn open_chat_window_with_notice(
     ));
     configure_keybindings(cx, &preferences);
     let config = WindowConfig::default();
-    let bounds = cx
-        .primary_display()
-        .map(|display| config.centered_on_display(display.bounds()));
+    let bounds = if let Some(saved) = &preferences.window_bounds {
+        let displays = cx.displays();
+        let center_x = saved.x as f32 + (saved.width as f32 / 2.0);
+        let center_y = saved.y as f32 + (saved.height as f32 / 2.0);
+        let target_display = displays
+            .iter()
+            .find(|display| {
+                let b = display.bounds();
+                center_x >= f32::from(b.origin.x)
+                    && center_x <= f32::from(b.origin.x + b.size.width)
+                    && center_y >= f32::from(b.origin.y)
+                    && center_y <= f32::from(b.origin.y + b.size.height)
+            })
+            .or_else(|| displays.first());
+        target_display
+            .map(|display| config.clamp_to_display(saved, display.bounds()))
+            .or_else(|| cx.primary_display().map(|d| config.centered_on_display(d.bounds())))
+    } else {
+        cx.primary_display()
+            .map(|display| config.centered_on_display(display.bounds()))
+    };
     let handle = spawn_chat_window(
         cx,
         bridge,
@@ -928,6 +946,7 @@ pub struct ChatView {
     closed_tabs: Vec<BrowserTab>,
     active_tab_index: usize,
     next_tab_id: u64,
+    pending_restore_session: Option<String>,
     unread_tabs: HashSet<String>,
     session_load_generation: u64,
     session_list_generation: u64,
@@ -1513,8 +1532,66 @@ impl ChatView {
                         weak.update(cx, |this, cx| this.begin_supervision(cx)).ok();
                     })
                 }),
+                on_retry_sessions: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.refresh_session_list(cx)).ok();
+                    })
+                }),
             }
         };
+        let (restored_tabs, restored_active_tab, next_tab_id, pending_restore_session) =
+            if persist_preferences && !preferences.open_tabs.is_empty() {
+                let mut tabs = Vec::with_capacity(preferences.open_tabs.len());
+                let mut next_id = 1u64;
+                for saved in &preferences.open_tabs {
+                    match saved {
+                        crate::preferences::SavedTab::Session { session_id }
+                            if !session_id.trim().is_empty() =>
+                        {
+                            tabs.push(BrowserTab::Session {
+                                session_id: session_id.clone(),
+                            });
+                        }
+                        crate::preferences::SavedTab::NewTab { harness_id } => {
+                            tabs.push(BrowserTab::NewTab {
+                                id: next_id,
+                                harness_id: harness_id.clone(),
+                            });
+                            next_id += 1;
+                        }
+                        crate::preferences::SavedTab::Session { .. } => {}
+                    }
+                }
+                if tabs.is_empty() {
+                    (
+                        vec![BrowserTab::NewTab {
+                            id: 1,
+                            harness_id: active_harness_id.clone(),
+                        }],
+                        0,
+                        2,
+                        None,
+                    )
+                } else {
+                    let active = preferences.active_tab.min(tabs.len() - 1);
+                    let restore_sid = match &tabs[active] {
+                        BrowserTab::Session { session_id } => Some(session_id.clone()),
+                        BrowserTab::NewTab { .. } => None,
+                    };
+                    (tabs, active, next_id.max(2), restore_sid)
+                }
+            } else {
+                (
+                    vec![BrowserTab::NewTab {
+                        id: 1,
+                        harness_id: active_harness_id.clone(),
+                    }],
+                    0,
+                    2,
+                    None,
+                )
+            };
         let mut view = Self {
             shell,
             focus_handle: cx.focus_handle(),
@@ -1578,13 +1655,11 @@ impl ChatView {
                     .expect("session cache capacity must be non-zero"),
             ),
             tab_sessions: HashMap::new(),
-            tabs: vec![BrowserTab::NewTab {
-                id: 1,
-                harness_id: active_harness_id,
-            }],
+            tabs: restored_tabs,
             closed_tabs: Vec::new(),
-            active_tab_index: 0,
-            next_tab_id: 2,
+            active_tab_index: restored_active_tab,
+            next_tab_id,
+            pending_restore_session,
             unread_tabs: HashSet::new(),
             session_load_generation: 0,
             session_list_generation: 0,
@@ -8347,6 +8422,27 @@ impl Render for ChatView {
         if self.last_window_title.as_deref() != Some(native_title.as_str()) {
             window.set_window_title(&native_title);
             self.last_window_title = Some(native_title);
+        }
+        let wb = window.bounds();
+        let current_saved_bounds = crate::preferences::SavedWindowBounds {
+            x: f32::from(wb.origin.x).round() as i32,
+            y: f32::from(wb.origin.y).round() as i32,
+            width: f32::from(wb.size.width).round().max(1.0) as u32,
+            height: f32::from(wb.size.height).round().max(1.0) as u32,
+        };
+        let bounds_changed = self
+            .preferences
+            .window_bounds
+            .map(|prev| {
+                (prev.x - current_saved_bounds.x).abs() >= 2
+                    || (prev.y - current_saved_bounds.y).abs() >= 2
+                    || prev.width.abs_diff(current_saved_bounds.width) >= 2
+                    || prev.height.abs_diff(current_saved_bounds.height) >= 2
+            })
+            .unwrap_or(true);
+        if bounds_changed && self.persist_preferences {
+            self.preferences.window_bounds = Some(current_saved_bounds);
+            let _ = self.save_desktop_preferences();
         }
         self.sync_nav_history();
         self.update_window_activation(window.is_window_active());

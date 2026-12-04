@@ -376,3 +376,21 @@ async fn test_app_shell_state_in_test_context(cx: &mut TestAppContext) {
         assert_eq!(shell.sidebar.git_branch, "main");
     });
 }
+
+#[test]
+fn test_window_clamp_to_display_keeps_offscreen_bounds_visible() {
+    let config = WindowConfig::default();
+    let display = Bounds {
+        origin: point(px(0.0), px(0.0)),
+        size: size(px(1440.0), px(900.0)),
+    };
+    let offscreen = hex_desktop::preferences::SavedWindowBounds {
+        x: 5000,
+        y: -200,
+        width: 1200,
+        height: 800,
+    };
+    let clamped = config.clamp_to_display(&offscreen, display);
+    assert_eq!(clamped.size, size(px(1200.0), px(800.0)));
+    assert_eq!(clamped.origin, point(px(240.0), px(0.0)));
+}

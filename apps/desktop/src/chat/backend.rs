@@ -1080,8 +1080,29 @@ impl ChatView {
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt.spawn(async move { bridge.list_sessions().await }).await;
-            let Ok(Ok(items)) = res else {
-                return;
+            let items = match res {
+                Ok(Ok(items)) => items,
+                Ok(Err(error)) => {
+                    this.update(cx, |view, cx| {
+                        if view.session_list_generation == generation {
+                            view.shell.sidebar.session_list_error = Some(error.to_string());
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                    return;
+                }
+                Err(error) => {
+                    this.update(cx, |view, cx| {
+                        if view.session_list_generation == generation {
+                            view.shell.sidebar.session_list_error =
+                                Some(format!("Session list task failed: {error}"));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                    return;
+                }
             };
             this.update(cx, |view, cx| {
                 if view.session_list_generation != generation {
@@ -1192,6 +1213,7 @@ impl ChatView {
                         .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
                         .then_with(|| a.id.cmp(&b.id))
                 });
+                view.shell.sidebar.session_list_error = None;
                 view.shell.sidebar.session_list.sessions = sessions;
                 view.sync_session_list_metadata();
                 view.shell.sidebar.session_list.selected_session_id = view
@@ -1212,6 +1234,11 @@ impl ChatView {
                     view.sessions.pop(&id);
                 }
                 view.schedule_session_title_hydration(cx);
+                if let Some(restore_id) = view.pending_restore_session.take() {
+                    if listed_ids.contains(&restore_id) {
+                        view.switch_session(restore_id, cx);
+                    }
+                }
                 cx.notify();
             })
             .ok();

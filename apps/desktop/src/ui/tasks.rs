@@ -8,7 +8,10 @@ use hex_protocol::models::{CloudTaskSummary, CloudTaskSubmitParams};
 
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
-use crate::ui::modals::text_input::{button, text_field, ButtonTone, ModalClickHandler};
+use crate::ui::modals::text_input::{
+    backspace as text_backspace, button, delete as text_delete, insert_text, move_horizontal,
+    move_to_edge, select_all, text_field, ButtonTone, ModalClickHandler,
+};
 
 pub const PRIORITIES: [(&str, &str); 3] = [
     ("interactive", "Interactive"),
@@ -57,6 +60,7 @@ pub struct CloudTaskDraft {
     pub max_tokens: u32,
     pub allow_network: bool,
     pub cursor: usize,
+    pub anchor: usize,
 }
 
 impl Default for CloudTaskDraft {
@@ -68,6 +72,7 @@ impl Default for CloudTaskDraft {
             max_tokens: 200_000,
             allow_network: false,
             cursor: 0,
+            anchor: 0,
         }
     }
 }
@@ -343,12 +348,12 @@ impl CloudTasksView {
             return;
         }
         if let Some(draft) = &mut self.draft {
-            let cursor = draft.cursor.min(draft.payload_ref.len());
-            if !draft.payload_ref.is_char_boundary(cursor) {
-                return;
-            }
-            draft.payload_ref.insert_str(cursor, text);
-            draft.cursor = cursor + text.len();
+            insert_text(
+                &mut draft.payload_ref,
+                &mut draft.cursor,
+                &mut draft.anchor,
+                text,
+            );
         }
     }
 
@@ -357,65 +362,94 @@ impl CloudTasksView {
             return;
         }
         if let Some(draft) = &mut self.draft {
-            if draft.cursor == 0 {
-                return;
-            }
-            let value = &draft.payload_ref;
-            let previous = value[..draft.cursor]
-                .char_indices()
-                .next_back()
-                .map_or(0, |(index, _)| index);
-            draft.payload_ref.replace_range(previous..draft.cursor, "");
-            draft.cursor = previous;
+            text_backspace(&mut draft.payload_ref, &mut draft.cursor, &mut draft.anchor);
         }
     }
 
-    pub fn move_cursor(&mut self, delta: isize) {
+    pub fn delete(&mut self) {
         if self.busy {
             return;
         }
         if let Some(draft) = &mut self.draft {
-            let value = &draft.payload_ref;
-            draft.cursor = if delta < 0 {
-                value[..draft.cursor]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |(index, _)| index)
-            } else {
-                value[draft.cursor..]
-                    .char_indices()
-                    .nth(1)
-                    .map_or(value.len(), |(index, _)| draft.cursor + index)
-            };
+            text_delete(&mut draft.payload_ref, &mut draft.cursor, &mut draft.anchor);
         }
     }
 
-    pub fn move_cursor_to_edge(&mut self, end: bool) {
+    pub fn move_cursor(&mut self, delta: isize, selecting: bool) {
         if self.busy {
             return;
         }
         if let Some(draft) = &mut self.draft {
-            draft.cursor = if end { draft.payload_ref.len() } else { 0 };
+            move_horizontal(
+                &draft.payload_ref,
+                &mut draft.cursor,
+                &mut draft.anchor,
+                delta,
+                selecting,
+            );
+        }
+    }
+
+    pub fn move_cursor_to_edge(&mut self, end: bool, selecting: bool) {
+        if self.busy {
+            return;
+        }
+        if let Some(draft) = &mut self.draft {
+            move_to_edge(
+                &draft.payload_ref,
+                &mut draft.cursor,
+                &mut draft.anchor,
+                end,
+                selecting,
+            );
+        }
+    }
+
+    pub fn select_all_draft(&mut self) {
+        if self.busy {
+            return;
+        }
+        if let Some(draft) = &mut self.draft {
+            select_all(&draft.payload_ref, &mut draft.cursor, &mut draft.anchor);
         }
     }
 
     pub fn focus(&mut self) {
         if let Some(draft) = &mut self.draft {
             draft.cursor = draft.cursor.min(draft.payload_ref.len());
+            draft.anchor = draft.anchor.min(draft.payload_ref.len());
         }
         self.confirm_cancel = None;
     }
 
     pub fn handle_key(&mut self, key: &str, text: Option<&str>) -> bool {
+        self.handle_key_with_modifiers(key, text, false, false)
+    }
+
+    pub fn handle_key_with_modifiers(
+        &mut self,
+        key: &str,
+        text: Option<&str>,
+        shift: bool,
+        platform: bool,
+    ) -> bool {
         if self.draft.is_none() {
             return true;
         }
+        if platform && key == "a" {
+            self.select_all_draft();
+            return true;
+        }
+        if platform {
+            return false;
+        }
         match key {
-            "backspace" | "delete" => self.backspace(),
-            "left" | "arrowleft" => self.move_cursor(-1),
-            "right" | "arrowright" => self.move_cursor(1),
-            "home" => self.move_cursor_to_edge(false),
-            "end" => self.move_cursor_to_edge(true),
+            "backspace" => self.backspace(),
+            "delete" => self.delete(),
+            "left" | "arrowleft" => self.move_cursor(-1, shift),
+            "right" | "arrowright" => self.move_cursor(1, shift),
+            "home" => self.move_cursor_to_edge(false, shift),
+            "end" => self.move_cursor_to_edge(true, shift),
             "tab" | "enter" | "escape" => {}
             _ => {
                 if let Some(text) = text {
@@ -608,7 +642,7 @@ impl CloudTasksView {
             "Payload reference",
             &draft.payload_ref,
             draft.cursor,
-            draft.cursor,
+            draft.anchor,
             "r2://bucket/object or s3://bucket/object",
             false,
             !self.busy,

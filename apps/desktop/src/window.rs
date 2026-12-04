@@ -66,6 +66,27 @@ impl WindowConfig {
         }
     }
 
+    /// Clamps previously persisted window bounds to a target display so
+    /// disconnected monitors or shifted docks never strand the window off-screen.
+    pub fn clamp_to_display(
+        &self,
+        saved: &crate::preferences::SavedWindowBounds,
+        display: Bounds<Pixels>,
+    ) -> Bounds<Pixels> {
+        let min_w = self.min_width.min(display.size.width);
+        let min_h = self.min_height.min(display.size.height);
+        let width = px(saved.width as f32).max(min_w).min(display.size.width);
+        let height = px(saved.height as f32).max(min_h).min(display.size.height);
+        let max_x = (display.origin.x + display.size.width - width).max(display.origin.x);
+        let max_y = (display.origin.y + display.size.height - height).max(display.origin.y);
+        let x = px(saved.x as f32).clamp(display.origin.x, max_x);
+        let y = px(saved.y as f32).clamp(display.origin.y, max_y);
+        Bounds {
+            origin: point(x, y),
+            size: size(width, height),
+        }
+    }
+
     /// Titlebar options with translucent background and custom traffic light placement.
     pub fn titlebar_options(&self) -> TitlebarOptions {
         TitlebarOptions {

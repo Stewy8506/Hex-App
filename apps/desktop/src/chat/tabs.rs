@@ -1,5 +1,37 @@
 use super::*;
 
+#[derive(Clone)]
+struct DraggedTab {
+    index: usize,
+    title: String,
+    bg: Rgba,
+    border: Rgba,
+    text: Rgba,
+}
+
+struct DraggedTabPreview {
+    title: String,
+    bg: Rgba,
+    border: Rgba,
+    text: Rgba,
+}
+
+impl Render for DraggedTabPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(7.0))
+            .bg(self.bg)
+            .border_1()
+            .border_color(self.border)
+            .shadow_md()
+            .text_size(px(12.0))
+            .text_color(self.text)
+            .child(self.title.clone())
+    }
+}
+
 impl ChatView {
     pub(super) fn open_new_tab(&mut self, cx: &mut Context<Self>) {
         if self.creating_session {
@@ -24,7 +56,44 @@ impl ChatView {
             },
         );
         self.active_tab_index = insert_at;
+        self.sync_tab_preferences();
         self.reset_home_surface(cx);
+    }
+
+    pub(super) fn sync_tab_preferences(&mut self) {
+        self.preferences.open_tabs = self
+            .tabs
+            .iter()
+            .map(|tab| match tab {
+                BrowserTab::Session { session_id } => crate::preferences::SavedTab::Session {
+                    session_id: session_id.clone(),
+                },
+                BrowserTab::NewTab { harness_id, .. } => crate::preferences::SavedTab::NewTab {
+                    harness_id: harness_id.clone(),
+                },
+            })
+            .collect();
+        self.preferences.active_tab = self.active_tab_index;
+        if let Err(error) = self.save_desktop_preferences() {
+            log::warn!("failed to save open tab state: {error}");
+        }
+    }
+
+    pub(super) fn reorder_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if self.active_tab_index == from {
+            self.active_tab_index = to;
+        } else if from < self.active_tab_index && to >= self.active_tab_index {
+            self.active_tab_index -= 1;
+        } else if from > self.active_tab_index && to <= self.active_tab_index {
+            self.active_tab_index += 1;
+        }
+        self.sync_tab_preferences();
+        cx.notify();
     }
 
     pub(super) fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -36,6 +105,7 @@ impl ChatView {
             BrowserTab::Session { session_id } => {
                 self.active_tab_index = index;
                 self.unread_tabs.remove(&session_id);
+                self.sync_tab_preferences();
                 if self.shell.active_session_id.as_deref() == Some(session_id.as_str())
                     && self.show_home
                 {
@@ -57,10 +127,12 @@ impl ChatView {
                 self.clear_session_transition(cx);
                 self.save_active_session();
                 self.active_tab_index = index;
+                self.sync_tab_preferences();
                 self.activate_tab_harness(&harness_id, cx);
                 self.reset_home_surface(cx);
             }
         }
+        self.sync_tab_preferences();
     }
 
     pub(super) fn request_close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -110,15 +182,18 @@ impl ChatView {
                 harness_id: self.harness.active_id().as_str().to_string(),
             });
             self.active_tab_index = 0;
+            self.sync_tab_preferences();
             self.reset_home_surface(cx);
             return;
         }
         if index < self.active_tab_index {
             self.active_tab_index -= 1;
+            self.sync_tab_preferences();
             cx.notify();
             return;
         }
         if !was_active {
+            self.sync_tab_preferences();
             cx.notify();
             return;
         }
@@ -193,6 +268,7 @@ impl ChatView {
                     },
                 );
                 self.active_tab_index = insert_at;
+                self.sync_tab_preferences();
                 self.activate_tab_harness(&harness_id, cx);
                 self.reset_home_surface(cx);
             }
@@ -840,6 +916,8 @@ impl ChatView {
                     .into_any_element()
             };
 
+            let drag_title = title.clone();
+            let drag_accent = theme.accent_blue;
             let mut tab_el = div()
                 .id(SharedString::from(format!("browser_tab_{idx}")))
                 .debug_selector(move || format!("browser_tab_{idx}"))
@@ -857,6 +935,29 @@ impl ChatView {
                 .cursor_pointer()
                 .overflow_hidden()
                 .tooltip(text_tooltip(tooltip_text))
+                .on_drag(
+                    DraggedTab {
+                        index: idx,
+                        title: drag_title,
+                        bg: theme.mockup_surface,
+                        border: theme.mockup_border_strong,
+                        text: theme.mockup_text_bright,
+                    },
+                    |dragged, _offset, _window, cx| {
+                        cx.new(|_| DraggedTabPreview {
+                            title: dragged.title.clone(),
+                            bg: dragged.bg,
+                            border: dragged.border,
+                            text: dragged.text,
+                        })
+                    },
+                )
+                .drag_over::<DraggedTab>(move |style, _, _, _| {
+                    style.border_color(drag_accent)
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                    this.reorder_tab(dragged.index, idx, cx);
+                }))
                 .when(is_active, |el| {
                     el.bg(theme.mockup_surface)
                         .border_color(theme.mockup_border_strong)
@@ -942,6 +1043,31 @@ impl ChatView {
             }
 
             row = row.child(tab_el);
+        }
+
+        if self.tabs.len() > 6 {
+            row = row.child(
+                div()
+                    .id("browser_tab_overflow")
+                    .debug_selector(|| "browser_tab_overflow".to_string())
+                    .flex_none()
+                    .size(px(26.0))
+                    .rounded(px(7.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.mockup_text_muted)
+                    .cursor_pointer()
+                    .tooltip(text_tooltip("Show all tabs"))
+                    .hover(|s| {
+                        s.bg(theme.mockup_row_hover)
+                            .text_color(theme.mockup_text_bright)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_tab_overview(cx);
+                    }))
+                    .child(crate::ui::icon_svg("chevron-down", 13.0)),
+            );
         }
 
         row.child(
