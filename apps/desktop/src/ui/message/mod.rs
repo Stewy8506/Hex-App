@@ -20,9 +20,7 @@ use gpui::*;
 
 use crate::theme::{HermesTheme, MockupTypeScale};
 use crate::ui::feed::FEED_GAP;
-use crate::ui::markdown::{
-    parse_inline, parse_markdown_with_offsets, InlineToken, MarkdownBlock,
-};
+use crate::ui::markdown::{parse_inline, parse_markdown_with_offsets, InlineToken, MarkdownBlock};
 use crate::ui::motion::{self, RevealMotion, RevealValues};
 use crate::ui::payload::{
     copy_button, preview_notice, preview_text_shared, ByteBudgetedCache, ScrollablePayload,
@@ -30,8 +28,7 @@ use crate::ui::payload::{
 };
 use crate::ui::reasoning::{format_reasoning_elapsed, DisclosureClickHandler, ThinkingDisclosure};
 use crate::ui::tool_card::{
-    format_duration, tool_action_label, ToolCallCard, ToolFoldClickHandler,
-    ToolStatus,
+    format_duration, tool_action_label, ToolCallCard, ToolFoldClickHandler, ToolStatus,
 };
 
 /// Handler signature for the interactive message action bar.
@@ -390,12 +387,9 @@ fn cached_text_runs(
 
     if let Some(hit) = TEXT_RUNS_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache
-            .entries
-            .iter()
-            .position(|entry| {
-                entry.hash == hash && entry.len == raw.len() && entry.style == style
-            })?;
+        let pos = cache.entries.iter().position(|entry| {
+            entry.hash == hash && entry.len == raw.len() && entry.style == style
+        })?;
         let entry = cache.entries.remove(pos).expect("valid cache position");
         let result = (entry.full_text.clone(), entry.runs.clone());
         cache.entries.push_back(entry);
@@ -608,7 +602,10 @@ fn render_inline_tokens_styled(
                             .bg(theme.mockup_accent_chip_bg)
                             .text_size(px(MockupTypeScale::CHIP_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .hover(|this| this.bg(theme.mockup_hover).text_color(theme.mockup_text_bright))
+                            .hover(|this| {
+                                this.bg(theme.mockup_hover)
+                                    .text_color(theme.mockup_text_bright)
+                            })
                             .child(token.text.clone());
                     } else {
                         link = link
@@ -788,11 +785,7 @@ fn render_markdown_table(
     inner = inner.child(header);
 
     for (row_index, row) in rows.iter().enumerate() {
-        let mut table_row = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_row();
+        let mut table_row = div().w_full().min_w_0().flex().flex_row();
         for column in 0..columns {
             let text = row.get(column).map(String::as_str).unwrap_or("");
             let cell_id = format!("md_table_cell_{id_prefix}_row_{row_index}_{column}");
@@ -1012,7 +1005,15 @@ pub fn render_markdown_with_links(
     on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, on_link, None, None)
+    render_markdown_blocks(
+        blocks.iter(),
+        theme,
+        id_prefix,
+        on_copy,
+        on_link,
+        None,
+        None,
+    )
 }
 
 /// Render Markdown with a right-click context menu handler on code blocks.
@@ -1055,7 +1056,13 @@ fn render_code_block_with_menu(
         );
         block.on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
-            menu(snippet.clone(), filename.clone(), event.position, window, cx);
+            menu(
+                snippet.clone(),
+                filename.clone(),
+                event.position,
+                window,
+                cx,
+            );
         })
     } else {
         block
@@ -1148,8 +1155,7 @@ fn render_code_block(
         )
         .child({
             let line_count = preview.lines().count().max(1);
-            let estimated_height =
-                (line_count as f32) * MockupTypeScale::DIFF_LINE_HEIGHT + 20.0;
+            let estimated_height = (line_count as f32) * MockupTypeScale::DIFF_LINE_HEIGHT + 20.0;
             let scroll_id = format!("code_{id}_scroll");
             let body = div().w_full().min_w_0();
             let body = body
@@ -1863,10 +1869,8 @@ pub fn open_code_snippet(code: &str, filename: &str) -> Result<(), String> {
     let created = std::fs::create_dir_all(&dir);
     created.map_err(|error| format!("Could not create snippet directory: {error}"))?;
     let path = dir.join(filename);
-    write_snippet_file(&path, code)
-        .map_err(|error| format!("Could not write snippet: {error}"))?;
-    crate::platform::open_path(&path)
-        .map_err(|error| format!("Could not open snippet: {error}"))
+    write_snippet_file(&path, code).map_err(|error| format!("Could not write snippet: {error}"))?;
+    crate::platform::open_path(&path).map_err(|error| format!("Could not open snippet: {error}"))
 }
 
 #[cfg(unix)]
@@ -2220,11 +2224,8 @@ impl AssistantMessageView {
         let mut motion = motion;
         let (group_reveal, group_values, group_progress) =
             if let Some((window, cx, owner)) = motion.as_mut() {
-                let reveal = RevealMotion::for_identity(
-                    *owner,
-                    "work_reveal",
-                    &format!("work_{}", self.id),
-                );
+                let reveal =
+                    RevealMotion::for_identity(*owner, "work_reveal", &format!("work_{}", self.id));
                 // `set` both initializes new springs cleanly and animates transitions
                 // when `work_expanded` auto-collapses on TurnComplete.
                 reveal.set(window, cx, self.work_expanded);
@@ -2280,7 +2281,13 @@ impl AssistantMessageView {
             None => header.into_any_element(),
         };
 
-        let mut container = div().w_full().min_w_0().flex().flex_col().gap(px(4.0)).child(header);
+        let mut container = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(header);
 
         let body_visible = group_values.map_or(self.work_expanded, RevealValues::is_visible);
         if body_visible {
@@ -2538,7 +2545,12 @@ impl AssistantMessageView {
         };
 
         if step_values.map_or(step_expanded, RevealValues::is_visible) {
-            let mut drawer = div().w_full().min_w_0().pl(px(17.0)).pt(px(2.0)).pb(px(4.0));
+            let mut drawer = div()
+                .w_full()
+                .min_w_0()
+                .pl(px(17.0))
+                .pt(px(2.0))
+                .pb(px(4.0));
             if let Some(disc) = thought_ref {
                 let thought_box = div()
                     .relative()
@@ -2639,18 +2651,16 @@ impl AssistantMessageView {
         }
 
         if !self.content.trim().is_empty() {
-            card = card.child(
-                div().w_full().pt(px(2.0)).pb(px(4.0)).child(
-                    render_markdown_with_code_menu(
-                        &self.content,
-                        theme,
-                        &self.id,
-                        handlers.and_then(|h| h.copy_payload.as_ref()),
-                        handlers.and_then(|h| h.code_context_menu.as_ref()),
-                        handlers.and_then(|h| h.on_error.as_ref()),
-                    ),
+            card = card.child(div().w_full().pt(px(2.0)).pb(px(4.0)).child(
+                render_markdown_with_code_menu(
+                    &self.content,
+                    theme,
+                    &self.id,
+                    handlers.and_then(|h| h.copy_payload.as_ref()),
+                    handlers.and_then(|h| h.code_context_menu.as_ref()),
+                    handlers.and_then(|h| h.on_error.as_ref()),
                 ),
-            );
+            ));
         }
 
         // 4. Streaming braille spinner at the tail (mockup `.sp`).

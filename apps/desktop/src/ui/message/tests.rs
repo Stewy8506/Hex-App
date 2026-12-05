@@ -1,6 +1,6 @@
 use super::*;
-use crate::ui::markdown::parse_markdown;
 use crate::ui::diff_view::DiffView;
+use crate::ui::markdown::parse_markdown;
 use core::prelude::v1::test;
 
 #[test]
@@ -101,8 +101,12 @@ fn test_multiline_inline_tokens_split_across_separate_rows() {
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0][0].text, "read");
     assert_eq!(lines[1][0].text, "file: /tmp/a_b.py");
-    assert!(lines[2].iter().any(|t| t.text == "bold " && t.bold && !t.italic));
-    assert!(lines[2].iter().any(|t| t.text == "italic" && t.bold && t.italic));
+    assert!(lines[2]
+        .iter()
+        .any(|t| t.text == "bold " && t.bold && !t.italic));
+    assert!(lines[2]
+        .iter()
+        .any(|t| t.text == "italic" && t.bold && t.italic));
 
     let theme = HermesTheme::default();
     let view = AssistantMessageView::new(
@@ -407,7 +411,8 @@ fn streaming_replaces_settled_segments_as_blocks_complete() {
 
 #[gpui::test]
 fn test_markdown_tables_render_whole_without_vertical_clipping(cx: &mut gpui::TestAppContext) {
-    let mut content = String::from("| Feature | HEX | Hermes | OpenClaw |\n| --- | --- | --- | --- |\n");
+    let mut content =
+        String::from("| Feature | HEX | Hermes | OpenClaw |\n| --- | --- | --- | --- |\n");
     for row in 0..15 {
         content.push_str(&format!(
             "| Row {row} | Copy-on-write sandbox verification | Persistent general agent | Personal assistant gateway |\n"
@@ -461,8 +466,7 @@ fn test_work_timeline_interleaves_steps_and_auto_collapses_on_finish() {
 
     msg.append_thought_chunk("Inspecting the repository.");
     msg.push_tool_call(
-        ToolCallCard::new("tc_1", "run_command", r#"{"cmd":"git status"}"#)
-            .with_output("clean"),
+        ToolCallCard::new("tc_1", "run_command", r#"{"cmd":"git status"}"#).with_output("clean"),
     );
     msg.append_thought_chunk("Checking failing test.");
     msg.push_tool_call(
@@ -503,8 +507,7 @@ fn test_historical_turn_shows_non_collapsible_worked_duration() {
     assert_eq!(format_work_duration_label(14.2), "Worked for 14s");
     assert_eq!(format_work_duration_label(135.0), "Worked for 2m 15s");
 
-    let restored = AssistantMessageView::new("msg_old", "Short summary.")
-        .with_work_duration(42.0);
+    let restored = AssistantMessageView::new("msg_old", "Short summary.").with_work_duration(42.0);
     assert!(restored.work_steps.is_empty());
     assert_eq!(restored.work_duration_secs, Some(42.0));
     let _ = restored.render(&HermesTheme::default());

@@ -11,7 +11,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
+        if let Some((row_idx, assistant)) =
+            find_assistant_row_mut(&mut self.shell.feed, assistant_id)
+        {
             if let Some(reasoning) = &mut assistant.reasoning {
                 reasoning.toggle();
                 motion::RevealMotion::for_identity(
@@ -85,8 +87,15 @@ impl ChatView {
         }
     }
 
-    pub(super) fn toggle_work_group(&mut self, assistant_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
+    pub(super) fn toggle_work_group(
+        &mut self,
+        assistant_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((row_idx, assistant)) =
+            find_assistant_row_mut(&mut self.shell.feed, assistant_id)
+        {
             assistant.toggle_work_group();
             motion::RevealMotion::for_identity(
                 cx.entity().entity_id(),
@@ -107,7 +116,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
+        if let Some((row_idx, assistant)) =
+            find_assistant_row_mut(&mut self.shell.feed, assistant_id)
+        {
             let expanded = assistant.toggle_work_step(step_index);
             motion::RevealMotion::for_identity(
                 cx.entity().entity_id(),
@@ -122,8 +133,15 @@ impl ChatView {
     }
 
     /// Expands or collapses the Changes card on an assistant message (P4).
-    pub(super) fn toggle_changes(&mut self, assistant_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((row_idx, assistant)) = find_assistant_row_mut(&mut self.shell.feed, assistant_id) {
+    pub(super) fn toggle_changes(
+        &mut self,
+        assistant_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((row_idx, assistant)) =
+            find_assistant_row_mut(&mut self.shell.feed, assistant_id)
+        {
             assistant.changes_expanded = !assistant.changes_expanded;
             motion::RevealMotion::for_identity(
                 cx.entity().entity_id(),
@@ -230,10 +248,9 @@ impl ChatView {
     fn enqueue_toast(&mut self, item: ToastItem, cx: &mut Context<Self>) {
         let should_preempt = item.action.is_some()
             || (item.severity == ToastSeverity::Error
-                && self
-                    .toast_active
-                    .as_ref()
-                    .is_some_and(|active| active.action.is_none() && active.severity != ToastSeverity::Error));
+                && self.toast_active.as_ref().is_some_and(|active| {
+                    active.action.is_none() && active.severity != ToastSeverity::Error
+                }));
         if self.toast_active.is_some() && !should_preempt {
             if self.toast_queue.len() >= 6 {
                 self.toast_queue.pop_back();
@@ -286,7 +303,10 @@ impl ChatView {
         .detach();
     }
 
-    pub(super) fn action_bar_handlers_for(weak: WeakEntity<Self>, assistant_id: &str) -> ActionBarHandlers {
+    pub(super) fn action_bar_handlers_for(
+        weak: WeakEntity<Self>,
+        assistant_id: &str,
+    ) -> ActionBarHandlers {
         let weak_copy = weak.clone();
         let weak_copy_payload = weak.clone();
         let weak_retry = weak.clone();
@@ -341,7 +361,9 @@ impl ChatView {
             })),
             work_group: Some(Rc::new(move |_, window, cx| {
                 weak_work_group
-                    .update(cx, |this, cx| this.toggle_work_group(&work_group_id, window, cx))
+                    .update(cx, |this, cx| {
+                        this.toggle_work_group(&work_group_id, window, cx)
+                    })
                     .ok();
             })),
             work_step: Some(Rc::new(move |step_index, _, window, cx| {
@@ -379,7 +401,9 @@ impl ChatView {
             })),
             context_menu: Some(Rc::new(move |pos, _, cx| {
                 weak_menu
-                    .update(cx, |this, cx| this.open_message_context_menu(&menu_id, pos, cx))
+                    .update(cx, |this, cx| {
+                        this.open_message_context_menu(&menu_id, pos, cx)
+                    })
                     .ok();
             })),
             code_context_menu: Some(Rc::new(move |code, filename, pos, _, cx| {
@@ -491,10 +515,17 @@ impl ChatView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.remove_attachment(&path, window, cx);
                     }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.open_attachment_context_menu(menu_path.clone(), event.position, cx);
-                    }));
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_attachment_context_menu(
+                                menu_path.clone(),
+                                event.position,
+                                cx,
+                            );
+                        }),
+                    );
             }
             chips_row = chips_row.child(
                 chip.child(
@@ -516,8 +547,7 @@ impl ChatView {
                 ),
             );
         }
-        let chips_visible =
-            !self.attachments.is_empty() || !self.outgoing_attachments.is_empty();
+        let chips_visible = !self.attachments.is_empty() || !self.outgoing_attachments.is_empty();
         let row_reveal = motion::RevealMotion::for_identity(
             cx.entity().entity_id(),
             "attachment_row_reveal",
@@ -761,10 +791,8 @@ impl ChatView {
                             .px(px(8.0))
                             .py(px(5.0))
                             .overflow_hidden()
-                            .bg(mode_values.color(
-                                theme.transparent().into(),
-                                theme.mockup_hover.into(),
-                            ))
+                            .bg(mode_values
+                                .color(theme.transparent().into(), theme.mockup_hover.into()))
                             .text_size(px(12.5))
                             .line_height(px(17.0))
                             .text_color(if mode == SessionMode::Chat {
@@ -834,8 +862,10 @@ impl ChatView {
                                 .bg(if picker_open {
                                     theme.mockup_pill.into()
                                 } else {
-                                    model_values
-                                        .color(theme.transparent().into(), theme.mockup_hover.into())
+                                    model_values.color(
+                                        theme.transparent().into(),
+                                        theme.mockup_hover.into(),
+                                    )
                                 })
                                 .child(render_model_brand_icon(
                                     &self.shell.composer.model_pill.provider_name,
@@ -844,12 +874,9 @@ impl ChatView {
                                     14.0,
                                 ))
                                 .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(
-                                            self.shell.composer.model_pill.clean_display_label(),
-                                        ),
+                                    div().min_w_0().truncate().child(
+                                        self.shell.composer.model_pill.clean_display_label(),
+                                    ),
                                 )
                                 .when_some(
                                     self.shell.composer.model_pill.formatted_effort(),
@@ -1024,7 +1051,9 @@ impl ChatView {
                 .absolute()
                 .left_0()
                 .bottom(relative(1.0))
-                .mb(px(8.0 + motion::REVEAL_RISE * (1.0 - reveal_values.spatial.clamp(0.0, 1.0))))
+                .mb(px(8.0
+                    + motion::REVEAL_RISE
+                        * (1.0 - reveal_values.spatial.clamp(0.0, 1.0))))
                 .opacity(reveal_values.opacity.clamp(0.0, 1.0))
                 .w(px(480.0))
                 .max_w_full()
@@ -1227,7 +1256,9 @@ impl ChatView {
         let composer = if session {
             div()
                 .w_full()
-                .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER))
+                .max_w(px(
+                    crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER
+                ))
                 .min_w_0()
                 .flex_none()
                 .flex()
@@ -1391,22 +1422,25 @@ impl ChatView {
                     cx.notify();
                 }
             }))
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
-                if let Some(bounds) = rail_bounds_move.get() {
-                    let top_pad = 6.0_f32;
-                    let h: f32 = f32::from(bounds.size.height) - top_pad * 2.0;
-                    if h > 0.0 && turn_count > 0 {
-                        let rel_y: f32 = f32::from(event.position.y - bounds.origin.y) - top_pad;
-                        let t = (rel_y / h).clamp(0.0, 0.9999);
-                        let ix = ((t * turn_count as f32) as usize).min(turn_count - 1);
-                        if this.hovered_turn_ix != Some(ix) {
-                            this.hovered_turn_ix = Some(ix);
-                            this.last_hovered_turn_ix = Some(ix);
-                            cx.notify();
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                    if let Some(bounds) = rail_bounds_move.get() {
+                        let top_pad = 6.0_f32;
+                        let h: f32 = f32::from(bounds.size.height) - top_pad * 2.0;
+                        if h > 0.0 && turn_count > 0 {
+                            let rel_y: f32 =
+                                f32::from(event.position.y - bounds.origin.y) - top_pad;
+                            let t = (rel_y / h).clamp(0.0, 0.9999);
+                            let ix = ((t * turn_count as f32) as usize).min(turn_count - 1);
+                            if this.hovered_turn_ix != Some(ix) {
+                                this.hovered_turn_ix = Some(ix);
+                                this.last_hovered_turn_ix = Some(ix);
+                                cx.notify();
+                            }
                         }
                     }
-                }
-            }));
+                }),
+            );
 
         for (i, (feed_index, _, _)) in turns.iter().enumerate() {
             let dist = hovered.map(|h| i.abs_diff(h));
@@ -1546,7 +1580,8 @@ impl ChatView {
         // deltas, placeholder removal) would otherwise leave it pointing at
         // rows that no longer hold the match.
         if self.find.is_open() && self.find_feed_revision != feed_revision {
-            self.find.recompute_preserving_active(&self.shell.feed.messages);
+            self.find
+                .recompute_preserving_active(&self.shell.feed.messages);
             self.find_feed_revision = feed_revision;
         }
         let same_session = self.feed_synced_session_id == self.shell.active_session_id;
@@ -1664,15 +1699,15 @@ impl ChatView {
                 None
             },
         };
-        self.shell.feed.find_highlight = if self.find.is_open() && !self.find.query().trim().is_empty()
-        {
-            Some(crate::ui::feed::FeedFindHighlight {
-                active_row: self.find.current(),
-                matched_rows: self.find.matched_rows(),
-            })
-        } else {
-            None
-        };
+        self.shell.feed.find_highlight =
+            if self.find.is_open() && !self.find.query().trim().is_empty() {
+                Some(crate::ui::feed::FeedFindHighlight {
+                    active_row: self.find.current(),
+                    matched_rows: self.find.matched_rows(),
+                })
+            } else {
+                None
+            };
         let motion_owner = cx.entity().entity_id();
         let feed = self.shell.feed.render_scrolled_lazy_with_empty(
             theme,
@@ -1735,9 +1770,7 @@ impl ChatView {
                     .top(px(rise))
                     .bottom_0()
                     .opacity(outgoing_values.opacity.clamp(0.0, 1.0))
-                    .child(
-                        outgoing_feed.debug_selector(|| "session_feed_outgoing".to_string()),
-                    ),
+                    .child(outgoing_feed.debug_selector(|| "session_feed_outgoing".to_string())),
             );
         }
         if self
@@ -1774,7 +1807,10 @@ impl ChatView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_jump_to_latest(window, cx);
                             }))
-                            .child(crate::ui::icon_svg("chevron-down", 12.0).text_color(theme.accent_blue))
+                            .child(
+                                crate::ui::icon_svg("chevron-down", 12.0)
+                                    .text_color(theme.accent_blue),
+                            )
                             .child("Jump to latest"),
                     ),
             );
@@ -1821,10 +1857,7 @@ impl ChatView {
                         })
                         .child(self.render_composer(theme, window, cx, ComposerVariant::Session))
                 } else {
-                    div()
-                        .w_full()
-                        .flex_none()
-                        .h(px(placeholder_h))
+                    div().w_full().flex_none().h(px(placeholder_h))
                 }
             })
     }
@@ -1840,7 +1873,11 @@ impl ChatView {
         let glide_p = motion::MotionSystem::value_or(
             &*cx,
             Self::home_glide_key(cx),
-            if dir == HomeTransitionDir::ToChat { 1.0 } else { 0.0 },
+            if dir == HomeTransitionDir::ToChat {
+                1.0
+            } else {
+                0.0
+            },
         )
         .clamp(0.0, 1.0);
         let chrome_p =
@@ -1979,7 +2016,7 @@ impl ChatView {
             div()
                 .w_full()
                 .max_w(px(
-                    crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER,
+                    crate::ui::feed::FEED_COLUMN_WIDTH + 2.0 * crate::ui::feed::FEED_GUTTER
                 ))
                 .min_w_0()
                 .px(px(crate::ui::feed::FEED_GUTTER))
@@ -2052,6 +2089,4 @@ impl ChatView {
                 .child(shared_composer_slot),
         )
     }
-
-
 }

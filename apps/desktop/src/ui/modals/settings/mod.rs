@@ -608,11 +608,9 @@ fn skill_info_fields(state: &InventoryState) -> Vec<SettingField> {
             "0 skills",
             "The runtime skill ledger is empty.",
         )],
-        InventoryState::Unavailable(message) => vec![info(
-            "Skills unavailable",
-            "Unavailable",
-            message.as_str(),
-        )],
+        InventoryState::Unavailable(message) => {
+            vec![info("Skills unavailable", "Unavailable", message.as_str())]
+        }
     }
 }
 
@@ -625,7 +623,10 @@ fn parse_skills_output(output: &str) -> Result<Vec<InventoryItem>, String> {
         return Ok(Vec::new());
     }
 
-    let mut lines = output.lines().map(str::trim).filter(|line| !line.is_empty());
+    let mut lines = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
     let header = lines
         .next()
         .ok_or_else(|| "The runtime returned an empty /skills response.".to_string())?;
@@ -648,7 +649,9 @@ fn parse_skills_output(output: &str) -> Result<Vec<InventoryItem>, String> {
             Some((name, tail)) => {
                 let tail = tail.strip_suffix(')').unwrap_or(tail).trim();
                 match tail.split_once(", status: ") {
-                    Some((gate, status)) => (name.trim(), gate.trim(), Some(status.trim().to_string())),
+                    Some((gate, status)) => {
+                        (name.trim(), gate.trim(), Some(status.trim().to_string()))
+                    }
                     None => (name.trim(), tail, None),
                 }
             }
@@ -668,11 +671,7 @@ fn parse_skills_output(output: &str) -> Result<Vec<InventoryItem>, String> {
     if items.is_empty() {
         return Err("The runtime reported skills but returned no entries.".to_string());
     }
-    items.sort_by(|left, right| {
-        left.name
-            .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-    });
+    items.sort_by_key(|left| left.name.to_lowercase());
     if items.len() < total {
         items.push(InventoryItem {
             name: "Additional skills not shown".to_string(),
@@ -865,7 +864,9 @@ impl SettingField {
             Self::Info { .. } => Err("read-only rows cannot be saved as settings".to_string()),
             Self::Provider { .. } => Err("provider credentials use the provider API".to_string()),
             Self::ToolPolicy { .. } => Err("tool policy uses the tool policy API".to_string()),
-            Self::Skill { .. } => Err("skills toggle through the /skill runtime command".to_string()),
+            Self::Skill { .. } => {
+                Err("skills toggle through the /skill runtime command".to_string())
+            }
         }
     }
 }
@@ -1076,9 +1077,7 @@ impl SettingsModal {
     pub fn loading_with_preferences(preferences: DesktopPreferences) -> Self {
         let mut modal = Self::default();
         modal.fields = local_setting_fields(&preferences);
-        modal
-            .fields
-            .extend(tool_info_fields(&modal.tools));
+        modal.fields.extend(tool_info_fields(&modal.tools));
         modal.fields.extend(skill_info_fields(&modal.skills));
         modal.fields.extend(provider_fields(&modal.providers));
         modal.originals = modal
@@ -1172,10 +1171,12 @@ impl SettingsModal {
             .map(|id| (id, self.selection_anchor));
         let selected_tool_name = (!self.searching && self.pending_setting.is_none())
             .then(|| {
-                self.fields.get(self.selected).and_then(|field| match field {
-                    SettingField::ToolPolicy { name, .. } => Some(name.clone()),
-                    _ => None,
-                })
+                self.fields
+                    .get(self.selected)
+                    .and_then(|field| match field {
+                        SettingField::ToolPolicy { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
             })
             .flatten();
         let config = serde_json::to_value(&view.config).expect("settings config is serializable");
@@ -1207,7 +1208,10 @@ impl SettingsModal {
         fields.extend(tool_info_fields(&self.tools));
         fields.extend(skill_info_fields(&self.skills));
         fields.extend(provider_fields(&self.providers));
-        fields.extend(gc_preview_fields(self.gc_preview.as_ref(), self.gc_last_was_dry_run));
+        fields.extend(gc_preview_fields(
+            self.gc_preview.as_ref(),
+            self.gc_last_was_dry_run,
+        ));
         fields.extend(storage_breakdown_fields(self.storage_breakdown.as_ref()));
         fields.extend(clean_artifacts_fields(self.clean_report.as_ref()));
 
@@ -1408,7 +1412,13 @@ impl SettingsModal {
         self.skill_drafts.remove(name);
         self.busy = true;
         self.error = None;
-        let summary: String = output.lines().next().unwrap_or("").chars().take(120).collect();
+        let summary: String = output
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
         self.status = Some(if summary.is_empty() {
             format!("Skill {} updated.", name)
         } else {
@@ -1435,7 +1445,8 @@ impl SettingsModal {
 
     pub fn arm_gc_run(&mut self, preview: GcPreviewResponse) {
         let summary = preview.total_reclaimed_human.clone();
-        let count = preview.workspaces_deleted + preview.snapshots_deleted + preview.cas_blobs_deleted;
+        let count =
+            preview.workspaces_deleted + preview.snapshots_deleted + preview.cas_blobs_deleted;
         self.gc_preview = Some(preview);
         self.gc_last_was_dry_run = true;
         self.gc_confirm_armed = true;
@@ -1456,16 +1467,16 @@ impl SettingsModal {
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
-        self.status = Some(format!("HEX retention cleanup complete — reclaimed {summary}."));
+        self.status = Some(format!(
+            "HEX retention cleanup complete — reclaimed {summary}."
+        ));
         self.scroll_selected_into_view();
     }
 
     pub fn set_storage_breakdown(&mut self, breakdown: StorageBreakdownResponse) {
         let summary = format!(
             "{} hex · {} build caches · {} free",
-            breakdown.total_hex_human,
-            breakdown.total_build_cache_human,
-            breakdown.disk_free_human
+            breakdown.total_hex_human, breakdown.total_build_cache_human, breakdown.disk_free_human
         );
         self.storage_breakdown = Some(breakdown);
         self.refresh_inventory_fields();
@@ -1718,8 +1729,10 @@ impl SettingsModal {
         self.fields.extend(tool_info_fields(&self.tools));
         self.fields.extend(skill_info_fields(&self.skills));
         self.fields.extend(provider_fields(&self.providers));
-        self.fields
-            .extend(gc_preview_fields(self.gc_preview.as_ref(), self.gc_last_was_dry_run));
+        self.fields.extend(gc_preview_fields(
+            self.gc_preview.as_ref(),
+            self.gc_last_was_dry_run,
+        ));
         self.fields
             .extend(storage_breakdown_fields(self.storage_breakdown.as_ref()));
         self.fields
@@ -2377,7 +2390,8 @@ impl SettingsModal {
                 self.active_section = setting_descriptor(key).section;
             }
             self.open_dropdown = Some(key.to_string());
-            self.dropdown_scroll_handle.set_offset(gpui::Point::default());
+            self.dropdown_scroll_handle
+                .set_offset(gpui::Point::default());
         }
     }
 
@@ -2406,9 +2420,7 @@ impl SettingsModal {
                 *current = value.to_string();
                 *cursor = current.len();
             }
-            Some(SettingField::Choice {
-                value: current, ..
-            }) => {
+            Some(SettingField::Choice { value: current, .. }) => {
                 *current = Some(value.to_string());
             }
             _ => {}
@@ -2572,8 +2584,7 @@ impl SettingsModal {
     }
 
     fn cycle_choice(&mut self, delta: isize) -> bool {
-        let Some(SettingField::Choice { options, value, .. }) =
-            self.fields.get_mut(self.selected)
+        let Some(SettingField::Choice { options, value, .. }) = self.fields.get_mut(self.selected)
         else {
             return false;
         };
@@ -2613,14 +2624,19 @@ impl SettingsModal {
             ToolPolicyMode::Deny,
             ToolPolicyMode::Default,
         ];
-        let current = self.tool_policy_drafts.get(&name).copied().unwrap_or(
-            if policy.is_default {
+        let current = self
+            .tool_policy_drafts
+            .get(&name)
+            .copied()
+            .unwrap_or(if policy.is_default {
                 ToolPolicyMode::Default
             } else {
                 policy.mode
-            },
-        );
-        let index = options.iter().position(|mode| *mode == current).unwrap_or(0);
+            });
+        let index = options
+            .iter()
+            .position(|mode| *mode == current)
+            .unwrap_or(0);
         let next = (index as isize + delta).rem_euclid(options.len() as isize) as usize;
         self.tool_policy_drafts.insert(name, options[next]);
         true
@@ -2797,10 +2813,7 @@ impl SettingsModal {
                         },
                     );
                     self.busy = true;
-                    return Some(SettingsAction::SaveToolPolicy(
-                        name,
-                        mode,
-                    ));
+                    return Some(SettingsAction::SaveToolPolicy(name, mode));
                 }
                 if let Some(SettingField::Toggle { .. }) = self.fields.get(self.selected) {
                     self.toggle_selected();
@@ -3355,7 +3368,13 @@ impl SettingsModal {
                         .child(group.title()),
                 );
             if group_dirty {
-                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent_blue));
+                row = row.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(theme.accent_blue),
+                );
             }
             if selected {
                 row = modal_press(row, group.id(), motion);
@@ -3496,7 +3515,9 @@ impl SettingsModal {
                     })
                     .when(!is_active, |this| {
                         this.text_color(theme.mockup_text_muted)
-                            .when(!self.busy, |this| this.hover(|s| s.bg(theme.mockup_row_hover)))
+                            .when(!self.busy, |this| {
+                                this.hover(|s| s.bg(theme.mockup_row_hover))
+                            })
                     })
                     .when(!self.busy, |this| {
                         this.cursor_pointer()
@@ -3597,7 +3618,10 @@ impl SettingsModal {
         }
 
         if !self.active_section.is_local()
-            && self.fields.iter().all(|field| is_desktop_setting(field.key()))
+            && self
+                .fields
+                .iter()
+                .all(|field| is_desktop_setting(field.key()))
             && !self.load_failed
         {
             content = content.child(
@@ -3714,14 +3738,21 @@ impl SettingsModal {
             (status.clone(), theme.accent_blue)
         } else if dirty > 0 {
             (
-                format!("{dirty} unsaved change{}", if dirty == 1 { "" } else { "s" }),
+                format!(
+                    "{dirty} unsaved change{}",
+                    if dirty == 1 { "" } else { "s" }
+                ),
                 theme.mockup_text_muted,
             )
         } else {
             ("All changes saved".to_string(), theme.mockup_text_dim)
         };
 
-        let mut actions = div().flex().items_center().gap(theme.space(8.0)).flex_shrink_0();
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap(theme.space(8.0))
+            .flex_shrink_0();
         if dirty > 0 && !self.busy {
             let discard_handler = settings_click_handler(&on_action, SettingsInteraction::Discard);
             actions = actions.child(modal_press(
@@ -4000,17 +4031,11 @@ fn render_toggle_switch(
                 .border_1()
                 .border_color(theme.mockup_border_strong)
         })
-        .child(
-            div()
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded_full()
-                .bg(if checked {
-                    theme.accent_contrast_fg()
-                } else {
-                    theme.mockup_text_muted
-                }),
-        );
+        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(if checked {
+            theme.accent_contrast_fg()
+        } else {
+            theme.mockup_text_muted
+        }));
     if !busy {
         track = track
             .cursor_pointer()
@@ -4637,10 +4662,7 @@ fn render_setting_row(
             let editing_endpoint = draft
                 .map(|draft| draft.kind == ProviderDraftKind::Endpoint)
                 .unwrap_or(false);
-            if selected
-                && editing
-                && (editing_endpoint || provider.credential_writable)
-            {
+            if selected && editing && (editing_endpoint || provider.credential_writable) {
                 row = row.child(
                     div()
                         .min_w(px(190.0))
@@ -4884,24 +4906,25 @@ fn render_setting_row(
         _ => descriptor.description.to_string(),
     };
 
-    let mut label_row = div()
-        .flex()
-        .items_center()
-        .gap(theme.space(6.0))
-        .child(
-            div()
-                .text_size(px(MockupTypeScale::BASE_SIZE))
-                .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
-                .text_color(if selected {
-                    theme.mockup_text_bright
-                } else {
-                    theme.mockup_text
-                })
-                .child(field.label().to_string()),
-        );
+    let mut label_row = div().flex().items_center().gap(theme.space(6.0)).child(
+        div()
+            .text_size(px(MockupTypeScale::BASE_SIZE))
+            .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
+            .text_color(if selected {
+                theme.mockup_text_bright
+            } else {
+                theme.mockup_text
+            })
+            .child(field.label().to_string()),
+    );
     if dirty {
-        label_row =
-            label_row.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(theme.accent_blue));
+        label_row = label_row.child(
+            div()
+                .w(px(5.0))
+                .h(px(5.0))
+                .rounded_full()
+                .bg(theme.accent_blue),
+        );
     }
 
     let mut row = div()

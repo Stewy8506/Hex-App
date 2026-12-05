@@ -324,22 +324,43 @@ impl AppShell {
                 // Session-scoped planning state is owned by ChatView.
             }
             AcpEvent::PlanArtifactReady { plan, .. } => {
-                self.feed.add_plan_artifact(PlanArtifactCard::new(plan.clone()));
+                self.feed
+                    .add_plan_artifact(PlanArtifactCard::new(plan.clone()));
             }
             AcpEvent::ThoughtChunk { .. } => {
                 // Reasoning state is owned by ChatView; the static shell path
                 // renders no thinking disclosure.
             }
-            AcpEvent::ToolCall { call_id, tool_name, arguments_json, .. } => {
+            AcpEvent::ToolCall {
+                call_id,
+                tool_name,
+                arguments_json,
+                ..
+            } => {
                 if !is_planning_tool(&tool_name) {
                     let card = ToolCallCard::new(call_id, tool_name, arguments_json);
                     self.feed.add_tool_call(card);
                 }
             }
-            AcpEvent::ToolResult { call_id, output_text, is_error, diff, .. } => {
-                self.feed.update_tool_result(&call_id, &output_text, is_error, diff.as_deref());
+            AcpEvent::ToolResult {
+                call_id,
+                output_text,
+                is_error,
+                diff,
+                ..
+            } => {
+                self.feed
+                    .update_tool_result(&call_id, &output_text, is_error, diff.as_deref());
             }
-            AcpEvent::ApprovalRequest { approval_id, session_id, tool_name, risk_level, command, description, .. } => {
+            AcpEvent::ApprovalRequest {
+                approval_id,
+                session_id,
+                tool_name,
+                risk_level,
+                command,
+                description,
+                ..
+            } => {
                 let mut modal = ToolApprovalModal::new(approval_id, tool_name, command, risk_level);
                 modal.session_id = Some(session_id.clone());
                 if let Some(desc) = description {
@@ -347,7 +368,11 @@ impl AppShell {
                 }
                 self.open_approval(modal);
             }
-            AcpEvent::StatusUpdate { provider_name, is_healthy, .. } => {
+            AcpEvent::StatusUpdate {
+                provider_name,
+                is_healthy,
+                ..
+            } => {
                 self.sidebar.provider_status.provider_name = provider_name;
                 self.sidebar.provider_status.state = if is_healthy {
                     ProviderState::Connected
@@ -467,7 +492,10 @@ mod tests {
 
         // New chat creation
         let session_id = shell.new_chat("First Exploration");
-        assert_eq!(shell.active_session_id.as_deref(), Some(session_id.as_str()));
+        assert_eq!(
+            shell.active_session_id.as_deref(),
+            Some(session_id.as_str())
+        );
         assert_eq!(
             shell.sidebar.session_list.selected_session().unwrap().title,
             "First Exploration"
@@ -488,7 +516,9 @@ mod tests {
         assert_eq!(shell.active_modal, ActiveModal::None);
 
         // Open Model Picker
-        shell.open_model_picker(vec![crate::ui::modals::ModelEntry::new("gpt-4o", "GPT-4o", "OpenAI", false)]);
+        shell.open_model_picker(vec![crate::ui::modals::ModelEntry::new(
+            "gpt-4o", "GPT-4o", "OpenAI", false,
+        )]);
         assert!(matches!(shell.active_modal, ActiveModal::ModelPicker(_)));
 
         shell.dismiss_modal();
@@ -510,8 +540,14 @@ mod tests {
             server_name: "harness_core_acp".to_string(),
             server_version: "2.0".to_string(),
         });
-        assert_eq!(shell.sidebar.provider_status.state, ProviderState::Connected);
-        assert_eq!(shell.sidebar.provider_status.provider_name, "harness_core_acp");
+        assert_eq!(
+            shell.sidebar.provider_status.state,
+            ProviderState::Connected
+        );
+        assert_eq!(
+            shell.sidebar.provider_status.provider_name,
+            "harness_core_acp"
+        );
 
         // 2. Token chunks
         shell.handle_acp_event(AcpEvent::TokenChunk {
@@ -558,7 +594,12 @@ mod tests {
     #[test]
     fn test_second_approval_is_queued_never_substituted() {
         let mut shell = AppShell::new();
-        shell.open_approval(ToolApprovalModal::new("appr_1", "bash", "cargo build", "R3"));
+        shell.open_approval(ToolApprovalModal::new(
+            "appr_1",
+            "bash",
+            "cargo build",
+            "R3",
+        ));
         shell.open_approval(ToolApprovalModal::new("appr_2", "rm", "rm file", "R4"));
 
         match &shell.active_modal {
@@ -582,11 +623,21 @@ mod tests {
     #[test]
     fn test_duplicate_approval_deliveries_are_ignored() {
         let mut shell = AppShell::new();
-        shell.open_approval(ToolApprovalModal::new("appr_1", "bash", "cargo build", "R3"));
+        shell.open_approval(ToolApprovalModal::new(
+            "appr_1",
+            "bash",
+            "cargo build",
+            "R3",
+        ));
         shell.open_approval(ToolApprovalModal::new("appr_2", "rm", "rm file", "R4"));
 
         // Redelivery of the active request and of the queued request.
-        shell.open_approval(ToolApprovalModal::new("appr_1", "bash", "cargo build", "R3"));
+        shell.open_approval(ToolApprovalModal::new(
+            "appr_1",
+            "bash",
+            "cargo build",
+            "R3",
+        ));
         shell.open_approval(ToolApprovalModal::new("appr_2", "rm", "rm file", "R4"));
 
         assert_eq!(shell.modal_queue.len(), 1);
@@ -602,10 +653,17 @@ mod tests {
     #[test]
     fn test_palette_and_picker_queue_behind_unresolved_approval() {
         let mut shell = AppShell::new();
-        shell.open_approval(ToolApprovalModal::new("appr_1", "bash", "cargo build", "R3"));
+        shell.open_approval(ToolApprovalModal::new(
+            "appr_1",
+            "bash",
+            "cargo build",
+            "R3",
+        ));
 
         shell.open_command_palette();
-        shell.open_model_picker(vec![crate::ui::modals::ModelEntry::new("gpt-4o", "GPT-4o", "OpenAI", false)]);
+        shell.open_model_picker(vec![crate::ui::modals::ModelEntry::new(
+            "gpt-4o", "GPT-4o", "OpenAI", false,
+        )]);
         assert!(matches!(shell.active_modal, ActiveModal::Approval(_)));
         assert_eq!(shell.modal_queue.len(), 2);
 
@@ -620,7 +678,12 @@ mod tests {
     #[test]
     fn test_extensions_queue_behind_unresolved_approval() {
         let mut shell = AppShell::new();
-        shell.open_approval(ToolApprovalModal::new("appr_1", "bash", "cargo build", "R3"));
+        shell.open_approval(ToolApprovalModal::new(
+            "appr_1",
+            "bash",
+            "cargo build",
+            "R3",
+        ));
 
         shell.show_extensions(ExtensionsModal::new());
 

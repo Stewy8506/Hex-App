@@ -11,7 +11,7 @@ use gpui::*;
 
 use crate::shortcuts::{
     About, CheckForUpdates, CloseWindow, Copy, Cut, Hide, NewChat, NewWindow, OpenDocumentation,
-    OpenProcesses, OpenSettings, Paste, Quit, QuickAsk, Redo, ReportIssue, RevealLogs, SelectAll,
+    OpenProcesses, OpenSettings, Paste, QuickAsk, Quit, Redo, ReportIssue, RevealLogs, SelectAll,
     ShowShortcuts, ToggleCommandPalette, ToggleRightSidebar, ToggleSidebar, Undo,
 };
 
@@ -103,7 +103,10 @@ mod tests {
         let view_items = &menus[3].items;
         assert_eq!(view_items.len(), 6);
         assert_eq!(
-            view_items.iter().filter(|item| matches!(item, MenuItem::Separator)).count(),
+            view_items
+                .iter()
+                .filter(|item| matches!(item, MenuItem::Separator))
+                .count(),
             1
         );
     }

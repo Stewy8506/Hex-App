@@ -85,9 +85,7 @@ impl ProcessEntry {
                 .and_then(Value::as_u64)
                 .filter(|pid| *pid > 0)
                 .map(|pid| pid as u32),
-            state: ProcessState::parse(
-                value.get("status").and_then(Value::as_str).unwrap_or(""),
-            ),
+            state: ProcessState::parse(value.get("status").and_then(Value::as_str).unwrap_or("")),
             uptime_secs: value.get("uptime").and_then(Value::as_f64).unwrap_or(0.0),
             exit_code: value
                 .get("exit_code")
@@ -141,7 +139,12 @@ fn uptime_label(secs: f64) -> String {
 pub fn gateway_error_text(text: &str) -> String {
     serde_json::from_str::<Value>(text.trim())
         .ok()
-        .and_then(|value| value.get("error").and_then(Value::as_str).map(str::to_string))
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| {
             let trimmed = text.trim();
             if trimmed.is_empty() {
@@ -162,7 +165,10 @@ pub fn parse_process_list(text: &str) -> Result<Vec<ProcessEntry>, String> {
     let Some(processes) = value.get("processes").and_then(Value::as_array) else {
         return Err("Process list payload is missing 'processes'.".to_string());
     };
-    Ok(processes.iter().filter_map(ProcessEntry::from_json).collect())
+    Ok(processes
+        .iter()
+        .filter_map(ProcessEntry::from_json)
+        .collect())
 }
 
 /// Extracts the output slice from a `read_terminal` gateway result.
@@ -181,8 +187,8 @@ pub fn parse_terminal_output(text: &str) -> Result<String, String> {
 
 /// Verifies that a gateway action (`kill_process`) succeeded.
 pub fn parse_tool_ack(text: &str) -> Result<(), String> {
-    let value: Value = serde_json::from_str(text.trim())
-        .map_err(|err| format!("Invalid tool payload: {err}"))?;
+    let value: Value =
+        serde_json::from_str(text.trim()).map_err(|err| format!("Invalid tool payload: {err}"))?;
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
         return Err(gateway_error_text(text));
     }
@@ -326,7 +332,8 @@ impl ProcessesModal {
             self.output = None;
             self.output_for = None;
             self.output_loading = false;
-            self.scroll_handle.scroll_to_item(next, ScrollStrategy::Center);
+            self.scroll_handle
+                .scroll_to_item(next, ScrollStrategy::Center);
         }
     }
 
@@ -488,32 +495,28 @@ impl ProcessesModal {
             let rows_action = on_action.clone();
             let scroll_handle = self.scroll_handle.clone();
             let row_count = processes.len();
-            let list = uniform_list(
-                "processes_rows",
-                row_count,
-                move |range, _window, cx| {
-                    let motion = ModalMotion {
-                        owner: motion.owner,
-                        cx,
-                    };
-                    range
-                        .map(|index| {
-                            let entry = &processes[index];
-                            render_process_row(
-                                index,
-                                entry,
-                                index == selected,
-                                confirm.as_deref() == Some(entry.id.as_str()),
-                                busy,
-                                &theme_rows,
-                                motion,
-                                rows_action.clone(),
-                            )
-                            .into_any_element()
-                        })
-                        .collect::<Vec<_>>()
-                },
-            )
+            let list = uniform_list("processes_rows", row_count, move |range, _window, cx| {
+                let motion = ModalMotion {
+                    owner: motion.owner,
+                    cx,
+                };
+                range
+                    .map(|index| {
+                        let entry = &processes[index];
+                        render_process_row(
+                            index,
+                            entry,
+                            index == selected,
+                            confirm.as_deref() == Some(entry.id.as_str()),
+                            busy,
+                            &theme_rows,
+                            motion,
+                            rows_action.clone(),
+                        )
+                        .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            })
             .track_scroll(scroll_handle)
             .w_full()
             .h_full();
@@ -707,14 +710,14 @@ impl ProcessesModal {
                             // Mirror the keyboard flow: the first click arms
                             // the two-step confirmation, the second stops.
                             if armed {
-                                kill(ProcessesInteraction::Kill(id.to_string()), event, window, cx);
-                            } else {
                                 kill(
-                                    ProcessesInteraction::Arm(id.to_string()),
+                                    ProcessesInteraction::Kill(id.to_string()),
                                     event,
                                     window,
                                     cx,
                                 );
+                            } else {
+                                kill(ProcessesInteraction::Arm(id.to_string()), event, window, cx);
                             }
                         }
                     })
@@ -944,14 +947,18 @@ mod tests {
             "error": "Denied by gateway policy: kill_process is R2"
         })
         .to_string();
-        assert!(parse_process_list(&denial).unwrap_err().contains("gateway policy"));
+        assert!(parse_process_list(&denial)
+            .unwrap_err()
+            .contains("gateway policy"));
         let approval = serde_json::json!({
             "ok": false,
             "error": "Tool 'kill_process' requires owner approval before execution",
             "approvalId": "apr_1"
         })
         .to_string();
-        assert!(parse_tool_ack(&approval).unwrap_err().contains("owner approval"));
+        assert!(parse_tool_ack(&approval)
+            .unwrap_err()
+            .contains("owner approval"));
     }
 
     #[test]
@@ -968,7 +975,10 @@ mod tests {
             "exit_code": null
         })
         .to_string();
-        assert_eq!(parse_terminal_output(&read).unwrap(), "compiled\nwatching\n");
+        assert_eq!(
+            parse_terminal_output(&read).unwrap(),
+            "compiled\nwatching\n"
+        );
         assert!(parse_tool_ack(&serde_json::json!({"ok": true}).to_string()).is_ok());
     }
 
@@ -982,7 +992,10 @@ mod tests {
         assert_eq!(modal.confirm, None);
 
         modal.select(1);
-        assert_eq!(modal.selected_process().unwrap().state, ProcessState::Failed);
+        assert_eq!(
+            modal.selected_process().unwrap().state,
+            ProcessState::Failed
+        );
         assert_eq!(modal.activate_kill(), None);
         assert_eq!(modal.confirm, None);
     }

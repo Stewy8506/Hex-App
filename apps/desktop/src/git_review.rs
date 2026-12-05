@@ -92,8 +92,7 @@ pub fn parse_porcelain(output: &str) -> Vec<FileChange> {
     let mut records = output.split('\0').filter(|record| !record.is_empty());
     while let Some(record) = records.next() {
         let mut statuses = record.chars();
-        let (Some(index_status), Some(worktree_status)) = (statuses.next(), statuses.next())
-        else {
+        let (Some(index_status), Some(worktree_status)) = (statuses.next(), statuses.next()) else {
             continue;
         };
         let Some(path) = record.get(3..).filter(|path| !path.is_empty()) else {
@@ -109,7 +108,9 @@ pub fn parse_porcelain(output: &str) -> Vec<FileChange> {
         changes.push(FileChange {
             path: path.to_string(),
             kind,
-            staged: index_status != ' ' && index_status != '?' && !matches!(kind, ChangeKind::Conflict),
+            staged: index_status != ' '
+                && index_status != '?'
+                && !matches!(kind, ChangeKind::Conflict),
         });
     }
     changes
@@ -119,7 +120,10 @@ pub fn parse_porcelain(output: &str) -> Vec<FileChange> {
 /// relative to the repository root.
 pub fn load_changes(root: &Path) -> Result<Vec<FileChange>, String> {
     let repo = git_checkpoints::repo_root(root)?;
-    let output = git(&repo, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let output = git(
+        &repo,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )?;
     if !output.status.success() {
         return Err(failure(&output, "Could not read git status."));
     }
@@ -320,7 +324,9 @@ mod tests {
 
         let changes = load_changes(root).unwrap();
         assert_eq!(changes.len(), 2);
-        assert!(changes.iter().all(|change| change.kind == ChangeKind::Untracked));
+        assert!(changes
+            .iter()
+            .all(|change| change.kind == ChangeKind::Untracked));
 
         let diff = file_diff(root, &changes[0]).unwrap();
         assert!(diff.contains("+hello"), "diff was: {diff}");
@@ -371,14 +377,23 @@ mod tests {
         run_git(root, &["add", "--", "b.txt"]);
 
         let changes = load_changes(root).unwrap();
-        let staged = changes.iter().find(|change| change.path == "a.txt").unwrap();
+        let staged = changes
+            .iter()
+            .find(|change| change.path == "a.txt")
+            .unwrap();
         assert!(staged.staged);
         let diff = file_diff(root, staged).unwrap();
         assert!(diff.contains("+three"), "diff was: {diff}");
-        assert!(!diff.contains("+two"), "diff must not show stale staged text: {diff}");
+        assert!(
+            !diff.contains("+two"),
+            "diff must not show stale staged text: {diff}"
+        );
 
         commit(root, "only a", &["a.txt".into()]).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "three\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "three\n"
+        );
 
         // b.txt keeps its staged entry after committing a different path.
         let cached = Command::new("git")
@@ -414,7 +429,10 @@ mod tests {
         assert!(!merge.status.success(), "expected a conflict");
 
         let changes = load_changes(root).unwrap();
-        let conflicted = changes.iter().find(|change| change.path == "a.txt").unwrap();
+        let conflicted = changes
+            .iter()
+            .find(|change| change.path == "a.txt")
+            .unwrap();
         assert_eq!(conflicted.kind, ChangeKind::Conflict);
         assert!(!conflicted.staged);
     }
@@ -442,7 +460,10 @@ mod tests {
         assert!(diff.contains("+two"), "diff was: {diff}");
 
         commit(&workspace, "from subdir", &["src/lib.rs".into()]).unwrap();
-        assert_eq!(std::fs::read_to_string(workspace.join("lib.rs")).unwrap(), "two\n");
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("lib.rs")).unwrap(),
+            "two\n"
+        );
         let dirty = load_changes(&workspace).unwrap();
         assert!(dirty.is_empty());
     }

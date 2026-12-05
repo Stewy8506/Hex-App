@@ -117,7 +117,10 @@ impl CodexAdapter {
                     .clone()
                     .or_else(|| request.grant_root.clone())
                     .unwrap_or_else(|| tool_name.to_string());
-                registry.lock().unwrap().insert(approval_id.clone(), request.clone());
+                registry
+                    .lock()
+                    .unwrap()
+                    .insert(approval_id.clone(), request.clone());
                 bus.send(HarnessEvent::ApprovalRequest {
                     session_id: request.thread_id.clone().unwrap_or_default(),
                     approval_id,
@@ -209,7 +212,11 @@ fn translate_event(event: ServerEvent) -> Vec<HarnessEvent> {
                     || exit_code.is_some_and(|code| code != 0),
                 diff: None,
             }],
-            ThreadItem::FileChange { id, status, changes } => vec![HarnessEvent::ToolResult {
+            ThreadItem::FileChange {
+                id,
+                status,
+                changes,
+            } => vec![HarnessEvent::ToolResult {
                 session_id: thread_id,
                 call_id: id,
                 output_text: String::new(),
@@ -233,9 +240,7 @@ fn translate_event(event: ServerEvent) -> Vec<HarnessEvent> {
             if completed.status == "failed" {
                 events.push(HarnessEvent::Diagnostic {
                     kind: HarnessKind::Codex,
-                    line: completed
-                        .error
-                        .unwrap_or_else(|| "turn failed".to_string()),
+                    line: completed.error.unwrap_or_else(|| "turn failed".to_string()),
                 });
             }
             events
@@ -365,11 +370,7 @@ impl HarnessAdapter for CodexAdapter {
             .start_thread(ThreadStartParams {
                 cwd: Some(cwd.to_string_lossy().to_string()),
                 model: req.model,
-                approval_policy: Some(
-                    req.mode
-                        .clone()
-                        .unwrap_or_else(|| "on-request".to_string()),
-                ),
+                approval_policy: Some(req.mode.clone().unwrap_or_else(|| "on-request".to_string())),
                 sandbox: None,
             })
             .await
@@ -503,9 +504,7 @@ impl HarnessAdapter for CodexAdapter {
                         .unwrap_or(&id)
                         .to_string(),
                     switchable: true,
-                    context_limit: model
-                        .get("contextWindow")
-                        .and_then(|limit| limit.as_u64()),
+                    context_limit: model.get("contextWindow").and_then(|limit| limit.as_u64()),
                     provider: Some("codex".to_string()),
                     id,
                 })
@@ -664,14 +663,12 @@ mod tests {
 
     #[test]
     fn failed_turns_emit_a_diagnostic() {
-        let events = translate_event(ServerEvent::TurnCompleted(
-            codex_client::TurnCompleted {
-                thread_id: "th_1".into(),
-                turn_id: "turn_1".into(),
-                status: "failed".into(),
-                error: Some("rate limited".into()),
-            },
-        ));
+        let events = translate_event(ServerEvent::TurnCompleted(codex_client::TurnCompleted {
+            thread_id: "th_1".into(),
+            turn_id: "turn_1".into(),
+            status: "failed".into(),
+            error: Some("rate limited".into()),
+        }));
         assert!(matches!(
             &events[0],
             HarnessEvent::TurnComplete { session_id } if session_id == "th_1"
@@ -689,7 +686,10 @@ mod tests {
             decision_for(ApprovalChoice::Always),
             ApprovalDecision::AcceptForSession
         );
-        assert_eq!(decision_for(ApprovalChoice::Deny), ApprovalDecision::Decline);
+        assert_eq!(
+            decision_for(ApprovalChoice::Deny),
+            ApprovalDecision::Decline
+        );
     }
 
     #[tokio::test]
@@ -697,9 +697,15 @@ mod tests {
         let adapter = adapter();
         assert!(!adapter.is_connected());
         assert_eq!(
-            adapter.new_session(NewSession::default()).await.unwrap_err(),
+            adapter
+                .new_session(NewSession::default())
+                .await
+                .unwrap_err(),
             HarnessError::NotConnected
         );
-        assert!(adapter.cancel(&SessionRef::new("codex", "th_1")).await.is_err());
+        assert!(adapter
+            .cancel(&SessionRef::new("codex", "th_1"))
+            .await
+            .is_err());
     }
 }

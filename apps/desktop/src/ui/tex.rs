@@ -181,8 +181,7 @@ fn command(chars: &[char], start: usize, depth: usize, out: &mut String) -> Resu
             }
             Ok(next)
         }
-        "left" | "right" | "big" | "Big" | "bigl" | "bigr" | "Bigl" | "Bigr" | "bigg"
-        | "Bigg" => {
+        "left" | "right" | "big" | "Big" | "bigl" | "bigr" | "Bigl" | "Bigr" | "bigg" | "Bigg" => {
             if i < chars.len() && chars[i] == '\\' {
                 let glyph_start = i + 1;
                 let mut end = glyph_start;

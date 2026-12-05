@@ -285,9 +285,9 @@ impl HarnessInstance {
     }
 
     pub fn launch_spec(&self) -> Result<&LaunchSpec, HarnessError> {
-        self.launch.as_ref().ok_or_else(|| {
-            HarnessError::unsupported(format!("{} has no launch spec", self.name))
-        })
+        self.launch
+            .as_ref()
+            .ok_or_else(|| HarnessError::unsupported(format!("{} has no launch spec", self.name)))
     }
 }
 

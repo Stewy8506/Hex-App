@@ -9,8 +9,8 @@ use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::message::render_markdown;
 use crate::ui::modals::text_input::{
-    backspace as text_backspace, delete as text_delete, input_content, insert_text, move_horizontal,
-    move_to as text_move_to, move_to_edge, select_all, selected_text,
+    backspace as text_backspace, delete as text_delete, input_content, insert_text,
+    move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 
@@ -316,10 +316,11 @@ impl QuickAskModal {
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.rose_fg())
-                        .child(self.error.clone().unwrap_or_else(|| "Quick ask failed.".to_string())),
+                    div().text_size(px(12.5)).text_color(theme.rose_fg()).child(
+                        self.error
+                            .clone()
+                            .unwrap_or_else(|| "Quick ask failed.".to_string()),
+                    ),
                 )
                 .child(
                     div()

@@ -29,15 +29,16 @@ pub mod window;
 pub mod workspace_files;
 
 pub use acp_bridge::{AcpBridge, AcpEvent};
-pub use harness::{HarnessRegistry, HexAdapter};
 pub use chat::{init_app, open_chat_window, open_chat_window_with_notice, ChatView};
+pub use harness::{HarnessRegistry, HexAdapter};
 pub use menu::{application_menus, init_menus};
 pub use shortcuts::{desktop_keybindings, init_shortcuts};
 
 pub use theme::{
-    contrast_ratio, relative_luminance, BorderTokens, ElevationTokens, HermesTheme,
-    IconSizeTokens, InterfaceDensity, MockupTypeScale, SpaceTokens, ThemePreset, TypographyTokens,
+    contrast_ratio, relative_luminance, BorderTokens, ElevationTokens, HermesTheme, IconSizeTokens,
+    InterfaceDensity, MockupTypeScale, SpaceTokens, ThemePreset, TypographyTokens,
 };
+pub use ui::feed::{ApprovalCard, ApprovalCardState};
 pub use ui::{
     classify_session_date, format_reasoning_elapsed, format_relative_time, format_token_number,
     line_background, line_foreground, line_prefix, provider_dot_color, render_ascii_progress_bar,
@@ -45,8 +46,7 @@ pub use ui::{
     DiffView, GaugeThreshold, MessageFeed, MessageItem, ModelEntry, ModelPickerModal,
     ModelSelectorPill, PaletteAction, PaletteItem, PromptComposer, ProviderState, ProviderStatus,
     SendButton, SessionGroupCategory, SessionItem, SessionListView, SidebarView,
-    ThinkingDisclosure, TokenGaugeWidget, ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult,
-    ToolCallCard, ToolStatus, UserMessageCard,
+    ThinkingDisclosure, TokenGaugeWidget, ToolApprovalChoice, ToolApprovalModal,
+    ToolApprovalResult, ToolCallCard, ToolStatus, UserMessageCard,
 };
-pub use ui::feed::{ApprovalCard, ApprovalCardState};
 pub use window::WindowConfig;

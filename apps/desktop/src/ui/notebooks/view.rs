@@ -19,8 +19,7 @@ use super::model::{
 };
 use super::retrieval::linkify_citations;
 
-pub type NotebookActionHandler =
-    Rc<dyn Fn(NotebookAction, &ClickEvent, &mut Window, &mut App)>;
+pub type NotebookActionHandler = Rc<dyn Fn(NotebookAction, &ClickEvent, &mut Window, &mut App)>;
 
 const SOURCES_PANE_WIDTH: f32 = 280.0;
 const STUDIO_PANE_WIDTH: f32 = 368.0;
@@ -107,7 +106,13 @@ fn multiline_input_content(
                 .items_center()
                 .text_color(theme.mockup_text_dim)
                 .when(focused, |c| {
-                    c.child(div().w(px(1.5)).h(px(15.0)).bg(theme.accent_blue()).mr(theme.space(2.0)))
+                    c.child(
+                        div()
+                            .w(px(1.5))
+                            .h(px(15.0))
+                            .bg(theme.accent_blue())
+                            .mr(theme.space(2.0)),
+                    )
                 })
                 .child(placeholder.to_string()),
         );
@@ -257,13 +262,13 @@ impl NotebookWorkspace {
                 .overflow_hidden();
 
             if !self.sources_collapsed {
-                columns = columns.child(self.render_sources_pane(notebook, theme, false, on_action));
+                columns =
+                    columns.child(self.render_sources_pane(notebook, theme, false, on_action));
             }
             columns = columns.child(self.render_chat_pane(notebook, theme, on_action, on_copy));
             if !self.studio_collapsed {
-                columns = columns.child(self.render_studio_pane(
-                    notebook, theme, false, on_action, on_copy,
-                ));
+                columns = columns
+                    .child(self.render_studio_pane(notebook, theme, false, on_action, on_copy));
             }
             root = root.child(columns);
         }
@@ -522,9 +527,7 @@ impl NotebookWorkspace {
                         false,
                         true,
                         theme,
-                        move |ev, w, cx| {
-                            on_rename(NotebookAction::StartRenameNotebook, ev, w, cx)
-                        },
+                        move |ev, w, cx| on_rename(NotebookAction::StartRenameNotebook, ev, w, cx),
                     ))
                     .child(action_pill(
                         "nb_dup_btn",
@@ -693,12 +696,7 @@ impl NotebookWorkspace {
                     .when(is_current, |c| c.bg(theme.mockup_seg_active))
                     .hover(|s| s.bg(theme.mockup_hover))
                     .on_click(move |ev, w, cx| {
-                        on_sel(
-                            NotebookAction::SelectNotebook(select_id.clone()),
-                            ev,
-                            w,
-                            cx,
-                        );
+                        on_sel(NotebookAction::SelectNotebook(select_id.clone()), ev, w, cx);
                     })
                     .flex()
                     .flex_row()
@@ -790,12 +788,7 @@ impl NotebookWorkspace {
                 !self.add_source_busy,
                 theme,
                 move |ev, w, cx| {
-                    on_url(
-                        NotebookAction::OpenAddSource(AddSourceMode::Url),
-                        ev,
-                        w,
-                        cx,
-                    )
+                    on_url(NotebookAction::OpenAddSource(AddSourceMode::Url), ev, w, cx)
                 },
             ))
             .child(action_pill(
@@ -1000,7 +993,11 @@ impl NotebookWorkspace {
             .child(list);
 
         if let Some(inspection) = &self.inspector {
-            if let Some(src) = notebook.sources.iter().find(|s| s.id == inspection.source_id) {
+            if let Some(src) = notebook
+                .sources
+                .iter()
+                .find(|s| s.id == inspection.source_id)
+            {
                 pane = pane.child(self.render_source_inspector(src, inspection, theme, on_action));
             }
         }
@@ -1052,7 +1049,9 @@ impl NotebookWorkspace {
                         .p(theme.space(3.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .hover(|s| s.bg(theme.mockup_hover))
-                        .on_click(move |ev, w, cx| on_close(NotebookAction::CloseAddSource, ev, w, cx))
+                        .on_click(move |ev, w, cx| {
+                            on_close(NotebookAction::CloseAddSource, ev, w, cx)
+                        })
                         .child(icon_svg("x", 12.0).text_color(theme.mockup_text_dim)),
                 ),
         );
@@ -1434,8 +1433,7 @@ impl NotebookWorkspace {
                             })
                             .when(src.included, |c| {
                                 c.child(
-                                    icon_svg("check", 12.0)
-                                        .text_color(theme.accent_contrast_fg()),
+                                    icon_svg("check", 12.0).text_color(theme.accent_contrast_fg()),
                                 )
                             }),
                     )
@@ -1754,7 +1752,8 @@ impl NotebookWorkspace {
             );
         } else {
             for turn in &notebook.turns {
-                feed_inner = feed_inner.child(self.render_chat_turn(turn, theme, on_action, on_copy));
+                feed_inner =
+                    feed_inner.child(self.render_chat_turn(turn, theme, on_action, on_copy));
             }
         }
 
@@ -1914,22 +1913,18 @@ impl NotebookWorkspace {
         on_copy: Option<&TextCopyHandler>,
     ) -> Div {
         match turn.role {
-            TurnRole::User => div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .max_w(px(480.0))
-                        .px(theme.space(16.0))
-                        .py(theme.space(10.0))
-                        .rounded(px(crate::theme::RadiusTokens::COMPOSER))
-                        .bg(theme.mockup_hover)
-                        .text_size(theme.font(14.5))
-                        .line_height(px(22.0))
-                        .text_color(theme.mockup_text)
-                        .child(turn.content.clone()),
-                ),
+            TurnRole::User => div().w_full().flex().justify_end().child(
+                div()
+                    .max_w(px(480.0))
+                    .px(theme.space(16.0))
+                    .py(theme.space(10.0))
+                    .rounded(px(crate::theme::RadiusTokens::COMPOSER))
+                    .bg(theme.mockup_hover)
+                    .text_size(theme.font(14.5))
+                    .line_height(px(22.0))
+                    .text_color(theme.mockup_text)
+                    .child(turn.content.clone()),
+            ),
             TurnRole::Assistant => {
                 let valid_nums: HashSet<usize> = turn.citations.iter().map(|c| c.number).collect();
                 let linked_md = linkify_citations(&turn.content, &valid_nums);
@@ -1961,10 +1956,7 @@ impl NotebookWorkspace {
                                 .border_color(theme.mockup_border)
                                 .text_size(theme.font(12.0))
                                 .text_color(theme.mockup_text_dim)
-                                .child(format!(
-                                    "Reasoning ({} chars)",
-                                    thought.chars().count()
-                                )),
+                                .child(format!("Reasoning ({} chars)", thought.chars().count())),
                         );
                     }
                 }
@@ -2033,7 +2025,10 @@ impl NotebookWorkspace {
                                         cx,
                                     )
                                 })
-                                .child(format!("[{num}] {} L{start_line}–{end_line}", cite.source_title)),
+                                .child(format!(
+                                    "[{num}] {} L{start_line}–{end_line}",
+                                    cite.source_title
+                                )),
                         );
                     }
                     box_div = box_div.child(chips);
@@ -2190,12 +2185,7 @@ impl NotebookWorkspace {
                 true,
                 theme,
                 move |ev, w, cx| {
-                    on_add_sh(
-                        NotebookAction::AddCodeCell(CellLanguage::Shell),
-                        ev,
-                        w,
-                        cx,
-                    )
+                    on_add_sh(NotebookAction::AddCodeCell(CellLanguage::Shell), ev, w, cx)
                 },
             ))
             .child(action_pill(
@@ -2206,12 +2196,7 @@ impl NotebookWorkspace {
                 true,
                 theme,
                 move |ev, w, cx| {
-                    on_add_py(
-                        NotebookAction::AddCodeCell(CellLanguage::Python),
-                        ev,
-                        w,
-                        cx,
-                    )
+                    on_add_py(NotebookAction::AddCodeCell(CellLanguage::Python), ev, w, cx)
                 },
             ));
 
@@ -2507,8 +2492,8 @@ impl NotebookWorkspace {
         theme: &HermesTheme,
         on_action: &NotebookActionHandler,
     ) -> Div {
-        let is_running =
-            cell.status == CellRunStatus::Running || self.running_cell_id.as_deref() == Some(&cell.id);
+        let is_running = cell.status == CellRunStatus::Running
+            || self.running_cell_id.as_deref() == Some(&cell.id);
         let code_focused = matches!(
             &self.focused_field,
             NotebookFocusField::CellCode(id) if id == &cell.id
@@ -2613,12 +2598,7 @@ impl NotebookWorkspace {
                                     !cell.code.trim().is_empty(),
                                     theme,
                                     move |ev, w, cx| {
-                                        on_run(
-                                            NotebookAction::RunCell(id_run.clone()),
-                                            ev,
-                                            w,
-                                            cx,
-                                        )
+                                        on_run(NotebookAction::RunCell(id_run.clone()), ev, w, cx)
                                     },
                                 )
                             })
@@ -2737,29 +2717,26 @@ impl NotebookWorkspace {
                                 .flex_row()
                                 .items_center()
                                 .gap(theme.space(5.0))
-                                .when(
-                                    !cell.stdout.is_empty() || !cell.stderr.is_empty(),
-                                    |c| {
-                                        c.child(action_pill(
-                                            format!("nb_cell_savesrc_{}", cell.id),
-                                            "Save as Source",
-                                            None,
-                                            false,
-                                            true,
-                                            theme,
-                                            move |ev, w, cx| {
-                                                on_save_src(
-                                                    NotebookAction::SaveCellOutputAsSource(
-                                                        id_save_src.clone(),
-                                                    ),
-                                                    ev,
-                                                    w,
-                                                    cx,
-                                                )
-                                            },
-                                        ))
-                                    },
-                                )
+                                .when(!cell.stdout.is_empty() || !cell.stderr.is_empty(), |c| {
+                                    c.child(action_pill(
+                                        format!("nb_cell_savesrc_{}", cell.id),
+                                        "Save as Source",
+                                        None,
+                                        false,
+                                        true,
+                                        theme,
+                                        move |ev, w, cx| {
+                                            on_save_src(
+                                                NotebookAction::SaveCellOutputAsSource(
+                                                    id_save_src.clone(),
+                                                ),
+                                                ev,
+                                                w,
+                                                cx,
+                                            )
+                                        },
+                                    ))
+                                })
                                 .when(
                                     matches!(
                                         cell.status,

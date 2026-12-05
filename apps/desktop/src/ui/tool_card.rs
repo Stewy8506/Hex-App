@@ -10,9 +10,7 @@
 use std::rc::Rc;
 
 use gpui::*;
-use hex_protocol::models::{
-    ExtensionCardField, ExtensionCardFieldType, ExtensionStructuredCard,
-};
+use hex_protocol::models::{ExtensionCardField, ExtensionCardFieldType, ExtensionStructuredCard};
 
 use crate::theme::{HermesTheme, MockupTypeScale};
 use crate::ui::diff_view::DiffView;
@@ -67,15 +65,14 @@ fn bound_payload(text: &str, limit: usize) -> String {
 /// JSON objects/arrays so single-line tool inputs read cleanly.
 fn payload_preview(text: &str) -> (SharedString, bool) {
     let trimmed = text.trim();
-    let formatted = if (trimmed.starts_with('{') || trimmed.starts_with('['))
-        && trimmed.len() <= 64 * 1024
-    {
-        serde_json::from_str::<serde_json::Value>(trimmed)
-            .ok()
-            .and_then(|val| serde_json::to_string_pretty(&val).ok())
-    } else {
-        None
-    };
+    let formatted =
+        if (trimmed.starts_with('{') || trimmed.starts_with('[')) && trimmed.len() <= 64 * 1024 {
+            serde_json::from_str::<serde_json::Value>(trimmed)
+                .ok()
+                .and_then(|val| serde_json::to_string_pretty(&val).ok())
+        } else {
+            None
+        };
     let source = formatted.as_deref().unwrap_or(text);
     let (preview, truncated) = preview_text(source, PAYLOAD_MAX_LINES);
     (SharedString::from(preview), truncated)
@@ -233,9 +230,11 @@ fn tool_output_preview(text: &str) -> (SharedString, bool) {
 fn extract_error_summary(text: &str) -> Option<String> {
     let trimmed = text.trim();
     if trimmed.starts_with('{') {
-        if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        if let Ok(serde_json::Value::Object(obj)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
         {
-            if let Some(err) = non_empty_str(&obj, "error").or_else(|| non_empty_str(&obj, "stderr"))
+            if let Some(err) =
+                non_empty_str(&obj, "error").or_else(|| non_empty_str(&obj, "stderr"))
             {
                 if let Some(first) = err.lines().map(str::trim).find(|l| !l.is_empty()) {
                     return Some(first.to_string());
@@ -381,11 +380,7 @@ pub fn tool_summary_preview(arguments_json: &str) -> String {
             .iter()
             .find_map(|k| map.get(*k).and_then(|v| v.as_str()))
             .map(str::to_string)
-            .or_else(|| {
-                map.values()
-                    .find_map(|v| v.as_str())
-                    .map(str::to_string)
-            })
+            .or_else(|| map.values().find_map(|v| v.as_str()).map(str::to_string))
             .unwrap_or_else(|| trimmed.to_string())
     } else {
         trimmed.to_string()
@@ -459,18 +454,13 @@ fn structured_field_text(
             .and_then(|object| object.get(part));
     }
     let text = match (field.field_type, value) {
-        (
-            ExtensionCardFieldType::Text,
-            Some(serde_json::Value::String(value)),
-        ) => value.clone(),
-        (
-            ExtensionCardFieldType::Number,
-            Some(serde_json::Value::Number(value)),
-        ) => value.to_string(),
-        (
-            ExtensionCardFieldType::Boolean,
-            Some(serde_json::Value::Bool(value)),
-        ) => value.to_string(),
+        (ExtensionCardFieldType::Text, Some(serde_json::Value::String(value))) => value.clone(),
+        (ExtensionCardFieldType::Number, Some(serde_json::Value::Number(value))) => {
+            value.to_string()
+        }
+        (ExtensionCardFieldType::Boolean, Some(serde_json::Value::Bool(value))) => {
+            value.to_string()
+        }
         _ => return None,
     };
     Some(text.chars().take(240).collect())
@@ -665,10 +655,7 @@ impl ToolCallCard {
     /// Renders the tool header row.
     fn render_header(&self, theme: &HermesTheme, reduced: bool) -> Div {
         let icon = tool_icon(&self.tool_name);
-        let duration_str = self
-            .duration_ms
-            .map(format_duration)
-            .unwrap_or_default();
+        let duration_str = self.duration_ms.map(format_duration).unwrap_or_default();
 
         div()
             .w_full()
@@ -1239,9 +1226,7 @@ mod tests {
         assert!(presentation
             .card_for_tool("ext:com.example.demo:docs__read")
             .is_some());
-        assert!(presentation
-            .card_for_tool("ext:other:docs__read")
-            .is_none());
+        assert!(presentation.card_for_tool("ext:other:docs__read").is_none());
         assert!(presentation.card_for_tool("read_file").is_none());
     }
 
@@ -1256,9 +1241,13 @@ mod tests {
 
         let term_json = r#"{"ok": false, "stdout": "line 1\n", "stderr": "boom\n", "exit_code": 2, "_call_id": "cal_1"}"#;
         let (term_preview, _) = tool_output_preview(term_json);
-        assert_eq!(term_preview.as_ref(), "line 1\n[stderr]\nboom\n[exit code 2]");
+        assert_eq!(
+            term_preview.as_ref(),
+            "line 1\n[stderr]\nboom\n[exit code 2]"
+        );
 
-        let list_json = r#"{"ok": true, "entries": ["src/main.rs", "Cargo.toml"], "_replayed": false}"#;
+        let list_json =
+            r#"{"ok": true, "entries": ["src/main.rs", "Cargo.toml"], "_replayed": false}"#;
         let (list_preview, _) = tool_output_preview(list_json);
         assert_eq!(list_preview.as_ref(), "src/main.rs\nCargo.toml");
 

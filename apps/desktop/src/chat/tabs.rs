@@ -423,18 +423,25 @@ impl ChatView {
     }
 
     pub(super) fn tab_preview_text(&self, session_id: &str) -> (String, String) {
-        let (feed, draft, model) =
-            if self.shell.active_session_id.as_deref() == Some(session_id) {
-                (&self.shell.feed, self.content.as_str(), self.current_model.as_str())
-            } else if let Some(state) = self
-                .tab_sessions
-                .get(session_id)
-                .or_else(|| self.sessions.peek(session_id))
-            {
-                (&state.feed, state.draft.as_str(), state.current_model.as_str())
-            } else {
-                return ("Click to open conversation".to_string(), String::new());
-            };
+        let (feed, draft, model) = if self.shell.active_session_id.as_deref() == Some(session_id) {
+            (
+                &self.shell.feed,
+                self.content.as_str(),
+                self.current_model.as_str(),
+            )
+        } else if let Some(state) = self
+            .tab_sessions
+            .get(session_id)
+            .or_else(|| self.sessions.peek(session_id))
+        {
+            (
+                &state.feed,
+                state.draft.as_str(),
+                state.current_model.as_str(),
+            )
+        } else {
+            return ("Click to open conversation".to_string(), String::new());
+        };
         let preview = if !draft.trim().is_empty() {
             format!("Draft: {}", draft.trim())
         } else if let Some(last) = feed.messages.iter().rev().find_map(|m| match m.as_ref() {
@@ -463,8 +470,8 @@ impl ChatView {
     }
 
     pub(super) fn render_tab_overview(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
-        let show_close = self.tabs.len() > 1
-            || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
+        let show_close =
+            self.tabs.len() > 1 || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
         let reduced_motion = motion::MotionSystem::is_reduced(cx);
         let tab_count_label = if self.tabs.len() == 1 {
             "1 tab".to_string()
@@ -472,75 +479,78 @@ impl ChatView {
             format!("{} tabs", self.tabs.len())
         };
 
-        let mut grid = div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(16.0));
+        let mut grid = div().w_full().flex().flex_row().flex_wrap().gap(px(16.0));
 
         for (idx, tab) in self.tabs.iter().enumerate() {
             let is_active = idx == self.active_tab_index;
-            let (title, agent_id, agent_name, subtitle, preview_text, running, needs_approval, unread) =
-                match tab {
-                    BrowserTab::Session { session_id } => {
-                        let title = self
-                            .shell
-                            .sidebar
-                            .session_list
-                            .sessions
-                            .iter()
-                            .find(|s| s.id == *session_id)
-                            .map(|s| s.title.clone())
-                            .unwrap_or_else(|| "New thread".to_string());
-                        let adapter = self.harness.adapter_for_session(session_id);
-                        let inst = adapter.instance();
-                        let (preview, model) = self.tab_preview_text(session_id);
-                        let subtitle = if model.is_empty() {
-                            inst.name.clone()
-                        } else {
-                            format!("{} · {}", inst.name, model)
-                        };
-                        (
-                            title,
-                            inst.id.as_str().to_string(),
-                            inst.name.clone(),
-                            subtitle,
-                            preview,
-                            self.running_turns.contains(session_id),
-                            self.session_has_pending_approval(session_id),
-                            self.unread_tabs.contains(session_id),
-                        )
-                    }
-                    BrowserTab::NewTab { harness_id, .. } => {
-                        let inst = self
-                            .harness
-                            .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
-                            .map(|a| a.instance().clone());
-                        let (kind, id_str, name) = inst
-                            .map(|i| (i.kind, i.id.as_str().to_string(), i.name))
-                            .unwrap_or((
-                                hex_harness::HarnessKind::Hex,
-                                "hex".to_string(),
-                                "HEX Agent".to_string(),
-                            ));
-                        let title = if kind == hex_harness::HarnessKind::Hex {
-                            "New chat".to_string()
-                        } else {
-                            format!("New · {}", Self::short_agent_label(&name))
-                        };
-                        (
-                            title,
-                            id_str,
-                            name.clone(),
-                            name,
-                            "Start a new conversation".to_string(),
-                            false,
-                            false,
-                            false,
-                        )
-                    }
-                };
+            let (
+                title,
+                agent_id,
+                agent_name,
+                subtitle,
+                preview_text,
+                running,
+                needs_approval,
+                unread,
+            ) = match tab {
+                BrowserTab::Session { session_id } => {
+                    let title = self
+                        .shell
+                        .sidebar
+                        .session_list
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == *session_id)
+                        .map(|s| s.title.clone())
+                        .unwrap_or_else(|| "New thread".to_string());
+                    let adapter = self.harness.adapter_for_session(session_id);
+                    let inst = adapter.instance();
+                    let (preview, model) = self.tab_preview_text(session_id);
+                    let subtitle = if model.is_empty() {
+                        inst.name.clone()
+                    } else {
+                        format!("{} · {}", inst.name, model)
+                    };
+                    (
+                        title,
+                        inst.id.as_str().to_string(),
+                        inst.name.clone(),
+                        subtitle,
+                        preview,
+                        self.running_turns.contains(session_id),
+                        self.session_has_pending_approval(session_id),
+                        self.unread_tabs.contains(session_id),
+                    )
+                }
+                BrowserTab::NewTab { harness_id, .. } => {
+                    let inst = self
+                        .harness
+                        .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
+                        .map(|a| a.instance().clone());
+                    let (kind, id_str, name) = inst
+                        .map(|i| (i.kind, i.id.as_str().to_string(), i.name))
+                        .unwrap_or((
+                            hex_harness::HarnessKind::Hex,
+                            "hex".to_string(),
+                            "HEX Agent".to_string(),
+                        ));
+                    let title = if kind == hex_harness::HarnessKind::Hex {
+                        "New chat".to_string()
+                    } else {
+                        format!("New · {}", Self::short_agent_label(&name))
+                    };
+                    (
+                        title,
+                        id_str,
+                        name.clone(),
+                        name,
+                        "Start a new conversation".to_string(),
+                        false,
+                        false,
+                        false,
+                    )
+                }
+            };
 
             let status_indicator: AnyElement = if running {
                 if reduced_motion {
@@ -650,22 +660,20 @@ impl ChatView {
                 );
             }
 
-            header_row = header_row
-                .child(status_indicator)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(theme.font(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if is_active {
-                            theme.mockup_text_bright
-                        } else {
-                            theme.mockup_text
-                        })
-                        .child(title),
-                );
+            header_row = header_row.child(status_indicator).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme.font(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if is_active {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text
+                    })
+                    .child(title),
+            );
 
             let card = div()
                 .id(SharedString::from(format!("tab_overview_card_{idx}")))
@@ -690,14 +698,20 @@ impl ChatView {
                                 .border_color(theme.mockup_border_strong)
                         })
                 })
-                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.request_close_tab(idx, cx);
-                }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.open_tab_context_menu(idx, event.position, cx);
-                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.request_close_tab(idx, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_tab_context_menu(idx, event.position, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_tab(idx, cx);
                 }))
@@ -753,9 +767,7 @@ impl ChatView {
             .cursor_pointer()
             .tooltip(text_tooltip("New tab (\u{2318}T)"))
             .on_click(cx.listener(|this, _, _, cx| this.open_new_tab(cx)))
-            .child(
-                crate::ui::icon_svg("plus", 28.0).text_color(theme.mockup_text_muted),
-            );
+            .child(crate::ui::icon_svg("plus", 28.0).text_color(theme.mockup_text_muted));
         grid = grid.child(new_tab_card);
 
         div()
@@ -843,7 +855,8 @@ impl ChatView {
         drag_selector: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let progress = motion::MotionSystem::value(cx, self.tab_strip_motion_key(cx)).clamp(0.0, 1.0);
+        let progress =
+            motion::MotionSystem::value(cx, self.tab_strip_motion_key(cx)).clamp(0.0, 1.0);
         let should_show = self.tabs.len() > 1 && !self.show_tab_overview;
         if !should_show && progress <= 0.01 {
             return div()
@@ -860,8 +873,8 @@ impl ChatView {
                         .h_full(),
                 );
         }
-        let show_close = self.tabs.len() > 1
-            || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
+        let show_close =
+            self.tabs.len() > 1 || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
         let reduced_motion = motion::MotionSystem::is_reduced(cx);
         let mut row = div()
             .debug_selector(|| "browser_tab_strip".to_string())
@@ -885,63 +898,71 @@ impl ChatView {
                 && !self.show_extensions
                 && !self.show_tasks;
             let has_draft = self.tab_has_unsaved_draft(tab, is_active);
-            let (title, agent_id, agent_name, agent_tag, running, needs_approval, unread, tooltip_text) =
-                match tab {
-                    BrowserTab::Session { session_id } => {
-                        let title = self
-                            .shell
-                            .sidebar
-                            .session_list
-                            .sessions
-                            .iter()
-                            .find(|s| s.id == *session_id)
-                            .map(|s| s.title.clone())
-                            .unwrap_or_else(|| "New thread".to_string());
-                        let adapter = self.harness.adapter_for_session(session_id);
-                        let inst = adapter.instance();
-                        let tag = (inst.kind != hex_harness::HarnessKind::Hex)
-                            .then(|| Self::short_agent_label(&inst.name).to_string());
-                        let tip = format!("{} · {}", title, inst.name);
-                        (
-                            title,
-                            inst.id.as_str().to_string(),
-                            inst.name.clone(),
-                            tag,
-                            self.running_turns.contains(session_id),
-                            self.session_has_pending_approval(session_id),
-                            self.unread_tabs.contains(session_id),
-                            tip,
-                        )
-                    }
-                    BrowserTab::NewTab { harness_id, .. } => {
-                        let inst = self
-                            .harness
-                            .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
-                            .map(|a| a.instance().clone());
-                        let (kind, id_str, name) = inst
-                            .map(|i| (i.kind, i.id.as_str().to_string(), i.name))
-                            .unwrap_or((
-                                hex_harness::HarnessKind::Hex,
-                                "hex".to_string(),
-                                "HEX Agent".to_string(),
-                            ));
-                        let title = if kind == hex_harness::HarnessKind::Hex {
-                            "New chat".to_string()
-                        } else {
-                            format!("New · {}", Self::short_agent_label(&name))
-                        };
-                        (
-                            title,
-                            id_str,
-                            name.clone(),
-                            None,
-                            false,
-                            false,
-                            false,
-                            format!("New tab · {name}"),
-                        )
-                    }
-                };
+            let (
+                title,
+                agent_id,
+                agent_name,
+                agent_tag,
+                running,
+                needs_approval,
+                unread,
+                tooltip_text,
+            ) = match tab {
+                BrowserTab::Session { session_id } => {
+                    let title = self
+                        .shell
+                        .sidebar
+                        .session_list
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == *session_id)
+                        .map(|s| s.title.clone())
+                        .unwrap_or_else(|| "New thread".to_string());
+                    let adapter = self.harness.adapter_for_session(session_id);
+                    let inst = adapter.instance();
+                    let tag = (inst.kind != hex_harness::HarnessKind::Hex)
+                        .then(|| Self::short_agent_label(&inst.name).to_string());
+                    let tip = format!("{} · {}", title, inst.name);
+                    (
+                        title,
+                        inst.id.as_str().to_string(),
+                        inst.name.clone(),
+                        tag,
+                        self.running_turns.contains(session_id),
+                        self.session_has_pending_approval(session_id),
+                        self.unread_tabs.contains(session_id),
+                        tip,
+                    )
+                }
+                BrowserTab::NewTab { harness_id, .. } => {
+                    let inst = self
+                        .harness
+                        .adapter_for_instance(&hex_harness::HarnessInstanceId::new(harness_id))
+                        .map(|a| a.instance().clone());
+                    let (kind, id_str, name) = inst
+                        .map(|i| (i.kind, i.id.as_str().to_string(), i.name))
+                        .unwrap_or((
+                            hex_harness::HarnessKind::Hex,
+                            "hex".to_string(),
+                            "HEX Agent".to_string(),
+                        ));
+                    let title = if kind == hex_harness::HarnessKind::Hex {
+                        "New chat".to_string()
+                    } else {
+                        format!("New · {}", Self::short_agent_label(&name))
+                    };
+                    (
+                        title,
+                        id_str,
+                        name.clone(),
+                        None,
+                        false,
+                        false,
+                        false,
+                        format!("New tab · {name}"),
+                    )
+                }
+            };
 
             let status_indicator: AnyElement = if running {
                 if reduced_motion {
@@ -1052,9 +1073,7 @@ impl ChatView {
                         })
                     },
                 )
-                .drag_over::<DraggedTab>(move |style, _, _, _| {
-                    style.border_color(drag_accent)
-                })
+                .drag_over::<DraggedTab>(move |style, _, _, _| style.border_color(drag_accent))
                 .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
                     this.reorder_tab(dragged.index, idx, cx);
                 }))
@@ -1066,19 +1085,22 @@ impl ChatView {
                 .when(!is_active, |el| {
                     el.border_color(gpui::transparent_black())
                         .text_color(theme.mockup_text_muted)
-                        .hover(|s| {
-                            s.bg(theme.mockup_row_hover)
-                                .text_color(theme.mockup_text)
-                        })
+                        .hover(|s| s.bg(theme.mockup_row_hover).text_color(theme.mockup_text))
                 })
-                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.request_close_tab(idx, cx);
-                }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.open_tab_context_menu(idx, event.position, cx);
-                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.request_close_tab(idx, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_tab_context_menu(idx, event.position, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_tab(idx, cx);
                 }))
@@ -1181,5 +1203,4 @@ impl ChatView {
                 .min_w(px(28.0)),
         )
     }
-
 }

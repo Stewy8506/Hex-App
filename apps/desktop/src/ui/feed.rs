@@ -343,9 +343,7 @@ impl MessageFeed {
         }
     }
 
-    pub fn with_messages(
-        messages: impl IntoIterator<Item = impl Into<Rc<MessageItem>>>,
-    ) -> Self {
+    pub fn with_messages(messages: impl IntoIterator<Item = impl Into<Rc<MessageItem>>>) -> Self {
         Self {
             messages: messages.into_iter().map(Into::into).collect(),
             auto_scroll_bottom: true,
@@ -481,7 +479,8 @@ impl MessageFeed {
     }
 
     pub fn add_system_notice(&mut self, notice: impl Into<String>) {
-        self.messages.push(Rc::new(MessageItem::SystemNotice(notice.into())));
+        self.messages
+            .push(Rc::new(MessageItem::SystemNotice(notice.into())));
         self.mark_entrance();
     }
 
@@ -518,7 +517,7 @@ impl MessageFeed {
         } else {
             let mut view = AssistantMessageView::new(Self::next_message_id(), "")
                 .with_streaming(true)
-            .with_tool_call(tool);
+                .with_tool_call(tool);
             view.work_expanded = true;
             self.messages.push(Rc::new(MessageItem::Assistant(view)));
             self.mark_entrance();
@@ -897,10 +896,11 @@ impl MessageFeed {
                             handlers.on_error.as_ref(),
                         );
                         if let Some(on_ctx) = handlers.context_menu.clone() {
-                            row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                                cx.stop_propagation();
-                                on_ctx(event.position, window, cx);
-                            });
+                            row =
+                                row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                    cx.stop_propagation();
+                                    on_ctx(event.position, window, cx);
+                                });
                         }
                         row
                     }
@@ -915,10 +915,11 @@ impl MessageFeed {
                             motion_owner,
                         );
                         if let Some(on_ctx) = handlers.context_menu.clone() {
-                            row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                                cx.stop_propagation();
-                                on_ctx(event.position, window, cx);
-                            });
+                            row =
+                                row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                    cx.stop_propagation();
+                                    on_ctx(event.position, window, cx);
+                                });
                         }
                         row
                     }
@@ -1209,7 +1210,8 @@ pub fn empty_state_copy_and_suggestions(
     } else {
         (
             "No project selected".to_string(),
-            "Open a folder to ground commands and edits, or start a standalone conversation.".to_string(),
+            "Open a folder to ground commands and edits, or start a standalone conversation."
+                .to_string(),
             vec![
                 ("Open project folder", None),
                 (

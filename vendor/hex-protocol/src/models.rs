@@ -3551,7 +3551,10 @@ mod tests {
             panic!("expected one task");
         };
         assert_eq!(task.status, "COMPLETED");
-        assert_eq!(task.encrypted_result_ref.as_deref(), Some("r2://bucket/result.enc"));
+        assert_eq!(
+            task.encrypted_result_ref.as_deref(),
+            Some("r2://bucket/result.enc")
+        );
         let serialized = serde_json::to_value(&response).unwrap();
         assert_eq!(serialized["tasks"][0]["tokensUsed"], 1200);
         assert!(serialized["tasks"][0].get("errorCode").is_none());
@@ -3615,7 +3618,10 @@ mod tests {
             "revision": "sha256:abc"
         })).unwrap();
         assert_eq!(search.next_cursor.as_deref(), Some("opaque"));
-        assert_eq!(search.entries[0].source.server_name.as_deref(), Some("io.github.example/weather"));
+        assert_eq!(
+            search.entries[0].source.server_name.as_deref(),
+            Some("io.github.example/weather")
+        );
         let serialized = serde_json::to_value(&search).unwrap();
         assert_eq!(serialized["nextCursor"], "opaque");
         assert!(serialized.get("next_cursor").is_none());
@@ -3631,7 +3637,10 @@ mod tests {
         })).unwrap();
         assert_eq!(lock.extensions.len(), 1);
         let serialized = serde_json::to_value(&lock).unwrap();
-        assert_eq!(serialized["extensions"]["io.github.example.weather"]["manifestSha256"], "b".repeat(64));
+        assert_eq!(
+            serialized["extensions"]["io.github.example.weather"]["manifestSha256"],
+            "b".repeat(64)
+        );
         assert!(serialized.get("manifest_sha256").is_none());
     }
 
@@ -3651,10 +3660,18 @@ mod tests {
         let serialized = serde_json::to_value(&presentation).unwrap();
         assert_eq!(serialized["themes"][0]["extensionId"], "com.example.demo");
         assert_eq!(serialized["themes"][0]["colors"]["textMuted"], "#cccccc");
-        assert_eq!(serialized["structuredCards"][0]["toolName"], "ext:com.example.demo:docs__read");
-        assert_eq!(serialized["structuredCards"][0]["fields"][0]["type"], "text");
+        assert_eq!(
+            serialized["structuredCards"][0]["toolName"],
+            "ext:com.example.demo:docs__read"
+        );
+        assert_eq!(
+            serialized["structuredCards"][0]["fields"][0]["type"],
+            "text"
+        );
         assert!(serialized.get("structured_cards").is_none());
-        assert!(presentation.card_for_tool("ext:com.example.demo:docs__read").is_some());
+        assert!(presentation
+            .card_for_tool("ext:com.example.demo:docs__read")
+            .is_some());
         assert!(presentation.card_for_tool("ext:other:docs__read").is_none());
         assert!(presentation.card_for_tool("read_file").is_none());
 
@@ -3719,11 +3736,15 @@ mod tests {
         assert_eq!(value["channel"], "beta");
         let restored: CloudUpdateCheckParams = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(restored, params);
-        assert_eq!(serde_json::to_value(CloudUpdateCheckParams::default()).unwrap(), serde_json::json!({}));
+        assert_eq!(
+            serde_json::to_value(CloudUpdateCheckParams::default()).unwrap(),
+            serde_json::json!({})
+        );
 
-        let status: CloudTelemetryStatus =
-            serde_json::from_value(serde_json::json!({"enabled": true, "base_url": "https://api.example"}))
-                .unwrap();
+        let status: CloudTelemetryStatus = serde_json::from_value(
+            serde_json::json!({"enabled": true, "base_url": "https://api.example"}),
+        )
+        .unwrap();
         assert!(status.enabled);
         assert_eq!(status.base_url, "https://api.example");
 
@@ -3744,9 +3765,10 @@ mod tests {
         let restored: CloudTelemetryEvent = serde_json::from_value(value).unwrap();
         assert_eq!(restored, event);
 
-        let receipt: CloudTelemetryReceipt =
-            serde_json::from_value(serde_json::json!({"accepted": false, "reason": "telemetry_disabled"}))
-                .unwrap();
+        let receipt: CloudTelemetryReceipt = serde_json::from_value(
+            serde_json::json!({"accepted": false, "reason": "telemetry_disabled"}),
+        )
+        .unwrap();
         assert!(!receipt.accepted);
         assert_eq!(receipt.reason.as_deref(), Some("telemetry_disabled"));
     }

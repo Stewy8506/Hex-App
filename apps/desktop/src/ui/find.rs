@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, CursorStyle, ClickEvent, Div, InteractiveElement, ParentElement,
+    div, px, App, ClickEvent, CursorStyle, Div, InteractiveElement, ParentElement,
     StatefulInteractiveElement, Styled, Window,
 };
 
@@ -153,7 +153,9 @@ impl ConversationFind {
                 el.cursor_pointer()
                     .hover(|s| s.bg(theme.mockup_hover))
                     .tooltip(crate::ui::pill::text_tooltip("Previous match (↑)"))
-                    .on_click(move |event, window, cx| prev(FindAction::Previous, event, window, cx))
+                    .on_click(move |event, window, cx| {
+                        prev(FindAction::Previous, event, window, cx)
+                    })
             })
             .when(!has_matches, |el| {
                 el.cursor(CursorStyle::OperationNotAllowed)
@@ -215,7 +217,9 @@ impl ConversationFind {
                     .when(placeholder, |el| {
                         el.child(caret()).child("Find in conversation")
                     })
-                    .when(!placeholder, |el| el.child(self.query.clone()).child(caret())),
+                    .when(!placeholder, |el| {
+                        el.child(self.query.clone()).child(caret())
+                    }),
             )
             .child(
                 div()
@@ -249,9 +253,7 @@ impl ConversationFind {
                     .p(px(4.0))
                     .tooltip(crate::ui::pill::text_tooltip("Close find (Esc)"))
                     .hover(|s| s.bg(theme.mockup_hover))
-                    .on_click(move |event, window, cx| {
-                        close(FindAction::Close, event, window, cx)
-                    })
+                    .on_click(move |event, window, cx| close(FindAction::Close, event, window, cx))
                     .child(icon_svg("x", 12.0).text_color(theme.mockup_text_dim)),
             )
     }
@@ -363,9 +365,7 @@ mod tests {
 
     #[test]
     fn blank_queries_match_nothing() {
-        let messages = feed(vec![MessageItem::User(UserMessageCard::new(
-            "u1", "hello",
-        ))]);
+        let messages = feed(vec![MessageItem::User(UserMessageCard::new("u1", "hello"))]);
         let mut find = ConversationFind::default();
         find.query.push_str("   ");
         find.recompute(&messages);
@@ -394,7 +394,9 @@ mod tests {
         assert_eq!(find.current(), Some(2));
 
         // Removing matches clamps instead of panicking.
-        let shrunk = feed(vec![MessageItem::User(UserMessageCard::new("u1", "target"))]);
+        let shrunk = feed(vec![MessageItem::User(UserMessageCard::new(
+            "u1", "target",
+        ))]);
         find.recompute_preserving_active(&shrunk);
         assert_eq!(find.current(), Some(0));
     }

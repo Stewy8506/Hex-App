@@ -197,8 +197,8 @@ pub fn request_attention() {
 pub fn post_notification(identifier: &str, title: &str, body: &str) {
     #[cfg(target_os = "macos")]
     {
-        use objc2::MainThreadMarker;
         use objc2::runtime::Bool;
+        use objc2::MainThreadMarker;
         use objc2_foundation::{NSBundle, NSError, NSString};
         use objc2_user_notifications::{
             UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,

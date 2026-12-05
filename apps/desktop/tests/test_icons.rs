@@ -11,12 +11,13 @@ fn icons_dir() -> PathBuf {
 
 fn parse_svg(name: &str) -> Result<(), String> {
     let path = icons_dir().join(format!("{name}.svg"));
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("{name}.svg unreadable: {e}"))?;
+    let text = fs::read_to_string(&path).map_err(|e| format!("{name}.svg unreadable: {e}"))?;
     let t = text.trim();
     let header = r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">"#;
     if !t.starts_with(header) {
-        return Err(format!("{name}.svg header deviates from the mockup convention"));
+        return Err(format!(
+            "{name}.svg header deviates from the mockup convention"
+        ));
     }
     if !t.ends_with("</svg>") {
         return Err(format!("{name}.svg is truncated (no closing </svg>)"));
@@ -77,7 +78,12 @@ fn test_every_icon_asset_parses_as_mockup_svg() {
     let mut count = 0;
     for entry in fs::read_dir(icons_dir()).expect("icons dir readable") {
         let entry = entry.expect("icon dir entry readable");
-        let name = entry.path().file_stem().unwrap().to_string_lossy().to_string();
+        let name = entry
+            .path()
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         if let Err(err) = parse_svg(&name) {
             panic!("{err}");
         }

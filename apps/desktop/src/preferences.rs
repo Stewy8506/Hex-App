@@ -445,7 +445,10 @@ mod tests {
         assert!(!path.exists(), "corrupt file should be moved aside");
 
         let notice = notice.expect("expected recovery notice");
-        assert!(notice.contains("corrupt-"), "notice should cite backup: {notice}");
+        assert!(
+            notice.contains("corrupt-"),
+            "notice should cite backup: {notice}"
+        );
 
         let backups: Vec<_> = fs::read_dir(directory.path())
             .expect("read dir")

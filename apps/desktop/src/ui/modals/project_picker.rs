@@ -11,8 +11,8 @@ use gpui::*;
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::text_input::{
-    backspace as text_backspace, delete as text_delete, input_content, insert_text, move_horizontal,
-    move_to as text_move_to, move_to_edge, select_all, selected_text,
+    backspace as text_backspace, delete as text_delete, input_content, insert_text,
+    move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_hover, modal_press, ModalMotion};
 
@@ -141,15 +141,33 @@ impl ProjectPickerModal {
     }
 
     pub fn move_cursor(&mut self, delta: isize, selecting: bool) {
-        move_horizontal(&self.query, &mut self.cursor, &mut self.anchor, delta, selecting);
+        move_horizontal(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            delta,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to_edge(&mut self, to_end: bool, selecting: bool) {
-        move_to_edge(&self.query, &mut self.cursor, &mut self.anchor, to_end, selecting);
+        move_to_edge(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            to_end,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to(&mut self, offset: usize, selecting: bool) {
-        text_move_to(&self.query, &mut self.cursor, &mut self.anchor, offset, selecting);
+        text_move_to(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            offset,
+            selecting,
+        );
     }
 
     pub fn select_all_text(&mut self) {
@@ -299,8 +317,9 @@ impl ProjectPickerModal {
                             on_action.clone(),
                         )
                         .into_any_element(),
-                        PickerRow::Header(title) => render_section_header(title, &theme_clone)
-                            .into_any_element(),
+                        PickerRow::Header(title) => {
+                            render_section_header(title, &theme_clone).into_any_element()
+                        }
                         PickerRow::Project(project) => {
                             let selectable_ix = 1 + list_row.saturating_sub(2);
                             render_project_row(
@@ -376,11 +395,7 @@ fn render_section_header(title: &'static str, theme: &HermesTheme) -> Div {
         .child(title)
 }
 
-fn row_shell(
-    id: String,
-    selected: bool,
-    theme: &HermesTheme,
-) -> Stateful<Div> {
+fn row_shell(id: String, selected: bool, theme: &HermesTheme) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id.clone())
@@ -476,12 +491,13 @@ fn render_project_row(
                 .min_w_0()
                 .flex_1()
                 .child(
-                    icon_svg(if project.is_cloud { "cloud" } else { "folder" }, 14.0)
-                        .text_color(if selected || project.active {
+                    icon_svg(if project.is_cloud { "cloud" } else { "folder" }, 14.0).text_color(
+                        if selected || project.active {
                             theme.accent_blue()
                         } else {
                             theme.mockup_text_dim
-                        }),
+                        },
+                    ),
                 )
                 .child(
                     div()
@@ -621,10 +637,7 @@ mod tests {
         ]);
         assert_eq!(modal.total_selectable_rows(), 4);
 
-        assert_eq!(
-            modal.handle_key("enter"),
-            Some(ProjectAction::NewProject)
-        );
+        assert_eq!(modal.handle_key("enter"), Some(ProjectAction::NewProject));
         modal.handle_key("down");
         assert_eq!(
             modal.handle_key("enter"),

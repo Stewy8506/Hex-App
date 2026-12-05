@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::prelude::{FluentBuilder, InteractiveElement, Styled};
 use gpui::*;
-use hex_protocol::models::{CloudTaskSummary, CloudTaskSubmitParams};
+use hex_protocol::models::{CloudTaskSubmitParams, CloudTaskSummary};
 
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
@@ -48,8 +48,7 @@ pub enum TaskAction {
     DismissCancel,
 }
 
-pub type TaskActionHandler =
-    Rc<dyn Fn(TaskAction, &ClickEvent, &mut Window, &mut App)>;
+pub type TaskActionHandler = Rc<dyn Fn(TaskAction, &ClickEvent, &mut Window, &mut App)>;
 pub type TaskFieldHandler = Rc<dyn Fn(TaskField, &ClickEvent, &mut Window, &mut App)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,9 +91,7 @@ impl CloudTaskDraft {
             Some(parts) => parts,
             None => return false,
         };
-        !bucket.is_empty()
-            && !object.is_empty()
-            && !reference.chars().any(char::is_whitespace)
+        !bucket.is_empty() && !object.is_empty() && !reference.chars().any(char::is_whitespace)
     }
 }
 
@@ -286,7 +283,11 @@ impl CloudTasksView {
     }
 
     pub fn upsert_task(&mut self, task: CloudTaskSummary) {
-        if let Some(existing) = self.tasks.iter_mut().find(|row| row.task_id == task.task_id) {
+        if let Some(existing) = self
+            .tasks
+            .iter_mut()
+            .find(|row| row.task_id == task.task_id)
+        {
             *existing = task;
         } else {
             self.tasks.insert(0, task);
@@ -470,7 +471,9 @@ impl CloudTasksView {
             return Err("Payload reference must be an r2:// or s3:// object reference.".into());
         }
         if !draft.payload_valid() {
-            return Err("Payload reference must be r2://bucket/object or s3://bucket/object.".into());
+            return Err(
+                "Payload reference must be r2://bucket/object or s3://bucket/object.".into(),
+            );
         }
         if reference.contains('\0') {
             return Err("Payload reference cannot contain NUL characters.".into());
@@ -576,9 +579,7 @@ impl CloudTasksView {
                 self.signed_in && !self.busy,
                 false,
                 theme,
-                Rc::new(move |event, window, cx| {
-                    refresh(TaskAction::Refresh, event, window, cx)
-                }),
+                Rc::new(move |event, window, cx| refresh(TaskAction::Refresh, event, window, cx)),
             ))
             .child(button(
                 "New task",
@@ -894,7 +895,10 @@ impl CloudTasksView {
                 "Cancel",
                 MiniTone::Destructive,
                 !self.busy,
-                Some(action_handler(on_action, TaskAction::CancelTask(task.task_id.clone()))),
+                Some(action_handler(
+                    on_action,
+                    TaskAction::CancelTask(task.task_id.clone()),
+                )),
             ));
         } else if task.cancel_requested {
             line = line.child(self.chip("cancel requested", theme.warning_amber(), theme));
@@ -988,14 +992,9 @@ impl CloudTasksView {
     }
 }
 
-fn action_handler(
-    on_action: &TaskActionHandler,
-    action: TaskAction,
-) -> ModalClickHandler {
+fn action_handler(on_action: &TaskActionHandler, action: TaskAction) -> ModalClickHandler {
     let on_action = on_action.clone();
-    Rc::new(move |event, window, cx| {
-        on_action(action.clone(), event, window, cx)
-    })
+    Rc::new(move |event, window, cx| on_action(action.clone(), event, window, cx))
 }
 
 #[derive(Clone, Copy)]
@@ -1013,7 +1012,11 @@ fn mini_button(
     on_click: Option<ModalClickHandler>,
 ) -> Stateful<Div> {
     let (background, foreground, border) = match tone {
-        MiniTone::Neutral => (theme.mockup_chip, theme.mockup_text, theme.mockup_border_strong),
+        MiniTone::Neutral => (
+            theme.mockup_chip,
+            theme.mockup_text,
+            theme.mockup_border_strong,
+        ),
         MiniTone::Destructive => (theme.mockup_chip, theme.rose_fg(), theme.rose_fg()),
     };
     let debug_id = id.clone();
@@ -1037,10 +1040,10 @@ fn mini_button(
         .child(label.to_string());
     if enabled {
         if let Some(on_click) = on_click {
-            element = element
-                .cursor_pointer()
-                .hover(|this| this.opacity(0.88));
-            element.interactivity().on_click(move |event, window, cx| on_click(event, window, cx));
+            element = element.cursor_pointer().hover(|this| this.opacity(0.88));
+            element
+                .interactivity()
+                .on_click(move |event, window, cx| on_click(event, window, cx));
         }
     }
     element
@@ -1078,10 +1081,10 @@ fn preset_chip(
         .child(label.to_string());
     if enabled {
         if let Some(on_click) = on_click {
-            element = element
-                .cursor_pointer()
-                .hover(|this| this.opacity(0.88));
-            element.interactivity().on_click(move |event, window, cx| on_click(event, window, cx));
+            element = element.cursor_pointer().hover(|this| this.opacity(0.88));
+            element
+                .interactivity()
+                .on_click(move |event, window, cx| on_click(event, window, cx));
         }
     }
     element
@@ -1136,9 +1139,7 @@ fn safe_id(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        cancellable, relative_age, safe_id, status_color, CloudTaskDraft, CloudTasksView,
-    };
+    use super::{cancellable, relative_age, safe_id, status_color, CloudTaskDraft, CloudTasksView};
     use hex_protocol::models::CloudTaskSummary;
 
     fn task(id: &str, status: &str) -> CloudTaskSummary {
@@ -1185,7 +1186,12 @@ mod tests {
         let mut view = CloudTasksView::new();
         view.set_signed_in(true);
         view.open_draft();
-        for reference in ["r2://hex", "s3://", "r2://hex/ object.bin", "r2://hex/a b.bin"] {
+        for reference in [
+            "r2://hex",
+            "s3://",
+            "r2://hex/ object.bin",
+            "r2://hex/a b.bin",
+        ] {
             view.close_draft();
             view.open_draft();
             view.insert_text(reference);
@@ -1222,7 +1228,10 @@ mod tests {
         assert!(view.begin_submit());
         assert!(view.draft.is_some());
         view.insert_text("more");
-        assert_eq!(view.draft.as_ref().unwrap().payload_ref, "r2://hex/task.bin");
+        assert_eq!(
+            view.draft.as_ref().unwrap().payload_ref,
+            "r2://hex/task.bin"
+        );
         assert!(!view.close_draft());
         view.finish_submit(task("tsk_1", "QUEUED"));
         assert!(view.draft.is_none());

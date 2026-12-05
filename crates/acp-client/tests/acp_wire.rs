@@ -256,10 +256,7 @@ async fn full_turn_streams_text_plan_and_tool_calls_then_asks_permission() {
         .await
         .unwrap();
     assert_eq!(session.session_id, "sess_1");
-    assert_eq!(
-        session.modes.unwrap().available_modes[0].id,
-        "default"
-    );
+    assert_eq!(session.modes.unwrap().available_modes[0].id, "default");
 
     let prompt = tokio::spawn({
         let client = client.clone();
@@ -354,7 +351,10 @@ async fn cancel_answers_pending_permission_as_cancelled() {
     let (client, log) = connect(MockAgent::new(true));
     let mut permissions = client.subscribe_permissions();
     let _ = client.initialize().await.unwrap();
-    let _ = client.new_session(Path::new("/tmp/workspace")).await.unwrap();
+    let _ = client
+        .new_session(Path::new("/tmp/workspace"))
+        .await
+        .unwrap();
 
     let prompt = tokio::spawn({
         let client = client.clone();
@@ -397,11 +397,14 @@ async fn resume_is_refused_before_it_is_sent_when_load_session_is_not_advertised
         .await
         .expect_err("agent never advertised loadSession");
     assert!(err.to_string().contains("loadSession"));
-    assert!(log.lock().unwrap().methods.is_empty() || !log
-        .lock()
-        .unwrap()
-        .methods
-        .contains(&"session/load".to_string()));
+    assert!(
+        log.lock().unwrap().methods.is_empty()
+            || !log
+                .lock()
+                .unwrap()
+                .methods
+                .contains(&"session/load".to_string())
+    );
 }
 
 #[tokio::test]

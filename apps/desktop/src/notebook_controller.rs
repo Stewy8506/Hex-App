@@ -127,8 +127,7 @@ impl ChatView {
                 self.notebooks_workspace.active_notebook = Some(notebook);
                 self.notebooks_workspace.source_texts.clear();
                 self.notebooks_workspace.error_message = None;
-                self.shell.sidebar.notebooks_count =
-                    self.notebooks_workspace.index.notebooks.len();
+                self.shell.sidebar.notebooks_count = self.notebooks_workspace.index.notebooks.len();
             }
             Err(err) => {
                 self.notebooks_workspace.error_message =
@@ -144,9 +143,7 @@ impl ChatView {
             return;
         };
         if let Some(nb) = &self.notebooks_workspace.active_notebook {
-            if let Err(err) =
-                store::save_notebook(&root, &mut self.notebooks_workspace.index, nb)
-            {
+            if let Err(err) = store::save_notebook(&root, &mut self.notebooks_workspace.index, nb) {
                 self.notebooks_workspace.error_message =
                     Some(format!("Failed to save notebook: {err}"));
             }
@@ -194,15 +191,16 @@ impl ChatView {
             },
         );
         let weak_copy = cx.entity().downgrade();
-        let on_copy: TextCopyHandler =
-            Rc::new(move |text: &str, _: &ClickEvent, _: &mut Window, cx: &mut App| {
+        let on_copy: TextCopyHandler = Rc::new(
+            move |text: &str, _: &ClickEvent, _: &mut Window, cx: &mut App| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                 weak_copy
                     .update(cx, |this, cx| {
                         this.show_toast("Copied to clipboard", cx);
                     })
                     .ok();
-            });
+            },
+        );
 
         self.notebooks_workspace
             .render(theme, compact_mode, &on_action, Some(&on_copy))
@@ -232,8 +230,7 @@ impl ChatView {
                 let title = format!("Notebook {count}");
                 match store::create_notebook(&root, &mut self.notebooks_workspace.index, title) {
                     Ok(nb) => {
-                        self.notebooks_workspace.active_acp_session_id =
-                            nb.acp_session_id.clone();
+                        self.notebooks_workspace.active_acp_session_id = nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
                         self.notebooks_workspace.source_texts.clear();
                         self.notebooks_workspace.inspector = None;
@@ -256,10 +253,10 @@ impl ChatView {
                 };
                 match store::load_notebook(&root, &id) {
                     Ok(nb) => {
-                        self.notebooks_workspace.index.last_active_notebook_id = Some(nb.id.clone());
+                        self.notebooks_workspace.index.last_active_notebook_id =
+                            Some(nb.id.clone());
                         let _ = store::save_index(&root, &self.notebooks_workspace.index);
-                        self.notebooks_workspace.active_acp_session_id =
-                            nb.acp_session_id.clone();
+                        self.notebooks_workspace.active_acp_session_id = nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
                         self.notebooks_workspace.source_texts.clear();
                         self.notebooks_workspace.inspector = None;
@@ -311,8 +308,7 @@ impl ChatView {
                 };
                 match store::duplicate_notebook(&root, &mut self.notebooks_workspace.index, &id) {
                     Ok(nb) => {
-                        self.notebooks_workspace.active_acp_session_id =
-                            nb.acp_session_id.clone();
+                        self.notebooks_workspace.active_acp_session_id = nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
                         self.notebooks_workspace.source_texts.clear();
                         self.notebooks_workspace.switcher_open = false;
@@ -335,8 +331,7 @@ impl ChatView {
                 };
                 match store::delete_notebook(&root, &mut self.notebooks_workspace.index, &id) {
                     Ok(Some(nb)) => {
-                        self.notebooks_workspace.active_acp_session_id =
-                            nb.acp_session_id.clone();
+                        self.notebooks_workspace.active_acp_session_id = nb.acp_session_id.clone();
                         self.notebooks_workspace.active_notebook = Some(nb);
                         self.notebooks_workspace.source_texts.clear();
                     }
@@ -348,8 +343,7 @@ impl ChatView {
                             Some(format!("Could not delete notebook: {err}"));
                     }
                 }
-                self.shell.sidebar.notebooks_count =
-                    self.notebooks_workspace.index.notebooks.len();
+                self.shell.sidebar.notebooks_count = self.notebooks_workspace.index.notebooks.len();
                 self.notebooks_workspace.inspector = None;
                 self.notebooks_workspace.switcher_open = false;
                 cx.notify();
@@ -461,13 +455,12 @@ impl ChatView {
                 self.notebooks_workspace.sources_collapsed = false;
                 self.notebooks_workspace.compact_tab = NotebookPaneTab::Sources;
                 self.ensure_source_text_loaded(&source_id);
-                self.notebooks_workspace.inspector =
-                    Some(crate::ui::notebooks::SourceInspection {
-                        source_id,
-                        highlight_start_line: start_line,
-                        highlight_end_line: end_line,
-                        citation_number,
-                    });
+                self.notebooks_workspace.inspector = Some(crate::ui::notebooks::SourceInspection {
+                    source_id,
+                    highlight_start_line: start_line,
+                    highlight_end_line: end_line,
+                    citation_number,
+                });
                 cx.notify();
             }
             NotebookAction::CloseInspector => {
@@ -509,7 +502,9 @@ impl ChatView {
                     let bridge = self.bridge.clone();
                     let rt = self.rt.clone();
                     cx.spawn(async move |_, _| {
-                        let _ = rt.spawn(async move { bridge.cancel_session(&sid).await }).await;
+                        let _ = rt
+                            .spawn(async move { bridge.cancel_session(&sid).await })
+                            .await;
                     })
                     .detach();
                 }
@@ -785,7 +780,11 @@ impl ChatView {
     /// Inspector bodies load on demand so an open notebook does not retain the
     /// full text of every source alongside the chunks already stored for it.
     fn ensure_source_text_loaded(&mut self, source_id: &str) {
-        if self.notebooks_workspace.source_texts.contains_key(source_id) {
+        if self
+            .notebooks_workspace
+            .source_texts
+            .contains_key(source_id)
+        {
             return;
         }
         let Some(root) = self.notebooks_workspace.storage_root.clone() else {
@@ -887,9 +886,7 @@ impl ChatView {
             };
             let path = file.path().to_path_buf();
             let res = rt
-                .spawn(async move {
-                    crate::ui::notebooks::ingestion::ingest_pdf_file(&path).await
-                })
+                .spawn(async move { crate::ui::notebooks::ingestion::ingest_pdf_file(&path).await })
                 .await;
             this.update(cx, |view, cx| {
                 view.notebooks_workspace.add_source_busy = false;
@@ -909,12 +906,7 @@ impl ChatView {
         .detach();
     }
 
-    fn fetch_url_source(
-        &mut self,
-        url: String,
-        hit_index: Option<usize>,
-        cx: &mut Context<Self>,
-    ) {
+    fn fetch_url_source(&mut self, url: String, hit_index: Option<usize>, cx: &mut Context<Self>) {
         if url.is_empty() {
             return;
         }
@@ -1222,7 +1214,13 @@ impl ChatView {
         self.persist_active_notebook();
         cx.notify();
 
-        self.dispatch_notebook_acp_prompt(existing_sid, grounded.prompt, Some(note_id), String::new(), cx);
+        self.dispatch_notebook_acp_prompt(
+            existing_sid,
+            grounded.prompt,
+            Some(note_id),
+            String::new(),
+            cx,
+        );
     }
 
     fn dispatch_notebook_acp_prompt(
@@ -1321,7 +1319,8 @@ impl ChatView {
                         } else {
                             if !content.is_empty() {
                                 if let Some(note_id) = &target_note_id {
-                                    if let Some(nb) = &mut view.notebooks_workspace.active_notebook {
+                                    if let Some(nb) = &mut view.notebooks_workspace.active_notebook
+                                    {
                                         if let Some(note) =
                                             nb.notes.iter_mut().find(|n| &n.id == note_id)
                                         {
@@ -1413,10 +1412,10 @@ impl ChatView {
                 true
             }
             AcpEvent::TurnUsage { session_id, .. }
-                | AcpEvent::ModeChanged { session_id, .. }
-                | AcpEvent::SessionTitleUpdated { session_id, .. }
-                | AcpEvent::ToolCall { session_id, .. }
-                | AcpEvent::ToolResult { session_id, .. }
+            | AcpEvent::ModeChanged { session_id, .. }
+            | AcpEvent::SessionTitleUpdated { session_id, .. }
+            | AcpEvent::ToolCall { session_id, .. }
+            | AcpEvent::ToolResult { session_id, .. }
                 if self.notebooks_workspace.owns_acp_session(&session_id) =>
             {
                 true
@@ -1455,18 +1454,18 @@ impl ChatView {
         if self.notebooks_workspace.running_cell_id.is_some() {
             return;
         }
-        let Some((nb_id, lang, code)) = self
-            .notebooks_workspace
-            .active_notebook
-            .as_mut()
-            .and_then(|nb| {
-                let nb_id = nb.id.clone();
-                let cell = nb.cells.iter_mut().find(|c| c.id == cell_id)?;
-                cell.status = CellRunStatus::Running;
-                cell.stdout.clear();
-                cell.stderr.clear();
-                Some((nb_id, cell.language, cell.code.clone()))
-            })
+        let Some((nb_id, lang, code)) =
+            self.notebooks_workspace
+                .active_notebook
+                .as_mut()
+                .and_then(|nb| {
+                    let nb_id = nb.id.clone();
+                    let cell = nb.cells.iter_mut().find(|c| c.id == cell_id)?;
+                    cell.status = CellRunStatus::Running;
+                    cell.stdout.clear();
+                    cell.stderr.clear();
+                    Some((nb_id, cell.language, cell.code.clone()))
+                })
         else {
             return;
         };
@@ -1485,7 +1484,9 @@ impl ChatView {
             let result = rt
                 .spawn(async move {
                     match lang {
-                        CellLanguage::Shell => execute_shell_cell(&ws, &code, timeout, cancel_rx).await,
+                        CellLanguage::Shell => {
+                            execute_shell_cell(&ws, &code, timeout, cancel_rx).await
+                        }
                         CellLanguage::Python => {
                             execute_python_cell(
                                 &ws,
@@ -1543,7 +1544,13 @@ impl ChatView {
         let slug: String = nb
             .title
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
             .collect();
         let target = export_dir.join(format!("{}.md", slug.trim_matches('-')));
         match std::fs::write(&target, markdown) {
@@ -1551,8 +1558,7 @@ impl ChatView {
                 self.show_toast(format!("Exported {}", target.display()), cx);
             }
             Err(err) => {
-                self.notebooks_workspace.error_message =
-                    Some(format!("Export failed: {err}"));
+                self.notebooks_workspace.error_message = Some(format!("Export failed: {err}"));
             }
         }
         cx.notify();
@@ -1560,7 +1566,9 @@ impl ChatView {
 
     pub(crate) fn handle_notebook_enter(&mut self, cx: &mut Context<Self>) {
         match self.notebooks_workspace.focused_field.clone() {
-            NotebookFocusField::ChatInput => self.handle_notebook_action(NotebookAction::SendPrompt, cx),
+            NotebookFocusField::ChatInput => {
+                self.handle_notebook_action(NotebookAction::SendPrompt, cx)
+            }
             NotebookFocusField::NotebookRename => {
                 self.handle_notebook_action(NotebookAction::CommitRenameNotebook, cx)
             }

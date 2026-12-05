@@ -4,11 +4,11 @@
 //! [`PromptComposer`], Markdown/diff/tool/reasoning renderers, [`motion`], and
 //! [`modals`].
 
-pub mod home;
 pub mod composer;
 pub mod diff_view;
 pub mod feed;
 pub mod find;
+pub mod home;
 pub mod interaction;
 pub mod markdown;
 pub mod mermaid;
@@ -32,9 +32,7 @@ pub mod tex;
 pub mod token_gauge;
 pub mod tool_card;
 
-pub use composer::{
-    context_bar, context_label, glow_card, PromptComposer, SESSION_PLACEHOLDER,
-};
+pub use composer::{context_bar, context_label, glow_card, PromptComposer, SESSION_PLACEHOLDER};
 pub use diff_view::{line_background, line_foreground, line_prefix, DiffView};
 pub use feed::{
     ApprovalCard, ApprovalCardState, EmptyStateActions, EmptyStateContext, MessageFeed, MessageItem,
@@ -63,8 +61,7 @@ pub use selectable_text::{
     TextSelectionGlobal,
 };
 pub use session_list::{
-    classify_session_date, format_relative_time, SessionGroupCategory, SessionItem,
-    SessionListView,
+    classify_session_date, format_relative_time, SessionGroupCategory, SessionItem, SessionListView,
 };
 pub use shell::AppShell;
 pub use sidebar::{ProviderState, ProviderStatus, SidebarView};
@@ -89,11 +86,7 @@ pub fn icon_svg(name: &str, size: f32) -> gpui::Svg {
 }
 
 /// Renders a bundled stroke SVG icon tinted with the active theme's `mockup_text_muted`.
-pub fn icon_svg_themed(
-    name: &str,
-    size: f32,
-    theme: &crate::theme::HermesTheme,
-) -> gpui::Svg {
+pub fn icon_svg_themed(name: &str, size: f32, theme: &crate::theme::HermesTheme) -> gpui::Svg {
     use gpui::Styled;
     icon_svg(name, size).text_color(theme.mockup_text_muted)
 }

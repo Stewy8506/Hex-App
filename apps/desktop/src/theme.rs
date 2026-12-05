@@ -679,7 +679,8 @@ impl HermesTheme {
         out.mockup_dock_border = blend(from.mockup_dock_border, to.mockup_dock_border);
         out.mockup_seg_active = blend(from.mockup_seg_active, to.mockup_seg_active);
         out.mockup_track = blend(from.mockup_track, to.mockup_track);
-        out.mockup_session_inactive = blend(from.mockup_session_inactive, to.mockup_session_inactive);
+        out.mockup_session_inactive =
+            blend(from.mockup_session_inactive, to.mockup_session_inactive);
         out.mockup_text_base = blend(from.mockup_text_base, to.mockup_text_base);
         out.mockup_inline_code_bg = blend(from.mockup_inline_code_bg, to.mockup_inline_code_bg);
         out.mockup_accent_border = blend(from.mockup_accent_border, to.mockup_accent_border);
@@ -1187,7 +1188,10 @@ mod tests {
             ("accent".to_string(), "#8fbf93".to_string()),
             ("background".to_string(), "#101010".to_string()),
             ("css".to_string(), "red".to_string()),
-            ("surface".to_string(), "url(https://example.com)".to_string()),
+            (
+                "surface".to_string(),
+                "url(https://example.com)".to_string(),
+            ),
             ("border".to_string(), "#+fffff".to_string()),
         ]);
         let theme = HermesTheme::default().with_extension_colors(&colors);
@@ -1419,7 +1423,12 @@ mod tests {
                         }
                         if let Ok(val) = inner.parse::<f32>() {
                             if val < 11.0 {
-                                tiny_labels.push(format!("{}:{}: {}", path.display(), idx + 1, val));
+                                tiny_labels.push(format!(
+                                    "{}:{}: {}",
+                                    path.display(),
+                                    idx + 1,
+                                    val
+                                ));
                             }
                         }
                     }
@@ -1429,14 +1438,19 @@ mod tests {
                     if let Some(end) = after.find(')') {
                         if let Ok(val) = after[..end].parse::<f32>() {
                             if val < 11.0 {
-                                tiny_labels.push(format!("{}:{}: {}", path.display(), idx + 1, val));
+                                tiny_labels.push(format!(
+                                    "{}:{}: {}",
+                                    path.display(),
+                                    idx + 1,
+                                    val
+                                ));
                             }
                         }
                     }
                 }
                 for prefix in [
-                    ".px(px(", ".py(px(", ".p(px(", ".pt(px(", ".pb(px(", ".pl(px(",
-                    ".pr(px(", ".gap(px(", ".mt(px(", ".mb(px(", ".ml(px(", ".mr(px(",
+                    ".px(px(", ".py(px(", ".p(px(", ".pt(px(", ".pb(px(", ".pl(px(", ".pr(px(",
+                    ".gap(px(", ".mt(px(", ".mb(px(", ".ml(px(", ".mr(px(",
                 ] {
                     if let Some(pos) = trimmed.find(prefix) {
                         let after = &trimmed[pos + prefix.len()..];

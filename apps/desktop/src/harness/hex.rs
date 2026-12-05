@@ -56,7 +56,10 @@ impl HexAdapter {
         native_session_id: &str,
         response: &hex_protocol::models::SessionPromptResponse,
     ) -> Result<String, HarnessError> {
-        Ok(self.bridge.fetch_canonical_final(native_session_id, response).await?)
+        Ok(self
+            .bridge
+            .fetch_canonical_final(native_session_id, response)
+            .await?)
     }
 }
 
@@ -114,11 +117,7 @@ impl HarnessAdapter for HexAdapter {
 
     async fn prompt(&self, session: &SessionRef, req: PromptRequest) -> Result<(), HarnessError> {
         self.bridge
-            .send_prompt_with_attachments(
-                &session.native_session_id,
-                &req.text,
-                &req.attachments,
-            )
+            .send_prompt_with_attachments(&session.native_session_id, &req.text, &req.attachments)
             .await
             .map(|_| ())
             .map_err(map_err)
@@ -149,7 +148,10 @@ impl HarnessAdapter for HexAdapter {
             .map_err(map_err)
     }
 
-    async fn list_models(&self, session: Option<&SessionRef>) -> Result<Vec<ModelEntry>, HarnessError> {
+    async fn list_models(
+        &self,
+        session: Option<&SessionRef>,
+    ) -> Result<Vec<ModelEntry>, HarnessError> {
         let Some(session) = session else {
             return Err(HarnessError::unsupported(
                 "HEX model discovery needs a live session",

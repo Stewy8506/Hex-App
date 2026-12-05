@@ -360,10 +360,8 @@ fn linkify_line_outside_inline_code(line: &str, valid_numbers: &HashSet<usize>) 
                 if let Some(close_rel) = line[i + 1..].find(']') {
                     let close = i + 1 + close_rel;
                     let after_close = close + 1;
-                    let followed_by_paren =
-                        bytes.get(after_close).copied() == Some(b'(');
-                    let followed_by_bracket =
-                        bytes.get(after_close).copied() == Some(b']');
+                    let followed_by_paren = bytes.get(after_close).copied() == Some(b'(');
+                    let followed_by_bracket = bytes.get(after_close).copied() == Some(b']');
                     if !followed_by_paren && !followed_by_bracket {
                         let inner = &line[i + 1..close];
                         if let Some(nums) = parse_citation_numbers(inner, valid_numbers) {

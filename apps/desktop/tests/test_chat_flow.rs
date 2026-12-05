@@ -14,7 +14,6 @@
 // `gpui::test` into scope, which would otherwise re-expand the `#[test]`
 // attribute emitted by the macro and recurse forever.
 use core::prelude::v1::test;
-use std::rc::Rc;
 use gpui::{EntityInputHandler, *};
 use hex_desktop::acp_bridge::AcpBridge;
 use hex_desktop::chat::{app_runtime, init_app, ChatView};
@@ -26,10 +25,9 @@ use hex_desktop::theme::{HermesTheme, InterfaceDensity, ThemePreset};
 use hex_desktop::ui::composer::{GlowCardPaint, GlowCardProbe};
 use hex_desktop::ui::feed::{ApprovalCard, FeedPaintProbe, MessageItem};
 use hex_desktop::ui::message::AssistantMessageView;
-use hex_desktop::ui::DiffView;
 use hex_desktop::ui::modals::approval::{ToolApprovalChoice, ToolApprovalModal};
 use hex_desktop::ui::modals::model_picker::{ModelPickerModal, ModelPickerStage};
-use hex_desktop::ui::modals::session_actions::{SessionActionMode, SessionActionModal};
+use hex_desktop::ui::modals::session_actions::{SessionActionModal, SessionActionMode};
 use hex_desktop::ui::modals::settings::{
     InventoryState, ProvidersState, SettingField, SettingsModal, SettingsSection,
     SKILLS_SESSION_REQUIRED,
@@ -38,10 +36,12 @@ use hex_desktop::ui::modals::{ActiveModal, ModelEntry, ProcessState, QuickAskPha
 use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::reasoning::ThinkingDisclosure;
 use hex_desktop::ui::session_list::SessionItem;
-use hex_desktop::ui::teams::{SetupField, TeamAction};
 use hex_desktop::ui::sidebar::ProviderState;
+use hex_desktop::ui::teams::{SetupField, TeamAction};
 use hex_desktop::ui::tool_card::{ToolCallCard, ToolStatus};
+use hex_desktop::ui::DiffView;
 use serde_json::{json, Value};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -443,9 +443,7 @@ async fn handle_request(
                 }
                 stored.clone()
             };
-            if params.get("expectedRevision").and_then(Value::as_str)
-                != Some(current.as_str())
-            {
+            if params.get("expectedRevision").and_then(Value::as_str) != Some(current.as_str()) {
                 send_line(
                     &writer,
                     json!({
@@ -574,7 +572,11 @@ async fn handle_request(
             .await;
         }
         "cloud/tasks/submit" => {
-            state.cloud_task_submits.lock().unwrap().push(params.clone());
+            state
+                .cloud_task_submits
+                .lock()
+                .unwrap()
+                .push(params.clone());
             let task_id = {
                 let submits = state.cloud_task_submits.lock().unwrap();
                 format!("tsk_mock_{}", submits.len())
@@ -606,7 +608,11 @@ async fn handle_request(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            state.cloud_task_cancels.lock().unwrap().push(task_id.clone());
+            state
+                .cloud_task_cancels
+                .lock()
+                .unwrap()
+                .push(task_id.clone());
             let row = {
                 let mut tasks = state.cloud_tasks.lock().unwrap();
                 match tasks.iter_mut().find(|task| {
@@ -1052,10 +1058,7 @@ async fn handle_request(
         }
         "team/start" => {
             let team_id = params["team_id"].as_str().unwrap().to_string();
-            let project_session_id = params["project_session_id"]
-                .as_str()
-                .unwrap()
-                .to_string();
+            let project_session_id = params["project_session_id"].as_str().unwrap().to_string();
             state
                 .team_starts
                 .lock()
@@ -1174,7 +1177,11 @@ async fn handle_request(
         "session/prompt" => {
             let sid = params["sessionId"].as_str().unwrap().to_string();
             let text = params["prompt"].as_str().unwrap().to_string();
-            state.prompts.lock().unwrap().push((sid.clone(), text.clone()));
+            state
+                .prompts
+                .lock()
+                .unwrap()
+                .push((sid.clone(), text.clone()));
             state.prompt_requests.lock().unwrap().push(params.clone());
             {
                 let mut sessions = state.sessions.lock().unwrap();
@@ -1295,7 +1302,10 @@ async fn handle_request(
                 .any(|session| session["sessionId"].as_str() == Some(session_id.as_str()));
             let error = state.skills_error.lock().unwrap().clone();
             let (output, is_error) = if !exists {
-                ("Skill registry requires an existing session.".to_string(), true)
+                (
+                    "Skill registry requires an existing session.".to_string(),
+                    true,
+                )
             } else if let Some(message) = error {
                 (message, true)
             } else {
@@ -1317,10 +1327,7 @@ async fn handle_request(
         }
         "session/command" if params["command"].as_str() == Some("/skill") => {
             let session_id = params["sessionId"].as_str().unwrap().to_string();
-            let args = params["args"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            let args = params["args"].as_str().unwrap_or_default().to_string();
             state
                 .skill_toggles
                 .lock()
@@ -1423,25 +1430,33 @@ fn focus_state(vc: &mut VisualTestContext, view: &Entity<ChatView>) -> (bool, bo
 }
 
 fn last_notice(view: &ChatView) -> Option<String> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
-        MessageItem::SystemNotice(n) => Some(n.clone()),
-        _ => None,
-    })
-}
-
-fn has_notice(view: &ChatView, prefix: &str) -> bool {
     view.shell
         .feed
         .messages
         .iter()
-        .any(|m| matches!(m.as_ref(), MessageItem::SystemNotice(notice) if notice.starts_with(prefix)))
+        .rev()
+        .find_map(|m| match m.as_ref() {
+            MessageItem::SystemNotice(n) => Some(n.clone()),
+            _ => None,
+        })
+}
+
+fn has_notice(view: &ChatView, prefix: &str) -> bool {
+    view.shell.feed.messages.iter().any(
+        |m| matches!(m.as_ref(), MessageItem::SystemNotice(notice) if notice.starts_with(prefix)),
+    )
 }
 
 fn last_assistant(view: &ChatView) -> Option<&hex_desktop::ui::message::AssistantMessageView> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
-        MessageItem::Assistant(a) => Some(a),
-        _ => None,
-    })
+    view.shell
+        .feed
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| match m.as_ref() {
+            MessageItem::Assistant(a) => Some(a),
+            _ => None,
+        })
 }
 
 fn clear_glow_probe(vc: &mut VisualTestContext) {
@@ -1492,10 +1507,8 @@ fn assert_px_close(actual: Pixels, expected: Pixels) {
 /// Session content column: the 760px design width clamped by the main pane's
 /// inner width (the composer wrapper carries 24px gutters on each side).
 fn session_column_width(main_width: f32) -> Pixels {
-    px(
-        hex_desktop::ui::feed::FEED_COLUMN_WIDTH
-            .min((main_width - 2.0 * hex_desktop::ui::feed::FEED_GUTTER).max(0.0)),
-    )
+    px(hex_desktop::ui::feed::FEED_COLUMN_WIDTH
+        .min((main_width - 2.0 * hex_desktop::ui::feed::FEED_GUTTER).max(0.0)))
 }
 
 /// Home content column: the 760px design width clamped by the home pane.
@@ -1585,7 +1598,10 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         assert!(state.sessions.lock().unwrap().is_empty());
         assert_eq!(v.shell.active_session_id, None);
         assert!(v.shell.feed.is_empty());
-        assert_eq!(v.shell.sidebar.provider_status.state, ProviderState::Connected);
+        assert_eq!(
+            v.shell.sidebar.provider_status.state,
+            ProviderState::Connected
+        );
         assert_eq!(v.shell.composer.model_pill.provider_name, "");
         assert_eq!(v.shell.composer.model_pill.model_name, "");
         assert_ne!(v.shell.composer.model_pill.display_label(), "ready");
@@ -1597,20 +1613,27 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     // by the mockup's 2px inset.
     clear_glow_probe(vc);
     let paints = glow_paints(vc, &view);
-    assert_eq!(paints.len(), 1, "Home must render exactly one glow card: {paints:?}");
-    assert_px_close(
-        paints[0].card.size.width,
-        home_column_width(1440.0),
+    assert_eq!(
+        paints.len(),
+        1,
+        "Home must render exactly one glow card: {paints:?}"
     );
+    assert_px_close(paints[0].card.size.width, home_column_width(1440.0));
     assert_px_close(
         paints[0].halo.size.width,
         home_column_width(1440.0) + px(4.0),
     );
-    assert_px_close(paints[0].halo.size.height, paints[0].card.size.height + px(4.0));
+    assert_px_close(
+        paints[0].halo.size.height,
+        paints[0].card.size.height + px(4.0),
+    );
 
     // 2. Type through the real input system and submit with Enter.
     vc.simulate_input("Hello HEX");
-    assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "Hello HEX");
+    assert_eq!(
+        snap(vc, &view, |v| v.composer_text().to_string()),
+        "Hello HEX"
+    );
     vc.simulate_keystrokes("enter");
     // A duplicate submit while session/new is in flight must not create a chat.
     vc.simulate_keystrokes("enter");
@@ -1636,7 +1659,9 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         assert_eq!(v.shell.active_session_id.as_deref(), Some("ses_test_1"));
         assert_eq!(state.session_counter.load(Ordering::SeqCst), 1);
         assert_eq!(state.prompts.lock().unwrap().len(), 1);
-        assert!(matches!(v.shell.feed.messages[0].as_ref(), MessageItem::User(u) if u.content == "Hello HEX"));
+        assert!(
+            matches!(v.shell.feed.messages[0].as_ref(), MessageItem::User(u) if u.content == "Hello HEX")
+        );
         let assistant = last_assistant(v).unwrap();
         assert!(!assistant.is_streaming);
         assert_eq!(assistant.model_name, "claude-3-7-sonnet");
@@ -1730,9 +1755,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
     assert_px_close(
         main_bounds.size.width,
-        card_bounds.size.width
-            - px(2.0)
-            - px(hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
+        card_bounds.size.width - px(2.0) - px(hex_desktop::ui::RIGHT_SIDEBAR_WIDTH),
     );
     assert_px_close(
         paints[0].card.origin.x,
@@ -1763,10 +1786,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         narrow_rail.size.width + narrow_sidebar.size.width,
         px(hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH),
     );
-    assert_px_close(
-        narrow_main.size.width,
-        narrow_card.size.width - px(2.0),
-    );
+    assert_px_close(narrow_main.size.width, narrow_card.size.width - px(2.0));
     assert_px_close(
         narrow[0].card.size.width,
         session_column_width(narrow_main.size.width.into()),
@@ -1816,9 +1836,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     assert_eq!(home.len(), 1);
     assert_px_close(
         home[0].card.size.width,
-        home_column_width(
-            900.0 - hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH - 6.0 - 2.0,
-        ),
+        home_column_width(900.0 - hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH - 6.0 - 2.0),
     );
     assert!(vc.debug_bounds("sidebar_toggle").unwrap().left() >= px(80.0));
     click_debug_element(vc, "continue_ses_test_1");
@@ -1867,9 +1885,15 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
 
     // 7. Cmd+K palette: typing routes to the query, Enter switches session.
     vc.simulate_keystrokes("cmd-k");
-    assert!(snap(vc, &view, |v| matches!(v.shell.active_modal, ActiveModal::Palette(_))));
+    assert!(snap(vc, &view, |v| matches!(
+        v.shell.active_modal,
+        ActiveModal::Palette(_)
+    )));
     // Opening a modal moves focus off the composer onto the overlay.
-    assert!(focus_state(vc, &view) == (false, true), "modal should own focus");
+    assert!(
+        focus_state(vc, &view) == (false, true),
+        "modal should own focus"
+    );
     vc.simulate_input("Hello");
     snap(vc, &view, |v| {
         let ActiveModal::Palette(p) = &v.shell.active_modal else {
@@ -1884,7 +1908,10 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
         v.shell.active_session_id.as_deref() == Some("ses_test_1")
     });
     // Closing the modal returns focus to the composer.
-    assert!(focus_state(vc, &view) == (true, false), "composer should regain focus");
+    assert!(
+        focus_state(vc, &view) == (true, false),
+        "composer should regain focus"
+    );
     snap(vc, &view, |v| {
         assert_eq!(v.shell.active_modal, ActiveModal::None);
         assert_eq!(v.shell.feed.len(), 2, "feed: {:?}", v.shell.feed.messages);
@@ -1931,14 +1958,19 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     vc.simulate_keystrokes("enter");
     pump_until(vc, &view, "failed turn error state", |v| {
         !v.shell.composer.is_streaming
-            && last_notice(v).map(|n| n.contains("failed")).unwrap_or(false)
+            && last_notice(v)
+                .map(|n| n.contains("failed"))
+                .unwrap_or(false)
     });
     snap(vc, &view, |v| {
         assert_eq!(
             last_notice(v).unwrap(),
             "Turn ended with status \"failed\"."
         );
-        assert_eq!(v.shell.sidebar.provider_status.state, ProviderState::Connected);
+        assert_eq!(
+            v.shell.sidebar.provider_status.state,
+            ProviderState::Connected
+        );
     });
     vc.simulate_input("ok");
     assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "ok");
@@ -1960,9 +1992,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
 /// catches scheduler starvation without turning normal CI jitter into a
 /// failure.
 #[gpui::test]
-async fn test_single_worker_runtime_keeps_long_conversation_responsive(
-    cx: &mut TestAppContext,
-) {
+async fn test_single_worker_runtime_keeps_long_conversation_responsive(cx: &mut TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .max_blocking_threads(1)
@@ -2007,8 +2037,7 @@ async fn test_single_worker_runtime_keeps_long_conversation_responsive(
     vc.simulate_keystrokes("enter");
     pump_until(&mut *vc, &view, "long-history turn completion", |view| {
         !view.shell.composer.is_streaming
-            && last_assistant(view)
-                .is_some_and(|assistant| assistant.content == "Hello world")
+            && last_assistant(view).is_some_and(|assistant| assistant.content == "Hello world")
     });
     assert!(
         started.elapsed() < Duration::from_secs(3),
@@ -2057,7 +2086,12 @@ fn launch_connected_chat_with_configured_state(
         cx.set_global(FeedPaintProbe::default());
     });
     let (view, vc) = cx.add_window_view(|_window, cx| {
-        ChatView::new(bridge.clone(), rt.handle().clone(), std::env::temp_dir(), cx)
+        ChatView::new(
+            bridge.clone(),
+            rt.handle().clone(),
+            std::env::temp_dir(),
+            cx,
+        )
     });
     (rt, view, vc, state)
 }
@@ -2070,16 +2104,13 @@ fn launch_connected_chat(
 }
 
 #[gpui::test]
-async fn live_team_selection_routes_chat_prompts_to_its_project_session(
-    cx: &mut TestAppContext,
-) {
+async fn live_team_selection_routes_chat_prompts_to_its_project_session(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
     vc.update(|_, cx| {
         view.update(cx, |view, cx| view.start_backend(cx));
     });
     pump_until(vc, &view, "session list refresh", |view| {
-        view.shell.active_session_id.is_none()
-            && state.list_requests.load(Ordering::SeqCst) >= 1
+        view.shell.active_session_id.is_none() && state.list_requests.load(Ordering::SeqCst) >= 1
     });
 
     vc.simulate_input("ordinary prompt");
@@ -2121,10 +2152,7 @@ async fn live_team_selection_routes_chat_prompts_to_its_project_session(
         !view.shell.composer.is_streaming && state.prompt_requests.lock().unwrap().len() == 2
     });
     let requests = state.prompt_requests.lock().unwrap();
-    assert_eq!(
-        requests[1]["project_session_id"],
-        json!("projectalpha")
-    );
+    assert_eq!(requests[1]["project_session_id"], json!("projectalpha"));
     assert!(requests[1].get("projectSessionId").is_none());
     assert_eq!(requests[1]["prompt"], json!("team prompt"));
     assert_eq!(
@@ -2140,8 +2168,7 @@ async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut Tes
         view.update(cx, |view, cx| view.start_backend(cx));
     });
     pump_until(vc, &view, "session list refresh", |view| {
-        view.shell.active_session_id.is_none()
-            && state.list_requests.load(Ordering::SeqCst) >= 1
+        view.shell.active_session_id.is_none() && state.list_requests.load(Ordering::SeqCst) >= 1
     });
 
     vc.update(|_, app| {
@@ -2150,11 +2177,16 @@ async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut Tes
             view.open_teams(cx);
         });
     });
-    pump_until(vc, &view, "team start loads queue and vault status", |view| {
-        !view.team_workspace().busy
-            && state.team_lists.load(Ordering::SeqCst) >= 1
-            && state.vault_status_requests.load(Ordering::SeqCst) >= 1
-    });
+    pump_until(
+        vc,
+        &view,
+        "team start loads queue and vault status",
+        |view| {
+            !view.team_workspace().busy
+                && state.team_lists.load(Ordering::SeqCst) >= 1
+                && state.vault_status_requests.load(Ordering::SeqCst) >= 1
+        },
+    );
 
     vc.update(|_, app| {
         view.update(app, |view, _| {
@@ -2165,16 +2197,22 @@ async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut Tes
     });
 
     vc.update(|_, cx| {
-        view.update(cx, |view, cx| view.run_team_command(TeamAction::OfferTask, cx));
+        view.update(cx, |view, cx| {
+            view.run_team_command(TeamAction::OfferTask, cx)
+        });
     });
     pump_until(vc, &view, "task offer accepted", |view| {
-        !view.team_workspace().busy
-            && state.team_task_offers.lock().unwrap().len() == 1
+        !view.team_workspace().busy && state.team_task_offers.lock().unwrap().len() == 1
     });
 
     vc.update(|_, cx| {
         view.update(cx, |view, cx| {
-            view.run_team_command(TeamAction::ClaimTask { task_id: "task_parser".into() }, cx)
+            view.run_team_command(
+                TeamAction::ClaimTask {
+                    task_id: "task_parser".into(),
+                },
+                cx,
+            )
         });
     });
     pump_until(vc, &view, "task claim accepted", |view| {
@@ -2183,7 +2221,12 @@ async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut Tes
 
     vc.update(|_, cx| {
         view.update(cx, |view, cx| {
-            view.run_team_command(TeamAction::VaultPush { device_record_id: "device-peer".into() }, cx)
+            view.run_team_command(
+                TeamAction::VaultPush {
+                    device_record_id: "device-peer".into(),
+                },
+                cx,
+            )
         });
     });
     pump_until(vc, &view, "vault push accepted", |view| {
@@ -2192,7 +2235,12 @@ async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut Tes
 
     vc.update(|_, cx| {
         view.update(cx, |view, cx| {
-            view.run_team_command(TeamAction::VaultPull { device_record_id: "device-peer".into() }, cx)
+            view.run_team_command(
+                TeamAction::VaultPull {
+                    device_record_id: "device-peer".into(),
+                },
+                cx,
+            )
         });
     });
     pump_until(vc, &view, "vault pull accepted", |view| {
@@ -2213,7 +2261,9 @@ async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut Tes
     );
 
     vc.update(|_, cx| {
-        view.update(cx, |view, cx| view.run_team_command(TeamAction::CheckConflicts, cx));
+        view.update(cx, |view, cx| {
+            view.run_team_command(TeamAction::CheckConflicts, cx)
+        });
     });
     pump_until(vc, &view, "conflict check accepted", |view| {
         !view.team_workspace().busy && state.conflict_checks.load(Ordering::SeqCst) == 1
@@ -2263,10 +2313,7 @@ async fn test_cmd_w_closes_tab_and_cmd_shift_w_closes_window(cx: &mut TestAppCon
     vc.run_until_parked();
     vc.simulate_keystrokes("cmd-shift-w");
     vc.run_until_parked();
-    assert!(
-        cx.windows().is_empty(),
-        "Cmd+Shift+W left the window open"
-    );
+    assert!(cx.windows().is_empty(), "Cmd+Shift+W left the window open");
 }
 
 #[gpui::test]
@@ -2306,8 +2353,7 @@ async fn test_quick_ask_streams_outside_history_and_promotes_to_chat(cx: &mut Te
         view.update(cx, |view, cx| view.start_backend(cx));
     });
     pump_until(vc, &view, "session list refresh", |view| {
-        view.shell.active_session_id.is_none()
-            && state.list_requests.load(Ordering::SeqCst) >= 1
+        view.shell.active_session_id.is_none() && state.list_requests.load(Ordering::SeqCst) >= 1
     });
 
     vc.dispatch_action(QuickAsk);
@@ -2351,8 +2397,7 @@ async fn test_quick_ask_promotes_the_exchange_into_chat(cx: &mut TestAppContext)
         view.update(cx, |view, cx| view.start_backend(cx));
     });
     pump_until(vc, &view, "session list refresh", |view| {
-        view.shell.active_session_id.is_none()
-            && state.list_requests.load(Ordering::SeqCst) >= 1
+        view.shell.active_session_id.is_none() && state.list_requests.load(Ordering::SeqCst) >= 1
     });
 
     vc.dispatch_action(QuickAsk);
@@ -2379,13 +2424,15 @@ async fn test_quick_ask_promotes_the_exchange_into_chat(cx: &mut TestAppContext)
                 .any(|session| Some(&session.id) == view.shell.active_session_id.as_ref())
     });
     pump_until(vc, &view, "promoted answer", |view| {
-        last_assistant(view).is_some_and(|answer| {
-            answer.content.contains("Hello world") && !answer.is_streaming
-        })
+        last_assistant(view)
+            .is_some_and(|answer| answer.content.contains("Hello world") && !answer.is_streaming)
     });
     let quick_session = state.prompts.lock().unwrap()[0].0.clone();
     snap(vc, &view, |view| {
-        assert_eq!(view.shell.active_session_id.as_deref(), Some(quick_session.as_str()));
+        assert_eq!(
+            view.shell.active_session_id.as_deref(),
+            Some(quick_session.as_str())
+        );
         assert_eq!(view.shell.sidebar.session_list.sessions.len(), 1);
     });
 }
@@ -2397,8 +2444,7 @@ async fn test_processes_panel_lists_output_and_stops_a_session(cx: &mut TestAppC
         view.update(cx, |view, cx| view.start_backend(cx));
     });
     pump_until(vc, &view, "session list refresh", |view| {
-        view.shell.active_session_id.is_none()
-            && state.list_requests.load(Ordering::SeqCst) >= 1
+        view.shell.active_session_id.is_none() && state.list_requests.load(Ordering::SeqCst) >= 1
     });
 
     vc.dispatch_action(OpenProcesses);
@@ -2575,9 +2621,12 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
 
     vc.update(|_, app| {
         view.update(app, |view, cx| {
-            view.shell.active_modal = ActiveModal::SessionAction(
-                SessionActionModal::open_menu("ses_pointer", "Pointer session", false, false),
-            );
+            view.shell.active_modal = ActiveModal::SessionAction(SessionActionModal::open_menu(
+                "ses_pointer",
+                "Pointer session",
+                false,
+                false,
+            ));
             cx.notify();
         });
     });
@@ -2606,9 +2655,12 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
 
     vc.update(|_, app| {
         view.update(app, |view, cx| {
-            view.shell.active_modal = ActiveModal::SessionAction(
-                SessionActionModal::open_menu("ses_pointer", "Pointer session", false, false),
-            );
+            view.shell.active_modal = ActiveModal::SessionAction(SessionActionModal::open_menu(
+                "ses_pointer",
+                "Pointer session",
+                false,
+                false,
+            ));
             cx.notify();
         });
     });
@@ -2935,7 +2987,10 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_action_models");
     snap(vc, &view, |view| {
-        assert!(matches!(view.shell.active_modal, ActiveModal::ModelPicker(_)));
+        assert!(matches!(
+            view.shell.active_modal,
+            ActiveModal::ModelPicker(_)
+        ));
     });
 
     vc.simulate_keystrokes("escape");
@@ -2946,7 +3001,10 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     click_debug_element(vc, "settings_section_sessions");
     click_debug_element(vc, "settings_action_sessions");
     snap(vc, &view, |view| {
-        assert!(matches!(view.shell.active_modal, ActiveModal::SessionSearch(_)));
+        assert!(matches!(
+            view.shell.active_modal,
+            ActiveModal::SessionSearch(_)
+        ));
     });
 
     vc.simulate_keystrokes("escape");
@@ -2985,9 +3043,10 @@ fn test_connected_settings_load_runtime_config_and_tool_inventory(cx: &mut TestA
         };
         !modal.load_failed
             && matches!(modal.tools, InventoryState::Ready(_))
-            && modal.fields.iter().any(|field| {
-                matches!(field, SettingField::Number { value, .. } if value == "24")
-            })
+            && modal
+                .fields
+                .iter()
+                .any(|field| matches!(field, SettingField::Number { value, .. } if value == "24"))
     });
 
     snap(vc, &view, |view| {
@@ -3002,8 +3061,7 @@ fn test_connected_settings_load_runtime_config_and_tool_inventory(cx: &mut TestA
             .fields
             .iter()
             .filter(|field| {
-                field.key() == "desktop.info.tools"
-                    && matches!(field, SettingField::Info { .. })
+                field.key() == "desktop.info.tools" && matches!(field, SettingField::Info { .. })
             })
             .collect::<Vec<_>>();
         assert_eq!(info.len(), 2);
@@ -3045,9 +3103,7 @@ fn test_connected_settings_load_runtime_config_and_tool_inventory(cx: &mut TestA
 }
 
 #[gpui::test]
-fn test_connected_tool_policy_loads_and_saves_with_the_shared_revision(
-    cx: &mut TestAppContext,
-) {
+fn test_connected_tool_policy_loads_and_saves_with_the_shared_revision(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_configured_state(cx, |state| {
         state.tool_policy_supported.store(true, Ordering::SeqCst);
     });
@@ -3289,7 +3345,11 @@ fn test_connected_provider_credentials_save_and_confirm_removal(cx: &mut TestApp
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open while confirming removal");
         };
-        assert!(modal.status.as_deref().unwrap().contains("again to confirm"));
+        assert!(modal
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("again to confirm"));
         assert!(!modal.editing);
     });
     assert_eq!(state.provider_deletes.lock().unwrap().len(), 0);
@@ -3330,7 +3390,11 @@ fn test_connected_provider_credentials_save_and_confirm_removal(cx: &mut TestApp
             panic!("settings should remain open while confirming keyboard removal");
         };
         assert!(modal.status.as_deref().unwrap().contains("OpenAI"));
-        assert!(modal.status.as_deref().unwrap().contains("again to confirm"));
+        assert!(modal
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("again to confirm"));
     });
     assert_eq!(state.provider_deletes.lock().unwrap().len(), 1);
     vc.simulate_keystrokes("delete");
@@ -3664,7 +3728,10 @@ fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open");
         };
-        assert_eq!(modal.dirty_updates(), json!({"model": {"reasoningEffort": "high"}}));
+        assert_eq!(
+            modal.dirty_updates(),
+            json!({"model": {"reasoningEffort": "high"}})
+        );
     });
     click_debug_element(vc, "settings_save_row");
     pump_until(vc, &view, "revision-aware settings save", |view| {
@@ -3683,7 +3750,10 @@ fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
     let requests = state.config_sets.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["expectedRevision"], "sha256:mock-v1");
-    assert_eq!(requests[0]["updates"], json!({"model": {"reasoningEffort": "high"}}));
+    assert_eq!(
+        requests[0]["updates"],
+        json!({"model": {"reasoningEffort": "high"}})
+    );
 }
 
 #[gpui::test]
@@ -3714,8 +3784,15 @@ fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut Te
         assert_eq!(modal.revision.as_deref(), Some("sha256:external"));
         assert_eq!(modal.desktop_dirty_count(), 0);
         assert_eq!(modal.desktop_preferences.theme, ThemePreset::Midnight);
-        assert_eq!(modal.dirty_updates(), json!({"model": {"reasoningEffort": "high"}}));
-        assert!(modal.error.as_deref().unwrap().starts_with("Desktop preferences saved."));
+        assert_eq!(
+            modal.dirty_updates(),
+            json!({"model": {"reasoningEffort": "high"}})
+        );
+        assert!(modal
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("Desktop preferences saved."));
     });
     let requests = state.config_sets.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -3730,7 +3807,10 @@ fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut Te
     let requests = state.config_sets.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1]["expectedRevision"], "sha256:external");
-    assert_eq!(requests[1]["updates"], json!({"model": {"reasoningEffort": "high"}}));
+    assert_eq!(
+        requests[1]["updates"],
+        json!({"model": {"reasoningEffort": "high"}})
+    );
 }
 
 #[gpui::test]
@@ -3767,7 +3847,11 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("tool inventory should render even when config/get fails");
         };
-        assert!(modal.error.as_deref().unwrap().contains("permission denied"));
+        assert!(modal
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("permission denied"));
         let tool = modal
             .fields
             .iter()
@@ -3789,7 +3873,11 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
             .find(|field| field.key() == "desktop.info.providers")
             .expect("provider unavailable row");
         assert_eq!(provider.label(), "Providers unavailable");
-        assert!(modal.error.as_deref().unwrap().contains("permission denied"));
+        assert!(modal
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("permission denied"));
         assert_eq!(modal.dirty_count(), 0);
     });
 
@@ -3810,9 +3898,10 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
                     if message.starts_with("tools/list failed:")
                         && message.contains("permission denied")
             )
-            && modal.fields.iter().any(|field| {
-                matches!(field, SettingField::Number { value, .. } if value == "24")
-            })
+            && modal
+                .fields
+                .iter()
+                .any(|field| matches!(field, SettingField::Number { value, .. } if value == "24"))
     });
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3853,8 +3942,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
                 key: "desktop.info.tools",
                 label: "No tools registered".to_string(),
                 value: "0 tools".to_string(),
-                description: "The connected runtime returned an empty tool registry."
-                    .to_string(),
+                description: "The connected runtime returned an empty tool registry.".to_string(),
             }
         );
         assert_eq!(modal.dirty_count(), 0);
@@ -3900,9 +3988,7 @@ fn test_skills_settings_require_a_real_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn test_skills_settings_use_active_or_known_sessions_and_parse_output(
-    cx: &mut TestAppContext,
-) {
+fn test_skills_settings_use_active_or_known_sessions_and_parse_output(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
     *state.sessions.lock().unwrap() = vec![
         json!({
@@ -3963,8 +4049,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(
             .fields
             .iter()
             .filter(|field| {
-                field.key() == "desktop.info.skills"
-                    && matches!(field, SettingField::Info { .. })
+                field.key() == "desktop.info.skills" && matches!(field, SettingField::Info { .. })
             })
             .collect::<Vec<_>>();
         assert_eq!(skills.len(), 2);
@@ -4128,23 +4213,25 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
     finish_motion(vc, &view);
     vc.simulate_keystrokes("enter");
     finish_motion(vc, &view);
-    pump_until(vc, &view, "toggle accepted and inventory refreshed", |view| {
-        matches!(
-            &view.shell.active_modal,
-            ActiveModal::Settings(modal)
-                if !modal.busy && matches!(modal.skills, InventoryState::Ready(_))
-        )
-    });
+    pump_until(
+        vc,
+        &view,
+        "toggle accepted and inventory refreshed",
+        |view| {
+            matches!(
+                &view.shell.active_modal,
+                ActiveModal::Settings(modal)
+                    if !modal.busy && matches!(modal.skills, InventoryState::Ready(_))
+            )
+        },
+    );
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open");
         };
         assert_eq!(
             *state.skill_toggles.lock().unwrap(),
-            vec![(
-                "ses_active".to_string(),
-                "disable audit_code".to_string()
-            )]
+            vec![("ses_active".to_string(), "disable audit_code".to_string())]
         );
         // The inventory re-read appended a second /skills request.
         assert_eq!(state.skill_requests.load(Ordering::SeqCst), 2);
@@ -4152,17 +4239,19 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
         let toggled = modal
             .fields
             .iter()
-            .find(|field| {
-                matches!(field, SettingField::Skill { name, .. } if name == "audit_code")
-            })
+            .find(|field| matches!(field, SettingField::Skill { name, .. } if name == "audit_code"))
             .expect("toggled skill stays listed after the refresh");
-        assert!(matches!(toggled, SettingField::Skill { enabled: false, .. }));
+        assert!(matches!(
+            toggled,
+            SettingField::Skill { enabled: false, .. }
+        ));
         assert_eq!(modal.dirty_count(), 0);
     });
 
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
-    *state.skill_toggle_error.lock().unwrap() = Some("Command failed: ledger unavailable".to_string());
+    *state.skill_toggle_error.lock().unwrap() =
+        Some("Command failed: ledger unavailable".to_string());
     click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
     pump_until(vc, &view, "skills load before failing toggle", |view| {
@@ -4479,11 +4568,8 @@ async fn test_model_picker_virtualizes_catalog_and_scrolls_keyboard_selection(
         .collect();
     vc.update(|_window, app| {
         view.update(app, |view, cx| {
-            view.shell.active_modal = ActiveModal::ModelPicker(ModelPickerModal::new(
-                "model-0",
-                "OpenAI",
-                models,
-            ));
+            view.shell.active_modal =
+                ActiveModal::ModelPicker(ModelPickerModal::new("model-0", "OpenAI", models));
             cx.notify();
         });
     });
@@ -4613,7 +4699,10 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
             expected_card_w - card_border,
             home_top.size.width
         );
-        assert_px_close(home_top.left(), px(effective_sidebar_w + if collapsed { 0.0 } else { 1.0 }));
+        assert_px_close(
+            home_top.left(),
+            px(effective_sidebar_w + if collapsed { 0.0 } else { 1.0 }),
+        );
         let nav_controls = [
             vc.debug_bounds("sidebar_toggle").unwrap(),
             vc.debug_bounds("nav_back").unwrap(),
@@ -4637,10 +4726,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
             home[0].card.size.width,
             home_column_width(expected_card_w - card_border),
         );
-        assert_px_close(
-            home[0].halo.size.width,
-            home[0].card.size.width + px(4.0),
-        );
+        assert_px_close(home[0].halo.size.width, home[0].card.size.width + px(4.0));
         assert!(home[0].card.left() >= px(0.0));
         assert!(home[0].card.right() <= px(width));
         assert!(home[0].halo.left() >= px(0.0));
@@ -4719,18 +4805,20 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
 
         let main = vc.debug_bounds("session_main_pane").unwrap();
         let feed = vc.debug_bounds("feed_column").unwrap();
-        let expected_right_sidebar_w =
-            if width >= hex_desktop::ui::RIGHT_SIDEBAR_BREAKPOINT_WIDTH {
-                hex_desktop::ui::RIGHT_SIDEBAR_WIDTH
-            } else {
-                0.0
-            };
+        let expected_right_sidebar_w = if width >= hex_desktop::ui::RIGHT_SIDEBAR_BREAKPOINT_WIDTH {
+            hex_desktop::ui::RIGHT_SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
         assert_px_close(
             main.size.width,
             px(width - effective_sidebar_w - card_inset - card_border - expected_right_sidebar_w),
         );
         assert_px_close(main.left(), px(effective_sidebar_w + card_border_left));
-        assert_px_close(feed.size.width, session_column_width(main.size.width.into()));
+        assert_px_close(
+            feed.size.width,
+            session_column_width(main.size.width.into()),
+        );
         assert!(feed.left() >= main.left() + px(16.0));
         assert!(feed.right() <= main.right() - px(16.0));
         if !collapsed {
@@ -4760,9 +4848,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         for pair in header_actions.windows(2) {
             assert!(pair[0].right() <= pair[1].left() + px(0.5));
         }
-        assert!(
-            header_actions.last().unwrap().right() <= px(width) - px(card_inset) - px(8.0)
-        );
+        assert!(header_actions.last().unwrap().right() <= px(width) - px(card_inset) - px(8.0));
 
         let attach = vc.debug_bounds("composer_attach").unwrap();
         let send = vc.debug_bounds("composer_send").unwrap();
@@ -4793,14 +4879,26 @@ async fn test_undo_redo_actions_restore_composer_and_modal_text(cx: &mut TestApp
     vc.dispatch_action(Undo);
     assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "");
     vc.dispatch_action(Redo);
-    assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "draft");
+    assert_eq!(
+        snap(vc, &view, |view| view.composer_text().to_string()),
+        "draft"
+    );
 
     vc.simulate_keystrokes("backspace");
-    assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "draf");
+    assert_eq!(
+        snap(vc, &view, |view| view.composer_text().to_string()),
+        "draf"
+    );
     vc.simulate_keystrokes("cmd-z");
-    assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "draft");
+    assert_eq!(
+        snap(vc, &view, |view| view.composer_text().to_string()),
+        "draft"
+    );
     vc.simulate_keystrokes("cmd-shift-z");
-    assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "draf");
+    assert_eq!(
+        snap(vc, &view, |view| view.composer_text().to_string()),
+        "draf"
+    );
 
     vc.simulate_keystrokes("cmd-k");
     vc.simulate_input("settings");
@@ -4820,7 +4918,10 @@ async fn test_undo_redo_actions_restore_composer_and_modal_text(cx: &mut TestApp
     });
     vc.simulate_keystrokes("escape");
     vc.dispatch_action(Undo);
-    assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "draft");
+    assert_eq!(
+        snap(vc, &view, |view| view.composer_text().to_string()),
+        "draft"
+    );
 
     let mut settings = SettingsModal::default();
     settings.fields.insert(
@@ -4918,7 +5019,10 @@ async fn test_undo_redo_actions_restore_composer_and_modal_text(cx: &mut TestApp
         };
         assert_eq!(value, "geminxix");
     });
-    assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "draft");
+    assert_eq!(
+        snap(vc, &view, |view| view.composer_text().to_string()),
+        "draft"
+    );
 
     vc.simulate_keystrokes("end");
     vc.update(|window, app| {
@@ -4960,7 +5064,10 @@ async fn test_undo_redo_actions_restore_composer_and_modal_text(cx: &mut TestApp
         assert_eq!(value, "geminxix");
     });
     vc.dispatch_action(Redo);
-    assert_eq!(snap(vc, &view, |view| view.composer_text().to_string()), "draft");
+    assert_eq!(
+        snap(vc, &view, |view| view.composer_text().to_string()),
+        "draft"
+    );
 }
 
 #[gpui::test]
@@ -4976,9 +5083,7 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
     pump_until(vc, &view, "settled streaming response", |v| {
         !v.shell.composer.is_streaming
             && last_assistant(v).is_some_and(|a| {
-                !a.is_streaming
-                    && a.content.contains("Hello world")
-                    && !a.tool_calls.is_empty()
+                !a.is_streaming && a.content.contains("Hello world") && !a.tool_calls.is_empty()
             })
     });
     let _ = rt;
@@ -4986,23 +5091,26 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
     vc.update(|_window, app| {
         view.update(app, |view, cx| {
             view.shell.feed.messages.clear();
-            view.shell.feed.messages.push(Rc::new(MessageItem::Assistant(
-                AssistantMessageView::new("msg_disclosures", "Working on it")
-                    .with_reasoning(
-                        ThinkingDisclosure::new("Inspect the request and choose a tool")
-                            .with_generating(true),
-                    )
-                    .with_tool_call(
-                        ToolCallCard::new(
-                            "tc_disclosures",
-                            "read_file",
-                            r#"{"path":"src/main.rs"}"#,
+            view.shell
+                .feed
+                .messages
+                .push(Rc::new(MessageItem::Assistant(
+                    AssistantMessageView::new("msg_disclosures", "Working on it")
+                        .with_reasoning(
+                            ThinkingDisclosure::new("Inspect the request and choose a tool")
+                                .with_generating(true),
                         )
-                        .with_output("fn main() {}")
-                        .with_duration(12),
-                    )
-                    .with_streaming(true),
-            )));
+                        .with_tool_call(
+                            ToolCallCard::new(
+                                "tc_disclosures",
+                                "read_file",
+                                r#"{"path":"src/main.rs"}"#,
+                            )
+                            .with_output("fn main() {}")
+                            .with_duration(12),
+                        )
+                        .with_streaming(true),
+                )));
             cx.notify();
         });
     });
@@ -5038,15 +5146,13 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
         assert!(!view.read(app).shell.feed.messages.is_empty());
         let assistant = last_assistant(view.read(app)).unwrap();
         assert!(!assistant.work_expanded);
-        assert!(
-            !hex_desktop::ui::motion::RevealMotion::for_identity(
-                view.entity_id(),
-                "work_reveal",
-                "work_msg_disclosures"
-            )
-            .values(app)
-            .is_visible()
-        );
+        assert!(!hex_desktop::ui::motion::RevealMotion::for_identity(
+            view.entity_id(),
+            "work_reveal",
+            "work_msg_disclosures"
+        )
+        .values(app)
+        .is_visible());
     });
 
     click_debug_element(vc, "work_group_msg_disclosures");
@@ -5054,15 +5160,13 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
     vc.read(|app| {
         let assistant = last_assistant(view.read(app)).unwrap();
         assert!(assistant.work_expanded);
-        assert!(
-            hex_desktop::ui::motion::RevealMotion::for_identity(
-                view.entity_id(),
-                "work_reveal",
-                "work_msg_disclosures"
-            )
-            .values(app)
-            .is_visible()
-        );
+        assert!(hex_desktop::ui::motion::RevealMotion::for_identity(
+            view.entity_id(),
+            "work_reveal",
+            "work_msg_disclosures"
+        )
+        .values(app)
+        .is_visible());
     });
     assert!(vc.debug_bounds("work_tool_tc_disclosures").is_some());
 }
@@ -5173,10 +5277,11 @@ async fn test_phase3_markdown_links_payload_copy_and_approval_risk(cx: &mut Test
     let wide_line = "x".repeat(500);
     let mut wide_tool = ToolCallCard::new("tc_wide", "read_file", r#"{"path":"README.md"}"#)
         .with_details_expanded(true)
-        .with_output(format!(r#"{{"ok": true, "path": "README.md", "content": "{wide_line}"}}"#));
+        .with_output(format!(
+            r#"{{"ok": true, "path": "README.md", "content": "{wide_line}"}}"#
+        ));
     wide_tool.output_expanded = true;
-    let wide_assistant = AssistantMessageView::new("msg_wide", "Done.")
-        .with_tool_call(wide_tool);
+    let wide_assistant = AssistantMessageView::new("msg_wide", "Done.").with_tool_call(wide_tool);
     vc.update(|_window, app| {
         view.update(app, |view, cx| {
             view.shell.feed.messages.clear();
@@ -5210,7 +5315,10 @@ async fn test_phase3_markdown_links_payload_copy_and_approval_risk(cx: &mut Test
 async fn test_modal_enter_is_single_step_and_isolated(cx: &mut TestAppContext) {
     let (_rt, view, vc) = launch_connected_chat(cx);
     vc.simulate_input("keep draft");
-    assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "keep draft");
+    assert_eq!(
+        snap(vc, &view, |v| v.composer_text().to_string()),
+        "keep draft"
+    );
     vc.update(|_window, app| {
         view.update(app, |view, cx| {
             view.shell.active_modal = ActiveModal::SessionAction(SessionActionModal::open_menu(
@@ -5425,7 +5533,12 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
     click_debug_element(vc, "effort_opt_high");
     finish_motion(vc, &view);
     assert_eq!(
-        snap(vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
+        snap(vc, &view, |v| v
+            .shell
+            .composer
+            .model_pill
+            .reasoning_effort
+            .clone()),
         "high"
     );
 
@@ -5439,7 +5552,12 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
     vc.simulate_mouse_up(low_center, MouseButton::Left, Modifiers::none());
     finish_motion(vc, &view);
     assert_eq!(
-        snap(vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
+        snap(vc, &view, |v| v
+            .shell
+            .composer
+            .model_pill
+            .reasoning_effort
+            .clone()),
         "low"
     );
 
@@ -5455,7 +5573,9 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
     vc.update(|_window, app| {
         view.update(app, |view, cx| {
             for i in 0..20 {
-                view.shell.feed.add_assistant_message(format!("Message {i}\n\nLine 2\n\nLine 3"));
+                view.shell
+                    .feed
+                    .add_assistant_message(format!("Message {i}\n\nLine 2\n\nLine 3"));
             }
             cx.notify();
         });
@@ -5606,9 +5726,7 @@ async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut
     vc.update(|_, cx| {
         view.update(cx, |view, cx| {
             view.shell.sidebar.has_active_project = true;
-            view.shell
-                .sidebar
-                .set_workspace("Hex-App", "app-polish");
+            view.shell.sidebar.set_workspace("Hex-App", "app-polish");
             cx.notify();
         });
     });
@@ -5626,19 +5744,14 @@ async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut
     clear_glow_probe(vc);
     let dock_cards = glow_paints(vc, &view);
     assert_eq!(dock_cards.len(), 1, "one Home composer behind the dock");
-    assert_px_close(
-        dock.size.width,
-        dock_cards[0].card.size.width - px(48.0),
-    );
+    assert_px_close(dock.size.width, dock_cards[0].card.size.width - px(48.0));
     assert!(branch.left() > project.right());
     assert_px_close(project.center().y, branch.center().y);
     assert!(vc.debug_bounds("home_dock_ab_selector").is_none());
 }
 
 #[gpui::test]
-async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
-    cx: &mut TestAppContext,
-) {
+async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(cx: &mut TestAppContext) {
     let (_rt, view, vc) = launch_connected_chat(cx);
     let nb_tmp = tempfile::TempDir::new().unwrap();
     let work_proj_tmp = tempfile::TempDir::new().unwrap();
@@ -5654,8 +5767,12 @@ async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
     finish_motion(vc, &view);
 
     // 1. Notebooks row renders strictly above Teams in the sidebar.
-    let nb_btn = vc.debug_bounds("feature_notebooks").expect("Notebooks row rendered");
-    let teams_btn = vc.debug_bounds("feature_teams").expect("Teams row rendered");
+    let nb_btn = vc
+        .debug_bounds("feature_notebooks")
+        .expect("Notebooks row rendered");
+    let teams_btn = vc
+        .debug_bounds("feature_teams")
+        .expect("Teams row rendered");
     assert!(
         nb_btn.bottom() <= teams_btn.top() + px(0.5),
         "Notebooks ({nb_btn:?}) must sit above Teams ({teams_btn:?})"
@@ -5665,9 +5782,13 @@ async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
     click_debug_element(vc, "feature_notebooks");
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| v.shell.sidebar.notebooks_active));
-    let sources_b = vc.debug_bounds("nb_sources_pane").expect("Sources pane rendered");
+    let sources_b = vc
+        .debug_bounds("nb_sources_pane")
+        .expect("Sources pane rendered");
     let chat_b = vc.debug_bounds("nb_chat_pane").expect("Chat pane rendered");
-    let studio_b = vc.debug_bounds("nb_studio_pane").expect("Studio pane rendered");
+    let studio_b = vc
+        .debug_bounds("nb_studio_pane")
+        .expect("Studio pane rendered");
     assert!(sources_b.right() <= chat_b.left() + px(0.5));
     assert!(chat_b.right() <= studio_b.left() + px(0.5));
     assert!(nb_tmp.path().join("index.json").is_file());
@@ -5690,9 +5811,7 @@ async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(
 }
 
 #[gpui::test]
-async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
-    cx: &mut TestAppContext,
-) {
+async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
     let nb_tmp = tempfile::TempDir::new().unwrap();
     vc.simulate_resize(size(px(1440.0), px(900.0)));
@@ -5724,10 +5843,7 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
     });
     click_debug_element(vc, "nb_submit_paste");
     finish_motion(vc, &view);
-    assert_eq!(
-        snap(vc, &view, |v| v.notebook_sources_len_for_test()),
-        1
-    );
+    assert_eq!(snap(vc, &view, |v| v.notebook_sources_len_for_test()), 1);
 
     // 2. Ask a grounded question -> creates hidden Notebook ACP session, sends Plan prompt with [1] context.
     vc.update(|_, app| {
@@ -5760,7 +5876,9 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
         .session_list
         .sessions
         .iter()
-        .all(|s| Some(s.id.as_str()) != v.notebook_acp_session_id_for_test())));
+        .all(
+            |s| Some(s.id.as_str()) != v.notebook_acp_session_id_for_test()
+        )));
 
     // 3. Clicking citation chip opens Source Inspector & Save to Note adds a Studio note.
     let turn_id = snap(vc, &view, |v| v.last_notebook_turn_id_for_test().unwrap());
@@ -5793,10 +5911,7 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
     });
     click_dynamic_debug_element(vc, format!("nb_cell_savesrc_{cell_id}"));
     finish_motion(vc, &view);
-    assert_eq!(
-        snap(vc, &view, |v| v.notebook_sources_len_for_test()),
-        2
-    );
+    assert_eq!(snap(vc, &view, |v| v.notebook_sources_len_for_test()), 2);
 
     // 5. Switching work projects never resets/reloads Notebooks or writes .hex/notebooks into project folders.
     let nb_id_before = snap(vc, &view, |v| v.active_notebook_id_for_test().unwrap());
@@ -5814,10 +5929,7 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(
         snap(vc, &view, |v| v.active_notebook_id_for_test().unwrap()),
         nb_id_before
     );
-    assert_eq!(
-        snap(vc, &view, |v| v.notebook_sources_len_for_test()),
-        2
-    );
+    assert_eq!(snap(vc, &view, |v| v.notebook_sources_len_for_test()), 2);
     assert_eq!(snap(vc, &view, |v| v.notebook_turns_len_for_test()), 2);
     assert_eq!(snap(vc, &view, |v| v.notebook_notes_len_for_test()), 1);
     assert!(!proj_a.path().join(".hex").exists());
@@ -5937,7 +6049,9 @@ async fn test_cloud_tasks_page_submits_and_cancels(cx: &mut TestAppContext) {
     finish_motion(vc, &view);
 
     // 1. Tasks row sits below Extensions in the sidebar.
-    let ext_btn = vc.debug_bounds("feature_extensions").expect("Extensions row");
+    let ext_btn = vc
+        .debug_bounds("feature_extensions")
+        .expect("Extensions row");
     let tasks_btn = vc.debug_bounds("feature_tasks").expect("Tasks row");
     assert!(
         ext_btn.bottom() <= tasks_btn.top() + px(0.5),
@@ -6033,12 +6147,18 @@ async fn test_cloud_tasks_page_submits_and_cancels(cx: &mut TestAppContext) {
     });
     finish_motion(vc, &view);
     let submitted = state.cloud_task_submits.lock().unwrap().clone();
-    assert_eq!(submitted[0]["encryptedPayloadRef"], json!("r2://hex/quest.bin"));
+    assert_eq!(
+        submitted[0]["encryptedPayloadRef"],
+        json!("r2://hex/quest.bin")
+    );
     assert_eq!(submitted[0]["priority"], json!("batch"));
     assert_eq!(submitted[0]["maxWallSeconds"], json!(1800));
     assert_eq!(submitted[0]["maxTokens"], json!(500_000));
     assert_eq!(submitted[0]["allowNetwork"], json!(true));
-    assert!(snap(vc, &view, |v| v.cloud_tasks_for_test().draft.is_none()));
+    assert!(snap(vc, &view, |v| v
+        .cloud_tasks_for_test()
+        .draft
+        .is_none()));
     assert!(vc.debug_bounds("task_row_tsk_mock_1").is_some());
 
     // 6. Cancelling asks for confirmation, then requests cancellation.
@@ -6118,8 +6238,7 @@ async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppCont
     finish_motion(vc, &view);
     click_debug_element(vc, "changes_commit");
     pump_until(vc, &view, "commit lands", |view| {
-        matches!(view.shell.active_modal, ActiveModal::None)
-            && has_notice(view, "Committed ")
+        matches!(view.shell.active_modal, ActiveModal::None) && has_notice(view, "Committed ")
     });
 
     let log = git(&["log", "--format=%s"]);
@@ -6187,7 +6306,9 @@ async fn test_checkpoints_capture_and_restore_working_tree(cx: &mut TestAppConte
     click_debug_element(vc, "checkpoint_row_0");
     finish_motion(vc, &view);
     click_debug_element(vc, "checkpoint_row_0");
-    pump_until(vc, &view, "restore lands", |view| has_notice(view, "Restored workspace"));
+    pump_until(vc, &view, "restore lands", |view| {
+        has_notice(view, "Restored workspace")
+    });
 
     assert_eq!(
         std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
@@ -6240,9 +6361,12 @@ fn test_settings_model_dropdown_discard_and_close_button(cx: &mut TestAppContext
 
     click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
-    pump_until(vc, &view, "connected settings load", |view| {
-        matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if !modal.load_failed && modal.revision.is_some())
-    });
+    pump_until(
+        vc,
+        &view,
+        "connected settings load",
+        |view| matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if !modal.load_failed && modal.revision.is_some()),
+    );
     vc.update(|_, app| {
         view.update(app, |view, cx| {
             if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
@@ -6306,9 +6430,12 @@ fn test_settings_dropdown_scroll_does_not_scroll_settings_list(cx: &mut TestAppC
 
     click_debug_element(vc, "sidebar_settings_gear");
     finish_motion(vc, &view);
-    pump_until(vc, &view, "connected settings load", |view| {
-        matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if !modal.load_failed && modal.revision.is_some())
-    });
+    pump_until(
+        vc,
+        &view,
+        "connected settings load",
+        |view| matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if !modal.load_failed && modal.revision.is_some()),
+    );
 
     vc.update(|_, app| {
         view.update(app, |view, cx| {
@@ -6368,7 +6495,10 @@ fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mu
     let rail = vc
         .debug_bounds("persistent_icon_rail")
         .expect("rail rendered on chats page");
-    assert_eq!(rail.size.width, px(hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH));
+    assert_eq!(
+        rail.size.width,
+        px(hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH)
+    );
     let chat_drawer = vc
         .debug_bounds("animated_sidebar")
         .expect("chat drawer rendered on chats page");
@@ -6381,7 +6511,10 @@ fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mu
     let rail_only = vc
         .debug_bounds("persistent_icon_rail")
         .expect("rail rendered on extensions page");
-    assert_eq!(rail_only.size.width, px(hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH));
+    assert_eq!(
+        rail_only.size.width,
+        px(hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH)
+    );
     assert_px_close(
         vc.debug_bounds("main_surface_card").unwrap().left(),
         rail_only.right(),
@@ -6414,21 +6547,32 @@ fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mu
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         assert_eq!(
-            view.shell.sidebar.folder_open_progress.get("/tmp/Hex-App").copied(),
+            view.shell
+                .sidebar
+                .folder_open_progress
+                .get("/tmp/Hex-App")
+                .copied(),
             Some(1.0)
         );
     });
 
     vc.update(|_, app| {
         view.update(app, |view, cx| {
-            view.shell.sidebar.collapsed_projects.insert("/tmp/Hex-App".into());
+            view.shell
+                .sidebar
+                .collapsed_projects
+                .insert("/tmp/Hex-App".into());
             cx.notify();
         });
     });
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         assert_eq!(
-            view.shell.sidebar.folder_open_progress.get("/tmp/Hex-App").copied(),
+            view.shell
+                .sidebar
+                .folder_open_progress
+                .get("/tmp/Hex-App")
+                .copied(),
             Some(0.0)
         );
     });

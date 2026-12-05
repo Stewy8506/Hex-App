@@ -7,9 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use acp_client::transport::{
-    read_frames, spawn_agent, write_frame, Bus, StderrTail,
-};
+use acp_client::transport::{read_frames, spawn_agent, write_frame, Bus, StderrTail};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -263,9 +261,7 @@ impl CodexClient {
         &self,
         params: ThreadStartParams,
     ) -> Result<ThreadStartResponse, CodexError> {
-        let value = self
-            .request(METHOD_THREAD_START, params.to_json())
-            .await?;
+        let value = self.request(METHOD_THREAD_START, params.to_json()).await?;
         ThreadStartResponse::parse(&value).ok_or_else(|| {
             CodexError::InvalidResponse("thread/start returned no thread id".to_string())
         })
@@ -381,8 +377,13 @@ fn close_inner(inner: &Arc<Inner>) {
     if inner.is_closed.swap(true, Ordering::SeqCst) {
         return;
     }
-    let pending: Vec<oneshot::Sender<Result<Value, CodexError>>> =
-        inner.pending.lock().unwrap().drain().map(|(_, tx)| tx).collect();
+    let pending: Vec<oneshot::Sender<Result<Value, CodexError>>> = inner
+        .pending
+        .lock()
+        .unwrap()
+        .drain()
+        .map(|(_, tx)| tx)
+        .collect();
     for tx in pending {
         let _ = tx.send(Err(CodexError::Closed));
     }
@@ -390,7 +391,10 @@ fn close_inner(inner: &Arc<Inner>) {
 }
 
 fn dispatch_frame(inner: &Arc<Inner>, value: Value) {
-    let method = value.get("method").and_then(Value::as_str).map(str::to_string);
+    let method = value
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     match (method, value.get("id")) {
         (Some(method), Some(id)) => {
             let Some(request_id) = id.as_u64() else {
@@ -555,11 +559,8 @@ mod tests {
         let (server_read, client_write) = tokio::io::duplex(4096);
         drop(server_read);
         drop(server_write);
-        let client = CodexClient::from_streams(
-            client_read,
-            client_write,
-            CodexClientConfig::default(),
-        );
+        let client =
+            CodexClient::from_streams(client_read, client_write, CodexClientConfig::default());
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(client.is_closed());
         assert!(client.initialize().await.is_err());
@@ -568,7 +569,10 @@ mod tests {
     #[test]
     fn approval_decisions_use_the_codex_vocabulary() {
         assert_eq!(ApprovalDecision::Accept.as_str(), "accept");
-        assert_eq!(ApprovalDecision::AcceptForSession.as_str(), "acceptForSession");
+        assert_eq!(
+            ApprovalDecision::AcceptForSession.as_str(),
+            "acceptForSession"
+        );
         assert_eq!(ApprovalDecision::Decline.as_str(), "decline");
         assert_eq!(ApprovalDecision::Cancel.as_str(), "cancel");
     }

@@ -3,7 +3,10 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use gpui::{div, px, App, Div, EntityId, Hsla, InteractiveElement, MouseButton, ParentElement, Styled, Window};
+use gpui::{
+    div, px, App, Div, EntityId, Hsla, InteractiveElement, MouseButton, ParentElement, Styled,
+    Window,
+};
 
 use super::lerp::lerp_hsla;
 use super::system::{MotionSystem, SpringKey};
@@ -110,11 +113,7 @@ impl RevealMotion {
                 }
             })
             .child(body);
-        let mut clip = div()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .opacity(opacity);
+        let mut clip = div().w_full().min_w_0().overflow_hidden().opacity(opacity);
         if let Some(h) = values.measured_height {
             if spatial < 0.999 {
                 clip = clip.h(px((h * spatial).max(0.0)));

@@ -34,18 +34,13 @@ pub use agent_picker::{
 };
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
 pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
-pub use create_project::{CreateProjectAction, CreateProjectActionHandler, CreateProjectModal};
-pub use project_picker::{
-    ProjectAction, ProjectActionHandler, ProjectPickerModal, ProjectPickerRow,
-    PROJECT_PICKER_WIDTH,
-};
 pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
 pub use checkpoints::{
     CheckpointsHandler, CheckpointsInteraction, CheckpointsKey, CheckpointsModal,
 };
+pub use create_project::{CreateProjectAction, CreateProjectActionHandler, CreateProjectModal};
 pub use extensions::{
-    ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ExtensionsTab,
-    EXTENSIONS_CARD_WIDTH,
+    ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ExtensionsTab, EXTENSIONS_CARD_WIDTH,
 };
 pub use model_picker::{
     ModelEntry, ModelPickerActions, ModelPickerModal, ModelRetryHandler, ModelSelectHandler,
@@ -54,6 +49,9 @@ pub use palette::{CommandPaletteModal, PaletteAction, PaletteItem};
 pub use processes::{
     ProcessEntry, ProcessState, ProcessesHandler, ProcessesInteraction, ProcessesKey,
     ProcessesModal,
+};
+pub use project_picker::{
+    ProjectAction, ProjectActionHandler, ProjectPickerModal, ProjectPickerRow, PROJECT_PICKER_WIDTH,
 };
 pub use quick_ask::{
     QuickAskAnswer, QuickAskHandler, QuickAskInteraction, QuickAskKey, QuickAskModal, QuickAskPhase,
@@ -67,10 +65,10 @@ pub use settings::{
     SettingsSection,
 };
 
-use gpui::prelude::FluentBuilder;
-use gpui::*;
 use crate::theme::HermesTheme;
 use crate::ui::motion::{MotionSystem, SpringKey, SNAPPY};
+use gpui::prelude::FluentBuilder;
+use gpui::*;
 
 /// Active modal state within the application cockpit.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -333,9 +331,7 @@ pub fn render_modal_container(
                         .justify_center()
                         .child(
                             div()
-                                .id(SharedString::from(format!(
-                                    "modal_card_scroll_{instance}"
-                                )))
+                                .id(SharedString::from(format!("modal_card_scroll_{instance}")))
                                 .debug_selector(|| "modal_card_scroll".to_string())
                                 .max_h(max_height)
                                 .max_w_full()
@@ -454,7 +450,9 @@ pub fn render_top_popover_container(
     let scrim_progress = scrim_progress.clamp(0.0, 1.0);
 
     let mut backdrop = div()
-        .id(SharedString::from(format!("top_popover_backdrop_{instance}")))
+        .id(SharedString::from(format!(
+            "top_popover_backdrop_{instance}"
+        )))
         .debug_selector(|| "top_popover_backdrop".to_string())
         .absolute()
         .inset_0()
@@ -509,13 +507,7 @@ pub fn modal_hover<T: Styled + StatefulInteractiveElement>(
     let t = MotionSystem::value_or(motion.cx, key, 0.0).clamp(0.0, 1.0);
     row.bg(lerp_color(idle, hovered, t))
         .on_hover(move |hovered, window, cx| {
-            MotionSystem::set_target(
-                window,
-                cx,
-                key,
-                if *hovered { 1.0 } else { 0.0 },
-                SNAPPY,
-            );
+            MotionSystem::set_target(window, cx, key, if *hovered { 1.0 } else { 0.0 }, SNAPPY);
         })
 }
 
@@ -555,11 +547,7 @@ pub fn render_about_with_context(
                         .items_center()
                         .justify_center()
                         .overflow_hidden()
-                        .child(
-                            img("branding/AppIcon.png")
-                                .size(px(44.0))
-                                .rounded(px(10.0)),
-                        ),
+                        .child(img("branding/AppIcon.png").size(px(44.0)).rounded(px(10.0))),
                 )
                 .child(
                     div()
@@ -606,11 +594,7 @@ pub fn render_about_with_context(
                     c.child(format!("Runtime      {ver}"))
                 })
                 .when_some(workspace, |c, ws| {
-                    c.child(
-                        div()
-                            .truncate()
-                            .child(format!("Project      {ws}")),
-                    )
+                    c.child(div().truncate().child(format!("Project      {ws}")))
                 }),
         )
         .child(
@@ -624,8 +608,7 @@ pub fn render_about_with_context(
 }
 
 /// Callback for [`render_close_confirm`]: `true` to stop active work and proceed, `false` to cancel.
-pub type CloseConfirmHandler =
-    std::rc::Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
+pub type CloseConfirmHandler = std::rc::Rc<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
 
 /// Renders the [`ActiveModal::ConfirmClose`] confirmation card.
 pub fn render_close_confirm(
@@ -917,8 +900,8 @@ pub fn render_shortcuts_modal(
 #[cfg(test)]
 mod tests {
     // gpui re-exports a `test` macro that shadows the built-in attribute.
-    use core::prelude::v1::test;
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn test_modal_container_tokens() {

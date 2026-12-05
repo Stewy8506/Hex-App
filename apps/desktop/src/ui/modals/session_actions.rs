@@ -38,9 +38,8 @@ pub enum SessionActionInteraction {
     CancelDelete,
 }
 
-pub type SessionActionHandler = std::rc::Rc<
-    dyn Fn(SessionActionInteraction, &ClickEvent, &mut Window, &mut App),
->;
+pub type SessionActionHandler =
+    std::rc::Rc<dyn Fn(SessionActionInteraction, &ClickEvent, &mut Window, &mut App)>;
 
 const MENU: [SessionMenuAction; 5] = [
     SessionMenuAction::Rename,
@@ -173,14 +172,22 @@ impl SessionActionModal {
         if self.busy || !matches!(self.mode, SessionActionMode::Rename) {
             return;
         }
-        text_backspace(&mut self.draft, &mut self.draft_cursor, &mut self.draft_anchor);
+        text_backspace(
+            &mut self.draft,
+            &mut self.draft_cursor,
+            &mut self.draft_anchor,
+        );
     }
 
     pub fn delete(&mut self) {
         if self.busy || !matches!(self.mode, SessionActionMode::Rename) {
             return;
         }
-        text_delete(&mut self.draft, &mut self.draft_cursor, &mut self.draft_anchor);
+        text_delete(
+            &mut self.draft,
+            &mut self.draft_cursor,
+            &mut self.draft_anchor,
+        );
     }
 
     pub fn move_cursor(&mut self, delta: isize, selecting: bool) {
@@ -446,40 +453,39 @@ impl SessionActionModal {
                     let is_selected = *selected == index;
                     let label = self.menu_label(*action);
                     let mut row = div()
-                            .id(SharedString::from(format!("session_menu_{}", index)))
-                            .debug_selector(move || format!("session_menu_{index}"))
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .on_click({
-                                let on_action = on_action.clone();
-                                move |event, window, cx| {
-                                    on_action(
-                                        SessionActionInteraction::Choose(*action),
-                                        event,
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            })
-                            .when(is_selected, |c| c.bg(theme.mockup_hover))
-                            .when(!is_selected, |c| c.hover(|s| s.bg(theme.mockup_hover)))
-                            .text_size(px(MockupTypeScale::BASE_SIZE))
-                            .when(is_selected, |c| c.text_color(theme.mockup_text))
-                            .when(!is_selected, |c| {
-                                c.text_color(theme.mockup_session_inactive)
-                            })
-                            .when(
-                                *action == SessionMenuAction::Delete,
-                                |c| c.text_color(theme.rose_fg()),
-                            )
-                            .child(label);
+                        .id(SharedString::from(format!("session_menu_{}", index)))
+                        .debug_selector(move || format!("session_menu_{index}"))
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .on_click({
+                            let on_action = on_action.clone();
+                            move |event, window, cx| {
+                                on_action(
+                                    SessionActionInteraction::Choose(*action),
+                                    event,
+                                    window,
+                                    cx,
+                                )
+                            }
+                        })
+                        .when(is_selected, |c| c.bg(theme.mockup_hover))
+                        .when(!is_selected, |c| c.hover(|s| s.bg(theme.mockup_hover)))
+                        .text_size(px(MockupTypeScale::BASE_SIZE))
+                        .when(is_selected, |c| c.text_color(theme.mockup_text))
+                        .when(!is_selected, |c| {
+                            c.text_color(theme.mockup_session_inactive)
+                        })
+                        .when(*action == SessionMenuAction::Delete, |c| {
+                            c.text_color(theme.rose_fg())
+                        })
+                        .child(label);
                     if is_selected {
                         row = modal_press(row, MENU_PRESS_KEYS[index], motion);
                     }
@@ -775,7 +781,8 @@ impl SessionSearchModal {
                     .child("No chats match this search."),
             );
         } else {
-            let sessions: Vec<SessionItem> = results.iter().map(|session| (*session).clone()).collect();
+            let sessions: Vec<SessionItem> =
+                results.iter().map(|session| (*session).clone()).collect();
             let selected = self.selected;
             let scroll_handle = self.scroll_handle.clone();
             let theme = theme.clone();
@@ -849,9 +856,13 @@ fn render_search_row(
         .cursor_pointer()
         .text_size(px(MockupTypeScale::BASE_SIZE))
         .when(selected, |this| this.bg(theme.mockup_hover))
-        .when(!selected, |this| this.hover(|this| this.bg(theme.mockup_hover)))
+        .when(!selected, |this| {
+            this.hover(|this| this.bg(theme.mockup_hover))
+        })
         .when(selected, |this| this.text_color(theme.mockup_text))
-        .when(!selected, |this| this.text_color(theme.mockup_session_inactive))
+        .when(!selected, |this| {
+            this.text_color(theme.mockup_session_inactive)
+        })
         .on_click(move |event, window, cx| on_open(on_open_id.clone(), event, window, cx))
         .child(
             div()
@@ -861,12 +872,7 @@ fn render_search_row(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(session.title.clone()),
-                )
+                .child(div().min_w_0().truncate().child(session.title.clone()))
                 .when(session.has_draft, |el| {
                     el.child(
                         div()
@@ -916,7 +922,10 @@ mod tests {
     #[test]
     fn test_menu_navigation_and_outcomes() {
         let mut modal = menu_modal();
-        assert!(matches!(modal.mode, SessionActionMode::Menu { selected: 0 }));
+        assert!(matches!(
+            modal.mode,
+            SessionActionMode::Menu { selected: 0 }
+        ));
 
         // Rename entry switches to the draft mode pre-filled with the title.
         modal.handle_key("enter");
@@ -955,7 +964,10 @@ mod tests {
         }
         modal.handle_key("enter");
         assert!(matches!(modal.mode, SessionActionMode::DeleteConfirm));
-        assert_eq!(modal.handle_key("enter"), Some(SessionActionOutcome::Delete));
+        assert_eq!(
+            modal.handle_key("enter"),
+            Some(SessionActionOutcome::Delete)
+        );
     }
 
     #[test]

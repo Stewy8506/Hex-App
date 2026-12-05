@@ -45,7 +45,10 @@ impl std::fmt::Debug for HarnessRegistry {
         f.debug_struct("HarnessRegistry")
             .field("instances", &self.instances.keys().collect::<Vec<_>>())
             .field("active", &self.active)
-            .field("sessions", &self.catalog.lock().map(|c| c.len()).unwrap_or(0))
+            .field(
+                "sessions",
+                &self.catalog.lock().map(|c| c.len()).unwrap_or(0),
+            )
             .finish()
     }
 }
@@ -54,8 +57,7 @@ impl HarnessRegistry {
     /// Registry seeded with the built-in HEX Agent adapter, persisting the
     /// catalog beside `preferences.json`.
     pub fn new(bridge: crate::acp_bridge::AcpBridge) -> Self {
-        let path = crate::preferences::default_config_dir()
-            .map(|dir| default_catalog_path(&dir));
+        let path = crate::preferences::default_config_dir().map(|dir| default_catalog_path(&dir));
         Self::with_catalog_path(bridge, path)
     }
 
@@ -125,7 +127,11 @@ impl HarnessRegistry {
             .discovery
             .iter()
             .filter(|candidate| candidate.available)
-            .filter(|candidate| !self.instances.contains_key(&HarnessInstanceId::new(&candidate.id)))
+            .filter(|candidate| {
+                !self
+                    .instances
+                    .contains_key(&HarnessInstanceId::new(&candidate.id))
+            })
             .cloned()
             .collect();
         for candidate in missing {
@@ -192,10 +198,7 @@ impl HarnessRegistry {
         self.instances.values().cloned().collect()
     }
 
-    pub fn adapter_for_instance(
-        &self,
-        id: &HarnessInstanceId,
-    ) -> Option<Arc<dyn HarnessAdapter>> {
+    pub fn adapter_for_instance(&self, id: &HarnessInstanceId) -> Option<Arc<dyn HarnessAdapter>> {
         self.instances.get(id).cloned()
     }
 
@@ -464,13 +467,19 @@ impl HarnessRegistry {
     }
 
     pub fn session_count(&self) -> usize {
-        self.catalog.lock().map(|catalog| catalog.len()).unwrap_or(0)
+        self.catalog
+            .lock()
+            .map(|catalog| catalog.len())
+            .unwrap_or(0)
     }
 
     /// Last catalog persistence failure, surfaced in diagnostics instead of
     /// being swallowed.
     pub fn catalog_error(&self) -> Option<String> {
-        self.catalog_error.lock().ok().and_then(|error| error.clone())
+        self.catalog_error
+            .lock()
+            .ok()
+            .and_then(|error| error.clone())
     }
 
     fn persist(&self) {
@@ -554,8 +563,15 @@ mod tests {
     fn unknown_sessions_route_to_hex() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(&dir);
-        assert_eq!(registry.adapter_for_session("ses_missing").kind(), HarnessKind::Hex);
-        assert!(registry.capabilities_for_session("ses_missing").clarification);
+        assert_eq!(
+            registry.adapter_for_session("ses_missing").kind(),
+            HarnessKind::Hex
+        );
+        assert!(
+            registry
+                .capabilities_for_session("ses_missing")
+                .clarification
+        );
         assert!(!registry.can_resume("ses_missing"));
     }
 

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::thread;
 
 use hex_harness::{
-    atomic_write, HarnessEvent, HarnessEventBus, HarnessInstanceId, HarnessKind,
-    SessionCatalog, DEFAULT_EVENT_HIGH_WATERMARK,
+    atomic_write, HarnessEvent, HarnessEventBus, HarnessInstanceId, HarnessKind, SessionCatalog,
+    DEFAULT_EVENT_HIGH_WATERMARK,
 };
 use tempfile::tempdir;
 

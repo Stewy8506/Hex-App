@@ -3,7 +3,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use claude_client::{ClaudeClient, ClaudeClientConfig, ContentBlock, PermissionDecision, ServerEvent};
+use claude_client::{
+    ClaudeClient, ClaudeClientConfig, ContentBlock, PermissionDecision, ServerEvent,
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -188,7 +190,8 @@ fn connect(server: MockCli) -> (ClaudeClient, Arc<Mutex<Log>>) {
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let log = Arc::clone(&server.log);
     tokio::spawn(server.serve(server_read, server_write));
-    let client = ClaudeClient::from_streams(client_read, client_write, ClaudeClientConfig::default());
+    let client =
+        ClaudeClient::from_streams(client_read, client_write, ClaudeClientConfig::default());
     (client, log)
 }
 
@@ -317,7 +320,9 @@ async fn deny_sends_a_denial_without_widening_authority() {
         .unwrap();
     let response = wait_for_frame(&log, |frame| frame["type"] == "control_response").await;
     assert_eq!(response["response"]["response"]["behavior"], "deny");
-    assert!(response["response"]["response"].get("updatedInput").is_none());
+    assert!(response["response"]["response"]
+        .get("updatedInput")
+        .is_none());
     // Unknown ids are refused rather than answered blindly.
     assert!(client
         .respond_permission("perm_unknown", PermissionDecision::Allow)
@@ -330,8 +335,7 @@ async fn interrupt_is_acknowledged_by_the_cli() {
     let (client, log) = connect(MockCli::new());
     // The mock acknowledges the control request, so this only returns on ack.
     client.interrupt().await.unwrap();
-    let frame =
-        wait_for_frame(&log, |frame| frame["request"]["subtype"] == "interrupt").await;
+    let frame = wait_for_frame(&log, |frame| frame["request"]["subtype"] == "interrupt").await;
     assert_eq!(frame["type"], "control_request");
 }
 
@@ -341,10 +345,7 @@ async fn junk_and_unknown_lines_do_not_break_the_stream() {
         let (client_read, mut server_write) = tokio::io::duplex(4096);
         let (_server_read, client_write) = tokio::io::duplex(4096);
         tokio::spawn(async move {
-            server_write
-                .write_all(b"not json at all\n")
-                .await
-                .unwrap();
+            server_write.write_all(b"not json at all\n").await.unwrap();
             server_write
                 .write_all(b"{\"type\":\"mystery\"}\n")
                 .await
@@ -377,7 +378,8 @@ async fn closing_the_transport_fails_writes_and_reports_closed() {
     let (server_read, client_write) = tokio::io::duplex(4096);
     drop(server_read);
     drop(server_write);
-    let client = ClaudeClient::from_streams(client_read, client_write, ClaudeClientConfig::default());
+    let client =
+        ClaudeClient::from_streams(client_read, client_write, ClaudeClientConfig::default());
     let mut closed = client.subscribe_closed();
     tokio::time::timeout(Duration::from_secs(5), closed.recv())
         .await
@@ -391,8 +393,10 @@ async fn closing_the_transport_fails_writes_and_reports_closed() {
 async fn permission_mode_switch_is_a_control_request() {
     let (client, log) = connect(MockCli::new());
     client.set_permission_mode("acceptEdits").await.unwrap();
-    let frame =
-        wait_for_frame(&log, |frame| frame["request"]["subtype"] == "set_permission_mode").await;
+    let frame = wait_for_frame(&log, |frame| {
+        frame["request"]["subtype"] == "set_permission_mode"
+    })
+    .await;
     assert_eq!(frame["request"]["mode"], "acceptEdits");
 }
 
@@ -462,7 +466,8 @@ async fn init_accepts_object_shaped_mcp_servers() {
         server_write.flush().await.unwrap();
         tokio::time::sleep(Duration::from_secs(5)).await;
     });
-    let client = ClaudeClient::from_streams(client_read, client_write, ClaudeClientConfig::default());
+    let client =
+        ClaudeClient::from_streams(client_read, client_write, ClaudeClientConfig::default());
     let mut events = client.subscribe_events();
     let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await

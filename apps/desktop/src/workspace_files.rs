@@ -188,7 +188,10 @@ mod tests {
     #[test]
     fn mention_token_finds_active_at_token() {
         assert_eq!(mention_token("@", 1), Some((0, String::new())));
-        assert_eq!(mention_token("look @src/ui", 12), Some((5, "src/ui".into())));
+        assert_eq!(
+            mention_token("look @src/ui", 12),
+            Some((5, "src/ui".into()))
+        );
         assert_eq!(mention_token("a @x", 4), Some((2, "x".into())));
         // No token once whitespace ends it.
         assert_eq!(mention_token("@x ", 3), None);
@@ -245,6 +248,9 @@ mod tests {
         std::fs::write(root.join("README.md"), "# hi").unwrap();
 
         let files = scan(root);
-        assert_eq!(files, vec!["README.md".to_string(), "src/main.rs".to_string()]);
+        assert_eq!(
+            files,
+            vec!["README.md".to_string(), "src/main.rs".to_string()]
+        );
     }
 }

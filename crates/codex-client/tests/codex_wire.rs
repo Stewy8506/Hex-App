@@ -282,15 +282,13 @@ async fn turn_streams_items_and_waits_for_the_operator_decision() {
                 assert_eq!(turn_id, "turn_1");
                 saw_turn_started = true;
             }
-            ServerEvent::ItemStarted { item, .. } => {
-                match item {
-                    ThreadItem::CommandExecution { command, .. } => {
-                        assert_eq!(command, "cargo test");
-                        saw_command = true;
-                    }
-                    other => panic!("unexpected item {other:?}"),
+            ServerEvent::ItemStarted { item, .. } => match item {
+                ThreadItem::CommandExecution { command, .. } => {
+                    assert_eq!(command, "cargo test");
+                    saw_command = true;
                 }
-            }
+                other => panic!("unexpected item {other:?}"),
+            },
             other => panic!("unexpected event {other:?}"),
         }
     }
@@ -387,7 +385,10 @@ async fn resume_and_fork_return_thread_ids() {
         client.fork_thread("th_old").await.unwrap().thread_id,
         "th_old"
     );
-    assert!(client.start_thread(codex_client::protocol::ThreadStartParams::default()).await.is_ok());
+    assert!(client
+        .start_thread(codex_client::protocol::ThreadStartParams::default())
+        .await
+        .is_ok());
 }
 
 #[tokio::test]

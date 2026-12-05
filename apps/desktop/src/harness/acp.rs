@@ -10,9 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use acp_client::{
-    AcpClient, ClientConfig, PermissionOutcome, SessionUpdate, ToolCallStatus,
-};
+use acp_client::{AcpClient, ClientConfig, PermissionOutcome, SessionUpdate, ToolCallStatus};
 use async_trait::async_trait;
 use hex_harness::{
     ApprovalChoice, ApprovalResponse, HarnessAdapter, HarnessCapabilities, HarnessError,
@@ -93,11 +91,7 @@ impl AcpAdapter {
             .ok_or_else(|| HarnessError::Io("no workspace for ACP session".to_string()))
     }
 
-    fn record_session_modes(
-        &self,
-        session_id: &str,
-        modes: Option<acp_client::SessionModeState>,
-    ) {
+    fn record_session_modes(&self, session_id: &str, modes: Option<acp_client::SessionModeState>) {
         let Some(modes) = modes else {
             return;
         };
@@ -143,7 +137,10 @@ impl AcpAdapter {
     }
 
     /// Forward parsed updates into the harness event bus.
-    fn forward_updates(&self, mut rx: tokio::sync::mpsc::UnboundedReceiver<acp_client::SessionNotification>) {
+    fn forward_updates(
+        &self,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<acp_client::SessionNotification>,
+    ) {
         let bus = self.bus.clone();
         app_runtime().spawn(async move {
             while let Some(notification) = rx.recv().await {
@@ -173,7 +170,10 @@ impl AcpAdapter {
                         kind: option.kind.clone(),
                     })
                     .collect();
-                options.lock().unwrap().insert(request_id.clone(), native.clone());
+                options
+                    .lock()
+                    .unwrap()
+                    .insert(request_id.clone(), native.clone());
                 let detail = request
                     .tool_call
                     .raw_input
@@ -193,7 +193,6 @@ impl AcpAdapter {
             }
         });
     }
-
 }
 
 fn truncate_json(value: &serde_json::Value, limit: usize) -> String {
@@ -209,12 +208,10 @@ fn truncate_json(value: &serde_json::Value, limit: usize) -> String {
 /// Map one ACP update onto zero or more normalized events.
 fn translate_update(session_id: String, update: SessionUpdate) -> Vec<HarnessEvent> {
     match update {
-        SessionUpdate::AgentMessageChunk { text } => {
-            (!text.is_empty())
-                .then_some(HarnessEvent::TokenChunk { session_id, text })
-                .into_iter()
-                .collect()
-        }
+        SessionUpdate::AgentMessageChunk { text } => (!text.is_empty())
+            .then_some(HarnessEvent::TokenChunk { session_id, text })
+            .into_iter()
+            .collect(),
         SessionUpdate::AgentThoughtChunk { text } => (!text.is_empty())
             .then_some(HarnessEvent::ThoughtChunk { session_id, text })
             .into_iter()
@@ -285,7 +282,9 @@ fn translate_update(session_id: String, update: SessionUpdate) -> Vec<HarnessEve
                         Some(acp_client::PlanEntryStatus::InProgress) => {
                             PlanEntryStatus::InProgress
                         }
-                        Some(acp_client::PlanEntryStatus::Pending) | None => PlanEntryStatus::Pending,
+                        Some(acp_client::PlanEntryStatus::Pending) | None => {
+                            PlanEntryStatus::Pending
+                        }
                         Some(acp_client::PlanEntryStatus::Unknown) => PlanEntryStatus::Pending,
                     },
                     priority: entry.priority.map(|priority| {
@@ -305,7 +304,10 @@ fn translate_update(session_id: String, update: SessionUpdate) -> Vec<HarnessEve
         }
         SessionUpdate::SessionInfo { title: None } => Vec::new(),
         SessionUpdate::CurrentMode { mode_id } => {
-            vec![HarnessEvent::CurrentMode { session_id, mode_id }]
+            vec![HarnessEvent::CurrentMode {
+                session_id,
+                mode_id,
+            }]
         }
         SessionUpdate::Usage(usage) => vec![HarnessEvent::TurnUsage {
             session_id,
@@ -457,7 +459,10 @@ impl HarnessAdapter for AcpAdapter {
                 });
             }
         }
-        Ok(SessionRef::new(self.instance.id.clone(), response.session_id))
+        Ok(SessionRef::new(
+            self.instance.id.clone(),
+            response.session_id,
+        ))
     }
 
     async fn set_mode(&self, session: &SessionRef, mode: &str) -> Result<(), HarnessError> {
@@ -491,7 +496,10 @@ impl HarnessAdapter for AcpAdapter {
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
         self.record_session_modes(&response.session_id, response.modes);
         self.record_session_models(response.models);
-        Ok(SessionRef::new(self.instance.id.clone(), response.session_id))
+        Ok(SessionRef::new(
+            self.instance.id.clone(),
+            response.session_id,
+        ))
     }
 
     async fn prompt(&self, session: &SessionRef, req: PromptRequest) -> Result<(), HarnessError> {
@@ -642,7 +650,11 @@ mod tests {
         assert!(!adapter.capabilities().model_switching);
         assert_eq!(adapter.models.lock().unwrap().len(), 1);
         adapter.record_session_models(None);
-        assert_eq!(adapter.models.lock().unwrap().len(), 1, "absence never narrows");
+        assert_eq!(
+            adapter.models.lock().unwrap().len(),
+            1,
+            "absence never narrows"
+        );
     }
 
     #[test]
@@ -655,7 +667,9 @@ mod tests {
         assert!(matches!(&events[0], HarnessEvent::TokenChunk { text, .. } if text == "hi"));
         assert!(translate_update(
             "s1".into(),
-            SessionUpdate::AgentMessageChunk { text: String::new() }
+            SessionUpdate::AgentMessageChunk {
+                text: String::new()
+            }
         )
         .is_empty());
         assert!(matches!(
@@ -753,11 +767,9 @@ mod tests {
 
     #[test]
     fn unmodeled_updates_are_dropped_at_the_boundary() {
-        assert!(translate_update(
-            "s1".into(),
-            SessionUpdate::Unknown { kind: "x".into() }
-        )
-        .is_empty());
+        assert!(
+            translate_update("s1".into(), SessionUpdate::Unknown { kind: "x".into() }).is_empty()
+        );
         assert!(translate_update(
             "s1".into(),
             SessionUpdate::AvailableCommands { commands: vec![] }
@@ -777,7 +789,10 @@ mod tests {
         let adapter = adapter();
         assert!(!adapter.is_connected());
         assert_eq!(
-            adapter.new_session(NewSession::default()).await.unwrap_err(),
+            adapter
+                .new_session(NewSession::default())
+                .await
+                .unwrap_err(),
             HarnessError::NotConnected
         );
         assert!(adapter

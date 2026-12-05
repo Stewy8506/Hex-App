@@ -141,18 +141,21 @@ async fn handle_request(
         "session/new" => {
             let n = state.session_counter.fetch_add(1, Ordering::SeqCst) + 1;
             let session_id = format!("ses_test_{n}");
-            state.new_session_requests.lock().unwrap().push(params.clone());
+            state
+                .new_session_requests
+                .lock()
+                .unwrap()
+                .push(params.clone());
             let requested_model = params
                 .get("model")
                 .and_then(|value| value.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| state.active_model.lock().unwrap().clone());
             let provider = provider_for_model(state, &requested_model);
-            state
-                .active_by_session
-                .lock()
-                .unwrap()
-                .insert(session_id.clone(), (requested_model.clone(), provider.clone()));
+            state.active_by_session.lock().unwrap().insert(
+                session_id.clone(),
+                (requested_model.clone(), provider.clone()),
+            );
             state.list_sessions.lock().unwrap().push(json!({
                 "sessionId": session_id,
                 "cwd": "/workspace",
@@ -233,7 +236,10 @@ async fn handle_request(
             .await;
         }
         "session/load" => {
-            let sid = params["sessionId"].as_str().unwrap_or("ses_unknown").to_string();
+            let sid = params["sessionId"]
+                .as_str()
+                .unwrap_or("ses_unknown")
+                .to_string();
             state.load_started.fetch_add(1, Ordering::SeqCst);
             let gate = state.load_gates.lock().unwrap().get(&sid).cloned();
             if let Some(gate) = gate {
@@ -355,7 +361,10 @@ async fn handle_request(
             }
         }
         "session/command" => {
-            let sid = params["sessionId"].as_str().unwrap_or("ses_unknown").to_string();
+            let sid = params["sessionId"]
+                .as_str()
+                .unwrap_or("ses_unknown")
+                .to_string();
             let request = state.switch_started.fetch_add(1, Ordering::SeqCst) + 1;
             state.switch_requests.lock().unwrap().push(params.clone());
             let gate = state.switch_gates.lock().unwrap().get(&request).cloned();
@@ -395,7 +404,11 @@ async fn handle_request(
                         .insert(sid, (model, provider));
                 }
             }
-            send_line(writer, json!({"jsonrpc": "2.0", "id": id, "result": result})).await;
+            send_line(
+                writer,
+                json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            )
+            .await;
             state.switch_finished.fetch_add(1, Ordering::SeqCst);
         }
         "session/historyContent" => {
@@ -438,11 +451,7 @@ async fn handle_request(
         }
         _ => {
             if let Some(id) = id {
-                send_line(
-                    writer,
-                    json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-                )
-                .await;
+                send_line(writer, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await;
             }
         }
     }
@@ -511,17 +520,27 @@ fn has_notice(view: &ChatView, needle: &str) -> bool {
 }
 
 fn last_assistant(view: &ChatView) -> Option<&hex_desktop::ui::message::AssistantMessageView> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
-        MessageItem::Assistant(a) => Some(a),
-        _ => None,
-    })
+    view.shell
+        .feed
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| match m.as_ref() {
+            MessageItem::Assistant(a) => Some(a),
+            _ => None,
+        })
 }
 
 fn last_user(view: &ChatView) -> Option<String> {
-    view.shell.feed.messages.iter().rev().find_map(|m| match m.as_ref() {
-        MessageItem::User(u) => Some(u.content.clone()),
-        _ => None,
-    })
+    view.shell
+        .feed
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| match m.as_ref() {
+            MessageItem::User(u) => Some(u.content.clone()),
+            _ => None,
+        })
 }
 
 fn build_view(
@@ -687,7 +706,12 @@ async fn test_supervised_reconnect_restores_session(cx: &mut TestAppContext) {
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state_a.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state_a.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
@@ -696,13 +720,18 @@ async fn test_supervised_reconnect_restores_session(cx: &mut TestAppContext) {
     let (view, mut vc) = build_view(cx, &rt, &bridge);
     submit_initial_prompt(&mut vc, &view, "start a conversation");
     snap(&vc, &view, |v| {
-        assert_eq!(v.shell.sidebar.provider_status.state, ProviderState::Connected);
+        assert_eq!(
+            v.shell.sidebar.provider_status.state,
+            ProviderState::Connected
+        );
     });
 
     // Backend B (a fresh process) holds the durable history for ses_test_1.
     let state_b = MockState::new();
-    *state_b.load_history.lock().unwrap() =
-        vec![("Recovered prompt".to_string(), "Recovered answer".to_string())];
+    *state_b.load_history.lock().unwrap() = vec![(
+        "Recovered prompt".to_string(),
+        "Recovered answer".to_string(),
+    )];
     *state_b.active_model.lock().unwrap() = "gpt-4o".to_string();
     *state_b.active_provider.lock().unwrap() = "OpenAI".to_string();
     *state_b.catalog_models.lock().unwrap() =
@@ -710,7 +739,12 @@ async fn test_supervised_reconnect_restores_session(cx: &mut TestAppContext) {
     let (client_read_b, server_write_b) = tokio::io::duplex(64 * 1024);
     let (server_read_b, client_write_b) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx_b, shutdown_rx_b) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read_b, server_write_b, state_b.clone(), shutdown_rx_b));
+    rt.spawn(run_mock_server(
+        server_read_b,
+        server_write_b,
+        state_b.clone(),
+        shutdown_rx_b,
+    ));
 
     // Lose the transport. The bridge emits Disconnected and the view arms supervision.
     shutdown_tx.send(true).unwrap();
@@ -737,7 +771,13 @@ async fn test_supervised_reconnect_restores_session(cx: &mut TestAppContext) {
         assert_eq!(last_user(v).as_deref(), Some("Recovered prompt"));
         // Exactly one supervised loop ran; the session was not duplicated.
         assert_eq!(
-            v.shell.sidebar.session_list.sessions.iter().filter(|s| s.id == "ses_test_1").count(),
+            v.shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .filter(|s| s.id == "ses_test_1")
+                .count(),
             1
         );
     });
@@ -1275,7 +1315,12 @@ async fn test_resume_durable_session_from_backend(cx: &mut TestAppContext) {
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
@@ -1290,9 +1335,19 @@ async fn test_resume_durable_session_from_backend(cx: &mut TestAppContext) {
     });
     snap(&vc, &view, |v| {
         assert_eq!(state.session_counter.load(Ordering::SeqCst), 0);
-        let item = v.shell.sidebar.session_list.sessions.iter().find(|s| s.id == "ses_disk_99").unwrap();
+        let item = v
+            .shell
+            .sidebar
+            .session_list
+            .sessions
+            .iter()
+            .find(|s| s.id == "ses_disk_99")
+            .unwrap();
         assert_eq!(item.model_name.as_deref(), Some("claude-3-7-sonnet"));
-        assert!(v.shell.feed.is_empty(), "listing must not load a transcript");
+        assert!(
+            v.shell.feed.is_empty(),
+            "listing must not load a transcript"
+        );
     });
     pump_until(&mut vc, &view, "startup title lookup started", |_| {
         state.history_started.load(Ordering::SeqCst) == 1
@@ -1377,7 +1432,12 @@ async fn test_latest_session_resume_wins_out_of_order(cx: &mut TestAppContext) {
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
@@ -1432,15 +1492,19 @@ async fn test_session_list_reconciles_stale_entries_after_reconnect(cx: &mut Tes
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state_a.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state_a.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
         .expect("ACP handshake");
     let (view, mut vc) = build_view(cx, &rt, &bridge);
     pump_until(&mut vc, &view, "initial durable sessions", |v| {
-        v.shell.active_session_id.is_none()
-            && v.shell.sidebar.session_list.sessions.len() == 2
+        v.shell.active_session_id.is_none() && v.shell.sidebar.session_list.sessions.len() == 2
     });
 
     let state_b = MockState::new();
@@ -1451,7 +1515,12 @@ async fn test_session_list_reconciles_stale_entries_after_reconnect(cx: &mut Tes
     let (client_read_b, server_write_b) = tokio::io::duplex(64 * 1024);
     let (server_read_b, client_write_b) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx_b, shutdown_rx_b) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read_b, server_write_b, state_b, shutdown_rx_b));
+    rt.spawn(run_mock_server(
+        server_read_b,
+        server_write_b,
+        state_b,
+        shutdown_rx_b,
+    ));
 
     shutdown_tx.send(true).unwrap();
     pump_until(&mut vc, &view, "reconnect armed on Home", |v| {
@@ -1461,12 +1530,29 @@ async fn test_session_list_reconciles_stale_entries_after_reconnect(cx: &mut Tes
         .expect("reconnect handshake");
     pump_until(&mut vc, &view, "reconciled durable sessions", |v| {
         v.shell.active_session_id.is_none()
-            && v.shell.sidebar.session_list.sessions.iter().any(|s| s.id == "ses_new")
-            && !v.shell.sidebar.session_list.sessions.iter().any(|s| s.id == "ses_stale")
+            && v.shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .any(|s| s.id == "ses_new")
+            && !v
+                .shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .any(|s| s.id == "ses_stale")
     });
     snap(&vc, &view, |v| {
         assert_eq!(v.shell.sidebar.session_list.sessions.len(), 2);
-        assert!(v.shell.sidebar.session_list.sessions.iter().any(|s| s.id == "ses_keep"));
+        assert!(v
+            .shell
+            .sidebar
+            .session_list
+            .sessions
+            .iter()
+            .any(|s| s.id == "ses_keep"));
     });
     assert_eq!(state_a.session_counter.load(Ordering::SeqCst), 0);
 }
@@ -1491,7 +1577,12 @@ async fn test_session_list_metadata_order_and_empty_filtering(cx: &mut TestAppCo
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
@@ -1505,14 +1596,20 @@ async fn test_session_list_metadata_order_and_empty_filtering(cx: &mut TestAppCo
     snap(&vc, &view, |v| {
         let sessions = &v.shell.sidebar.session_list.sessions;
         assert_eq!(
-            sessions.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
+            sessions
+                .iter()
+                .map(|session| session.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["ses_pinned", "ses_newer", "ses_older", "ses_unknown"]
         );
         assert_eq!(sessions[0].created_at.unwrap().timestamp(), 10);
         assert_eq!(sessions[1].created_at.unwrap().timestamp(), 200);
         assert_eq!(sessions[2].created_at.unwrap().timestamp(), 100);
         assert!(sessions[3].created_at.is_none());
-        assert_eq!(sessions[3].relative_time(chrono::Utc::now()), "Unknown date");
+        assert_eq!(
+            sessions[3].relative_time(chrono::Utc::now()),
+            "Unknown date"
+        );
         assert_eq!(sessions[1].title, "Newer chat");
         assert_eq!(sessions[1].message_count, 1);
         assert_eq!(sessions[2].message_count, 3);
@@ -1546,7 +1643,12 @@ async fn test_historical_titles_hydrate_and_persist_without_loading(cx: &mut Tes
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
@@ -1558,7 +1660,10 @@ async fn test_historical_titles_hydrate_and_persist_without_loading(cx: &mut Tes
             .session_list
             .sessions
             .iter()
-            .any(|session| session.id == "ses_untitled" && session.title == "Fix historical titles before opening")
+            .any(|session| {
+                session.id == "ses_untitled"
+                    && session.title == "Fix historical titles before opening"
+            })
             && state.renames.lock().unwrap().len() == 1
     });
 
@@ -1577,7 +1682,10 @@ async fn test_historical_titles_hydrate_and_persist_without_loading(cx: &mut Tes
     });
     assert_eq!(
         state.renames.lock().unwrap().as_slice(),
-        &[("ses_untitled".to_string(), "Fix historical titles before opening".to_string())]
+        &[(
+            "ses_untitled".to_string(),
+            "Fix historical titles before opening".to_string()
+        )]
     );
     let requests = state.history_requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -1591,9 +1699,7 @@ async fn test_historical_titles_hydrate_and_persist_without_loading(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn test_title_hydration_does_not_overwrite_newer_explicit_title(
-    cx: &mut TestAppContext,
-) {
+async fn test_title_hydration_does_not_overwrite_newer_explicit_title(cx: &mut TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -1620,7 +1726,12 @@ async fn test_title_hydration_does_not_overwrite_newer_explicit_title(
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
@@ -1700,7 +1811,12 @@ async fn test_title_hydration_is_bounded_and_drains_the_queue(cx: &mut TestAppCo
     let (client_read, server_write) = tokio::io::duplex(64 * 1024);
     let (server_read, client_write) = tokio::io::duplex(64 * 1024);
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    rt.spawn(run_mock_server(server_read, server_write, state.clone(), shutdown_rx));
+    rt.spawn(run_mock_server(
+        server_read,
+        server_write,
+        state.clone(),
+        shutdown_rx,
+    ));
 
     let bridge = AcpBridge::new();
     rt.block_on(bridge.connect_streams(client_read, client_write))
@@ -1729,9 +1845,16 @@ async fn test_title_hydration_is_bounded_and_drains_the_queue(cx: &mut TestAppCo
             .filter(|session| session.id.starts_with("ses_title_"))
             .count()
             == 6
-            && view.shell.sidebar.session_list.sessions.iter().all(|session| {
-                !session.id.starts_with("ses_title_") || !session.title_is_explicit && session.title != "Untitled chat"
-            })
+            && view
+                .shell
+                .sidebar
+                .session_list
+                .sessions
+                .iter()
+                .all(|session| {
+                    !session.id.starts_with("ses_title_")
+                        || !session.title_is_explicit && session.title != "Untitled chat"
+                })
             && state.renames.lock().unwrap().len() == 6
     });
     assert_eq!(state.history_started.load(Ordering::SeqCst), 6);

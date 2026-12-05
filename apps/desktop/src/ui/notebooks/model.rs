@@ -50,13 +50,29 @@ pub fn fnv1a_hex(text: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SourceKind {
-    WorkspaceFile { path: String, line_count: usize },
-    GraphifySlice { query: String },
-    WebUrl { url: String },
-    WebSearchResult { query: String, url: String },
+    WorkspaceFile {
+        path: String,
+        line_count: usize,
+    },
+    GraphifySlice {
+        query: String,
+    },
+    WebUrl {
+        url: String,
+    },
+    WebSearchResult {
+        query: String,
+        url: String,
+    },
     PastedText,
-    PdfDocument { path: String, page_count: usize },
-    CellOutput { cell_id: String, language: CellLanguage },
+    PdfDocument {
+        path: String,
+        page_count: usize,
+    },
+    CellOutput {
+        cell_id: String,
+        language: CellLanguage,
+    },
 }
 
 impl SourceKind {
@@ -185,7 +201,12 @@ pub enum StudioGeneratorKind {
 }
 
 impl StudioGeneratorKind {
-    pub const ALL: [Self; 4] = [Self::BriefingDoc, Self::StudyGuide, Self::Faq, Self::Timeline];
+    pub const ALL: [Self; 4] = [
+        Self::BriefingDoc,
+        Self::StudyGuide,
+        Self::Faq,
+        Self::Timeline,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {

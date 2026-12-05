@@ -1,16 +1,16 @@
 //! Integration and component tests for Feed, Composer, Token Gauge & Reasoning Fold.
 
 use core::prelude::v1::test;
-use std::rc::Rc;
 use gpui::*;
 use hex_desktop::theme::HermesTheme;
 use hex_desktop::ui::{
     format_reasoning_elapsed, format_token_number, line_background, line_foreground, line_prefix,
-    provider_dot_color, render_ascii_progress_bar, ApprovalCard, ApprovalCardState, AppShell,
+    provider_dot_color, render_ascii_progress_bar, AppShell, ApprovalCard, ApprovalCardState,
     DiffView, GaugeThreshold, MessageFeed, MessageItem, PromptComposer, ThinkingDisclosure,
     TokenGaugeWidget, ToolCallCard, ToolStatus,
 };
 use hex_protocol::diff::DiffLineType;
+use std::rc::Rc;
 
 #[test]
 fn test_token_gauge_formatting_and_thresholds() {
@@ -109,17 +109,32 @@ fn test_diff_line_classification_and_colors() {
     assert_eq!(diff_view.total_deletions(), 1);
 
     // Verify addition colors (mockup diff sage: #c4e0c7 on rgba tint).
-    assert_eq!(line_foreground(DiffLineType::Added, &theme), theme.mockup_diff_add_fg);
-    assert_eq!(line_background(DiffLineType::Added, &theme), Some(theme.mockup_diff_add_bg));
+    assert_eq!(
+        line_foreground(DiffLineType::Added, &theme),
+        theme.mockup_diff_add_fg
+    );
+    assert_eq!(
+        line_background(DiffLineType::Added, &theme),
+        Some(theme.mockup_diff_add_bg)
+    );
     assert_eq!(line_prefix(DiffLineType::Added), "+");
 
     // Verify deletion colors (mockup diff rose: #d4a9a9, U+2212 minus).
-    assert_eq!(line_foreground(DiffLineType::Deleted, &theme), theme.mockup_diff_del_fg);
-    assert_eq!(line_background(DiffLineType::Deleted, &theme), Some(theme.mockup_diff_del_bg));
+    assert_eq!(
+        line_foreground(DiffLineType::Deleted, &theme),
+        theme.mockup_diff_del_fg
+    );
+    assert_eq!(
+        line_background(DiffLineType::Deleted, &theme),
+        Some(theme.mockup_diff_del_bg)
+    );
     assert_eq!(line_prefix(DiffLineType::Deleted), "\u{2212}");
 
     // Verify context colors (prose base on the plain card).
-    assert_eq!(line_foreground(DiffLineType::Context, &theme), theme.mockup_text_base);
+    assert_eq!(
+        line_foreground(DiffLineType::Context, &theme),
+        theme.mockup_text_base
+    );
     assert_eq!(line_background(DiffLineType::Context, &theme), None);
     assert_eq!(line_prefix(DiffLineType::Context), " ");
 }
@@ -184,18 +199,9 @@ fn test_prompt_composer_state_and_model_pill() {
     // Model Pill — neutral default until the runtime reports the real model
     assert_eq!(composer.model_pill.display_label(), "…");
     assert!(composer.model_pill.is_loading);
-    assert_eq!(
-        provider_dot_color("Anthropic", &theme),
-        rgb(0xd97706)
-    );
-    assert_eq!(
-        provider_dot_color("OpenAI", &theme),
-        rgb(0x10b981)
-    );
-    assert_eq!(
-        provider_dot_color("Google", &theme),
-        rgb(0x3b82f6)
-    );
+    assert_eq!(provider_dot_color("Anthropic", &theme), rgb(0xd97706));
+    assert_eq!(provider_dot_color("OpenAI", &theme), rgb(0x10b981));
+    assert_eq!(provider_dot_color("Google", &theme), rgb(0x3b82f6));
 
     // Text entry
     composer.set_text("Line 1\nLine 2\nLine 3\nLine 4");
@@ -217,7 +223,9 @@ async fn test_full_app_shell_in_gpui_context(cx: &mut TestAppContext) {
         let mut shell = AppShell::with_workspace("Harness", "experimental-features");
         let _session_id = shell.new_chat("First Exploration");
         shell.feed.add_user_message("Hello from GPUI!");
-        shell.feed.add_assistant_message("Hello! I am HEX running inside GPUI.");
+        shell
+            .feed
+            .add_assistant_message("Hello! I am HEX running inside GPUI.");
         shell
     });
 
@@ -267,7 +275,11 @@ fn test_approval_card_lifecycle_in_feed() {
 #[test]
 fn test_update_tool_result_attaches_diff_view() {
     let mut feed = MessageFeed::new();
-    feed.add_tool_call(ToolCallCard::new("call_1", "write_file", r#"{"path":"x.txt"}"#));
+    feed.add_tool_call(ToolCallCard::new(
+        "call_1",
+        "write_file",
+        r#"{"path":"x.txt"}"#,
+    ));
     feed.update_tool_result(
         "call_1",
         "wrote x.txt",
@@ -299,7 +311,10 @@ fn test_user_message_with_attachments_keeps_paths() {
     let mut feed = MessageFeed::new();
     feed.add_user_message_with_attachments(
         "review these",
-        vec!["C:/repo/src/main.rs".to_string(), "C:/repo/README.md".to_string()],
+        vec![
+            "C:/repo/src/main.rs".to_string(),
+            "C:/repo/README.md".to_string(),
+        ],
     );
     let card = match feed.messages.last().map(|m| m.as_ref()) {
         Some(MessageItem::User(card)) => card,

@@ -115,7 +115,8 @@ pub fn load_notebook(workspace: &Path, notebook_id: &str) -> Result<Notebook> {
     let path = notebook_file(workspace, notebook_id);
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed to read notebook {}", path.display()))?;
-    serde_json::from_str(&raw).with_context(|| format!("failed to parse notebook {}", path.display()))
+    serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse notebook {}", path.display()))
 }
 
 /// Atomically persist a notebook JSON manifest and update `index.json`.
@@ -134,18 +135,15 @@ pub fn save_notebook(
         index.notebooks.insert(0, meta);
     }
     index.last_active_notebook_id = Some(notebook.id.clone());
-    index.notebooks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    index
+        .notebooks
+        .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     write_json_atomic(&notebook_file(workspace, &notebook.id), notebook)?;
     save_index(workspace, index)
 }
 
 /// Write normalized source text to `~/.hex/notebooks/<nb>/sources/<src>.txt`.
-pub fn save_source_text(
-    root: &Path,
-    notebook_id: &str,
-    source_id: &str,
-    text: &str,
-) -> Result<()> {
+pub fn save_source_text(root: &Path, notebook_id: &str, source_id: &str, text: &str) -> Result<()> {
     let path = source_text_path(root, notebook_id, source_id);
     write_bytes_atomic(&path, text.as_bytes())
 }
@@ -218,14 +216,15 @@ pub fn delete_notebook(
     index: &mut NotebookIndex,
     notebook_id: &str,
 ) -> Result<Option<Notebook>> {
-    index.notebooks.retain(|m: &NotebookMeta| m.id != notebook_id);
+    index
+        .notebooks
+        .retain(|m: &NotebookMeta| m.id != notebook_id);
     if index.last_active_notebook_id.as_deref() == Some(notebook_id) {
         index.last_active_notebook_id = index.notebooks.first().map(|m| m.id.clone());
     }
     let dir = notebook_dir(workspace, notebook_id);
     if dir.exists() {
-        fs::remove_dir_all(&dir)
-            .with_context(|| format!("failed to delete {}", dir.display()))?;
+        fs::remove_dir_all(&dir).with_context(|| format!("failed to delete {}", dir.display()))?;
     }
     save_index(workspace, index)?;
     if let Some(next_id) = index.last_active_notebook_id.clone() {

@@ -96,7 +96,9 @@ impl TextSelectionGlobal {
     /// an active cross-block selection range always survives so long copies do
     /// not lose intermediate scrolled-away paragraphs.
     pub fn prune_stale_blocks(&mut self, max_age: Duration) {
-        let cutoff = Instant::now().checked_sub(max_age).unwrap_or(Instant::now());
+        let cutoff = Instant::now()
+            .checked_sub(max_age)
+            .unwrap_or(Instant::now());
         let active_span = self
             .ordered_endpoints()
             .map(|((start_ix, _), (end_ix, _))| start_ix..=end_ix);
@@ -188,7 +190,11 @@ impl TextSelectionGlobal {
         for ix in start_ix..=end_ix {
             let block = &self.blocks[ix];
             let s = if ix == start_ix { start_byte } else { 0 };
-            let e = if ix == end_ix { end_byte } else { block.text.len() };
+            let e = if ix == end_ix {
+                end_byte
+            } else {
+                block.text.len()
+            };
             if s < e {
                 if let Some(slice) = block.text.get(s..e) {
                     if has_prev {
@@ -566,13 +572,14 @@ impl Element for SelectableText {
         if !cx.has_global::<TextSelectionGlobal>() {
             cx.set_global(TextSelectionGlobal::default());
         }
-        cx.global_mut::<TextSelectionGlobal>().register_painted_block(
-            self.id.clone(),
-            self.text.to_string(),
-            bounds,
-            layout.clone(),
-            self.is_code,
-        );
+        cx.global_mut::<TextSelectionGlobal>()
+            .register_painted_block(
+                self.id.clone(),
+                self.text.to_string(),
+                bounds,
+                layout.clone(),
+                self.is_code,
+            );
 
         styled.paint(id_opt, inspector_id, bounds, state, &mut (), window, cx);
         window.set_cursor_style(CursorStyle::IBeam, hitbox);

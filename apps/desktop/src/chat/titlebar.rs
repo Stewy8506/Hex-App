@@ -152,7 +152,14 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut bar = div()
-            .debug_selector(|| if self.show_home { "home_top_bar" } else { "session_header" }.to_string())
+            .debug_selector(|| {
+                if self.show_home {
+                    "home_top_bar"
+                } else {
+                    "session_header"
+                }
+                .to_string()
+            })
             .relative()
             .w_full()
             .h(px(42.0))
@@ -310,9 +317,7 @@ impl ChatView {
             );
         }
 
-        actions = actions
-            .child(new_tab_button)
-            .child(tab_overview_button);
+        actions = actions.child(new_tab_button).child(tab_overview_button);
 
         if !self.show_home {
             actions = actions.child(

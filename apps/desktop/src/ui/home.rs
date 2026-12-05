@@ -413,9 +413,17 @@ pub fn render_continue_toggle(
         .rounded(px(10.0))
         .text_size(px(MockupTypeScale::CONTINUE_HEADER_SIZE))
         .text_color(theme.mockup_text_dim)
-        .hover(|s| s.text_color(theme.mockup_text_muted).bg(theme.mockup_row_hover))
+        .hover(|s| {
+            s.text_color(theme.mockup_text_muted)
+                .bg(theme.mockup_row_hover)
+        })
         .on_click(move |event, window, cx| on_toggle(event, window, cx))
-        .child(div().w(px(CONTINUE_DOT_SIZE)).h(px(CONTINUE_DOT_SIZE)).flex_none())
+        .child(
+            div()
+                .w(px(CONTINUE_DOT_SIZE))
+                .h(px(CONTINUE_DOT_SIZE))
+                .flex_none(),
+        )
         .child(continue_toggle_label(hidden_count, expanded))
 }
 

@@ -61,7 +61,10 @@ impl SetupField {
     ];
 
     fn next(self) -> Self {
-        let index = Self::ALL.iter().position(|field| *field == self).unwrap_or(0);
+        let index = Self::ALL
+            .iter()
+            .position(|field| *field == self)
+            .unwrap_or(0);
         Self::ALL[(index + 1) % Self::ALL.len()]
     }
 }
@@ -111,10 +114,8 @@ pub enum TeamCommandResult {
     Conflicts(TeamConflictReport),
 }
 
-pub type TeamActionHandler =
-    Rc<dyn Fn(TeamAction, &ClickEvent, &mut Window, &mut App)>;
-pub type TeamFieldHandler =
-    Rc<dyn Fn(SetupField, &ClickEvent, &mut Window, &mut App)>;
+pub type TeamActionHandler = Rc<dyn Fn(TeamAction, &ClickEvent, &mut Window, &mut App)>;
+pub type TeamFieldHandler = Rc<dyn Fn(SetupField, &ClickEvent, &mut Window, &mut App)>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TeamWorkspace {
@@ -203,15 +204,19 @@ impl TeamWorkspace {
 
     pub fn is_selected_event(&self, event: &TeamEvent) -> bool {
         self.is_selected_session(event.project_session_id.as_deref())
-            && event.team_id.as_deref().is_none_or(|team_id| team_id == self.team_id)
+            && event
+                .team_id
+                .as_deref()
+                .is_none_or(|team_id| team_id == self.team_id)
     }
 
     pub fn can_handoff(&self) -> bool {
         self.live_status().is_some_and(|status| {
             status.mode == "TEAM_PRIMARY_HOST"
-                && status.local_role.as_deref().is_some_and(|role| {
-                    matches!(role, "owner" | "admin" | "developer")
-                })
+                && status
+                    .local_role
+                    .as_deref()
+                    .is_some_and(|role| matches!(role, "owner" | "admin" | "developer"))
         })
     }
 
@@ -222,17 +227,17 @@ impl TeamWorkspace {
                     peer.device_record_id == target_device_id
                         && !peer.closed
                         && peer.host_eligible
-                        && peer.role.as_deref().is_some_and(|role| {
-                            matches!(role, "owner" | "admin" | "developer")
-                        })
+                        && peer
+                            .role
+                            .as_deref()
+                            .is_some_and(|role| matches!(role, "owner" | "admin" | "developer"))
                 })
             })
     }
 
     pub fn selected_status(&self) -> Option<&TeamRuntimeStatus> {
         self.status.as_ref().filter(|status| {
-            status.project_session_id == self.project_session_id
-                && status.team_id == self.team_id
+            status.project_session_id == self.project_session_id && status.team_id == self.team_id
         })
     }
 
@@ -308,7 +313,9 @@ impl TeamWorkspace {
     }
 
     pub fn peer_signing_key(&self, device_record_id: &str) -> Option<&str> {
-        self.live_status()?.peers.iter()
+        self.live_status()?
+            .peers
+            .iter()
             .find(|peer| peer.device_record_id == device_record_id && !peer.closed)
             .and_then(|peer| peer.signing_public_key.as_deref())
             .filter(|key| !key.trim().is_empty())
@@ -328,7 +335,9 @@ impl TeamWorkspace {
             peer_device_id: required(device_record_id, "Peer device ID")?,
             peer_signing_public_key: self
                 .peer_signing_key(device_record_id)
-                .ok_or_else(|| format!("No verified signing key is available for {device_record_id}."))?
+                .ok_or_else(|| {
+                    format!("No verified signing key is available for {device_record_id}.")
+                })?
                 .to_string(),
             providers: self.vault_providers()?,
         })
@@ -352,9 +361,10 @@ impl TeamWorkspace {
     }
 
     pub fn claim_params(&self) -> Result<TeamScopeClaimParams, String> {
-        let ttl_seconds = self.ttl_seconds.trim().parse::<u32>().map_err(|_| {
-            "Scope TTL must be a whole number from 1 to 300 seconds.".to_string()
-        })?;
+        let ttl_seconds =
+            self.ttl_seconds.trim().parse::<u32>().map_err(|_| {
+                "Scope TTL must be a whole number from 1 to 300 seconds.".to_string()
+            })?;
         if !(1..=300).contains(&ttl_seconds) {
             return Err("Scope TTL must be from 1 to 300 seconds.".into());
         }
@@ -373,9 +383,10 @@ impl TeamWorkspace {
         task_id: &str,
         claim_id: &str,
     ) -> Result<TeamScopeRenewParams, String> {
-        let ttl_seconds = self.ttl_seconds.trim().parse::<u32>().map_err(|_| {
-            "Scope TTL must be a whole number from 1 to 300 seconds.".to_string()
-        })?;
+        let ttl_seconds =
+            self.ttl_seconds.trim().parse::<u32>().map_err(|_| {
+                "Scope TTL must be a whole number from 1 to 300 seconds.".to_string()
+            })?;
         if !(1..=300).contains(&ttl_seconds) {
             return Err("Scope TTL must be from 1 to 300 seconds.".into());
         }
@@ -405,7 +416,10 @@ impl TeamWorkspace {
         })
     }
 
-    pub fn query_params(&self, device_record_id: Option<&str>) -> Result<TeamPeerQueryParams, String> {
+    pub fn query_params(
+        &self,
+        device_record_id: Option<&str>,
+    ) -> Result<TeamPeerQueryParams, String> {
         Ok(TeamPeerQueryParams {
             device_record_id: required(
                 device_record_id.unwrap_or(&self.peer_device_id),
@@ -507,18 +521,28 @@ impl TeamWorkspace {
             return;
         }
         let value = self.selected_value();
-        let previous = value[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i);
+        let previous = value[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i);
         let cursor = self.cursor;
-        self.selected_value_mut().replace_range(previous..cursor, "");
+        self.selected_value_mut()
+            .replace_range(previous..cursor, "");
         self.cursor = previous;
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
         let value = self.selected_value();
         self.cursor = if delta < 0 {
-            value[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i)
+            value[..self.cursor]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i)
         } else {
-            value[self.cursor..].char_indices().nth(1).map_or(value.len(), |(i, _)| self.cursor + i)
+            value[self.cursor..]
+                .char_indices()
+                .nth(1)
+                .map_or(value.len(), |(i, _)| self.cursor + i)
         };
     }
 
@@ -575,21 +599,24 @@ impl TeamWorkspace {
             .child(self.render_setup(theme, &on_action, &on_field));
 
         if let Some(status) = self.selected_status() {
-            content = content.child(self.render_status(
-                status,
-                theme,
-                &on_action,
-                &on_field,
-            ));
+            content = content.child(self.render_status(status, theme, &on_action, &on_field));
             content = content.child(self.render_fastlane(theme, &on_action, &on_field));
         }
         if let Some(error) = &self.error {
             content = content.child(
-                div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).border_1().border_color(theme.rose_fg())
-                    .text_color(theme.rose_fg()).text_size(theme.font(13.0)).child(error.clone()),
+                div()
+                    .p(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
+                    .border_1()
+                    .border_color(theme.rose_fg())
+                    .text_color(theme.rose_fg())
+                    .text_size(theme.font(13.0))
+                    .child(error.clone()),
             );
         }
-        div().size_full().child(content.child(self.render_activity(theme)))
+        div()
+            .size_full()
+            .child(content.child(self.render_activity(theme)))
     }
 
     pub fn render_session_header(
@@ -600,9 +627,12 @@ impl TeamWorkspace {
         let status = self.live_status()?;
         let coordinator = status.primary_device_record_id.as_deref()
             == Some(status.local_device_id.as_str())
-            || (status.primary_device_record_id.is_none()
-                && status.mode == "TEAM_PRIMARY_HOST");
-        let connected = status.peers.iter().filter(|peer| !peer.closed).collect::<Vec<_>>();
+            || (status.primary_device_record_id.is_none() && status.mode == "TEAM_PRIMARY_HOST");
+        let connected = status
+            .peers
+            .iter()
+            .filter(|peer| !peer.closed)
+            .collect::<Vec<_>>();
         let mut peers = div()
             .flex_1()
             .min_w_0()
@@ -619,50 +649,47 @@ impl TeamWorkspace {
                     .child("No authenticated peer links yet"),
             );
         }
-        peers = peers.children(connected.into_iter().map(|peer| {
-            let transport = match peer.transport.as_deref() {
-                Some("webrtc") => "direct",
-                Some("relay") => "relay",
-                Some("auto") | None => "connecting",
-                Some(other) => other,
-            };
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(theme.space(5.0))
-                .max_w(px(190.0))
-                .child(
-                    div()
-                        .size(px(6.0))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(if transport == "relay" {
+        peers =
+            peers.children(connected.into_iter().map(|peer| {
+                let transport = match peer.transport.as_deref() {
+                    Some("webrtc") => "direct",
+                    Some("relay") => "relay",
+                    Some("auto") | None => "connecting",
+                    Some(other) => other,
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(5.0))
+                    .max_w(px(190.0))
+                    .child(div().size(px(6.0)).flex_none().rounded_full().bg(
+                        if transport == "relay" {
                             theme.warning_amber()
                         } else if transport == "connecting" {
                             theme.mockup_text_dim
                         } else {
                             theme.sage_fg()
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(theme.font(11.0))
-                        .text_color(theme.mockup_text_muted)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(peer.device_record_id.clone()),
-                )
-                .child(self.chip(
-                    transport,
-                    if transport == "relay" {
-                        theme.warning_amber()
-                    } else {
-                        theme.mockup_text_dim
-                    },
-                    theme,
-                ))
-        }));
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_muted)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(peer.device_record_id.clone()),
+                    )
+                    .child(self.chip(
+                        transport,
+                        if transport == "relay" {
+                            theme.warning_amber()
+                        } else {
+                            theme.mockup_text_dim
+                        },
+                        theme,
+                    ))
+            }));
         peers = peers.children(status.connecting.iter().map(|device_record_id| {
             div()
                 .flex()
@@ -704,10 +731,16 @@ impl TeamWorkspace {
                 .border_color(theme.mockup_border)
                 .bg(theme.mockup_surface)
                 .cursor_pointer()
-                .on_click(move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    on_open(TeamAction::Open, event, window, cx);
-                })
-                .child(div().text_color(theme.accent_blue).child(icon_svg("team", 16.0)))
+                .on_click(
+                    move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        on_open(TeamAction::Open, event, window, cx);
+                    },
+                )
+                .child(
+                    div()
+                        .text_color(theme.accent_blue)
+                        .child(icon_svg("team", 16.0)),
+                )
                 .child(
                     div()
                         .max_w(px(210.0))
@@ -719,7 +752,11 @@ impl TeamWorkspace {
                         .child(status.project_session_id.clone()),
                 )
                 .child(self.chip(
-                    if coordinator { "Coordinator" } else { "Replica" },
+                    if coordinator {
+                        "Coordinator"
+                    } else {
+                        "Replica"
+                    },
                     theme.accent_blue,
                     theme,
                 ))
@@ -729,7 +766,10 @@ impl TeamWorkspace {
                     theme,
                 ))
                 .child(self.chip(
-                    &format!("Turn {} / {}", status.applied_turn_seq, status.committed_turn_seq),
+                    &format!(
+                        "Turn {} / {}",
+                        status.applied_turn_seq, status.committed_turn_seq
+                    ),
                     theme.mockup_text_muted,
                     theme,
                 ))
@@ -767,18 +807,47 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        let fields = div().flex().flex_row().gap(theme.space(12.0))
+        let fields = div()
+            .flex()
+            .flex_row()
+            .gap(theme.space(12.0))
             .child(self.render_field(theme, SetupField::Team, "Team ID", "team_…", on_field))
-            .child(self.render_field(theme, SetupField::Session, "Project session ID", "proj_…", on_field));
-        div().p(theme.space(16.0)).rounded(px(crate::theme::RadiusTokens::PANEL)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(12.0))
-            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text).child("Project session"))
+            .child(self.render_field(
+                theme,
+                SetupField::Session,
+                "Project session ID",
+                "proj_…",
+                on_field,
+            ));
+        div()
+            .p(theme.space(16.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(12.0))
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .child("Project session"),
+            )
             .child(fields)
-            .child(div().flex().justify_end()
-                .child(Self::action_button(on_action, TeamAction::Start,
-                    if self.selected_status().is_some_and(|s| s.running) { "Running" } else { "Start session" },
-                    ButtonTone::Accent, !self.busy && !self.team_id.is_empty() && !self.project_session_id.is_empty(), theme)))
+            .child(div().flex().justify_end().child(Self::action_button(
+                on_action,
+                TeamAction::Start,
+                if self.selected_status().is_some_and(|s| s.running) {
+                    "Running"
+                } else {
+                    "Start session"
+                },
+                ButtonTone::Accent,
+                !self.busy && !self.team_id.is_empty() && !self.project_session_id.is_empty(),
+                theme,
+            )))
     }
 
     fn render_status(
@@ -973,37 +1042,117 @@ impl TeamWorkspace {
         let Some(approvals) = &status.approvals else {
             return div();
         };
-        let eligible = matches!(approvals.local_role.as_str(), "owner" | "admin" | "developer");
-        div().flex().flex_col().gap(theme.space(8.0))
-            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text).child("Peer approvals"))
+        let eligible = matches!(
+            approvals.local_role.as_str(),
+            "owner" | "admin" | "developer"
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.space(8.0))
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .child("Peer approvals"),
+            )
             .when(approvals.incoming.is_empty(), |empty| {
-                empty.child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text_muted)
-                    .child("No peer is waiting for a signed decision."))
+                empty.child(
+                    div()
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child("No peer is waiting for a signed decision."),
+                )
             })
             .children(approvals.incoming.iter().map(|request| {
-                div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface)
-                    .border_1().border_color(theme.mockup_border).flex().flex_col().gap(theme.space(6.0))
-                    .child(div().flex().flex_row().items_center().flex_wrap().gap(theme.space(8.0))
-                        .child(self.chip(&request.risk_class, theme.warning_amber(), theme))
-                        .child(div().text_size(theme.font(13.0)).font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.mockup_text).child(request.tool_name.clone())))
-                    .child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text).child(request.summary.clone()))
-                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
-                        .child(format!("{} · task {} · epoch {} · expires {}", request.author_device_record_id,
-                            request.task_id, request.host_epoch, request.expires_at)))
-                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
-                        .child(format!("Exact arguments SHA-256: {}", request.args_sha256)))
-                    .child(div().flex().justify_end().gap(theme.space(8.0))
-                        .child(Self::action_button(on_action, TeamAction::Deny(request.request_id.clone()),
-                            "Deny", ButtonTone::Destructive, eligible && status.running && !self.busy, theme))
-                        .child(Self::action_button(on_action, TeamAction::Approve(request.request_id.clone()),
-                            "Approve exact invocation", ButtonTone::Accent, eligible && status.running && !self.busy, theme)))
+                div()
+                    .p(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
+                    .bg(theme.mockup_surface)
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(theme.space(8.0))
+                            .child(self.chip(&request.risk_class, theme.warning_amber(), theme))
+                            .child(
+                                div()
+                                    .text_size(theme.font(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.mockup_text)
+                                    .child(request.tool_name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text)
+                            .child(request.summary.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child(format!(
+                                "{} · task {} · epoch {} · expires {}",
+                                request.author_device_record_id,
+                                request.task_id,
+                                request.host_epoch,
+                                request.expires_at
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(format!("Exact arguments SHA-256: {}", request.args_sha256)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(theme.space(8.0))
+                            .child(Self::action_button(
+                                on_action,
+                                TeamAction::Deny(request.request_id.clone()),
+                                "Deny",
+                                ButtonTone::Destructive,
+                                eligible && status.running && !self.busy,
+                                theme,
+                            ))
+                            .child(Self::action_button(
+                                on_action,
+                                TeamAction::Approve(request.request_id.clone()),
+                                "Approve exact invocation",
+                                ButtonTone::Accent,
+                                eligible && status.running && !self.busy,
+                                theme,
+                            )),
+                    )
             }))
             .when(!approvals.outgoing.is_empty(), |outgoing| {
-                outgoing.child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
-                    .child(format!("{} local approval{} waiting for a peer.", approvals.outgoing.len(),
-                        if approvals.outgoing.len() == 1 { "" } else { "s" })))
+                outgoing.child(
+                    div()
+                        .text_size(theme.font(11.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child(format!(
+                            "{} local approval{} waiting for a peer.",
+                            approvals.outgoing.len(),
+                            if approvals.outgoing.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        )),
+                )
             })
     }
 
@@ -1052,34 +1201,103 @@ impl TeamWorkspace {
         }
         if let Some(result) = &self.last_query {
             content = content.child(
-                div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-                    .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(6.0))
-                    .child(div().text_size(theme.font(12.0)).font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent_blue).child(format!("Answer from {}", result.device_record_id)))
-                    .child(div().text_size(theme.font(13.0)).text_color(theme.mockup_text).child(result.answer.clone()))
-                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
-                        .child(format!("{} · {}", if result.cached { "cached" } else { "uncached" },
-                            if result.shared { "shared" } else { "local only" })))
+                div()
+                    .p(theme.space(14.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
+                    .bg(theme.mockup_surface)
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(6.0))
+                    .child(
+                        div()
+                            .text_size(theme.font(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent_blue)
+                            .child(format!("Answer from {}", result.device_record_id)),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(13.0))
+                            .text_color(theme.mockup_text)
+                            .child(result.answer.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child(format!(
+                                "{} · {}",
+                                if result.cached { "cached" } else { "uncached" },
+                                if result.shared {
+                                    "shared"
+                                } else {
+                                    "local only"
+                                }
+                            )),
+                    ),
             );
         }
         content
     }
 
     fn render_peer_states(&self, fastlane: &TeamActivityStatus, theme: &HermesTheme) -> Div {
-        div().flex().flex_col().gap(theme.space(8.0))
-            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text).child("Peer state"))
-            .when(fastlane.peer_state.is_empty(), |c| c.child(div().text_size(theme.font(12.0))
-                .text_color(theme.mockup_text_muted).child("No peer state events in this epoch.")))
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.space(8.0))
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .child("Peer state"),
+            )
+            .when(fastlane.peer_state.is_empty(), |c| {
+                c.child(
+                    div()
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child("No peer state events in this epoch."),
+                )
+            })
             .children(fastlane.peer_state.iter().take(8).map(|event| {
-                div().p(theme.space(10.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface)
-                    .flex().flex_row().items_center().gap(theme.space(10.0))
-                    .child(self.chip(event.data.get("state").and_then(|v| v.as_str()).unwrap_or(&event.kind),
-                        theme.accent_blue, theme))
-                    .child(div().flex_1().min_w_0().text_size(theme.font(12.0)).text_color(theme.mockup_text)
-                        .overflow_hidden().text_ellipsis().child(event.summary.clone()))
-                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
-                        .child(event.author_device_record_id.clone()))
+                div()
+                    .p(theme.space(10.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
+                    .bg(theme.mockup_surface)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(10.0))
+                    .child(
+                        self.chip(
+                            event
+                                .data
+                                .get("state")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&event.kind),
+                            theme.accent_blue,
+                            theme,
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(event.summary.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(event.author_device_record_id.clone()),
+                    )
             }))
     }
 
@@ -1139,16 +1357,54 @@ impl TeamWorkspace {
         theme: &HermesTheme,
         on_action: &TeamActionHandler,
     ) -> Div {
-        let local_device_id = self.status.as_ref().map(|status| status.local_device_id.as_str());
-        div().flex().flex_col().gap(theme.space(8.0))
-            .child(div().flex().flex_row().items_center().gap(theme.space(8.0))
-                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.mockup_text).child("Active scopes"))
-                .child(self.chip(&format!("{} conflicts", fastlane.scope_locks.iter().filter(|lock| lock.conflicts).count()),
-                    theme.warning_amber(), theme)))
-            .when(fastlane.scope_locks.is_empty(), |c| c.child(div().text_size(theme.font(12.0))
-                .text_color(theme.mockup_text_muted).child("No active file or symbol claims.")))
-            .children(fastlane.scope_locks.iter().map(|lock| self.render_scope(lock, local_device_id, theme, on_action)))
+        let local_device_id = self
+            .status
+            .as_ref()
+            .map(|status| status.local_device_id.as_str());
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.space(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .child(
+                        div()
+                            .text_size(theme.font(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child("Active scopes"),
+                    )
+                    .child(self.chip(
+                        &format!(
+                                "{} conflicts",
+                                fastlane
+                                    .scope_locks
+                                    .iter()
+                                    .filter(|lock| lock.conflicts)
+                                    .count()
+                            ),
+                        theme.warning_amber(),
+                        theme,
+                    )),
+            )
+            .when(fastlane.scope_locks.is_empty(), |c| {
+                c.child(
+                    div()
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child("No active file or symbol claims."),
+                )
+            })
+            .children(
+                fastlane
+                    .scope_locks
+                    .iter()
+                    .map(|lock| self.render_scope(lock, local_device_id, theme, on_action)),
+            )
     }
 
     fn render_scope(
@@ -1159,25 +1415,111 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
     ) -> Div {
         let event = &lock.event;
-        let task_id = event.data.get("task_id").and_then(|value| value.as_str()).unwrap_or("");
-        let claim_id = event.data.get("claim_id").and_then(|value| value.as_str()).unwrap_or("");
+        let task_id = event
+            .data
+            .get("task_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let claim_id = event
+            .data
+            .get("claim_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
         let owned = local_device_id == Some(event.author_device_record_id.as_str());
-        div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-            .border_color(if lock.conflicts { theme.warning_amber() } else { theme.mockup_border })
-            .flex().flex_col().gap(theme.space(6.0))
-            .child(div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
-                .child(self.chip(if lock.conflicts { "Conflict" } else { "Claimed" },
-                    if lock.conflicts { theme.warning_amber() } else { theme.sage_fg() }, theme))
-                .child(div().flex_1().text_size(theme.font(12.0)).text_color(theme.mockup_text)
-                    .child(event.summary.clone()))
-                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
-                    .child(format!("{} · expires {}", event.author_device_record_id, lock.expires_at))))
-            .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
-                .child(format!("{}{}", event.paths.join(", "), if event.symbols.is_empty() { String::new() } else { format!(" · {}", event.symbols.join(", ")) })))
-            .when(owned && !task_id.is_empty() && !claim_id.is_empty(), |c| c
-                .child(div().flex().flex_row().gap(theme.space(8.0))
-                    .child(Self::action_button(on_action, TeamAction::Renew { task_id: task_id.into(), claim_id: claim_id.into() }, "Renew", ButtonTone::Neutral, !self.busy, theme))
-                    .child(Self::action_button(on_action, TeamAction::Release { task_id: task_id.into(), claim_id: claim_id.into() }, "Release", ButtonTone::Neutral, !self.busy, theme))))
+        div()
+            .p(theme.space(12.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(if lock.conflicts {
+                theme.warning_amber()
+            } else {
+                theme.mockup_border
+            })
+            .flex()
+            .flex_col()
+            .gap(theme.space(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .flex_wrap()
+                    .child(self.chip(
+                        if lock.conflicts {
+                            "Conflict"
+                        } else {
+                            "Claimed"
+                        },
+                        if lock.conflicts {
+                            theme.warning_amber()
+                        } else {
+                            theme.sage_fg()
+                        },
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text)
+                            .child(event.summary.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(format!(
+                                "{} · expires {}",
+                                event.author_device_record_id, lock.expires_at
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.mockup_text_muted)
+                    .child(format!(
+                        "{}{}",
+                        event.paths.join(", "),
+                        if event.symbols.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", event.symbols.join(", "))
+                        }
+                    )),
+            )
+            .when(owned && !task_id.is_empty() && !claim_id.is_empty(), |c| {
+                c.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(theme.space(8.0))
+                        .child(Self::action_button(
+                            on_action,
+                            TeamAction::Renew {
+                                task_id: task_id.into(),
+                                claim_id: claim_id.into(),
+                            },
+                            "Renew",
+                            ButtonTone::Neutral,
+                            !self.busy,
+                            theme,
+                        ))
+                        .child(Self::action_button(
+                            on_action,
+                            TeamAction::Release {
+                                task_id: task_id.into(),
+                                claim_id: claim_id.into(),
+                            },
+                            "Release",
+                            ButtonTone::Neutral,
+                            !self.busy,
+                            theme,
+                        )),
+                )
+            })
     }
 
     fn render_scope_controls(
@@ -1186,20 +1528,79 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
-            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text).child("Claim a soft scope"))
-            .child(div().flex().flex_row().gap(theme.space(12.0)).flex_wrap()
-                .child(self.render_field(theme, SetupField::Task, "Task ID", "task_…", on_field))
-                .child(self.render_field(theme, SetupField::Ttl, "TTL seconds", "120", on_field))
-                .child(self.render_field(theme, SetupField::ClaimId, "Claim ID (optional)", "reuse to renew", on_field)))
-            .child(self.render_field(theme, SetupField::Paths, "Paths (comma separated)", "src/parser.rs, src/lib.rs", on_field))
-            .child(self.render_field(theme, SetupField::Symbols, "Symbols (comma separated)", "parse, Parser", on_field))
-            .child(self.render_field(theme, SetupField::Summary, "Summary", "Editing parser", on_field))
-            .child(div().flex().justify_end()
-                .child(Self::action_button(on_action, TeamAction::Claim, "Claim scope", ButtonTone::Accent,
-                    !self.busy && !self.task_id.is_empty(), theme)))
+        div()
+            .p(theme.space(14.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .child("Claim a soft scope"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(theme.space(12.0))
+                    .flex_wrap()
+                    .child(self.render_field(
+                        theme,
+                        SetupField::Task,
+                        "Task ID",
+                        "task_…",
+                        on_field,
+                    ))
+                    .child(self.render_field(
+                        theme,
+                        SetupField::Ttl,
+                        "TTL seconds",
+                        "120",
+                        on_field,
+                    ))
+                    .child(self.render_field(
+                        theme,
+                        SetupField::ClaimId,
+                        "Claim ID (optional)",
+                        "reuse to renew",
+                        on_field,
+                    )),
+            )
+            .child(self.render_field(
+                theme,
+                SetupField::Paths,
+                "Paths (comma separated)",
+                "src/parser.rs, src/lib.rs",
+                on_field,
+            ))
+            .child(self.render_field(
+                theme,
+                SetupField::Symbols,
+                "Symbols (comma separated)",
+                "parse, Parser",
+                on_field,
+            ))
+            .child(self.render_field(
+                theme,
+                SetupField::Summary,
+                "Summary",
+                "Editing parser",
+                on_field,
+            ))
+            .child(div().flex().justify_end().child(Self::action_button(
+                on_action,
+                TeamAction::Claim,
+                "Claim scope",
+                ButtonTone::Accent,
+                !self.busy && !self.task_id.is_empty(),
+                theme,
+            )))
     }
 
     fn render_query_controls(
@@ -1208,15 +1609,41 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
-            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text).child("Ask a peer"))
+        div()
+            .p(theme.space(14.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .child("Ask a peer"),
+            )
             .child(self.render_field(theme, SetupField::Peer, "Peer device ID", "dev_…", on_field))
-            .child(self.render_field(theme, SetupField::Question, "Question", "Which interface is canonical?", on_field))
-            .child(div().flex().justify_end()
-                .child(Self::action_button(on_action, TeamAction::Query, "Ask peer", ButtonTone::Neutral,
-                    !self.busy && !self.peer_device_id.is_empty() && !self.question.is_empty() && !self.task_id.is_empty(), theme)))
+            .child(self.render_field(
+                theme,
+                SetupField::Question,
+                "Question",
+                "Which interface is canonical?",
+                on_field,
+            ))
+            .child(div().flex().justify_end().child(Self::action_button(
+                on_action,
+                TeamAction::Query,
+                "Ask peer",
+                ButtonTone::Neutral,
+                !self.busy
+                    && !self.peer_device_id.is_empty()
+                    && !self.question.is_empty()
+                    && !self.task_id.is_empty(),
+                theme,
+            )))
     }
 
     fn render_task_queue(
@@ -1225,33 +1652,117 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
-            .child(div().flex().flex_row().items_center().gap(theme.space(8.0))
-                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.mockup_text).child("Shared task queue"))
-                .child(self.chip(&format!("{} open", self.task_queue.len()), theme.accent_blue, theme)))
+        div()
+            .p(theme.space(14.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .child(
+                        div()
+                            .text_size(theme.font(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child("Shared task queue"),
+                    )
+                    .child(self.chip(
+                        &format!("{} open", self.task_queue.len()),
+                        theme.accent_blue,
+                        theme,
+                    )),
+            )
             .when(self.task_queue.is_empty(), |empty| {
-                empty.child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text_muted)
-                    .child("No open offers. Refresh the session to load the signed queue."))
+                empty.child(
+                    div()
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child("No open offers. Refresh the session to load the signed queue."),
+                )
             })
-            .children(self.task_queue.iter().map(|offer| self.render_offer(offer, theme, on_action)))
+            .children(
+                self.task_queue
+                    .iter()
+                    .map(|offer| self.render_offer(offer, theme, on_action)),
+            )
             .when_some(self.last_claim.as_ref(), |c, claim| {
-                c.child(div().p(theme.space(10.0)).rounded(px(crate::theme::RadiusTokens::ROW)).border_1()
-                    .border_color(theme.sage_fg()).text_size(theme.font(12.0)).text_color(theme.mockup_text)
-                    .child(format!("Claimed {} ({}) by {} — offered by {}", claim.task_id, claim.claim_id,
-                        if claim.claimed_by.is_empty() { "you" } else { &claim.claimed_by },
-                        if claim.offered_by.is_empty() { "unknown" } else { &claim.offered_by })))
+                c.child(
+                    div()
+                        .p(theme.space(10.0))
+                        .rounded(px(crate::theme::RadiusTokens::ROW))
+                        .border_1()
+                        .border_color(theme.sage_fg())
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text)
+                        .child(format!(
+                            "Claimed {} ({}) by {} — offered by {}",
+                            claim.task_id,
+                            claim.claim_id,
+                            if claim.claimed_by.is_empty() {
+                                "you"
+                            } else {
+                                &claim.claimed_by
+                            },
+                            if claim.offered_by.is_empty() {
+                                "unknown"
+                            } else {
+                                &claim.offered_by
+                            }
+                        )),
+                )
             })
-            .child(div().flex().flex_col().gap(theme.space(6.0))
-                .child(div().text_size(theme.font(13.0)).font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.mockup_text).child("Offer a task"))
-                .child(div().flex().flex_row().gap(theme.space(12.0)).flex_wrap()
-                    .child(self.render_field(theme, SetupField::Task, "Task ID", "task_…", on_field))
-                    .child(self.render_field(theme, SetupField::Goal, "Goal", "Rewrite the parser", on_field)))
-                .child(div().flex().justify_end()
-                    .child(Self::action_button(on_action, TeamAction::OfferTask, "Offer task", ButtonTone::Accent,
-                        !self.busy && !self.task_id.trim().is_empty() && !self.offer_goal.trim().is_empty(), theme))))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(6.0))
+                    .child(
+                        div()
+                            .text_size(theme.font(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child("Offer a task"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(theme.space(12.0))
+                            .flex_wrap()
+                            .child(self.render_field(
+                                theme,
+                                SetupField::Task,
+                                "Task ID",
+                                "task_…",
+                                on_field,
+                            ))
+                            .child(self.render_field(
+                                theme,
+                                SetupField::Goal,
+                                "Goal",
+                                "Rewrite the parser",
+                                on_field,
+                            )),
+                    )
+                    .child(div().flex().justify_end().child(Self::action_button(
+                        on_action,
+                        TeamAction::OfferTask,
+                        "Offer task",
+                        ButtonTone::Accent,
+                        !self.busy
+                            && !self.task_id.trim().is_empty()
+                            && !self.offer_goal.trim().is_empty(),
+                        theme,
+                    ))),
+            )
     }
 
     fn render_offer(
@@ -1269,20 +1780,57 @@ impl TeamWorkspace {
         } else {
             format!("{} · {}", offer.paths.join(", "), offer.symbols.join(", "))
         };
-        div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).border_1().border_color(theme.mockup_border)
-            .flex().flex_col().gap(theme.space(6.0))
-            .child(div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
-                .child(self.chip(&offer.data.task_id, theme.accent_blue, theme))
-                .child(div().flex_1().min_w_0().text_size(theme.font(12.0)).text_color(theme.mockup_text)
-                    .overflow_hidden().text_ellipsis().child(offer.data.goal.clone()))
-                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
-                    .child(offer.author_device_record_id.clone())))
-            .when(!scope.is_empty(), |c| c.child(div().text_size(theme.font(11.0))
-                .text_color(theme.mockup_text_muted).child(scope)))
-            .child(div().flex().justify_end()
-                .child(Self::action_button(on_action,
-                    TeamAction::ClaimTask { task_id: offer.data.task_id.clone() },
-                    "Claim task", ButtonTone::Neutral, !self.busy, theme)))
+        div()
+            .p(theme.space(12.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .flex_wrap()
+                    .child(self.chip(&offer.data.task_id, theme.accent_blue, theme))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(offer.data.goal.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(offer.author_device_record_id.clone()),
+                    ),
+            )
+            .when(!scope.is_empty(), |c| {
+                c.child(
+                    div()
+                        .text_size(theme.font(11.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child(scope),
+                )
+            })
+            .child(div().flex().justify_end().child(Self::action_button(
+                on_action,
+                TeamAction::ClaimTask {
+                    task_id: offer.data.task_id.clone(),
+                },
+                "Claim task",
+                ButtonTone::Neutral,
+                !self.busy,
+                theme,
+            )))
     }
 
     fn render_vault(
@@ -1292,7 +1840,9 @@ impl TeamWorkspace {
         on_field: &TeamFieldHandler,
     ) -> Div {
         let vault = self.vault.as_ref();
-        let stored = vault.map(|vault| vault.providers.clone()).unwrap_or_default();
+        let stored = vault
+            .map(|vault| vault.providers.clone())
+            .unwrap_or_default();
         let keychain = vault.map(|vault| vault.keychain_available).unwrap_or(false);
         div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
             .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
@@ -1341,36 +1891,96 @@ impl TeamWorkspace {
 
     fn render_peers_vault(&self, theme: &HermesTheme, on_action: &TeamActionHandler) -> Div {
         let Some(status) = self.live_status() else {
-            return div().text_size(theme.font(12.0)).text_color(theme.mockup_text_muted)
+            return div()
+                .text_size(theme.font(12.0))
+                .text_color(theme.mockup_text_muted)
                 .child("Start the runtime to transfer keys with enrolled peers.");
         };
-        div().flex().flex_col().gap(theme.space(6.0))
-            .children(status.peers.iter().filter(|peer| !peer.closed).map(|peer| {
+        div().flex().flex_col().gap(theme.space(6.0)).children(
+            status.peers.iter().filter(|peer| !peer.closed).map(|peer| {
                 let ready = self.can_vault_transfer_to(&peer.device_record_id);
-                div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
-                    .child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text)
-                        .child(peer.device_record_id.clone()))
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text)
+                            .child(peer.device_record_id.clone()),
+                    )
                     .child(div().flex_1())
-                    .child(Self::action_button(on_action,
-                        TeamAction::VaultPull { device_record_id: peer.device_record_id.clone() },
-                        "Pull keys", ButtonTone::Neutral, ready && !self.busy, theme))
-                    .child(Self::action_button(on_action,
-                        TeamAction::VaultPush { device_record_id: peer.device_record_id.clone() },
-                        "Push keys", ButtonTone::Neutral, ready && !self.busy, theme))
-            }))
+                    .child(Self::action_button(
+                        on_action,
+                        TeamAction::VaultPull {
+                            device_record_id: peer.device_record_id.clone(),
+                        },
+                        "Pull keys",
+                        ButtonTone::Neutral,
+                        ready && !self.busy,
+                        theme,
+                    ))
+                    .child(Self::action_button(
+                        on_action,
+                        TeamAction::VaultPush {
+                            device_record_id: peer.device_record_id.clone(),
+                        },
+                        "Push keys",
+                        ButtonTone::Neutral,
+                        ready && !self.busy,
+                        theme,
+                    ))
+            }),
+        )
     }
 
     fn render_blackboard(&self, fastlane: &TeamActivityStatus, theme: &HermesTheme) -> Div {
-        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(8.0))
-            .child(div().flex().flex_row().items_center().justify_between()
-                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.mockup_text).child("Blackboard"))
-                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
-                    .child(format!("{} journal events", fastlane.store.journal_events))))
-            .when(fastlane.blackboard.is_empty(), |c| c.child(div().text_size(theme.font(12.0))
-                .text_color(theme.mockup_text_muted).child("No notes, contract changes, or cached answers yet.")))
-            .children(fastlane.blackboard.iter().take(20).map(|event| self.render_blackboard_event(event, theme)))
+        div()
+            .p(theme.space(14.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(theme.font(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child("Blackboard"),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child(format!("{} journal events", fastlane.store.journal_events)),
+                    ),
+            )
+            .when(fastlane.blackboard.is_empty(), |c| {
+                c.child(
+                    div()
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child("No notes, contract changes, or cached answers yet."),
+                )
+            })
+            .children(
+                fastlane
+                    .blackboard
+                    .iter()
+                    .take(20)
+                    .map(|event| self.render_blackboard_event(event, theme)),
+            )
     }
 
     fn render_blackboard_event(&self, event: &TeamActivityEvent, theme: &HermesTheme) -> Div {
@@ -1385,7 +1995,8 @@ impl TeamWorkspace {
             .and_then(|value| value.as_str())
             .zip(event.data.get("after").and_then(|value| value.as_str()))
             .map(|(before, after)| format!("{before} → {after}"));
-        let detail = if let Some(answer) = event.data.get("answer").and_then(|value| value.as_str()) {
+        let detail = if let Some(answer) = event.data.get("answer").and_then(|value| value.as_str())
+        {
             answer.to_string()
         } else if let Some(body) = event.data.get("body").and_then(|value| value.as_str()) {
             body.to_string()
@@ -1394,17 +2005,61 @@ impl TeamWorkspace {
         } else {
             event.summary.clone()
         };
-        div().p(theme.space(10.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_sidebar)
-            .flex().flex_col().gap(theme.space(4.0))
-            .child(div().flex().flex_row().items_center().gap(theme.space(8.0))
-                .child(self.chip(event.kind.as_str(), if pinned { theme.warning_amber() } else { theme.accent_blue }, theme))
-                .when(pinned, |c| c.child(self.chip("Pinned", theme.warning_amber(), theme)))
-                .child(div().flex_1().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
-                    .child(event.author_device_record_id.clone())))
-            .child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text).child(detail))
-            .when(!event.paths.is_empty() || !event.symbols.is_empty(), |c| c.child(
-                div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
-                    .child(format!("{}{}", event.paths.join(", "), if event.symbols.is_empty() { String::new() } else { format!(" · {}", event.symbols.join(", ")) }))))
+        div()
+            .p(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_sidebar)
+            .flex()
+            .flex_col()
+            .gap(theme.space(4.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .child(self.chip(
+                        event.kind.as_str(),
+                        if pinned {
+                            theme.warning_amber()
+                        } else {
+                            theme.accent_blue
+                        },
+                        theme,
+                    ))
+                    .when(pinned, |c| {
+                        c.child(self.chip("Pinned", theme.warning_amber(), theme))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(event.author_device_record_id.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(theme.font(12.0))
+                    .text_color(theme.mockup_text)
+                    .child(detail),
+            )
+            .when(!event.paths.is_empty() || !event.symbols.is_empty(), |c| {
+                c.child(
+                    div()
+                        .text_size(theme.font(11.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child(format!(
+                            "{}{}",
+                            event.paths.join(", "),
+                            if event.symbols.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {}", event.symbols.join(", "))
+                            }
+                        )),
+                )
+            })
     }
 
     fn render_note_controls(
@@ -1413,16 +2068,56 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
-            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text).child("Publish a blackboard note"))
-            .child(self.render_field(theme, SetupField::Note, "Note", "Architectural invariant or coordination note", on_field))
-            .child(div().flex().flex_row().items_center().justify_between()
-                .child(Self::action_button(on_action, TeamAction::TogglePin,
-                    if self.pin_note { "Pinned: on" } else { "Pinned: off" }, ButtonTone::Neutral, !self.busy, theme))
-                .child(Self::action_button(on_action, TeamAction::Note, "Publish note", ButtonTone::Accent,
-                    !self.busy && !self.note_body.is_empty(), theme)))
+        div()
+            .p(theme.space(14.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .child("Publish a blackboard note"),
+            )
+            .child(self.render_field(
+                theme,
+                SetupField::Note,
+                "Note",
+                "Architectural invariant or coordination note",
+                on_field,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(Self::action_button(
+                        on_action,
+                        TeamAction::TogglePin,
+                        if self.pin_note {
+                            "Pinned: on"
+                        } else {
+                            "Pinned: off"
+                        },
+                        ButtonTone::Neutral,
+                        !self.busy,
+                        theme,
+                    ))
+                    .child(Self::action_button(
+                        on_action,
+                        TeamAction::Note,
+                        "Publish note",
+                        ButtonTone::Accent,
+                        !self.busy && !self.note_body.is_empty(),
+                        theme,
+                    )),
+            )
     }
 
     fn render_contract_controls(
@@ -1431,42 +2126,159 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
-            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text).child("Publish a contract change"))
-            .child(div().flex().flex_row().gap(theme.space(12.0)).flex_wrap()
-                .child(self.render_field(theme, SetupField::ContractPath, "Path", "src/api.rs", on_field))
-                .child(self.render_field(theme, SetupField::ContractSymbol, "Public symbol", "run", on_field)))
-            .child(self.render_field(theme, SetupField::ContractBefore, "Before", "Previous signature", on_field))
-            .child(self.render_field(theme, SetupField::ContractAfter, "After", "New signature", on_field))
-            .child(div().flex().justify_end()
-                .child(Self::action_button(on_action, TeamAction::Contract, "Publish contract", ButtonTone::Accent,
-                    !self.busy && !self.task_id.is_empty() && !self.contract_path.is_empty() && !self.contract_symbol.is_empty(), theme)))
+        div()
+            .p(theme.space(14.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .child("Publish a contract change"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(theme.space(12.0))
+                    .flex_wrap()
+                    .child(self.render_field(
+                        theme,
+                        SetupField::ContractPath,
+                        "Path",
+                        "src/api.rs",
+                        on_field,
+                    ))
+                    .child(self.render_field(
+                        theme,
+                        SetupField::ContractSymbol,
+                        "Public symbol",
+                        "run",
+                        on_field,
+                    )),
+            )
+            .child(self.render_field(
+                theme,
+                SetupField::ContractBefore,
+                "Before",
+                "Previous signature",
+                on_field,
+            ))
+            .child(self.render_field(
+                theme,
+                SetupField::ContractAfter,
+                "After",
+                "New signature",
+                on_field,
+            ))
+            .child(div().flex().justify_end().child(Self::action_button(
+                on_action,
+                TeamAction::Contract,
+                "Publish contract",
+                ButtonTone::Accent,
+                !self.busy
+                    && !self.task_id.is_empty()
+                    && !self.contract_path.is_empty()
+                    && !self.contract_symbol.is_empty(),
+                theme,
+            )))
     }
 
     fn render_activity(&self, theme: &HermesTheme) -> Div {
-        div().p(theme.space(16.0)).rounded(px(crate::theme::RadiusTokens::PANEL)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
-            .child(div().flex().flex_row().items_center().justify_between()
-                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.mockup_text).child("Live activity"))
-                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted).child("Verified runtime events")))
-            .when(self.activity.is_empty(), |c| c.child(div().text_size(theme.font(13.0))
-                .text_color(theme.mockup_text_muted).child("No team events in this desktop session yet.")))
+        div()
+            .p(theme.space(16.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(theme.font(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child("Live activity"),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child("Verified runtime events"),
+                    ),
+            )
+            .when(self.activity.is_empty(), |c| {
+                c.child(
+                    div()
+                        .text_size(theme.font(13.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child("No team events in this desktop session yet."),
+                )
+            })
             .children(self.activity.iter().take(12).map(|event| {
                 let warning = event.kind == "team/runtime_error";
-                div().flex().flex_row().items_center().gap(theme.space(10.0)).py(theme.space(6.0))
-                    .border_b_1().border_color(theme.mockup_border)
-                    .child(div().size(px(6.0)).rounded_full().bg(if warning { theme.rose_fg() } else { theme.accent_blue }))
-                    .child(div().flex_1().text_size(theme.font(12.0)).text_color(theme.mockup_text)
-                        .child(event.kind.clone()))
-                    .when(event.activity_kind.is_some(), |c| c.child(self.chip(event.activity_kind.as_deref().unwrap_or(""), theme.accent_blue, theme)))
-                    .when(event.relayed == Some(true), |c| c.child(self.chip("relayed", theme.mockup_text_muted, theme)))
-                    .when(event.duplicate == Some(true), |c| c.child(self.chip("duplicate", theme.warning_amber(), theme)))
-                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
-                        .child(event.turn_seq.map(|seq| format!("turn {seq}")).unwrap_or_else(||
-                            event.host_epoch.map(|epoch| format!("epoch {epoch}")).unwrap_or_default())))
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(10.0))
+                    .py(theme.space(6.0))
+                    .border_b_1()
+                    .border_color(theme.mockup_border)
+                    .child(div().size(px(6.0)).rounded_full().bg(if warning {
+                        theme.rose_fg()
+                    } else {
+                        theme.accent_blue
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text)
+                            .child(event.kind.clone()),
+                    )
+                    .when(event.activity_kind.is_some(), |c| {
+                        c.child(self.chip(
+                            event.activity_kind.as_deref().unwrap_or(""),
+                            theme.accent_blue,
+                            theme,
+                        ))
+                    })
+                    .when(event.relayed == Some(true), |c| {
+                        c.child(self.chip("relayed", theme.mockup_text_muted, theme))
+                    })
+                    .when(event.duplicate == Some(true), |c| {
+                        c.child(self.chip("duplicate", theme.warning_amber(), theme))
+                    })
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child(
+                                event
+                                    .turn_seq
+                                    .map(|seq| format!("turn {seq}"))
+                                    .unwrap_or_else(|| {
+                                        event
+                                            .host_epoch
+                                            .map(|epoch| format!("epoch {epoch}"))
+                                            .unwrap_or_default()
+                                    }),
+                            ),
+                    )
             }))
     }
 
@@ -1479,9 +2291,20 @@ impl TeamWorkspace {
         on_field: &TeamFieldHandler,
     ) -> Stateful<Div> {
         let on_field = on_field.clone();
-        text_field(label, self.field_value(field), self.cursor, self.cursor, placeholder, false,
-            self.field == field, self.busy, theme,
-            Some(Rc::new(move |event, window, cx| on_field(field, event, window, cx))))
+        text_field(
+            label,
+            self.field_value(field),
+            self.cursor,
+            self.cursor,
+            placeholder,
+            false,
+            self.field == field,
+            self.busy,
+            theme,
+            Some(Rc::new(move |event, window, cx| {
+                on_field(field, event, window, cx)
+            })),
+        )
     }
 
     fn action_button(
@@ -1493,20 +2316,34 @@ impl TeamWorkspace {
         theme: &HermesTheme,
     ) -> Stateful<Div> {
         let on_action = on_action.clone();
-        button(label, tone, enabled, false, theme,
-            Rc::new(move |event, window, cx| on_action(action.clone(), event, window, cx)))
+        button(
+            label,
+            tone,
+            enabled,
+            false,
+            theme,
+            Rc::new(move |event, window, cx| on_action(action.clone(), event, window, cx)),
+        )
     }
 
     fn chip(&self, label: &str, color: Rgba, theme: &HermesTheme) -> Div {
-        div().px(theme.space(8.0)).py(theme.space(4.0)).rounded(px(crate::theme::RadiusTokens::CONTROL)).bg(theme.mockup_chip)
-            .text_size(theme.font(11.0)).text_color(color).child(label.to_string())
+        div()
+            .px(theme.space(8.0))
+            .py(theme.space(4.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
+            .bg(theme.mockup_chip)
+            .text_size(theme.font(11.0))
+            .text_color(color)
+            .child(label.to_string())
     }
 }
 
 fn required(value: &str, label: &str) -> Result<String, String> {
     let value = value.trim();
     if value.is_empty() || value.contains('\0') {
-        return Err(format!("{label} must be a non-empty string without NUL characters."));
+        return Err(format!(
+            "{label} must be a non-empty string without NUL characters."
+        ));
     }
     Ok(value.to_string())
 }
@@ -1521,7 +2358,11 @@ fn optional(value: &str, label: &str) -> Result<Option<String>, String> {
 
 fn parse_list(value: &str) -> Vec<String> {
     let mut items = Vec::new();
-    for item in value.split(['\n', ',']).map(str::trim).filter(|item| !item.is_empty()) {
+    for item in value
+        .split(['\n', ','])
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
         if !items.iter().any(|existing| existing == item) {
             items.push(item.to_string());
         }
@@ -1545,10 +2386,13 @@ fn parse_providers(value: &str) -> Result<Vec<String>, String> {
     for provider in &providers {
         let valid = provider.len() >= 2
             && provider.len() <= 32
-            && provider.chars().next().is_some_and(|char| char.is_ascii_lowercase())
-            && provider.chars().all(|char| {
-                char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_'
-            });
+            && provider
+                .chars()
+                .next()
+                .is_some_and(|char| char.is_ascii_lowercase())
+            && provider
+                .chars()
+                .all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_');
         if !valid {
             return Err(format!(
                 "Provider id \"{provider}\" must be 2-32 lowercase letters, digits, or underscores."
@@ -1560,8 +2404,8 @@ fn parse_providers(value: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use core::prelude::v1::test;
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn text_editing_preserves_utf8_boundaries() {
@@ -1739,7 +2583,10 @@ mod tests {
         assert!(workspace.renew_params("task-1", "claim-1").is_err());
         workspace.select_peer("device-c".into());
         assert_eq!(workspace.field, SetupField::Question);
-        assert_eq!(workspace.query_params(None).unwrap().device_record_id, "device-c");
+        assert_eq!(
+            workspace.query_params(None).unwrap().device_record_id,
+            "device-c"
+        );
     }
 
     #[test]
@@ -1888,7 +2735,11 @@ mod tests {
                     corrupt: false,
                     path: "/ws/.hex/team_blackboard.jsonl".into(),
                 },
-                scope_locks: vec![TeamScopeLock { event, expires_at: 1_800_000_060, conflicts: true }],
+                scope_locks: vec![TeamScopeLock {
+                    event,
+                    expires_at: 1_800_000_060,
+                    conflicts: true,
+                }],
                 peer_state: vec![],
                 blackboard: vec![],
                 recent: vec![],
@@ -1914,11 +2765,7 @@ mod tests {
             }),
         });
         let theme = HermesTheme::default();
-        let _ = workspace.render(
-            &theme,
-            Rc::new(|_, _, _, _| {}),
-            Rc::new(|_, _, _, _| {}),
-        );
+        let _ = workspace.render(&theme, Rc::new(|_, _, _, _| {}), Rc::new(|_, _, _, _| {}));
     }
 
     #[test]
@@ -2050,11 +2897,7 @@ mod tests {
             }],
         });
         let theme = HermesTheme::default();
-        let _ = workspace.render(
-            &theme,
-            Rc::new(|_, _, _, _| {}),
-            Rc::new(|_, _, _, _| {}),
-        );
+        let _ = workspace.render(&theme, Rc::new(|_, _, _, _| {}), Rc::new(|_, _, _, _| {}));
     }
 
     fn status_with_peer(signing_key: &str) -> TeamRuntimeStatus {

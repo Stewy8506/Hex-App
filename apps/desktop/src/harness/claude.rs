@@ -106,10 +106,26 @@ pub fn claude_cli_model_catalog() -> Vec<hex_harness::ModelEntry> {
 /// The CLI's permission modes, in the order the cockpit offers them.
 fn permission_modes() -> Vec<ModeOption> {
     [
-        ("default", "Manual", "Ask before tools that change files or run commands."),
-        ("acceptEdits", "Accept edits", "Apply file edits without asking."),
-        ("plan", "Plan", "Read-only: research and propose, never execute."),
-        ("dontAsk", "Don't ask", "Deny anything not already allowed by rules."),
+        (
+            "default",
+            "Manual",
+            "Ask before tools that change files or run commands.",
+        ),
+        (
+            "acceptEdits",
+            "Accept edits",
+            "Apply file edits without asking.",
+        ),
+        (
+            "plan",
+            "Plan",
+            "Read-only: research and propose, never execute.",
+        ),
+        (
+            "dontAsk",
+            "Don't ask",
+            "Deny anything not already allowed by rules.",
+        ),
         (
             "bypassPermissions",
             "Bypass permissions",
@@ -257,10 +273,7 @@ impl ClaudeAdapter {
             let _ = closed.recv().await;
             let all_closed = {
                 let mut map = clients_ref.lock().unwrap();
-                if map
-                    .get(&sid_owned)
-                    .is_some_and(|entry| entry.is_closed())
-                {
+                if map.get(&sid_owned).is_some_and(|entry| entry.is_closed()) {
                     map.remove(&sid_owned);
                 }
                 map.values().all(|entry| entry.is_closed())
@@ -570,9 +583,7 @@ impl HarnessAdapter for ClaudeAdapter {
     async fn prompt(&self, session: &SessionRef, req: PromptRequest) -> Result<(), HarnessError> {
         let client = match self.client_for(&session.native_session_id) {
             Ok(client) => client,
-            Err(_) => {
-                self.spawn_session_client(&session.native_session_id, true, None, None)?
-            }
+            Err(_) => self.spawn_session_client(&session.native_session_id, true, None, None)?,
         };
         let mut results = client.subscribe_results();
         let mut text = req.text;
@@ -654,15 +665,13 @@ impl HarnessAdapter for ClaudeAdapter {
                 req.approval_id
             )));
         };
-        let client = self
-            .client_for(&session_id)
-            .or_else(|_| {
-                self.warm_client
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .ok_or(HarnessError::NotConnected)
-            })?;
+        let client = self.client_for(&session_id).or_else(|_| {
+            self.warm_client
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(HarnessError::NotConnected)
+        })?;
         client
             .respond_permission(&req.approval_id, decision_for(req.choice))
             .await
@@ -758,14 +767,21 @@ mod tests {
     fn launch_args_append_session_and_defaults() {
         let adapter = adapter();
         let args = adapter
-            .launch_args(Some("sess_1"), false, Some("claude-sonnet-5-5"), Some("plan"))
+            .launch_args(
+                Some("sess_1"),
+                false,
+                Some("claude-sonnet-5-5"),
+                Some("plan"),
+            )
             .unwrap();
         let joined = args.join(" ");
         assert!(joined.contains("--session-id sess_1"));
         assert!(joined.contains("--model claude-sonnet-5-5"));
         assert!(joined.contains("--permission-mode plan"));
         // Resuming uses --resume instead of --session-id.
-        let resumed = adapter.launch_args(Some("sess_1"), true, None, None).unwrap();
+        let resumed = adapter
+            .launch_args(Some("sess_1"), true, None, None)
+            .unwrap();
         assert!(resumed.join(" ").contains("--resume sess_1"));
         assert!(!resumed.join(" ").contains("--session-id"));
         // No blank flags when nothing is configured.
@@ -776,12 +792,7 @@ mod tests {
     #[test]
     fn text_and_thinking_map_to_chunks() {
         assert_eq!(
-            translate_event(
-                ServerEvent::TextDelta {
-                    text: "hi".into()
-                },
-                "sess_1"
-            ),
+            translate_event(ServerEvent::TextDelta { text: "hi".into() }, "sess_1"),
             vec![HarnessEvent::TokenChunk {
                 session_id: "sess_1".into(),
                 text: "hi".into()
@@ -923,7 +934,10 @@ mod tests {
     async fn disconnected_adapter_reports_not_connected() {
         let adapter = adapter();
         assert!(!adapter.is_connected());
-        assert!(adapter.cancel(&SessionRef::new("claude-native", "sess_1")).await.is_err());
+        assert!(adapter
+            .cancel(&SessionRef::new("claude-native", "sess_1"))
+            .await
+            .is_err());
         assert!(adapter.new_session(NewSession::default()).await.is_err());
         assert!(adapter.list_models(None).await.is_err());
     }

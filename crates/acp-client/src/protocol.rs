@@ -243,7 +243,9 @@ pub struct ToolCallLocation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolCallContent {
-    Content { content: ContentBlock },
+    Content {
+        content: ContentBlock,
+    },
     #[serde(rename_all = "camelCase")]
     Diff {
         path: String,
@@ -450,18 +452,34 @@ pub enum PermissionOutcome {
 /// A parsed `session/update` notification.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionUpdate {
-    UserMessageChunk { text: String },
-    AgentMessageChunk { text: String },
-    AgentThoughtChunk { text: String },
+    UserMessageChunk {
+        text: String,
+    },
+    AgentMessageChunk {
+        text: String,
+    },
+    AgentThoughtChunk {
+        text: String,
+    },
     ToolCall(Box<ToolCall>),
     ToolCallUpdate(Box<ToolCallUpdate>),
-    Plan { entries: Vec<PlanEntry> },
-    AvailableCommands { commands: Vec<AvailableCommand> },
-    CurrentMode { mode_id: String },
-    SessionInfo { title: Option<String> },
+    Plan {
+        entries: Vec<PlanEntry>,
+    },
+    AvailableCommands {
+        commands: Vec<AvailableCommand>,
+    },
+    CurrentMode {
+        mode_id: String,
+    },
+    SessionInfo {
+        title: Option<String>,
+    },
     Usage(UsageUpdate),
     /// A variant this build does not render. Ignored, never guessed at.
-    Unknown { kind: String },
+    Unknown {
+        kind: String,
+    },
 }
 
 impl SessionUpdate {
@@ -491,14 +509,12 @@ impl SessionUpdate {
                     kind: kind.to_string(),
                 },
             },
-            "tool_call_update" => {
-                match serde_json::from_value::<ToolCallUpdate>(value.clone()) {
-                    Ok(update) => Self::ToolCallUpdate(Box::new(update)),
-                    Err(_) => Self::Unknown {
-                        kind: kind.to_string(),
-                    },
-                }
-            }
+            "tool_call_update" => match serde_json::from_value::<ToolCallUpdate>(value.clone()) {
+                Ok(update) => Self::ToolCallUpdate(Box::new(update)),
+                Err(_) => Self::Unknown {
+                    kind: kind.to_string(),
+                },
+            },
             "plan" => {
                 let entries = value
                     .get("entries")
@@ -511,7 +527,9 @@ impl SessionUpdate {
                 let commands = value
                     .get("availableCommands")
                     .cloned()
-                    .and_then(|commands| serde_json::from_value::<Vec<AvailableCommand>>(commands).ok())
+                    .and_then(|commands| {
+                        serde_json::from_value::<Vec<AvailableCommand>>(commands).ok()
+                    })
                     .unwrap_or_default();
                 Self::AvailableCommands { commands }
             }
@@ -564,9 +582,7 @@ mod tests {
         });
         assert_eq!(
             SessionUpdate::parse(&update),
-            SessionUpdate::AgentMessageChunk {
-                text: "hi".into()
-            }
+            SessionUpdate::AgentMessageChunk { text: "hi".into() }
         );
         let thought = serde_json::json!({
             "sessionUpdate": "agent_thought_chunk",
@@ -574,9 +590,7 @@ mod tests {
         });
         assert_eq!(
             SessionUpdate::parse(&thought),
-            SessionUpdate::AgentThoughtChunk {
-                text: "hmm".into()
-            }
+            SessionUpdate::AgentThoughtChunk { text: "hmm".into() }
         );
     }
 

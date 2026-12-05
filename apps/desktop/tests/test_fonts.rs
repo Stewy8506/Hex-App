@@ -79,7 +79,9 @@ fn parse_sfnt(data: &[u8]) -> (String, u16) {
         }
     }
 
-    let family = preferred.or(fallback).expect("sfnt name table lacks a family name");
+    let family = preferred
+        .or(fallback)
+        .expect("sfnt name table lacks a family name");
 
     let os2 = os2_offset.expect("sfnt has no 'OS/2' table");
     let weight = be16(data, os2 + 4);

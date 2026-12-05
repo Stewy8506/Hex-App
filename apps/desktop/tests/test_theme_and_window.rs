@@ -332,7 +332,10 @@ fn test_window_config_defaults_and_metal_options() {
     let win_opts = config.window_options(None);
     assert!(win_opts.window_bounds.is_some());
     assert_eq!(win_opts.window_min_size, Some(size(px(900.0), px(600.0))));
-    assert_eq!(win_opts.window_background, WindowBackgroundAppearance::Opaque);
+    assert_eq!(
+        win_opts.window_background,
+        WindowBackgroundAppearance::Opaque
+    );
     assert!(win_opts.focus);
     assert!(win_opts.show);
 }
@@ -357,20 +360,14 @@ fn test_window_fits_small_and_offset_displays() {
     assert_eq!(centered.origin, point(px(-1584.0), px(228.5)));
 
     let options = config.window_options(Some(fitted));
-    assert_eq!(
-        options.window_min_size,
-        Some(size(px(900.0), px(600.0)))
-    );
+    assert_eq!(options.window_min_size, Some(size(px(900.0), px(600.0))));
 
     let tiny_display = Bounds {
         origin: point(px(200.0), px(100.0)),
         size: size(px(800.0), px(500.0)),
     };
     let tiny = config.window_options(Some(config.centered_on_display(tiny_display)));
-    assert_eq!(
-        tiny.window_min_size,
-        Some(size(px(752.0), px(452.0)))
-    );
+    assert_eq!(tiny.window_min_size, Some(size(px(752.0), px(452.0))));
 }
 
 #[gpui::test]
@@ -393,8 +390,7 @@ async fn test_app_shell_state_in_test_context(cx: &mut TestAppContext) {
     });
 
     // Test workspace-scoped shell construction
-    let workspace_shell =
-        cx.new(|_cx| AppShell::with_workspace("test-hex-workspace", "main"));
+    let workspace_shell = cx.new(|_cx| AppShell::with_workspace("test-hex-workspace", "main"));
     cx.update(|cx| {
         let shell = workspace_shell.read(cx);
         assert_eq!(shell.sidebar.workspace_name, "test-hex-workspace");

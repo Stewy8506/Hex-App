@@ -119,12 +119,7 @@ impl AcpClient {
         config: ClientConfig,
     ) -> Result<Self, AcpClientError> {
         let agent = spawn_agent(command, args, env, cwd)?;
-        let client = Self::attach(
-            agent.stdout,
-            agent.stdin,
-            Some(agent.stderr),
-            config,
-        );
+        let client = Self::attach(agent.stdout, agent.stdin, Some(agent.stderr), config);
         *client.inner.child.lock().unwrap() = Some(agent.child);
         Ok(client)
     }
@@ -268,11 +263,7 @@ impl AcpClient {
     ) -> Result<(u64, oneshot::Receiver<Result<Value, AcpClientError>>), AcpClientError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.inner
-            .pending
-            .lock()
-            .unwrap()
-            .insert(id, tx);
+        self.inner.pending.lock().unwrap().insert(id, tx);
         let frame = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -368,14 +359,13 @@ impl AcpClient {
         let value = self.request("session/load", params).await?;
         // The schema allows an empty result; the session id is then the one we
         // asked for.
-        let response: NewSessionResponse = serde_json::from_value(value).unwrap_or_else(|_| {
-            NewSessionResponse {
+        let response: NewSessionResponse =
+            serde_json::from_value(value).unwrap_or_else(|_| NewSessionResponse {
                 session_id: session_id.to_string(),
                 modes: None,
                 models: None,
                 config_options: None,
-            }
-        });
+            });
         Ok(response)
     }
 
@@ -399,9 +389,7 @@ impl AcpClient {
             session_id: session_id.to_string(),
             prompt,
         };
-        let value = self
-            .request_prompt(serde_json::to_value(&request)?)
-            .await?;
+        let value = self.request_prompt(serde_json::to_value(&request)?).await?;
         Ok(serde_json::from_value(value).unwrap_or(PromptResponse { stop_reason: None }))
     }
 
@@ -530,7 +518,10 @@ fn close_inner(inner: &Arc<Inner>) {
 
 /// Route one decoded frame. Must not block the reader.
 fn dispatch_frame(inner: &Arc<Inner>, value: Value) {
-    let method = value.get("method").and_then(Value::as_str).map(str::to_string);
+    let method = value
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     match (method, value.get("id")) {
         // Server → client request (needs a response).
         (Some(method), Some(id)) => {

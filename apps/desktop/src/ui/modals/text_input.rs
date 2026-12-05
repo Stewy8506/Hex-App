@@ -9,9 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::theme::HermesTheme;
 
 /// Shared GPUI click callback type used by modal controls.
-pub type ModalClickHandler = std::rc::Rc<
-    dyn Fn(&ClickEvent, &mut Window, &mut App),
->;
+pub type ModalClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Clamps `offset` downward to a valid UTF-8 character boundary within `value`.
 pub fn boundary(value: &str, offset: usize) -> usize {
@@ -54,7 +52,12 @@ pub fn replace_selection(
 }
 
 /// Inserts `text` at the current selection or caret position.
-pub fn insert_text(value: &mut String, cursor: &mut usize, anchor: &mut usize, text: &str) -> Range<usize> {
+pub fn insert_text(
+    value: &mut String,
+    cursor: &mut usize,
+    anchor: &mut usize,
+    text: &str,
+) -> Range<usize> {
     replace_selection(value, cursor, anchor, text)
 }
 
@@ -139,7 +142,13 @@ pub fn move_horizontal(
 }
 
 /// Moves the caret to byte `offset` (or extends selection when `selecting`).
-pub fn move_to(value: &str, cursor: &mut usize, anchor: &mut usize, offset: usize, selecting: bool) {
+pub fn move_to(
+    value: &str,
+    cursor: &mut usize,
+    anchor: &mut usize,
+    offset: usize,
+    selecting: bool,
+) {
     let offset = boundary(value, offset);
     if selecting {
         *cursor = offset;
@@ -150,8 +159,20 @@ pub fn move_to(value: &str, cursor: &mut usize, anchor: &mut usize, offset: usiz
 }
 
 /// Moves the caret to the start (`end = false`) or end (`end = true`) of `value`.
-pub fn move_to_edge(value: &str, cursor: &mut usize, anchor: &mut usize, end: bool, selecting: bool) {
-    move_to(value, cursor, anchor, if end { value.len() } else { 0 }, selecting);
+pub fn move_to_edge(
+    value: &str,
+    cursor: &mut usize,
+    anchor: &mut usize,
+    end: bool,
+    selecting: bool,
+) {
+    move_to(
+        value,
+        cursor,
+        anchor,
+        if end { value.len() } else { 0 },
+        selecting,
+    );
 }
 
 /// Selects the entire contents of `value`.
@@ -268,11 +289,7 @@ pub fn delete_target(
 }
 
 fn caret(accent: Rgba) -> Div {
-    div()
-        .w(px(1.0))
-        .h(px(16.0))
-        .bg(accent)
-        .flex_none()
+    div().w(px(1.0)).h(px(16.0)).bg(accent).flex_none()
 }
 
 /// Renders the inner text, placeholder, selection highlight, or password bullets for a modal field.
@@ -340,7 +357,11 @@ pub fn text_field(
         "modal_field_{}",
         label
             .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '_' })
+            .map(|ch| if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            })
             .collect::<String>()
             .trim_matches('_')
     );
@@ -392,9 +413,9 @@ pub fn text_field(
         field = field.opacity(0.55);
     }
     if let Some(on_click) = on_click {
-        field.interactivity().on_click(move |event, window, cx| {
-            on_click(event, window, cx)
-        });
+        field
+            .interactivity()
+            .on_click(move |event, window, cx| on_click(event, window, cx));
     }
     field
 }
@@ -417,15 +438,27 @@ pub fn button(
     on_click: ModalClickHandler,
 ) -> Stateful<Div> {
     let (background, foreground, border) = match tone {
-        ButtonTone::Neutral => (theme.mockup_hover, theme.mockup_text, theme.mockup_border_strong),
-        ButtonTone::Accent => (theme.accent_blue, theme.accent_contrast_fg(), theme.accent_blue),
+        ButtonTone::Neutral => (
+            theme.mockup_hover,
+            theme.mockup_text,
+            theme.mockup_border_strong,
+        ),
+        ButtonTone::Accent => (
+            theme.accent_blue,
+            theme.accent_contrast_fg(),
+            theme.accent_blue,
+        ),
         ButtonTone::Destructive => (theme.mockup_hover, theme.rose_fg(), theme.rose_fg()),
     };
     let button_id = format!(
         "modal_button_{}",
         label
             .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '_' })
+            .map(|ch| if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            })
             .collect::<String>()
             .trim_matches('_')
     );
@@ -446,9 +479,8 @@ pub fn button(
         .when(focused, |this| this.shadow_sm())
         .when(enabled, |mut this| {
             this = this.cursor_pointer().hover(|this| this.opacity(0.88));
-            this.interactivity().on_click(move |event, window, cx| {
-                on_click(event, window, cx)
-            });
+            this.interactivity()
+                .on_click(move |event, window, cx| on_click(event, window, cx));
             this
         })
         .when(!enabled, |this| this.opacity(0.45))

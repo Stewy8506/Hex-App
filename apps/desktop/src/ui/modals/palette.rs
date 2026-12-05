@@ -15,8 +15,8 @@ use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::settings::SETTING_DESCRIPTORS;
 use crate::ui::modals::text_input::{
-    backspace as text_backspace, delete as text_delete, input_content, insert_text, move_horizontal,
-    move_to as text_move_to, move_to_edge, select_all, selected_text,
+    backspace as text_backspace, delete as text_delete, input_content, insert_text,
+    move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 use crate::ui::session_list::SessionItem;
@@ -61,9 +61,8 @@ pub enum PaletteAction {
     Custom(String),
 }
 
-pub type PaletteActionHandler = std::rc::Rc<
-    dyn Fn(PaletteAction, &ClickEvent, &mut Window, &mut App),
->;
+pub type PaletteActionHandler =
+    std::rc::Rc<dyn Fn(PaletteAction, &ClickEvent, &mut Window, &mut App)>;
 
 /// Single executable item inside the command palette.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,10 +218,22 @@ impl CommandPaletteModal {
             .with_subtitle("Pick the active model from the live backend catalog"),
         ];
         for (mode, summary) in [
-            (SessionMode::Plan, "Inspect and specify without changing the workspace"),
-            (SessionMode::Agent, "Allow autonomous implementation and tool execution"),
-            (SessionMode::Code, "Use direct code execution for focused changes"),
-            (SessionMode::Chat, "General chat without an active project workspace"),
+            (
+                SessionMode::Plan,
+                "Inspect and specify without changing the workspace",
+            ),
+            (
+                SessionMode::Agent,
+                "Allow autonomous implementation and tool execution",
+            ),
+            (
+                SessionMode::Code,
+                "Use direct code execution for focused changes",
+            ),
+            (
+                SessionMode::Chat,
+                "General chat without an active project workspace",
+            ),
         ] {
             items.push(
                 PaletteItem::new(
@@ -236,48 +247,102 @@ impl CommandPaletteModal {
             );
         }
         items.push(
-            PaletteItem::new("act_add_project", "Add Project...", PaletteCategory::Actions, "folder", PaletteAction::AddProject)
-                .with_subtitle("Open or register a HEX project workspace"),
+            PaletteItem::new(
+                "act_add_project",
+                "Add Project...",
+                PaletteCategory::Actions,
+                "folder",
+                PaletteAction::AddProject,
+            )
+            .with_subtitle("Open or register a HEX project workspace"),
         );
         items.push(
-            PaletteItem::new("act_review_changes", "Review Changes", PaletteCategory::Actions, "git-branch", PaletteAction::ReviewChanges)
-                .with_subtitle("Inspect the working tree and commit selected files")
-                .with_shortcut("\u{2318}\u{21e7}G"),
+            PaletteItem::new(
+                "act_review_changes",
+                "Review Changes",
+                PaletteCategory::Actions,
+                "git-branch",
+                PaletteAction::ReviewChanges,
+            )
+            .with_subtitle("Inspect the working tree and commit selected files")
+            .with_shortcut("\u{2318}\u{21e7}G"),
         );
         items.push(
-            PaletteItem::new("act_open_checkpoints", "Checkpoints...", PaletteCategory::Actions, "refresh", PaletteAction::OpenCheckpoints)
-                .with_subtitle("Browse workspace snapshots and restore one")
-                .with_shortcut("\u{2318}\u{21e7}H"),
+            PaletteItem::new(
+                "act_open_checkpoints",
+                "Checkpoints...",
+                PaletteCategory::Actions,
+                "refresh",
+                PaletteAction::OpenCheckpoints,
+            )
+            .with_subtitle("Browse workspace snapshots and restore one")
+            .with_shortcut("\u{2318}\u{21e7}H"),
         );
         items.push(
-            PaletteItem::new("act_quick_ask", "Quick Ask...", PaletteCategory::Actions, "sparkles", PaletteAction::OpenQuickAsk)
-                .with_subtitle("Ask the agent without leaving the current view")
-                .with_shortcut("\u{2318}\u{21e7}K"),
+            PaletteItem::new(
+                "act_quick_ask",
+                "Quick Ask...",
+                PaletteCategory::Actions,
+                "sparkles",
+                PaletteAction::OpenQuickAsk,
+            )
+            .with_subtitle("Ask the agent without leaving the current view")
+            .with_shortcut("\u{2318}\u{21e7}K"),
         );
         items.push(
-            PaletteItem::new("act_open_processes", "Background Processes...", PaletteCategory::Actions, "terminal", PaletteAction::OpenProcesses)
-                .with_subtitle("Inspect and stop runtime PTY sessions")
-                .with_shortcut("\u{2318}\u{21e7}J"),
+            PaletteItem::new(
+                "act_open_processes",
+                "Background Processes...",
+                PaletteCategory::Actions,
+                "terminal",
+                PaletteAction::OpenProcesses,
+            )
+            .with_subtitle("Inspect and stop runtime PTY sessions")
+            .with_shortcut("\u{2318}\u{21e7}J"),
         );
 
         // Navigation
         items.push(
-            PaletteItem::new("nav_notebooks", "Open Notebooks", PaletteCategory::Navigation, "notebooks", PaletteAction::OpenNotebooks)
-                .with_subtitle("Open standalone source-grounded Notebooks & Studio"),
+            PaletteItem::new(
+                "nav_notebooks",
+                "Open Notebooks",
+                PaletteCategory::Navigation,
+                "notebooks",
+                PaletteAction::OpenNotebooks,
+            )
+            .with_subtitle("Open standalone source-grounded Notebooks & Studio"),
         );
         items.push(
-            PaletteItem::new("nav_extensions", "Open Extensions", PaletteCategory::Navigation, "settings", PaletteAction::OpenExtensions)
-                .with_subtitle("Discover, install, approve, and manage extensions"),
+            PaletteItem::new(
+                "nav_extensions",
+                "Open Extensions",
+                PaletteCategory::Navigation,
+                "settings",
+                PaletteAction::OpenExtensions,
+            )
+            .with_subtitle("Discover, install, approve, and manage extensions"),
         );
         items.push(
-            PaletteItem::new("nav_settings", "Open Settings", PaletteCategory::Navigation, "settings", PaletteAction::OpenSettings)
-                .with_subtitle("Configure model providers, API keys, and gateways")
-                .with_shortcut("\u{2318},"),
+            PaletteItem::new(
+                "nav_settings",
+                "Open Settings",
+                PaletteCategory::Navigation,
+                "settings",
+                PaletteAction::OpenSettings,
+            )
+            .with_subtitle("Configure model providers, API keys, and gateways")
+            .with_shortcut("\u{2318},"),
         );
         items.push(
-            PaletteItem::new("nav_sidebar", "Toggle Sidebar", PaletteCategory::Navigation, "sidebar", PaletteAction::ToggleSidebar)
-                .with_subtitle("Show or hide the navigation sidebar")
-                .with_shortcut("\u{2318}B"),
+            PaletteItem::new(
+                "nav_sidebar",
+                "Toggle Sidebar",
+                PaletteCategory::Navigation,
+                "sidebar",
+                PaletteAction::ToggleSidebar,
+            )
+            .with_subtitle("Show or hide the navigation sidebar")
+            .with_shortcut("\u{2318}B"),
         );
         for descriptor in SETTING_DESCRIPTORS {
             items.push(
@@ -305,7 +370,8 @@ impl CommandPaletteModal {
     /// Populate recent sessions into the command palette.
     pub fn populate_sessions(&mut self, sessions: &[SessionItem]) {
         // Retain non-session items
-        self.items.retain(|it| it.category != PaletteCategory::Sessions);
+        self.items
+            .retain(|it| it.category != PaletteCategory::Sessions);
 
         for session in sessions {
             self.items.push(
@@ -437,9 +503,10 @@ impl CommandPaletteModal {
     fn scroll_selected_into_view(&self) {
         let filtered = self.filtered_items();
         let rows = self.rows(&filtered);
-        if let Some(index) = rows.iter().position(|row| {
-            matches!(row, PaletteRow::Item(item) if *item == self.selected_index)
-        }) {
+        if let Some(index) = rows
+            .iter()
+            .position(|row| matches!(row, PaletteRow::Item(item) if *item == self.selected_index))
+        {
             self.scroll_handle
                 .scroll_to_item(index, ScrollStrategy::Center);
         }
@@ -549,31 +616,27 @@ impl CommandPaletteModal {
             let selected_index = self.selected_index;
             let scroll_handle = self.scroll_handle.clone();
             let theme = theme.clone();
-            let list = uniform_list(
-                "palette_rows",
-                rows.len(),
-                move |range, _window, cx| {
-                    let motion = ModalMotion {
-                        owner: motion.owner,
-                        cx,
-                    };
-                    range
-                        .map(|row_index| match rows[row_index] {
-                            PaletteRow::Header(category) => {
-                                render_palette_header(category, &theme).into_any_element()
-                            }
-                            PaletteRow::Item(index) => render_palette_row(
-                                &items[index],
-                                index == selected_index,
-                                &theme,
-                                motion,
-                                on_action.clone(),
-                            )
-                            .into_any_element(),
-                        })
-                        .collect::<Vec<_>>()
-                },
-            )
+            let list = uniform_list("palette_rows", rows.len(), move |range, _window, cx| {
+                let motion = ModalMotion {
+                    owner: motion.owner,
+                    cx,
+                };
+                range
+                    .map(|row_index| match rows[row_index] {
+                        PaletteRow::Header(category) => {
+                            render_palette_header(category, &theme).into_any_element()
+                        }
+                        PaletteRow::Item(index) => render_palette_row(
+                            &items[index],
+                            index == selected_index,
+                            &theme,
+                            motion,
+                            on_action.clone(),
+                        )
+                        .into_any_element(),
+                    })
+                    .collect::<Vec<_>>()
+            })
             .track_scroll(scroll_handle)
             .w_full()
             .h_full();
@@ -813,6 +876,9 @@ mod tests {
         let filtered = palette.filtered_items();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].title, "Fix memory leak in parser");
-        assert_eq!(filtered[0].action, PaletteAction::SelectSession("ses_2".to_string()));
+        assert_eq!(
+            filtered[0].action,
+            PaletteAction::SelectSession("ses_2".to_string())
+        );
     }
 }

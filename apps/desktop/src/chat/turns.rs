@@ -85,7 +85,10 @@ impl ChatView {
     /// differently; ACP agents advertise their own ids, where the lowercase
     /// canonical name is the only honest guess; Codex fixes its policy when the
     /// thread starts.
-    pub(super) fn harness_mode_id(kind: hex_harness::HarnessKind, mode: SessionMode) -> Option<&'static str> {
+    pub(super) fn harness_mode_id(
+        kind: hex_harness::HarnessKind,
+        mode: SessionMode,
+    ) -> Option<&'static str> {
         match (kind, mode) {
             (hex_harness::HarnessKind::Hex, _) | (hex_harness::HarnessKind::Codex, _) => None,
             (hex_harness::HarnessKind::Claude, SessionMode::Plan) => Some("plan"),
@@ -188,9 +191,9 @@ impl ChatView {
         match dispatch {
             SlashDispatch::SetMode { mode, goal } => {
                 if mode == SessionMode::Chat && !self.active_supports_chat_mode() {
-                    self.shell
-                        .feed
-                        .add_system_notice("Chat mode is only available with the HEX Agent harness.");
+                    self.shell.feed.add_system_notice(
+                        "Chat mode is only available with the HEX Agent harness.",
+                    );
                     cx.notify();
                     return true;
                 }
@@ -550,7 +553,13 @@ impl ChatView {
                 }
                 self.pending_edit_resend = None;
                 let attachments = self.take_composer_input(&plan.session_id, cx);
-                self.create_fork(plan.items, plan.turns, Some((text, attachments)), plan.title, cx);
+                self.create_fork(
+                    plan.items,
+                    plan.turns,
+                    Some((text, attachments)),
+                    plan.title,
+                    cx,
+                );
                 return;
             }
             self.pending_edit_resend = None;
@@ -572,7 +581,11 @@ impl ChatView {
     }
 
     /// Clears the composer once its contents head for a turn or the queue.
-    pub(super) fn take_composer_input(&mut self, session_id: &str, cx: &mut Context<Self>) -> Vec<String> {
+    pub(super) fn take_composer_input(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
         let attachments = std::mem::take(&mut self.attachments);
         for path in &attachments {
             self.attachment_reveal(cx, path).remove(cx);
@@ -994,7 +1007,8 @@ impl ChatView {
         if self.mention_scan_started {
             return;
         }
-        let same_workspace = self.mention_scan_workspace.as_deref() == Some(self.workspace.as_path());
+        let same_workspace =
+            self.mention_scan_workspace.as_deref() == Some(self.workspace.as_path());
         if same_workspace
             && self
                 .mention_scanned_at
@@ -1096,11 +1110,7 @@ impl ChatView {
             MentionEntryKind::File(relative) => {
                 replace_token(self, &format!("@{relative} "));
                 self.mention_scope = None;
-                let path = self
-                    .workspace
-                    .join(&relative)
-                    .to_string_lossy()
-                    .to_string();
+                let path = self.workspace.join(&relative).to_string_lossy().to_string();
                 self.stage_attachment(path, window, cx);
             }
             MentionEntryKind::Directory(relative) => {
@@ -1142,8 +1152,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> bool {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt
-        {
+        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
             return false;
         }
         match keystroke.key.as_str() {
@@ -1153,16 +1162,17 @@ impl ChatView {
                 cx.notify();
                 true
             }
-            "backspace" if self.mention_scope.is_some()
-                && self
-                    .mention_query()
-                    .is_some_and(|(_, query)| query.is_empty())
-                => {
-                    self.mention_scope = None;
-                    self.mention_selected = 0;
-                    cx.notify();
-                    true
-                }
+            "backspace"
+                if self.mention_scope.is_some()
+                    && self
+                        .mention_query()
+                        .is_some_and(|(_, query)| query.is_empty()) =>
+            {
+                self.mention_scope = None;
+                self.mention_selected = 0;
+                cx.notify();
+                true
+            }
             "up" | "arrowup" => {
                 self.move_mention_selection(-1, cx);
                 true
@@ -1198,9 +1208,7 @@ impl ChatView {
             .sidebar
             .session_list
             .selected_session()
-            .map(|session| {
-                matches!(session.title.as_str(), "New Chat" | "Untitled chat")
-            })
+            .map(|session| matches!(session.title.as_str(), "New Chat" | "Untitled chat"))
             .unwrap_or(false)
         {
             let title = session_title_from_prompt(&text);
@@ -1331,7 +1339,11 @@ impl ChatView {
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
         } else {
-            match Self::cached_session_mut_parts(&mut self.tab_sessions, &mut self.sessions, session_id) {
+            match Self::cached_session_mut_parts(
+                &mut self.tab_sessions,
+                &mut self.sessions,
+                session_id,
+            ) {
                 Some(state) => &mut state.feed,
                 None => {
                     self.sync_transport_state();
@@ -1444,7 +1456,11 @@ impl ChatView {
         let feed: &mut MessageFeed = if is_active {
             &mut self.shell.feed
         } else {
-            match Self::cached_session_mut_parts(&mut self.tab_sessions, &mut self.sessions, session_id) {
+            match Self::cached_session_mut_parts(
+                &mut self.tab_sessions,
+                &mut self.sessions,
+                session_id,
+            ) {
                 Some(state) => &mut state.feed,
                 None => {
                     cx.notify();
@@ -1457,7 +1473,11 @@ impl ChatView {
     }
 
     /// Create the first session of a chat on a non-HEX harness.
-    pub(super) fn create_harness_session_for_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn create_harness_session_for_prompt(
+        &mut self,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.creating_session {
             return;
         }
@@ -1789,9 +1809,8 @@ impl ChatView {
                         .or_else(|| modal.rows.iter().position(|row| row.active))
                         .unwrap_or(0);
                     modal.install_banner = None;
-                    modal.status_banner = Some(format!(
-                        "Rescanned agent backends: {installed} installed."
-                    ));
+                    modal.status_banner =
+                        Some(format!("Rescanned agent backends: {installed} installed."));
                 }
                 cx.notify();
             }
@@ -1886,9 +1905,9 @@ impl ChatView {
         let allow_chat_mode = self.active_supports_chat_mode();
         if let ActiveModal::Palette(palette) = &mut self.shell.active_modal {
             if !allow_chat_mode {
-                palette
-                    .items
-                    .retain(|item| !matches!(item.action, PaletteAction::SwitchMode(SessionMode::Chat)));
+                palette.items.retain(|item| {
+                    !matches!(item.action, PaletteAction::SwitchMode(SessionMode::Chat))
+                });
             }
             for (id, name, subtitle) in rows {
                 let title = if active.as_str() == id {
@@ -1915,8 +1934,7 @@ impl ChatView {
     pub(super) fn cancel_session_background(&self, session_id: String) {
         if !self.harness.is_hex_session(&session_id) {
             let adapter = self.harness.adapter_for_session(&session_id);
-            let session =
-                hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id);
+            let session = hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id);
             self.rt.spawn(async move {
                 let _ = adapter.cancel(&session).await;
             });
@@ -1942,7 +1960,9 @@ impl ChatView {
             let rt = self.rt.clone();
             let cancel_session_id = session_id.clone();
             cx.spawn(async move |this, cx| {
-                let res = rt.spawn(async move { adapter.cancel(&session).await }).await;
+                let res = rt
+                    .spawn(async move { adapter.cancel(&session).await })
+                    .await;
                 this.update(cx, |view, cx| {
                     if matches!(res, Ok(Ok(()))) {
                         view.close_clarification(&cancel_session_id, "Turn cancelled.".to_string());
@@ -2032,5 +2052,4 @@ impl ChatView {
         let top = self.feed_list.logical_scroll_top();
         (top.item_ix, top.offset_in_item)
     }
-
 }

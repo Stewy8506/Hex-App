@@ -85,7 +85,10 @@ impl PromptQueue {
         if index == 0 {
             return true;
         }
-        let entry = self.entries.remove(index).expect("index came from position");
+        let entry = self
+            .entries
+            .remove(index)
+            .expect("index came from position");
         self.entries.push_front(entry);
         true
     }

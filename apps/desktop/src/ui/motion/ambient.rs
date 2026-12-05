@@ -66,8 +66,18 @@ pub fn rise_progress(elapsed: Duration) -> f32 {
 /// per keyframe segment (the mockup's `ease-in-out infinite` alternating pairs).
 fn eased_triangle_opacity(elapsed: Duration, period: Duration, min: f32, max: f32) -> f32 {
     let phase = (elapsed.as_secs_f32() / period.as_secs_f32()) % 1.0;
-    let (seg, dir) = if phase <= 0.5 { (phase * 2.0, 1.0) } else { ((phase - 0.5) * 2.0, -1.0) };
-    let e = cubic_bezier(EASE_IN_OUT.0, EASE_IN_OUT.1, EASE_IN_OUT.2, EASE_IN_OUT.3, seg);
+    let (seg, dir) = if phase <= 0.5 {
+        (phase * 2.0, 1.0)
+    } else {
+        ((phase - 0.5) * 2.0, -1.0)
+    };
+    let e = cubic_bezier(
+        EASE_IN_OUT.0,
+        EASE_IN_OUT.1,
+        EASE_IN_OUT.2,
+        EASE_IN_OUT.3,
+        seg,
+    );
     min + (max - min) * (if dir > 0.0 { e } else { 1.0 - e })
 }
 
@@ -114,7 +124,10 @@ mod tests {
         const EXPECTED: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         assert_eq!(SPINNER_FRAMES, EXPECTED);
         for (i, expected) in EXPECTED.iter().enumerate() {
-            assert_eq!(spinner_frame(Duration::from_millis(i as u64 * 90)), *expected);
+            assert_eq!(
+                spinner_frame(Duration::from_millis(i as u64 * 90)),
+                *expected
+            );
         }
         // steps(1): the last frame holds through the end of the period, then wraps.
         assert_eq!(spinner_frame(Duration::from_millis(899)), '⠏');
@@ -126,8 +139,26 @@ mod tests {
     fn test_bezier_endpoints_and_monotonic_rise() {
         assert_eq!(cubic_bezier(0.2, 0.7, 0.2, 1.0, 0.0), 0.0);
         assert_eq!(cubic_bezier(0.2, 0.7, 0.2, 1.0, 1.0), 1.0);
-        assert_eq!(cubic_bezier(EASE_IN_OUT.0, EASE_IN_OUT.1, EASE_IN_OUT.2, EASE_IN_OUT.3, 0.0), 0.0);
-        assert_eq!(cubic_bezier(EASE_IN_OUT.0, EASE_IN_OUT.1, EASE_IN_OUT.2, EASE_IN_OUT.3, 1.0), 1.0);
+        assert_eq!(
+            cubic_bezier(
+                EASE_IN_OUT.0,
+                EASE_IN_OUT.1,
+                EASE_IN_OUT.2,
+                EASE_IN_OUT.3,
+                0.0
+            ),
+            0.0
+        );
+        assert_eq!(
+            cubic_bezier(
+                EASE_IN_OUT.0,
+                EASE_IN_OUT.1,
+                EASE_IN_OUT.2,
+                EASE_IN_OUT.3,
+                1.0
+            ),
+            1.0
+        );
 
         let mut prev = 0.0;
         for step in 0..=100u32 {

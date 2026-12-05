@@ -77,14 +77,18 @@ fn canonical_display_path(target: &Path) -> String {
 
 /// Read an operator-chosen local file as a grounded Notebook text source.
 pub fn ingest_local_file(path: &Path) -> Result<(NotebookSource, String)> {
-    let bytes = fs::read(path)
-        .with_context(|| format!("failed to read source file {}", path.display()))?;
+    let bytes =
+        fs::read(path).with_context(|| format!("failed to read source file {}", path.display()))?;
     let sample_len = bytes.len().min(4096);
     if bytes[..sample_len].contains(&0) {
-        bail!("{} appears to be a binary file; import PDFs via Add PDF instead.", path.display());
+        bail!(
+            "{} appears to be a binary file; import PDFs via Add PDF instead.",
+            path.display()
+        );
     }
-    let text = String::from_utf8(bytes)
-        .or_else(|err| Ok::<_, anyhow::Error>(String::from_utf8_lossy(err.as_bytes()).into_owned()))?;
+    let text = String::from_utf8(bytes).or_else(|err| {
+        Ok::<_, anyhow::Error>(String::from_utf8_lossy(err.as_bytes()).into_owned())
+    })?;
     let display_path = canonical_display_path(path);
     let title = path
         .file_name()
@@ -186,8 +190,8 @@ fn compact_url_title(url: &str) -> String {
 
 /// Parse `tools/call("web_search")` JSON output into selectable [`WebSearchHit`] rows.
 pub fn parse_web_search_hits(raw_output: &str) -> Result<Vec<WebSearchHit>> {
-    let val: serde_json::Value = serde_json::from_str(raw_output)
-        .context("web_search returned non-JSON output")?;
+    let val: serde_json::Value =
+        serde_json::from_str(raw_output).context("web_search returned non-JSON output")?;
     if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
         let err = val
             .get("error")
@@ -382,7 +386,10 @@ print(chunks.joined(separator: "\n\n"))
 }
 
 /// Update `.stale` flags on disk-backed sources (`WorkspaceFile`, `PdfDocument`).
-pub fn check_source_staleness(fallback_dir: Option<&Path>, sources: &mut [NotebookSource]) -> usize {
+pub fn check_source_staleness(
+    fallback_dir: Option<&Path>,
+    sources: &mut [NotebookSource],
+) -> usize {
     let mut stale_count = 0usize;
     for source in sources {
         let Some(raw_path) = source.disk_path() else {
@@ -437,8 +444,10 @@ mod tests {
 
     #[test]
     fn parses_web_extract_and_search_results() {
-        let extract_json = r#"{"ok":true,"url":"https://example.com/docs","content":"Alpha docs\nBeta"}"#;
-        let (src, body) = parse_web_extract_result("https://example.com/docs", extract_json).unwrap();
+        let extract_json =
+            r#"{"ok":true,"url":"https://example.com/docs","content":"Alpha docs\nBeta"}"#;
+        let (src, body) =
+            parse_web_extract_result("https://example.com/docs", extract_json).unwrap();
         assert!(matches!(src.kind, SourceKind::WebUrl { .. }));
         assert!(body.contains("Alpha docs"));
 

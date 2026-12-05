@@ -32,12 +32,7 @@ pub struct InitializeResponse {
 
 impl InitializeResponse {
     pub fn parse(value: &Value) -> Self {
-        let text = |key: &str| {
-            value
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        };
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
         Self {
             user_agent: text("userAgent"),
             codex_home: text("codexHome"),
@@ -271,17 +266,22 @@ impl ThreadItem {
                     entries
                         .iter()
                         .filter_map(|entry| {
-                            entry
-                                .as_str()
-                                .map(str::to_string)
-                                .or_else(|| entry.get("text").and_then(Value::as_str).map(str::to_string))
+                            entry.as_str().map(str::to_string).or_else(|| {
+                                entry
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
                         })
                         .collect()
                 })
                 .unwrap_or_default()
         };
         Some(match text("type").as_str() {
-            "agentMessage" => Self::AgentMessage { id, text: text("text") },
+            "agentMessage" => Self::AgentMessage {
+                id,
+                text: text("text"),
+            },
             "reasoning" => Self::Reasoning {
                 id,
                 summary: strings("summary"),
@@ -316,7 +316,10 @@ impl ThreadItem {
                 status,
                 changes: value.get("changes").cloned().unwrap_or(Value::Null),
             },
-            "plan" => Self::Plan { id, text: text("text") },
+            "plan" => Self::Plan {
+                id,
+                text: text("text"),
+            },
             kind => Self::Other {
                 id,
                 kind: kind.to_string(),
@@ -403,7 +406,9 @@ mod tests {
         }))
         .unwrap();
         match reasoning {
-            ThreadItem::Reasoning { summary, content, .. } => {
+            ThreadItem::Reasoning {
+                summary, content, ..
+            } => {
                 assert_eq!(summary, vec!["think".to_string()]);
                 assert_eq!(content, vec!["more".to_string()]);
             }

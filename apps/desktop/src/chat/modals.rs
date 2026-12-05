@@ -5,7 +5,11 @@ impl ChatView {
     // Approvals & palette
     // ------------------------------------------------------------------
 
-    pub(super) fn send_approval_result(&mut self, result: ToolApprovalResult, cx: &mut Context<Self>) {
+    pub(super) fn send_approval_result(
+        &mut self,
+        result: ToolApprovalResult,
+        cx: &mut Context<Self>,
+    ) {
         let bridge = self.bridge.clone();
         let approval_id = result.request_id.clone();
         let choice = result.choice;
@@ -206,9 +210,9 @@ impl ChatView {
                 if let Some(instance_id) = label.strip_prefix("harness:") {
                     self.set_active_harness(instance_id, cx);
                 } else {
-                    self.shell.feed.add_system_notice(format!(
-                        "{label} is not available in the desktop yet."
-                    ));
+                    self.shell
+                        .feed
+                        .add_system_notice(format!("{label} is not available in the desktop yet."));
                     cx.notify();
                 }
             }
@@ -323,7 +327,11 @@ impl ChatView {
         self.request_model_picker_with_stage(false, ModelPickerStage::Effort, cx);
     }
 
-    pub(super) fn request_model_picker_with_refresh(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+    pub(super) fn request_model_picker_with_refresh(
+        &mut self,
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
         let stage = match &self.shell.active_modal {
             ActiveModal::ModelPicker(picker) => picker.stage,
             _ => ModelPickerStage::Models,
@@ -352,8 +360,7 @@ impl ChatView {
         let sid = session_id.clone().unwrap_or_else(|| "default".to_string());
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         let request_id = self.model_picker_generation;
-        let favorites: HashSet<String> =
-            self.preferences.favorite_models.iter().cloned().collect();
+        let favorites: HashSet<String> = self.preferences.favorite_models.iter().cloned().collect();
         let selected_model = self.model_id.clone().unwrap_or_default();
         let selected_provider = self.current_provider.clone();
 
@@ -470,9 +477,8 @@ impl ChatView {
                         if let Some(picker) = view.model_picker_mut(request_id) {
                             picker.is_refreshing = false;
                             if !picker.is_ready() {
-                                picker.set_error(format!(
-                                    "Could not load the model catalog: {err}"
-                                ));
+                                picker
+                                    .set_error(format!("Could not load the model catalog: {err}"));
                             }
                         }
                     }
@@ -862,12 +868,8 @@ impl ChatView {
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         let request_id = self.model_picker_generation;
         let session_id = self.shell.active_session_id.clone();
-        let mut picker = ModelPickerModal::loading(
-            selected,
-            instance_name.clone(),
-            request_id,
-            session_id,
-        );
+        let mut picker =
+            ModelPickerModal::loading(selected, instance_name.clone(), request_id, session_id);
         picker.is_refreshing = true;
         self.adapter_model_picker = Some(AdapterModelPicker {
             request_id,
@@ -1084,18 +1086,18 @@ impl ChatView {
                         let entries = models
                             .into_iter()
                             .map(|model| {
-                                let provider = model
-                                    .provider
-                                    .clone()
-                                    .unwrap_or_else(|| model_name.clone());
+                                let provider =
+                                    model.provider.clone().unwrap_or_else(|| model_name.clone());
                                 ModelEntry::new(model.id, model.name, provider, false)
                             })
                             .collect::<Vec<_>>();
                         let selected = picker.selected_model_id.clone();
                         picker.set_catalog(entries, selected, model_name.clone(), None);
                     }
-                    Ok(Err(err)) => picker
-                        .set_error(format!("{model_name} has no model catalog: {}", err.detail())),
+                    Ok(Err(err)) => picker.set_error(format!(
+                        "{model_name} has no model catalog: {}",
+                        err.detail()
+                    )),
                     Err(err) => picker.set_error(format!("Model catalog task aborted: {err}")),
                 }
                 cx.notify();
@@ -1131,9 +1133,9 @@ impl ChatView {
                 .add_system_notice(format!("Could not save the model default: {err}"));
         }
         self.populate_agent_settings_rows();
-        self.shell.feed.add_system_notice(format!(
-            "{name}: `{model_id}` saved for new sessions."
-        ));
+        self.shell
+            .feed
+            .add_system_notice(format!("{name}: `{model_id}` saved for new sessions."));
         cx.notify();
     }
 
@@ -1305,9 +1307,7 @@ impl ChatView {
                 "delete" => picker.delete_search(),
                 "left" | "arrowleft" => picker.move_search_cursor(-1, selecting),
                 "right" | "arrowright" => picker.move_search_cursor(1, selecting),
-                "home" | "end" => {
-                    picker.move_search_cursor_to_edge(plain_key == "end", selecting)
-                }
+                "home" | "end" => picker.move_search_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
             ActiveModal::SessionSearch(modal) => match plain_key {
@@ -1318,10 +1318,9 @@ impl ChatView {
                 "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
-            ActiveModal::Shortcuts(modal)
-                if plain_key == "backspace" => {
-                    modal.backspace();
-                }
+            ActiveModal::Shortcuts(modal) if plain_key == "backspace" => {
+                modal.backspace();
+            }
             ActiveModal::SessionAction(modal) => match plain_key {
                 "backspace" => modal.backspace(),
                 "delete" => modal.delete(),
@@ -1382,7 +1381,11 @@ impl ChatView {
         true
     }
 
-    pub(super) fn capture_keybind_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(super) fn capture_keybind_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let capturing = matches!(
             &self.shell.active_modal,
             ActiveModal::Settings(modal) if modal.capturing_keybind().is_some()
@@ -1582,7 +1585,10 @@ impl ChatView {
                         if !busy {
                             self.shell.dismiss_modal();
                         } else {
-                            self.show_toast("Busy — wait for the current git operation to finish", cx);
+                            self.show_toast(
+                                "Busy — wait for the current git operation to finish",
+                                cx,
+                            );
                         }
                         cx.notify();
                         true
@@ -1607,7 +1613,10 @@ impl ChatView {
                         if !busy {
                             self.shell.dismiss_modal();
                         } else {
-                            self.show_toast("Busy — wait for the checkpoint operation to finish", cx);
+                            self.show_toast(
+                                "Busy — wait for the checkpoint operation to finish",
+                                cx,
+                            );
                         }
                         cx.notify();
                         true
@@ -1912,7 +1921,7 @@ impl ChatView {
                     true
                 }
                 _ => false,
-            }
+            },
             ActiveModal::ConfirmClose(modal) => match key {
                 "escape" => {
                     self.shell.dismiss_modal();
@@ -1936,7 +1945,7 @@ impl ChatView {
                     true
                 }
                 _ => false,
-            }
+            },
             ActiveModal::AgentPicker(modal) => match key {
                 "escape" => {
                     self.shell.dismiss_modal();
@@ -2089,5 +2098,4 @@ impl ChatView {
             false
         }
     }
-
 }

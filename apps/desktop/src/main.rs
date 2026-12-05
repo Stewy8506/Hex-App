@@ -60,9 +60,7 @@ fn main() {
         init_app(cx);
         hex_desktop::platform::set_app_icon();
 
-        let cli_workspace = std::env::args_os()
-            .nth(1)
-            .map(std::path::PathBuf::from);
+        let cli_workspace = std::env::args_os().nth(1).map(std::path::PathBuf::from);
         let cwd = std::env::current_dir().ok();
         let (prefs, startup_notice) = DesktopPreferences::load_with_notice();
         if let Some(ref notice) = startup_notice {

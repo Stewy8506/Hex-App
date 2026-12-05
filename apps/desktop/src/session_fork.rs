@@ -91,7 +91,10 @@ mod tests {
     fn empty_history_has_no_seed() {
         assert_eq!(build_seed(&[], SEED_BODY_LIMIT), None);
         assert_eq!(
-            build_seed(&[ForkTurn::user("   "), ForkTurn::assistant("")], SEED_BODY_LIMIT),
+            build_seed(
+                &[ForkTurn::user("   "), ForkTurn::assistant("")],
+                SEED_BODY_LIMIT
+            ),
             None
         );
     }
@@ -99,7 +102,10 @@ mod tests {
     #[test]
     fn seed_labels_roles_in_order() {
         let seed = build_seed(
-            &[ForkTurn::user("Fix the parser"), ForkTurn::assistant("Done.")],
+            &[
+                ForkTurn::user("Fix the parser"),
+                ForkTurn::assistant("Done."),
+            ],
             SEED_BODY_LIMIT,
         )
         .unwrap();

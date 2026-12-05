@@ -216,14 +216,13 @@ impl RightSidebarData {
     ) -> Self {
         let environment = if has_environment_context {
             let trimmed_branch = git_branch.trim();
-            let branch = if trimmed_branch.is_empty()
-                || trimmed_branch == "…"
-                || trimmed_branch == "no git"
-            {
-                None
-            } else {
-                Some(trimmed_branch.to_string())
-            };
+            let branch =
+                if trimmed_branch.is_empty() || trimmed_branch == "…" || trimmed_branch == "no git"
+                {
+                    None
+                } else {
+                    Some(trimmed_branch.to_string())
+                };
             Some(RightEnvironmentInfo {
                 is_cloud,
                 branch,
@@ -431,8 +430,10 @@ fn collect_tool_call_telemetry(
 
     // 3. Websites (web_extract, browser, web_search args + output URLs)
     if let Some(ref val) = args {
-        if matches!(tc.tool_name.as_str(), "web_extract" | "browser" | "web_search")
-            || tc.tool_name.contains("browser")
+        if matches!(
+            tc.tool_name.as_str(),
+            "web_extract" | "browser" | "web_search"
+        ) || tc.tool_name.contains("browser")
             || tc.tool_name.contains("web")
         {
             if let Some(url) = val.get("url").and_then(Value::as_str) {
@@ -565,7 +566,10 @@ fn detect_skill_invocation(tool_name: &str, args: Option<&Value>) -> Option<Stri
             let normalized = path.replace('\\', "/");
             if normalized.ends_with("/SKILL.md") || normalized == "SKILL.md" {
                 let p = Path::new(&normalized);
-                if let Some(parent) = p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str())
+                if let Some(parent) = p
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .and_then(|s| s.to_str())
                 {
                     if !parent.is_empty() {
                         return Some(parent.to_string());
@@ -584,13 +588,17 @@ fn extract_urls_from_text(
 ) {
     for token in text.split_whitespace() {
         let mut candidate = token.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';')
+            matches!(
+                c,
+                '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';'
+            )
         });
-        if let Some(idx) = candidate.find("http://").or_else(|| candidate.find("https://")) {
+        if let Some(idx) = candidate
+            .find("http://")
+            .or_else(|| candidate.find("https://"))
+        {
             candidate = &candidate[idx..];
-            if let Some(end) = candidate.find(|c: char| {
-                matches!(c, '"' | '\'' | ')' | ']' | '>' | ',' | ';')
-            }) {
+            if let Some(end) = candidate.find(['"', '\'', ')', ']', '>', ',', ';']) {
                 candidate = &candidate[..end];
             }
             let candidate = candidate.trim_end_matches('.');
@@ -599,11 +607,7 @@ fn extract_urls_from_text(
     }
 }
 
-fn push_website(
-    seen: &mut HashSet<String>,
-    websites: &mut Vec<RightWebsiteEntry>,
-    raw_url: &str,
-) {
+fn push_website(seen: &mut HashSet<String>, websites: &mut Vec<RightWebsiteEntry>, raw_url: &str) {
     let trimmed = raw_url.trim();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return;
@@ -1003,11 +1007,7 @@ fn render_environment_section(
         let mut row = compact_row(theme)
             .id("right_sidebar_review")
             .debug_selector(|| "right_sidebar_review".to_string())
-            .child(icon_badge(
-                theme,
-                "git-branch",
-                theme.mockup_text_muted,
-            ));
+            .child(icon_badge(theme, "git-branch", theme.mockup_text_muted));
         if additions == 0 && deletions == 0 {
             row = row.child(
                 div()
@@ -1233,7 +1233,13 @@ fn render_subagents_section(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(theme.accent_blue)),
+                .child(
+                    div()
+                        .w(px(5.0))
+                        .h(px(5.0))
+                        .rounded_full()
+                        .bg(theme.accent_blue),
+                ),
             RightSubagentStatus::Completed => div()
                 .w(px(15.0))
                 .h(px(15.0))
@@ -1244,7 +1250,11 @@ fn render_subagents_section(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_color(theme.sage_fg()).child(icon_svg("check", 12.0))),
+                .child(
+                    div()
+                        .text_color(theme.sage_fg())
+                        .child(icon_svg("check", 12.0)),
+                ),
             RightSubagentStatus::Failed | RightSubagentStatus::Interrupted => div()
                 .w(px(15.0))
                 .h(px(15.0))
@@ -1396,7 +1406,11 @@ fn render_websites_section(
         let url_owned = entry.url.clone();
         let badge = icon_badge(
             theme,
-            if entry.is_github { "git-branch" } else { "browser" },
+            if entry.is_github {
+                "git-branch"
+            } else {
+                "browser"
+            },
             theme.mockup_text_muted,
         );
         section = section.child(
@@ -1550,9 +1564,9 @@ fn render_sources_section(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::prelude::v1::test;
     use crate::ui::message::AssistantMessageView;
     use crate::ui::planning::PlanArtifactCard;
+    use core::prelude::v1::test;
     use hex_protocol::models::PlanArtifact;
 
     #[test]
@@ -1592,9 +1606,8 @@ mod tests {
             r#"{"path":"/skills/design-taste-frontend/SKILL.md"}"#,
         ));
         assistant.push_tool_call(
-            ToolCallCard::new("c2", "web_search", r#"{"query":"gpui"}"#).with_output(
-                r#"{"results":[{"url":"https://gpui.rs/docs"}]}"#,
-            ),
+            ToolCallCard::new("c2", "web_search", r#"{"query":"gpui"}"#)
+                .with_output(r#"{"results":[{"url":"https://gpui.rs/docs"}]}"#),
         );
         assistant.push_tool_call(ToolCallCard::new(
             "c3",
@@ -1616,17 +1629,10 @@ mod tests {
             "browser-use:browser-use",
             r#"{"action":"navigate","url":"https://example.com"}"#,
         ));
-        feed.messages.push(Rc::new(MessageItem::Assistant(assistant)));
+        feed.messages
+            .push(Rc::new(MessageItem::Assistant(assistant)));
 
-        let data = RightSidebarData::extract(
-            &feed,
-            true,
-            false,
-            "main",
-            Some((42, 7)),
-            &[],
-            100.0,
-        );
+        let data = RightSidebarData::extract(&feed, true, false, "main", Some((42, 7)), &[], 100.0);
 
         let env = data.environment.as_ref().expect("env");
         assert!(!env.is_cloud);
@@ -1644,13 +1650,10 @@ mod tests {
             .skills_and_tools
             .iter()
             .any(|e| !e.is_skill && e.name == "browser-use:browser-use"));
-        assert!(!data
-            .skills_and_tools
-            .iter()
-            .any(|e| matches!(
-                e.name.as_str(),
-                "read_file" | "web_search" | "web_extract" | "write_file" | "delegate"
-            )));
+        assert!(!data.skills_and_tools.iter().any(|e| matches!(
+            e.name.as_str(),
+            "read_file" | "web_search" | "web_extract" | "write_file" | "delegate"
+        )));
 
         assert_eq!(data.websites.len(), 3);
         assert_eq!(data.websites[0].display_label, "gpui.rs/docs");

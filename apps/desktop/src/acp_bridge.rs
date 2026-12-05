@@ -24,8 +24,8 @@ use hex_protocol::models::{
     TeamActivityMutation, TeamActivityStatus, TeamBlackboardNoteParams, TeamConflictReport,
     TeamContractChangeParams, TeamPeerQueryParams, TeamPeerQueryResult, TeamScopeClaimParams,
     TeamScopeReleaseParams, TeamScopeRenewParams, TeamTaskClaimParams, TeamTaskClaimResult,
-    TeamTaskList, TeamTaskOfferParams, VaultActivateResult, VaultStatus,
-    VaultTransferParams, VaultTransferResult,
+    TeamTaskList, TeamTaskOfferParams, VaultActivateResult, VaultStatus, VaultTransferParams,
+    VaultTransferResult,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
@@ -219,9 +219,7 @@ impl AcpBridge {
     /// Initialize bridge wrapping an existing initialized `AcpClient`.
     pub async fn from_client(client: AcpClient) -> Self {
         let bridge = Self::new();
-        bridge
-            .attach_client(client, "HEX Runtime", "unknown")
-            .await;
+        bridge.attach_client(client, "HEX Runtime", "unknown").await;
         bridge
     }
 
@@ -242,7 +240,8 @@ impl AcpBridge {
         let server_name = resp.server_info.name.clone();
         let server_version = resp.server_info.version.clone();
 
-        self.attach_client(client, &server_name, &server_version).await;
+        self.attach_client(client, &server_name, &server_version)
+            .await;
         Ok(())
     }
 
@@ -278,7 +277,8 @@ impl AcpBridge {
         let server_name = resp.server_info.name.clone();
         let server_version = resp.server_info.version.clone();
 
-        self.attach_client(client, &server_name, &server_version).await;
+        self.attach_client(client, &server_name, &server_version)
+            .await;
         Ok(())
     }
 
@@ -374,7 +374,9 @@ impl AcpBridge {
         match notif.method.as_str() {
             "session/update" => {
                 if let Some(ref params_val) = notif.params {
-                    if let Ok(update) = serde_json::from_value::<SessionUpdateNotification>(params_val.clone()) {
+                    if let Ok(update) =
+                        serde_json::from_value::<SessionUpdateNotification>(params_val.clone())
+                    {
                         let turn_terminal = update.is_turn_terminal();
                         if update.update_type == "agent_thought" {
                             if let Some(delta) = update.delta.clone() {
@@ -445,7 +447,10 @@ impl AcpBridge {
 
                         if update.update_type == "tool" {
                             if let Some(tool_val) = update.tool.clone() {
-                                if let Ok(tool) = serde_json::from_value::<hex_protocol::models::ToolUpdate>(tool_val) {
+                                if let Ok(tool) = serde_json::from_value::<
+                                    hex_protocol::models::ToolUpdate,
+                                >(tool_val)
+                                {
                                     match tool.event_type.as_str() {
                                         "start" => {
                                             emit_bus_event(
@@ -510,16 +515,26 @@ impl AcpBridge {
             }
             "session/approvalRequest" | "approval/request" => {
                 if let Some(ref params_val) = notif.params {
-                    if let Ok(appr) = serde_json::from_value::<ApprovalRequestNotification>(params_val.clone()) {
+                    if let Ok(appr) =
+                        serde_json::from_value::<ApprovalRequestNotification>(params_val.clone())
+                    {
                         emit_bus_event(
                             event_tx,
                             AcpEvent::ApprovalRequest {
                                 session_id: appr.session_id,
                                 approval_id: appr.approval_id,
                                 tool_name: appr.tool_name,
-                                risk_level: if appr.risk_level.is_empty() { "R3".to_string() } else { appr.risk_level },
+                                risk_level: if appr.risk_level.is_empty() {
+                                    "R3".to_string()
+                                } else {
+                                    appr.risk_level
+                                },
                                 command: appr.parameters,
-                                description: if appr.reason.is_empty() { None } else { Some(appr.reason) },
+                                description: if appr.reason.is_empty() {
+                                    None
+                                } else {
+                                    Some(appr.reason)
+                                },
                             },
                         );
                     }
@@ -527,8 +542,16 @@ impl AcpBridge {
             }
             "status" | "provider/status" => {
                 if let Some(ref params) = notif.params {
-                    let provider_name = params.get("provider").and_then(|v| v.as_str()).unwrap_or("HEX Agent").to_string();
-                    let is_healthy = params.get("isHealthy").or_else(|| params.get("connected")).and_then(|v| v.as_bool()).unwrap_or(true);
+                    let provider_name = params
+                        .get("provider")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("HEX Agent")
+                        .to_string();
+                    let is_healthy = params
+                        .get("isHealthy")
+                        .or_else(|| params.get("connected"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
                     let latency_ms = params.get("latencyMs").and_then(|v| v.as_u64());
 
                     emit_bus_event(
@@ -559,9 +582,14 @@ impl AcpBridge {
             }
             "cloud/event" => {
                 if let Some(ref params_val) = notif.params {
-                    if let Ok(event) = serde_json::from_value::<hex_protocol::models::CloudEvent>(params_val.clone()) {
+                    if let Ok(event) = serde_json::from_value::<hex_protocol::models::CloudEvent>(
+                        params_val.clone(),
+                    ) {
                         if event.kind.starts_with("team/") {
-                            if let Ok(team) = serde_json::from_value::<hex_protocol::models::TeamEvent>(params_val.clone()) {
+                            if let Ok(team) = serde_json::from_value::<
+                                hex_protocol::models::TeamEvent,
+                            >(params_val.clone())
+                            {
                                 emit_bus_event(event_tx, AcpEvent::Team(team));
                             }
                         } else {
@@ -599,7 +627,11 @@ impl AcpBridge {
     }
 
     /// Create a new session in `harness_core`.
-    pub async fn new_session(&self, cwd: Option<&str>, model: Option<&str>) -> Result<String, AcpError> {
+    pub async fn new_session(
+        &self,
+        cwd: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<String, AcpError> {
         Ok(self.new_session_full(cwd, model).await?.session_id)
     }
 
@@ -617,7 +649,9 @@ impl AcpBridge {
     }
 
     /// List durable backend sessions, including inactive on-disk ones.
-    pub async fn list_sessions(&self) -> Result<Vec<hex_protocol::models::SessionListItem>, AcpError> {
+    pub async fn list_sessions(
+        &self,
+    ) -> Result<Vec<hex_protocol::models::SessionListItem>, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
             client.session_list().await
@@ -743,7 +777,12 @@ impl AcpBridge {
     pub async fn extensions_list(
         &self,
     ) -> Result<hex_protocol::models::ExtensionsListResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.extensions_list().await
     }
 
@@ -751,7 +790,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::SkillsListParams,
     ) -> Result<hex_protocol::models::SkillsListResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.skills_list(params).await
     }
 
@@ -759,7 +803,12 @@ impl AcpBridge {
         &self,
         session_id: &str,
     ) -> Result<Vec<hex_protocol::models::SubagentInfo>, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.session_subagents(session_id).await
     }
 
@@ -767,7 +816,12 @@ impl AcpBridge {
         &self,
         extension_id: &str,
     ) -> Result<hex_protocol::models::ExtensionDetailResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.extensions_get(extension_id).await
     }
 
@@ -775,7 +829,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::ExtensionSetEnabledParams,
     ) -> Result<hex_protocol::models::ExtensionMutationResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.extensions_set_enabled(params).await
     }
 
@@ -783,7 +842,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::ExtensionInstallParams,
     ) -> Result<hex_protocol::models::ExtensionMutationResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.extensions_install(params).await
     }
 
@@ -792,15 +856,27 @@ impl AcpBridge {
         extension_id: &str,
         expected_revision: Option<&str>,
     ) -> Result<hex_protocol::models::ExtensionUninstallResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
-        client.extensions_uninstall(extension_id, expected_revision).await
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client
+            .extensions_uninstall(extension_id, expected_revision)
+            .await
     }
 
     pub async fn extensions_health(
         &self,
         extension_id: &str,
     ) -> Result<hex_protocol::models::ExtensionHealthResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.extensions_health(extension_id).await
     }
 
@@ -808,7 +884,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::ExtensionCredentialSetParams,
     ) -> Result<hex_protocol::models::ExtensionCredentialSetResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.extensions_credential_set(params).await
     }
 
@@ -816,7 +897,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::ExtensionCredentialDeleteParams,
     ) -> Result<hex_protocol::models::ExtensionCredentialDeleteResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.extensions_credential_delete(params).await
     }
 
@@ -941,14 +1027,24 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::SkillsListParams,
     ) -> Result<hex_protocol::models::SkillsListResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.skills_list(params).await
     }
 
     pub async fn mcp_servers_list(
         &self,
     ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.mcp_servers_list().await
     }
 
@@ -956,7 +1052,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::McpServerSaveParams,
     ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.mcp_server_save(params).await
     }
 
@@ -964,14 +1065,24 @@ impl AcpBridge {
         &self,
         id: &str,
     ) -> Result<hex_protocol::models::McpServersResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.mcp_server_remove(id).await
     }
 
     pub async fn cloud_tasks_list(
         &self,
     ) -> Result<hex_protocol::models::CloudTasksResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.cloud_tasks_list().await
     }
 
@@ -979,7 +1090,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::CloudTaskSubmitParams,
     ) -> Result<hex_protocol::models::CloudTaskResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.cloud_task_submit(params).await
     }
 
@@ -987,7 +1103,12 @@ impl AcpBridge {
         &self,
         task_id: &str,
     ) -> Result<hex_protocol::models::CloudTaskResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.cloud_task_cancel(task_id).await
     }
 
@@ -1078,9 +1199,7 @@ impl AcpBridge {
     }
 
     /// Fetch the live tool registry exposed by the runtime.
-    pub async fn tools_list(
-        &self,
-    ) -> Result<Vec<hex_protocol::models::ToolDefinition>, AcpError> {
+    pub async fn tools_list(&self) -> Result<Vec<hex_protocol::models::ToolDefinition>, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
             client.tools_list().await
@@ -1218,7 +1337,9 @@ impl AcpBridge {
     ) -> Result<hex_protocol::models::SessionCommandResponse, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
-            client.session_command(session_id, "model", Some(model_id)).await
+            client
+                .session_command(session_id, "model", Some(model_id))
+                .await
         } else {
             Err(AcpError::ConnectionClosed)
         }
@@ -1257,7 +1378,12 @@ impl AcpBridge {
         team_id: &str,
         project_session_id: &str,
     ) -> Result<hex_protocol::models::TeamRuntimeStatus, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_start(team_id, project_session_id).await
     }
 
@@ -1266,14 +1392,24 @@ impl AcpBridge {
         &self,
         project_session_id: &str,
     ) -> Result<hex_protocol::models::TeamRuntimeStatus, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         let value = client.team_status(Some(project_session_id)).await?;
         serde_json::from_value(value).map_err(Into::into)
     }
 
     /// Stop a Teams runtime while preserving its durable outbox and history.
     pub async fn team_stop(&self, project_session_id: &str) -> Result<(), AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_stop(Some(project_session_id)).await?;
         Ok(())
     }
@@ -1285,8 +1421,15 @@ impl AcpBridge {
         device_record_id: &str,
         transport: &str,
     ) -> Result<(), AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
-        client.team_connect(project_session_id, device_record_id, transport).await?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client
+            .team_connect(project_session_id, device_record_id, transport)
+            .await?;
         Ok(())
     }
 
@@ -1295,7 +1438,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::TeamHandoffParams,
     ) -> Result<hex_protocol::models::TeamRuntimeStatus, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_handoff(params).await
     }
 
@@ -1304,7 +1452,12 @@ impl AcpBridge {
         &self,
         project_session_id: &str,
     ) -> Result<hex_protocol::models::TeamApprovalStatus, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_approval_status(project_session_id).await
     }
 
@@ -1313,7 +1466,12 @@ impl AcpBridge {
         &self,
         params: hex_protocol::models::TeamApprovalRespondParams,
     ) -> Result<hex_protocol::models::TeamApprovalResponse, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_approval_respond(params).await
     }
 
@@ -1323,14 +1481,26 @@ impl AcpBridge {
         project_session_id: &str,
         device_record_id: &str,
     ) -> Result<(), AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
-        client.team_disconnect(project_session_id, device_record_id).await?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client
+            .team_disconnect(project_session_id, device_record_id)
+            .await?;
         Ok(())
     }
 
     /// Flush durable team turns through authenticated peer delivery.
     pub async fn team_flush(&self, project_session_id: &str) -> Result<(), AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_flush(project_session_id).await?;
         Ok(())
     }
@@ -1341,7 +1511,12 @@ impl AcpBridge {
         project_session_id: &str,
         limit: u32,
     ) -> Result<TeamActivityStatus, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_activity_status(project_session_id, limit).await
     }
 
@@ -1351,7 +1526,12 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamScopeClaimParams,
     ) -> Result<TeamActivityMutation, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_scope_claim(project_session_id, params).await
     }
 
@@ -1361,7 +1541,12 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamScopeReleaseParams,
     ) -> Result<TeamActivityMutation, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_scope_release(project_session_id, params).await
     }
 
@@ -1371,7 +1556,12 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamScopeRenewParams,
     ) -> Result<TeamActivityMutation, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_scope_renew(project_session_id, params).await
     }
 
@@ -1381,8 +1571,15 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamBlackboardNoteParams,
     ) -> Result<TeamActivityMutation, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
-        client.team_blackboard_note(project_session_id, params).await
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client
+            .team_blackboard_note(project_session_id, params)
+            .await
     }
 
     /// Publish a public interface contract change.
@@ -1391,8 +1588,15 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamContractChangeParams,
     ) -> Result<TeamActivityMutation, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
-        client.team_contract_change(project_session_id, params).await
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
+        client
+            .team_contract_change(project_session_id, params)
+            .await
     }
 
     /// Ask an enrolled peer a bounded one-hop question and cache its answer.
@@ -1401,7 +1605,12 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamPeerQueryParams,
     ) -> Result<TeamPeerQueryResult, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_peer_query(project_session_id, params).await
     }
 
@@ -1411,7 +1620,12 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamTaskOfferParams,
     ) -> Result<TeamActivityMutation, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_task_offer(project_session_id, params).await
     }
 
@@ -1421,7 +1635,12 @@ impl AcpBridge {
         project_session_id: &str,
         params: TeamTaskClaimParams,
     ) -> Result<TeamTaskClaimResult, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_task_claim(project_session_id, params).await
     }
 
@@ -1431,7 +1650,12 @@ impl AcpBridge {
         project_session_id: &str,
         limit: u32,
     ) -> Result<TeamTaskList, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_task_list(project_session_id, limit).await
     }
 
@@ -1440,13 +1664,23 @@ impl AcpBridge {
         &self,
         project_session_id: &str,
     ) -> Result<TeamConflictReport, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.team_conflict_report(project_session_id).await
     }
 
     /// List provider keys stored in the OS keychain vault (`cloud/vault/status`).
     pub async fn vault_status(&self) -> Result<VaultStatus, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.vault_status().await
     }
 
@@ -1455,7 +1689,12 @@ impl AcpBridge {
         &self,
         params: VaultTransferParams,
     ) -> Result<VaultTransferResult, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.vault_push(params).await
     }
 
@@ -1464,13 +1703,23 @@ impl AcpBridge {
         &self,
         params: VaultTransferParams,
     ) -> Result<VaultTransferResult, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.vault_pull(params).await
     }
 
     /// Copy one vaulted provider key into the local credentials store.
     pub async fn vault_activate(&self, provider: &str) -> Result<VaultActivateResult, AcpError> {
-        let client = self.client.lock().await.clone().ok_or(AcpError::ConnectionClosed)?;
+        let client = self
+            .client
+            .lock()
+            .await
+            .clone()
+            .ok_or(AcpError::ConnectionClosed)?;
         client.vault_activate(provider).await
     }
 
@@ -1624,7 +1873,9 @@ impl AcpBridge {
     ) -> Result<hex_protocol::models::ToolResultPage, AcpError> {
         let client_opt = self.client.lock().await.clone();
         if let Some(client) = client_opt {
-            client.session_history_content(session_id, turn_index, field, offset).await
+            client
+                .session_history_content(session_id, turn_index, field, offset)
+                .await
         } else {
             Err(AcpError::ConnectionClosed)
         }
@@ -1740,7 +1991,9 @@ impl AcpBridge {
                         .await?;
                     let end = offset
                         .checked_add(page.content.chars().count())
-                        .ok_or_else(|| AcpError::InvalidResponse("response page overflow".into()))?;
+                        .ok_or_else(|| {
+                            AcpError::InvalidResponse("response page overflow".into())
+                        })?;
                     if page.total_chars != total
                         || end > total
                         || (end < total && end == offset)
@@ -1869,7 +2122,10 @@ mod tests {
                                 }
                             }
                         });
-                        server_write.write_all((serde_json::to_string(&resp).unwrap() + "\n").as_bytes()).await.unwrap();
+                        server_write
+                            .write_all((serde_json::to_string(&resp).unwrap() + "\n").as_bytes())
+                            .await
+                            .unwrap();
                     }
                     "session/new" => {
                         let resp = serde_json::json!({
@@ -1881,7 +2137,10 @@ mod tests {
                                 "model": "claude-3-7-sonnet"
                             }
                         });
-                        server_write.write_all((serde_json::to_string(&resp).unwrap() + "\n").as_bytes()).await.unwrap();
+                        server_write
+                            .write_all((serde_json::to_string(&resp).unwrap() + "\n").as_bytes())
+                            .await
+                            .unwrap();
                     }
                     "session/approvalDecision" => {
                         let resp = serde_json::json!({
@@ -1893,7 +2152,10 @@ mod tests {
                                 "decision": "approve"
                             }
                         });
-                        server_write.write_all((serde_json::to_string(&resp).unwrap() + "\n").as_bytes()).await.unwrap();
+                        server_write
+                            .write_all((serde_json::to_string(&resp).unwrap() + "\n").as_bytes())
+                            .await
+                            .unwrap();
                     }
                     _ => {}
                 }
@@ -1901,7 +2163,10 @@ mod tests {
         });
 
         // Connect streams
-        bridge.connect_streams(client_read, client_write).await.expect("connect failed");
+        bridge
+            .connect_streams(client_read, client_write)
+            .await
+            .expect("connect failed");
         assert!(bridge.is_connected());
         assert!(bridge.supports_feature("settings.read").await);
         assert!(bridge.supports_feature("settings.write").await);
@@ -1967,7 +2232,9 @@ mod tests {
                                 }
                             });
                             server_write
-                                .write_all((serde_json::to_string(&update).unwrap() + "\n").as_bytes())
+                                .write_all(
+                                    (serde_json::to_string(&update).unwrap() + "\n").as_bytes(),
+                                )
                                 .await
                                 .unwrap();
                         }
@@ -1980,7 +2247,9 @@ mod tests {
                             }
                         });
                         server_write
-                            .write_all((serde_json::to_string(&terminal).unwrap() + "\n").as_bytes())
+                            .write_all(
+                                (serde_json::to_string(&terminal).unwrap() + "\n").as_bytes(),
+                            )
                             .await
                             .unwrap();
                         serde_json::json!({
@@ -1997,7 +2266,10 @@ mod tests {
             }
         });
 
-        bridge.connect_streams(client_read, client_write).await.unwrap();
+        bridge
+            .connect_streams(client_read, client_write)
+            .await
+            .unwrap();
         assert!(matches!(
             events.recv().await,
             Some(AcpEvent::Connected { .. })
@@ -2029,9 +2301,11 @@ mod tests {
                 session_id: "ses_burst".to_string()
             }
         );
-        assert!(tokio::time::timeout(Duration::from_millis(50), events.recv())
-            .await
-            .is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), events.recv())
+                .await
+                .is_err()
+        );
         assert_eq!(expected.chars().filter(|ch| *ch == ',').count(), 600);
     }
 
@@ -2112,7 +2386,10 @@ mod tests {
                 text: "considering the diff shape".to_string(),
             }
         );
-        assert!(rx.try_recv().is_err(), "thought must not double-route as TokenChunk");
+        assert!(
+            rx.try_recv().is_err(),
+            "thought must not double-route as TokenChunk"
+        );
 
         let mode_notif = JsonRpcNotification {
             jsonrpc: "2.0".to_string(),
@@ -2363,7 +2640,9 @@ mod tests {
             .collect()
     }
 
-    fn dispatch_fixture(name: &str) -> (Vec<AcpEvent>, hex_protocol::models::SessionPromptResponse) {
+    fn dispatch_fixture(
+        name: &str,
+    ) -> (Vec<AcpEvent>, hex_protocol::models::SessionPromptResponse) {
         let lines = wire_fixture(name);
         let tx = AcpEventBus::default();
         let mut rx = tx.subscribe();
@@ -2385,7 +2664,10 @@ mod tests {
         while let Ok(evt) = rx.try_recv() {
             events.push(evt);
         }
-        (events, final_response.expect("fixture must end with a prompt response"))
+        (
+            events,
+            final_response.expect("fixture must end with a prompt response"),
+        )
     }
 
     #[test]
@@ -2394,14 +2676,25 @@ mod tests {
         assert_eq!(events.len(), 6, "events: {events:?}");
         assert_eq!(
             events[0],
-            AcpEvent::TokenChunk { session_id: "ses_fixture".into(), text: "Hello".into() }
+            AcpEvent::TokenChunk {
+                session_id: "ses_fixture".into(),
+                text: "Hello".into()
+            }
         );
         assert_eq!(
             events[1],
-            AcpEvent::TokenChunk { session_id: "ses_fixture".into(), text: " world".into() }
+            AcpEvent::TokenChunk {
+                session_id: "ses_fixture".into(),
+                text: " world".into()
+            }
         );
         let call_id = match &events[2] {
-            AcpEvent::ToolCall { call_id, tool_name, arguments_json, .. } => {
+            AcpEvent::ToolCall {
+                call_id,
+                tool_name,
+                arguments_json,
+                ..
+            } => {
                 assert_eq!(tool_name, "list_files");
                 assert!(arguments_json.contains("path"));
                 call_id.clone()
@@ -2409,15 +2702,33 @@ mod tests {
             other => panic!("expected ToolCall, got {other:?}"),
         };
         match &events[3] {
-            AcpEvent::ToolResult { call_id: result_call_id, output_text, is_error, .. } => {
-                assert_eq!(result_call_id, &call_id, "tool result must correlate with its start");
+            AcpEvent::ToolResult {
+                call_id: result_call_id,
+                output_text,
+                is_error,
+                ..
+            } => {
+                assert_eq!(
+                    result_call_id, &call_id,
+                    "tool result must correlate with its start"
+                );
                 assert!(output_text.contains("a.py"));
                 assert!(!is_error);
             }
             other => panic!("expected ToolResult, got {other:?}"),
         }
-        assert_eq!(events[4], AcpEvent::TurnComplete { session_id: "ses_fixture".into() });
-        assert_eq!(events[5], AcpEvent::TurnComplete { session_id: "ses_fixture".into() });
+        assert_eq!(
+            events[4],
+            AcpEvent::TurnComplete {
+                session_id: "ses_fixture".into()
+            }
+        );
+        assert_eq!(
+            events[5],
+            AcpEvent::TurnComplete {
+                session_id: "ses_fixture".into()
+            }
+        );
 
         assert!(resp.is_completed());
         assert_eq!(resp.text_content(), "Fixture answer.");
@@ -2430,16 +2741,27 @@ mod tests {
         assert_eq!(events.len(), 2, "events: {events:?}");
         assert_eq!(
             events[0],
-            AcpEvent::TokenChunk { session_id: "ses_fixture".into(), text: "Fixture answer.".into() }
+            AcpEvent::TokenChunk {
+                session_id: "ses_fixture".into(),
+                text: "Fixture answer.".into()
+            }
         );
-        assert_eq!(events[1], AcpEvent::TurnComplete { session_id: "ses_fixture".into() });
+        assert_eq!(
+            events[1],
+            AcpEvent::TurnComplete {
+                session_id: "ses_fixture".into()
+            }
+        );
         assert!(resp.is_completed());
         assert_eq!(resp.text_content(), "Fixture answer.");
     }
 
     async fn bridge_with_history_pages(
         pages: Vec<serde_json::Value>,
-    ) -> (AcpBridge, std::sync::Arc<std::sync::Mutex<Vec<(usize, String)>>>) {
+    ) -> (
+        AcpBridge,
+        std::sync::Arc<std::sync::Mutex<Vec<(usize, String)>>>,
+    ) {
         let (client_read, mut server_write) = tokio::io::duplex(65536);
         let (server_read, client_write) = tokio::io::duplex(65536);
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2463,8 +2785,13 @@ mod tests {
                     }),
                     "session/historyContent" => {
                         let params = req.get("params").unwrap();
-                        let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap() as usize;
-                        let field = params.get("field").and_then(|v| v.as_str()).unwrap().to_string();
+                        let offset =
+                            params.get("offset").and_then(|v| v.as_u64()).unwrap() as usize;
+                        let field = params
+                            .get("field")
+                            .and_then(|v| v.as_str())
+                            .unwrap()
+                            .to_string();
                         log.lock().unwrap().push((offset, field));
                         // An unexpected extra request yields an undecodable page
                         // so the fetch fails fast instead of hanging.
@@ -2481,7 +2808,10 @@ mod tests {
         });
 
         let bridge = AcpBridge::new();
-        bridge.connect_streams(client_read, client_write).await.unwrap();
+        bridge
+            .connect_streams(client_read, client_write)
+            .await
+            .unwrap();
         (bridge, requests)
     }
 
@@ -2509,7 +2839,10 @@ mod tests {
         .await;
 
         let resp = paged_prompt_response(Some(2), Some(10), "01234");
-        let text = bridge.fetch_canonical_final("ses_page", &resp).await.unwrap();
+        let text = bridge
+            .fetch_canonical_final("ses_page", &resp)
+            .await
+            .unwrap();
         assert_eq!(text, "0123456789");
         assert_eq!(
             *requests.lock().unwrap(),
@@ -2525,7 +2858,10 @@ mod tests {
         .await;
 
         let resp = paged_prompt_response(Some(2), Some(10), "01234");
-        let err = bridge.fetch_canonical_final("ses_page", &resp).await.unwrap_err();
+        let err = bridge
+            .fetch_canonical_final("ses_page", &resp)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AcpError::InvalidResponse(_)), "got {err:?}");
     }
 
@@ -2537,7 +2873,10 @@ mod tests {
         .await;
 
         let resp = paged_prompt_response(Some(2), Some(10), "");
-        let err = bridge.fetch_canonical_final("ses_page", &resp).await.unwrap_err();
+        let err = bridge
+            .fetch_canonical_final("ses_page", &resp)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AcpError::InvalidResponse(_)), "got {err:?}");
     }
 
@@ -2549,7 +2888,10 @@ mod tests {
         .await;
 
         let resp = paged_prompt_response(Some(2), Some(10), "01234");
-        let err = bridge.fetch_canonical_final("ses_page", &resp).await.unwrap_err();
+        let err = bridge
+            .fetch_canonical_final("ses_page", &resp)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AcpError::InvalidResponse(_)), "got {err:?}");
     }
 
@@ -2558,7 +2900,10 @@ mod tests {
         let (bridge, requests) = bridge_with_history_pages(vec![]).await;
 
         let resp = paged_prompt_response(Some(2), None, "preview");
-        let err = bridge.fetch_canonical_final("ses_page", &resp).await.unwrap_err();
+        let err = bridge
+            .fetch_canonical_final("ses_page", &resp)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AcpError::InvalidResponse(_)), "got {err:?}");
         assert!(requests.lock().unwrap().is_empty());
     }
@@ -2568,7 +2913,10 @@ mod tests {
         let (bridge, requests) = bridge_with_history_pages(vec![]).await;
 
         let resp = paged_prompt_response(None, None, "inline answer");
-        let text = bridge.fetch_canonical_final("ses_page", &resp).await.unwrap();
+        let text = bridge
+            .fetch_canonical_final("ses_page", &resp)
+            .await
+            .unwrap();
         assert_eq!(text, "inline answer");
         assert!(requests.lock().unwrap().is_empty());
     }
@@ -2621,7 +2969,10 @@ mod tests {
 
         let bridge = AcpBridge::new();
         let mut events = bridge.subscribe();
-        bridge.connect_streams(client_read, client_write).await.unwrap();
+        bridge
+            .connect_streams(client_read, client_write)
+            .await
+            .unwrap();
         let _ = shutdown_tx.send(());
         server.await.unwrap();
 

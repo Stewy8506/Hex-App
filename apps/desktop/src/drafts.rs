@@ -306,10 +306,7 @@ mod tests {
         assert_eq!(backups.len(), 1, "corrupt drafts file must be backed up");
         assert!(store.set("session-a", "recovered"));
         store.flush().expect("flush over corrupt file");
-        assert_eq!(
-            store_in(&directory).get("session-a"),
-            Some("recovered")
-        );
+        assert_eq!(store_in(&directory).get("session-a"), Some("recovered"));
     }
 
     #[test]
@@ -335,7 +332,10 @@ mod tests {
             store.set(&format!("session-{index}"), "draft");
         }
         assert!(store.entries.len() <= DRAFT_ENTRY_CAP);
-        assert_eq!(store.get(&format!("session-{}", DRAFT_ENTRY_CAP + 4)), Some("draft"));
+        assert_eq!(
+            store.get(&format!("session-{}", DRAFT_ENTRY_CAP + 4)),
+            Some("draft")
+        );
     }
 
     #[test]
@@ -348,6 +348,9 @@ mod tests {
 
         let reloaded = store_in(&directory);
         assert_eq!(reloaded.get("session-a"), None);
-        assert_eq!(reloaded.get_attachments("session-a"), attachments.as_slice());
+        assert_eq!(
+            reloaded.get_attachments("session-a"),
+            attachments.as_slice()
+        );
     }
 }

@@ -149,8 +149,12 @@ impl ClaudePermissionRequest {
 pub enum ServerEvent {
     SessionStarted(SessionInit),
     /// Complete assistant text (only used when partial messages are off).
-    AssistantText { text: String },
-    AssistantThinking { text: String },
+    AssistantText {
+        text: String,
+    },
+    AssistantThinking {
+        text: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -161,11 +165,17 @@ pub enum ServerEvent {
         content: Value,
         is_error: bool,
     },
-    TextDelta { text: String },
-    ThinkingDelta { text: String },
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
     Result(ClaudeResult),
     PermissionRequest(ClaudePermissionRequest),
     /// CLI status/error system lines and other non-fatal chatter.
-    Diagnostic { line: String },
+    Diagnostic {
+        line: String,
+    },
     Unknown,
 }

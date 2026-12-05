@@ -253,7 +253,9 @@ impl MotionSystem {
     /// Records the latest expanded natural height (in logical pixels) for a collapsible reveal.
     pub fn set_measured_height(cx: &mut App, key: SpringKey, height: f32) {
         if height > 0.0 {
-            cx.default_global::<Self>().measured_heights.insert(key, height);
+            cx.default_global::<Self>()
+                .measured_heights
+                .insert(key, height);
         }
     }
 

@@ -12,8 +12,8 @@ use crate::theme::HermesTheme;
 use crate::ui::diff_view::DiffView;
 use crate::ui::icon_svg;
 use crate::ui::modals::text_input::{
-    backspace as text_backspace, delete as text_delete, input_content, insert_text, move_horizontal,
-    move_to as text_move_to, move_to_edge, select_all, selected_text,
+    backspace as text_backspace, delete as text_delete, input_content, insert_text,
+    move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 
@@ -33,7 +33,8 @@ pub enum ChangesInteraction {
     Close,
 }
 
-pub type ChangesHandler = std::rc::Rc<dyn Fn(ChangesInteraction, &ClickEvent, &mut Window, &mut App)>;
+pub type ChangesHandler =
+    std::rc::Rc<dyn Fn(ChangesInteraction, &ClickEvent, &mut Window, &mut App)>;
 
 /// Key outcomes the owning view must act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +111,10 @@ impl ChangesModal {
     /// Replaces the change list, preserving inclusion choices for paths that
     /// are still present, and highlights the previous selection when possible.
     pub fn set_entries(&mut self, entries: Vec<FileChange>) {
-        let previous_path = self.entries.get(self.selected).map(|entry| entry.path.clone());
+        let previous_path = self
+            .entries
+            .get(self.selected)
+            .map(|entry| entry.path.clone());
         let previous_included: HashMap<&str, bool> = self
             .entries
             .iter()
@@ -162,9 +166,7 @@ impl ChangesModal {
     }
 
     pub fn can_commit(&self) -> bool {
-        !self.busy
-            && !self.message.trim().is_empty()
-            && !self.included_paths().is_empty()
+        !self.busy && !self.message.trim().is_empty() && !self.included_paths().is_empty()
     }
 
     pub fn toggle_included(&mut self, index: usize) {
@@ -192,7 +194,8 @@ impl ChangesModal {
             return false;
         }
         self.selected = index;
-        self.scroll_handle.scroll_to_item(index, ScrollStrategy::Center);
+        self.scroll_handle
+            .scroll_to_item(index, ScrollStrategy::Center);
         self.diff = None;
         self.diff_for = None;
         self.diff_loading = true;
@@ -267,15 +270,33 @@ impl ChangesModal {
     }
 
     pub fn move_cursor(&mut self, delta: isize, selecting: bool) {
-        move_horizontal(&self.message, &mut self.cursor, &mut self.anchor, delta, selecting);
+        move_horizontal(
+            &self.message,
+            &mut self.cursor,
+            &mut self.anchor,
+            delta,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to_edge(&mut self, to_end: bool, selecting: bool) {
-        move_to_edge(&self.message, &mut self.cursor, &mut self.anchor, to_end, selecting);
+        move_to_edge(
+            &self.message,
+            &mut self.cursor,
+            &mut self.anchor,
+            to_end,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to(&mut self, offset: usize, selecting: bool) {
-        text_move_to(&self.message, &mut self.cursor, &mut self.anchor, offset, selecting);
+        text_move_to(
+            &self.message,
+            &mut self.cursor,
+            &mut self.anchor,
+            offset,
+            selecting,
+        );
     }
 
     pub fn select_all_text(&mut self) {
@@ -286,7 +307,12 @@ impl ChangesModal {
         selected_text(&self.message, self.cursor, self.anchor).to_string()
     }
 
-    pub fn render(&self, theme: &HermesTheme, motion: ModalMotion<'_>, on_action: ChangesHandler) -> Div {
+    pub fn render(
+        &self,
+        theme: &HermesTheme,
+        motion: ModalMotion<'_>,
+        on_action: ChangesHandler,
+    ) -> Div {
         let header = div()
             .w_full()
             .flex()
@@ -452,7 +478,12 @@ impl ChangesModal {
             .child(footer)
     }
 
-    fn render_body(&self, theme: &HermesTheme, motion: ModalMotion<'_>, on_action: ChangesHandler) -> Div {
+    fn render_body(
+        &self,
+        theme: &HermesTheme,
+        motion: ModalMotion<'_>,
+        on_action: ChangesHandler,
+    ) -> Div {
         let entries = self.entries.clone();
         let included = self.included.clone();
         let selected = self.selected;
@@ -460,31 +491,27 @@ impl ChangesModal {
         let theme_rows = theme.clone();
         let list_action = on_action.clone();
         let scroll_handle = self.scroll_handle.clone();
-        let list = uniform_list(
-            "changes_file_rows",
-            row_count,
-            move |range, _window, cx| {
-                let motion = ModalMotion {
-                    owner: motion.owner,
-                    cx,
-                };
-                range
-                    .map(|index| {
-                        let entry = &entries[index];
-                        render_file_row(
-                            index,
-                            entry,
-                            included[index],
-                            index == selected,
-                            &theme_rows,
-                            motion,
-                            list_action.clone(),
-                        )
-                        .into_any_element()
-                    })
-                    .collect::<Vec<_>>()
-            },
-        )
+        let list = uniform_list("changes_file_rows", row_count, move |range, _window, cx| {
+            let motion = ModalMotion {
+                owner: motion.owner,
+                cx,
+            };
+            range
+                .map(|index| {
+                    let entry = &entries[index];
+                    render_file_row(
+                        index,
+                        entry,
+                        included[index],
+                        index == selected,
+                        &theme_rows,
+                        motion,
+                        list_action.clone(),
+                    )
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        })
         .track_scroll(scroll_handle)
         .w_full()
         .h_full();
@@ -665,15 +692,17 @@ fn render_file_row(
         .when(included, |box_| box_.bg(theme.mockup_accent_chip_bg))
         .when(conflicted, |box_| box_.opacity(0.4))
         .when(!conflicted, |box_| {
-            box_.cursor_pointer().hover(|style| style.bg(theme.mockup_row_hover)).on_click(
-                move |event, window, cx| {
+            box_.cursor_pointer()
+                .hover(|style| style.bg(theme.mockup_row_hover))
+                .on_click(move |event, window, cx| {
                     cx.stop_propagation();
                     toggle_action(ChangesInteraction::Toggle(index), event, window, cx);
-                },
-            )
+                })
         })
         .child(if included {
-            icon_svg("check", 12.0).text_color(theme.accent_blue()).into_any_element()
+            icon_svg("check", 12.0)
+                .text_color(theme.accent_blue())
+                .into_any_element()
         } else {
             div().into_any_element()
         });

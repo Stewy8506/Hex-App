@@ -11,8 +11,8 @@ use gpui::*;
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::text_input::{
-    backspace as text_backspace, delete as text_delete, input_content, insert_text, move_horizontal,
-    move_to as text_move_to, move_to_edge, select_all, selected_text,
+    backspace as text_backspace, delete as text_delete, input_content, insert_text,
+    move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 
@@ -166,15 +166,33 @@ impl BranchPickerModal {
     }
 
     pub fn move_cursor(&mut self, delta: isize, selecting: bool) {
-        move_horizontal(&self.query, &mut self.cursor, &mut self.anchor, delta, selecting);
+        move_horizontal(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            delta,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to_edge(&mut self, to_end: bool, selecting: bool) {
-        move_to_edge(&self.query, &mut self.cursor, &mut self.anchor, to_end, selecting);
+        move_to_edge(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            to_end,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to(&mut self, offset: usize, selecting: bool) {
-        text_move_to(&self.query, &mut self.cursor, &mut self.anchor, offset, selecting);
+        text_move_to(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            offset,
+            selecting,
+        );
     }
 
     pub fn select_all_text(&mut self) {
@@ -264,8 +282,15 @@ impl BranchPickerModal {
             .border_b_1()
             .border_color(theme.mockup_border)
             .child(
-                icon_svg(if self.create_mode { "git-branch" } else { "search" }, 16.0)
-                    .text_color(theme.mockup_text_dim),
+                icon_svg(
+                    if self.create_mode {
+                        "git-branch"
+                    } else {
+                        "search"
+                    },
+                    16.0,
+                )
+                .text_color(theme.mockup_text_dim),
             )
             .child(
                 div()
@@ -546,7 +571,12 @@ fn render_branch_row(
         .hover(|this| this.bg(theme.mockup_row_hover))
         .cursor_pointer()
         .on_click(move |event, window, cx| {
-            on_action(BranchAction::Checkout(branch_owned.clone()), event, window, cx);
+            on_action(
+                BranchAction::Checkout(branch_owned.clone()),
+                event,
+                window,
+                cx,
+            );
         })
         .child(
             div()
@@ -612,7 +642,12 @@ fn render_create_row(
         .hover(|this| this.bg(theme.mockup_row_hover))
         .cursor_pointer()
         .on_click(move |event, window, cx| {
-            on_action(BranchAction::Create(branch_owned.clone()), event, window, cx);
+            on_action(
+                BranchAction::Create(branch_owned.clone()),
+                event,
+                window,
+                cx,
+            );
         })
         .child(
             div()

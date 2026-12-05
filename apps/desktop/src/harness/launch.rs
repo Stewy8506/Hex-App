@@ -8,7 +8,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hex_harness::{HarnessInstance, HarnessInstanceId, HarnessKind, LaunchDistribution, LaunchSpec};
+use hex_harness::{
+    HarnessInstance, HarnessInstanceId, HarnessKind, LaunchDistribution, LaunchSpec,
+};
 use serde::Deserialize;
 
 /// A harness that could be launched from this machine.
@@ -341,10 +343,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fake_bin(&dir, "gemini");
         let path = std::ffi::OsString::from(dir.path());
-        assert_eq!(
-            which_in("gemini", &path),
-            Some(dir.path().join("gemini"))
-        );
+        assert_eq!(which_in("gemini", &path), Some(dir.path().join("gemini")));
         assert_eq!(which_in("missing-agent", &path), None);
     }
 
@@ -427,7 +426,11 @@ mod tests {
             ]
         }"#;
         let candidates = candidates_from_registry(document, &path).unwrap();
-        assert_eq!(candidates.len(), 2, "entries with no distribution are skipped");
+        assert_eq!(
+            candidates.len(),
+            2,
+            "entries with no distribution are skipped"
+        );
         let opencode = &candidates[0];
         assert!(opencode.available);
         assert_eq!(opencode.launch.distribution, LaunchDistribution::Bin);

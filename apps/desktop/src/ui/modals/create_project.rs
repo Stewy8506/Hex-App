@@ -94,15 +94,33 @@ impl CreateProjectModal {
     }
 
     pub fn move_cursor(&mut self, delta: isize, selecting: bool) {
-        move_horizontal(&self.name, &mut self.cursor, &mut self.anchor, delta, selecting);
+        move_horizontal(
+            &self.name,
+            &mut self.cursor,
+            &mut self.anchor,
+            delta,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to_edge(&mut self, to_end: bool, selecting: bool) {
-        move_to_edge(&self.name, &mut self.cursor, &mut self.anchor, to_end, selecting);
+        move_to_edge(
+            &self.name,
+            &mut self.cursor,
+            &mut self.anchor,
+            to_end,
+            selecting,
+        );
     }
 
     pub fn move_cursor_to(&mut self, offset: usize, selecting: bool) {
-        text_move_to(&self.name, &mut self.cursor, &mut self.anchor, offset, selecting);
+        text_move_to(
+            &self.name,
+            &mut self.cursor,
+            &mut self.anchor,
+            offset,
+            selecting,
+        );
     }
 
     pub fn select_all_text(&mut self) {
@@ -242,9 +260,7 @@ impl CreateProjectModal {
                 .border_color(theme.mockup_border)
                 .cursor_pointer()
                 .hover(|this| this.bg(theme.mockup_row_hover))
-                .child(
-                    icon_svg("plus", 14.0).text_color(theme.accent_blue()),
-                )
+                .child(icon_svg("plus", 14.0).text_color(theme.accent_blue()))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -328,16 +344,8 @@ impl CreateProjectModal {
             .py(px(12.0))
             .border_t_1()
             .border_color(theme.mockup_border)
-            .child(modal_press(
-                cancel,
-                "create_project_cancel",
-                motion,
-            ))
-            .child(modal_press(
-                submit,
-                "create_project_submit",
-                motion,
-            ));
+            .child(modal_press(cancel, "create_project_cancel", motion))
+            .child(modal_press(submit, "create_project_submit", motion));
 
         let body = div()
             .w_full()

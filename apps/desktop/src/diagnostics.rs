@@ -21,10 +21,7 @@ struct DesktopLogger;
 
 impl log::Log for DesktopLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        let floor = FILE_FLOOR
-            .get()
-            .copied()
-            .unwrap_or(log::LevelFilter::Info);
+        let floor = FILE_FLOOR.get().copied().unwrap_or(log::LevelFilter::Info);
         metadata.level() <= floor || metadata.level() <= log::Level::Warn
     }
 
@@ -41,12 +38,14 @@ impl log::Log for DesktopLogger {
         );
         push_recent_line(&line);
         if record.level() <= log::Level::Warn {
-            eprintln!("[{}] {}: {}", record.level(), record.target(), record.args());
+            eprintln!(
+                "[{}] {}: {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
         }
-        let file_floor = FILE_FLOOR
-            .get()
-            .copied()
-            .unwrap_or(log::LevelFilter::Info);
+        let file_floor = FILE_FLOOR.get().copied().unwrap_or(log::LevelFilter::Info);
         if record.level() <= file_floor {
             if let Some(lock) = LOG_FILE.get() {
                 if let Ok(mut guard) = lock.lock() {
@@ -91,7 +90,12 @@ fn recent_log_snapshot() -> Vec<String> {
 /// Parses `HEX_LOG` (`error`, `warn`, `info`, `debug`, `trace`, `off`),
 /// defaulting to [`log::LevelFilter::Info`] so file logs capture diagnostics.
 pub fn parse_log_filter(value: Option<&str>) -> log::LevelFilter {
-    match value.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+    match value
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "off" => log::LevelFilter::Off,
         "error" => log::LevelFilter::Error,
         "warn" => log::LevelFilter::Warn,
@@ -121,9 +125,7 @@ pub fn log_dir() -> Option<PathBuf> {
     {
         env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-            })
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
             .map(|root| root.join("hex-desktop/logs"))
     }
 }
@@ -262,7 +264,10 @@ pub fn install_panic_hook() {
         if let Some(dir) = log_dir() {
             match write_crash_report_to(&dir, &report) {
                 Ok(path) => {
-                    log::error!("HEX Desktop panicked; crash report saved to {}", path.display());
+                    log::error!(
+                        "HEX Desktop panicked; crash report saved to {}",
+                        path.display()
+                    );
                     eprintln!("HEX Desktop crash report written to {}", path.display());
                 }
                 Err(err) => {
@@ -315,18 +320,24 @@ mod tests {
         rotate_log_if_needed(&log_path, 64);
         assert!(!log_path.exists());
         assert_eq!(
-            fs::read(dir.path().join("desktop.log.1")).expect("backup 1").len(),
+            fs::read(dir.path().join("desktop.log.1"))
+                .expect("backup 1")
+                .len(),
             128
         );
 
         fs::write(&log_path, vec![b'b'; 96]).expect("write second log");
         rotate_log_if_needed(&log_path, 64);
         assert_eq!(
-            fs::read(dir.path().join("desktop.log.1")).expect("backup 1").len(),
+            fs::read(dir.path().join("desktop.log.1"))
+                .expect("backup 1")
+                .len(),
             96
         );
         assert_eq!(
-            fs::read(dir.path().join("desktop.log.2")).expect("backup 2").len(),
+            fs::read(dir.path().join("desktop.log.2"))
+                .expect("backup 2")
+                .len(),
             128
         );
     }

@@ -173,7 +173,10 @@ pub fn shortcut_hint() -> &'static str {
 /// Milliseconds since first paint (deterministic animation epoch).
 fn spinner_epoch_ms() -> u64 {
     static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
-    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 /// Location/Review chip for a session row: pending approval renders the
@@ -408,10 +411,7 @@ impl SidebarView {
     }
 
     pub fn is_chats_mode(&self) -> bool {
-        !self.notebooks_active
-            && !self.team_active
-            && !self.extensions_active
-            && !self.tasks_active
+        !self.notebooks_active && !self.team_active && !self.extensions_active && !self.tasks_active
     }
 
     /// Collapses project folders other than `keep_cwd` (or all folders when
@@ -454,9 +454,9 @@ impl SidebarView {
         if is_cloud_project_location(active, "") {
             return true;
         }
-        self.projects
-            .iter()
-            .any(|p| p.path == active && (p.is_cloud || is_cloud_project_location(&p.path, &p.stack)))
+        self.projects.iter().any(|p| {
+            p.path == active && (p.is_cloud || is_cloud_project_location(&p.path, &p.stack))
+        })
     }
 
     /// Reflect the cloud account session in the footer (email / local mode).
@@ -516,9 +516,10 @@ impl SidebarView {
     /// Tints an SVG icon through a colored wrapper (SVGs inherit the
     /// container text color).
     fn tinted_icon(icon: &str, size: f32, tint: Rgba) -> Div {
-        div().flex_none().text_color(tint).child(
-            crate::ui::icon_svg(icon, size),
-        )
+        div()
+            .flex_none()
+            .text_color(tint)
+            .child(crate::ui::icon_svg(icon, size))
     }
 
     fn switcher_display_label(&self) -> &str {
@@ -560,7 +561,10 @@ impl SidebarView {
             ))
             .child({
                 let is_claude = self.active_agent_id.to_ascii_lowercase().contains("claude")
-                    || self.active_agent_name.to_ascii_lowercase().contains("claude");
+                    || self
+                        .active_agent_name
+                        .to_ascii_lowercase()
+                        .contains("claude");
                 div()
                     .min_w_0()
                     .text_size(theme.font(if is_claude { 17.0 } else { 16.0 }))
@@ -613,7 +617,9 @@ impl SidebarView {
             .flex_none()
             .hover(|s| s.bg(theme.mockup_row_hover))
             .cursor_pointer()
-            .tooltip(crate::ui::pill::text_tooltip("Pending approvals & notifications"))
+            .tooltip(crate::ui::pill::text_tooltip(
+                "Pending approvals & notifications",
+            ))
             .child(Self::tinted_icon("bell", 15.5, theme.mockup_text_muted));
         if show_bell_dot {
             bell_btn = bell_btn.child(
@@ -643,7 +649,11 @@ impl SidebarView {
             .hover(|s| s.bg(theme.mockup_row_hover))
             .cursor_pointer()
             .tooltip(crate::ui::pill::text_tooltip("Search chats (\u{2318}K)"))
-            .child(Self::tinted_icon("search", SEARCH_ICON, theme.mockup_text_muted));
+            .child(Self::tinted_icon(
+                "search",
+                SEARCH_ICON,
+                theme.mockup_text_muted,
+            ));
         if let Some(on_search) = &handlers.on_search {
             let on_search = on_search.clone();
             search_btn = search_btn.on_click(move |event, window, cx| on_search(event, window, cx));
@@ -662,7 +672,11 @@ impl SidebarView {
             .rounded(px(ROW_RADIUS))
             .hover(|s| s.bg(theme.mockup_row_hover))
             .cursor_pointer()
-            .child(Self::tinted_icon("pencil", NEW_CHAT_ICON, theme.mockup_text))
+            .child(Self::tinted_icon(
+                "pencil",
+                NEW_CHAT_ICON,
+                theme.mockup_text,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -770,8 +784,7 @@ impl SidebarView {
             theme.mockup_session_inactive
         };
 
-        let is_cloud =
-            project.is_cloud || is_cloud_project_location(&project.path, &project.stack);
+        let is_cloud = project.is_cloud || is_cloud_project_location(&project.path, &project.stack);
         let open_progress = self
             .folder_open_progress
             .get(&project.path)
@@ -830,7 +843,10 @@ impl SidebarView {
                     .group_hover("sidebar_project_group", |s| s.opacity(1.0))
                     .child({
                         let mut remove = div()
-                            .id(SharedString::from(format!("sidebar_proj_rm_{}", project.id)))
+                            .id(SharedString::from(format!(
+                                "sidebar_proj_rm_{}",
+                                project.id
+                            )))
                             .size(px(18.0))
                             .rounded(px(4.0))
                             .flex()
@@ -865,9 +881,8 @@ impl SidebarView {
                     SharedString::from(format!("sidebar_proj_pl_{}", project.id)),
                     Animation::new(motion::PULSE_PERIOD).repeat(),
                     |el, phase| {
-                        let elapsed = Duration::from_secs_f32(
-                            phase * motion::PULSE_PERIOD.as_secs_f32(),
-                        );
+                        let elapsed =
+                            Duration::from_secs_f32(phase * motion::PULSE_PERIOD.as_secs_f32());
                         el.opacity(motion::pulse_opacity(elapsed))
                     },
                 )
@@ -904,7 +919,9 @@ impl SidebarView {
             format!("+ Show {remaining} more")
         };
         let mut row = div()
-            .id(SharedString::from(format!("sidebar_proj_more_{element_id}")))
+            .id(SharedString::from(format!(
+                "sidebar_proj_more_{element_id}"
+            )))
             .w_full()
             .flex()
             .flex_row()
@@ -929,7 +946,11 @@ impl SidebarView {
     }
 
     /// Empty-project CTA row when no HEX project is active yet.
-    fn render_no_project_row(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
+    fn render_no_project_row(
+        &self,
+        theme: &HermesTheme,
+        handlers: &SidebarHandlers,
+    ) -> Stateful<Div> {
         let mut row = Self::mockup_row(theme)
             .id("sidebar_empty_add_project")
             .cursor_pointer()
@@ -975,9 +996,8 @@ impl SidebarView {
                         "sidebar_project_pl",
                         Animation::new(motion::PULSE_PERIOD).repeat(),
                         |el, phase| {
-                            let elapsed = Duration::from_secs_f32(
-                                phase * motion::PULSE_PERIOD.as_secs_f32(),
-                            );
+                            let elapsed =
+                                Duration::from_secs_f32(phase * motion::PULSE_PERIOD.as_secs_f32());
                             el.opacity(motion::pulse_opacity(elapsed))
                         },
                     )
@@ -1068,16 +1088,17 @@ impl SidebarView {
                 .text_size(px(MockupTypeScale::SPINNER_SIZE))
                 .text_color(theme.accent_blue);
             if reduced {
-                glyph.child(motion::spinner_frame(Duration::ZERO).to_string()).into_any_element()
+                glyph
+                    .child(motion::spinner_frame(Duration::ZERO).to_string())
+                    .into_any_element()
             } else {
                 glyph
                     .with_animation(
                         ElementId::Name(SharedString::from(format!("sidebar_sp_{}", session.id))),
                         Animation::new(motion::SPIN_PERIOD).repeat(),
                         |el, phase| {
-                            let elapsed = Duration::from_secs_f32(
-                                phase * motion::SPIN_PERIOD.as_secs_f32(),
-                            );
+                            let elapsed =
+                                Duration::from_secs_f32(phase * motion::SPIN_PERIOD.as_secs_f32());
                             el.child(motion::spinner_frame(elapsed).to_string())
                         },
                     )
@@ -1088,7 +1109,10 @@ impl SidebarView {
         };
 
         let mut row = Self::mockup_row(theme)
-            .id(SharedString::from(format!("sidebar_session_{}", session.id)))
+            .id(SharedString::from(format!(
+                "sidebar_session_{}",
+                session.id
+            )))
             .group("sidebar_session_row")
             .relative()
             .overflow_hidden()
@@ -1146,16 +1170,11 @@ impl SidebarView {
                     .items_center()
                     .opacity(0.0)
                     .group_hover("sidebar_session_row", |s| s.opacity(1.0))
-                    .child(
-                        div()
-                            .w(px(28.0))
-                            .h_full()
-                            .bg(linear_gradient(
-                                90.0,
-                                linear_color_stop(gpui::Hsla::from(hover_bg).opacity(0.0), 0.0),
-                                linear_color_stop(hover_bg, 1.0),
-                            )),
-                    )
+                    .child(div().w(px(28.0)).h_full().bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(gpui::Hsla::from(hover_bg).opacity(0.0), 0.0),
+                        linear_color_stop(hover_bg, 1.0),
+                    )))
                     .child(
                         div()
                             .h_full()
@@ -1168,10 +1187,7 @@ impl SidebarView {
                             .items_center()
                             .child({
                                 let mut more = div()
-                                    .id(SharedString::from(format!(
-                                        "sidebar_more_{}",
-                                        session.id
-                                    )))
+                                    .id(SharedString::from(format!("sidebar_more_{}", session.id)))
                                     .cursor_pointer()
                                     .child(Self::tinted_icon(
                                         "more",
@@ -1220,7 +1236,9 @@ impl SidebarView {
         if let Some(on_select_session) = &handlers.on_select_session {
             let on_select_session = on_select_session.clone();
             let id = session.id.clone();
-            row = row.on_click(move |event, window, cx| on_select_session(id.clone(), event, window, cx));
+            row = row.on_click(move |event, window, cx| {
+                on_select_session(id.clone(), event, window, cx)
+            });
         }
         if let Some(on_ctx) = &handlers.on_session_context_menu {
             let on_ctx = on_ctx.clone();
@@ -1242,7 +1260,10 @@ impl SidebarView {
         handlers: &SidebarHandlers,
     ) -> Stateful<Div> {
         let mut row = Self::mockup_row(theme)
-            .id(SharedString::from(format!("sidebar_archived_{}", session.id)))
+            .id(SharedString::from(format!(
+                "sidebar_archived_{}",
+                session.id
+            )))
             .group("sidebar_archived_row")
             .cursor_pointer()
             .pl(px(SESSION_ROW_INDENT))
@@ -1261,12 +1282,18 @@ impl SidebarView {
                     .flex_none()
                     .opacity(0.0)
                     .group_hover("sidebar_archived_row", |s| s.opacity(1.0))
-                    .child(Self::tinted_icon("retry", CHEVRON_ICON, theme.mockup_text_dim)),
+                    .child(Self::tinted_icon(
+                        "retry",
+                        CHEVRON_ICON,
+                        theme.mockup_text_dim,
+                    )),
             );
         if let Some(on_session_actions) = &handlers.on_session_actions {
             let on_session_actions = on_session_actions.clone();
             let id = session.id.clone();
-            row = row.on_click(move |event, window, cx| on_session_actions(id.clone(), event, window, cx));
+            row = row.on_click(move |event, window, cx| {
+                on_session_actions(id.clone(), event, window, cx)
+            });
         }
         row
     }
@@ -1417,9 +1444,7 @@ impl SidebarView {
             .justify_center()
             .cursor_pointer()
             .when(active, |this| this.bg(theme.mockup_seg_active))
-            .when(!active, |this| {
-                this.hover(|s| s.bg(theme.mockup_row_hover))
-            })
+            .when(!active, |this| this.hover(|s| s.bg(theme.mockup_row_hover)))
             .child(Self::tinted_icon(icon, FEATURE_ICON, tint));
         if badge_dot {
             btn = btn.child(
@@ -1440,20 +1465,23 @@ impl SidebarView {
 
     /// Account footer: padding 12px 8px 0, gap 10: avatar 30 circle `#262626`
     /// letter 13 · column lh18 (name 14 `#e6e6e6`, sub 12 `#858585`) · gear 16.
-    fn render_account_footer(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Stateful<Div> {
-        let avatar_content = if self.account_label.trim().is_empty()
-            || self.account_label == "Account"
-        {
-            Self::tinted_icon("device", 14.0, theme.mockup_text_muted).into_any_element()
-        } else {
-            let initial = self
-                .account_label
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .map(|c| c.to_ascii_uppercase().to_string())
-                .unwrap_or_else(|| "H".to_string());
-            div().child(initial).into_any_element()
-        };
+    fn render_account_footer(
+        &self,
+        theme: &HermesTheme,
+        handlers: &SidebarHandlers,
+    ) -> Stateful<Div> {
+        let avatar_content =
+            if self.account_label.trim().is_empty() || self.account_label == "Account" {
+                Self::tinted_icon("device", 14.0, theme.mockup_text_muted).into_any_element()
+            } else {
+                let initial = self
+                    .account_label
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .map(|c| c.to_ascii_uppercase().to_string())
+                    .unwrap_or_else(|| "H".to_string());
+                div().child(initial).into_any_element()
+            };
 
         let mut gear = div()
             .id("sidebar_settings_gear")
@@ -1463,7 +1491,11 @@ impl SidebarView {
             .rounded(px(6.0))
             .cursor_pointer()
             .hover(|s| s.bg(theme.mockup_row_hover))
-            .child(Self::tinted_icon("settings", FEATURE_ICON, theme.mockup_text_dim));
+            .child(Self::tinted_icon(
+                "settings",
+                FEATURE_ICON,
+                theme.mockup_text_dim,
+            ));
         if let Some(on_settings) = &handlers.on_settings {
             let on_settings = on_settings.clone();
             gear = gear
@@ -1580,9 +1612,12 @@ impl SidebarView {
                 .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        let archived: Vec<&SessionItem> = if self.session_list.sessions.iter().any(|s| {
-            s.is_archived && self.session_list.harness_allows(s)
-        }) {
+        let archived: Vec<&SessionItem> = if self
+            .session_list
+            .sessions
+            .iter()
+            .any(|s| s.is_archived && self.session_list.harness_allows(s))
+        {
             self.session_list
                 .sessions
                 .iter()
@@ -1592,7 +1627,8 @@ impl SidebarView {
             Vec::new()
         };
 
-        let project_list = self.render_project_list_inner(theme, handlers, ordered, archived, reduced);
+        let project_list =
+            self.render_project_list_inner(theme, handlers, ordered, archived, reduced);
 
         let mut drawer = div()
             .flex_1()
@@ -1761,10 +1797,13 @@ impl SidebarView {
             fn norm_path(p: &str) -> &str {
                 let t = p.trim();
                 let s = t.trim_end_matches('/');
-                if s.is_empty() && !t.is_empty() { "/" } else { s }
+                if s.is_empty() && !t.is_empty() {
+                    "/"
+                } else {
+                    s
+                }
             }
-            let mut path_to_idx: HashMap<&str, usize> =
-                HashMap::with_capacity(self.projects.len());
+            let mut path_to_idx: HashMap<&str, usize> = HashMap::with_capacity(self.projects.len());
             let mut grouped: Vec<(&SidebarProject, bool, Vec<&SessionItem>)> =
                 Vec::with_capacity(self.projects.len());
 
@@ -1792,7 +1831,8 @@ impl SidebarView {
                 grouped.len().min(PROJECTS_LIST_FOLD_LIMIT)
             };
 
-            for (project, is_active, project_sessions) in grouped.into_iter().take(visible_projects) {
+            for (project, is_active, project_sessions) in grouped.into_iter().take(visible_projects)
+            {
                 let proj_running = project_sessions
                     .iter()
                     .any(|s| self.running_sessions.contains(&s.id));
@@ -1838,9 +1878,8 @@ impl SidebarView {
                             .opacity(open_progress);
                     }
                     for session in project_sessions.iter().take(visible_limit) {
-                        children_box = children_box.child(
-                            self.render_session_row(theme, session, handlers, reduced),
-                        );
+                        children_box = children_box
+                            .child(self.render_session_row(theme, session, handlers, reduced));
                     }
                     if has_more {
                         let remaining = project_sessions.len() - PROJECT_CHAT_FOLD_LIMIT;
@@ -1859,7 +1898,10 @@ impl SidebarView {
                     && self.session_list.search_query.is_empty()
                 {
                     let mut empty_row = div()
-                        .id(SharedString::from(format!("sidebar_proj_empty_{}", project.id)))
+                        .id(SharedString::from(format!(
+                            "sidebar_proj_empty_{}",
+                            project.id
+                        )))
                         .debug_selector({
                             let id = project.id.clone();
                             move || format!("sidebar_proj_empty_{id}")
@@ -1989,9 +2031,8 @@ impl SidebarView {
                     .child("Recents"),
             );
             for session in recents {
-                project_list = project_list.child(
-                    self.render_recent_session_row(theme, session, handlers, reduced),
-                );
+                project_list = project_list
+                    .child(self.render_recent_session_row(theme, session, handlers, reduced));
             }
         }
         if ordered_empty && !self.session_list.search_query.is_empty() {
@@ -2233,8 +2274,14 @@ mod tests {
 
     #[test]
     fn test_cloud_project_uses_cloud_icon() {
-        assert!(is_cloud_project_location("https://github.com/org/repo", "rust"));
-        assert!(is_cloud_project_location("cloud://workspace/demo", "generic"));
+        assert!(is_cloud_project_location(
+            "https://github.com/org/repo",
+            "rust"
+        ));
+        assert!(is_cloud_project_location(
+            "cloud://workspace/demo",
+            "generic"
+        ));
         assert!(is_cloud_project_location("/tmp/local", "cloud"));
         assert!(!is_cloud_project_location("/Users/dev/Hex-App", "rust"));
 

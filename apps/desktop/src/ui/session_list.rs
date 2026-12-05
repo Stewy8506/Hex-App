@@ -551,12 +551,7 @@ impl SessionListView {
         now: DateTime<Utc>,
         on_select: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     ) -> Div {
-        let mut list_container = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .overflow_y_hidden();
+        let mut list_container = div().w_full().flex().flex_col().gap_2().overflow_y_hidden();
 
         // 1. Pinned Sessions (if any)
         let pinned = self.pinned_sessions();
@@ -679,10 +674,25 @@ mod tests {
     #[test]
     fn test_sort_project_sessions_pinned_first_then_recency() {
         let now = Utc.with_ymd_and_hms(2026, 11, 16, 12, 0, 0).unwrap();
-        let old = SessionItem::with_timestamps("old", "Old", now - Duration::days(2), now - Duration::days(2));
-        let recent = SessionItem::with_timestamps("recent", "Recent", now - Duration::hours(1), now - Duration::hours(1));
-        let pinned = SessionItem::with_timestamps("pinned", "Pinned", now - Duration::days(1), now - Duration::days(1))
-            .with_pinned(true);
+        let old = SessionItem::with_timestamps(
+            "old",
+            "Old",
+            now - Duration::days(2),
+            now - Duration::days(2),
+        );
+        let recent = SessionItem::with_timestamps(
+            "recent",
+            "Recent",
+            now - Duration::hours(1),
+            now - Duration::hours(1),
+        );
+        let pinned = SessionItem::with_timestamps(
+            "pinned",
+            "Pinned",
+            now - Duration::days(1),
+            now - Duration::days(1),
+        )
+        .with_pinned(true);
 
         let sessions = [old, recent, pinned];
         let ordered = sort_project_sessions(&sessions);
@@ -747,9 +757,25 @@ mod tests {
     fn test_session_list_operations_and_filtering() {
         let now = Utc.with_ymd_and_hms(2026, 11, 16, 12, 0, 0).unwrap();
 
-        let s1 = SessionItem::with_timestamps("s1", "Refactor Compiler", now - Duration::minutes(5), now - Duration::minutes(5)).with_pinned(true);
-        let s2 = SessionItem::with_timestamps("s2", "Bugfix parser", now - Duration::hours(2), now - Duration::hours(2));
-        let s3 = SessionItem::with_timestamps("s3", "Setup database", now - Duration::days(1), now - Duration::days(1));
+        let s1 = SessionItem::with_timestamps(
+            "s1",
+            "Refactor Compiler",
+            now - Duration::minutes(5),
+            now - Duration::minutes(5),
+        )
+        .with_pinned(true);
+        let s2 = SessionItem::with_timestamps(
+            "s2",
+            "Bugfix parser",
+            now - Duration::hours(2),
+            now - Duration::hours(2),
+        );
+        let s3 = SessionItem::with_timestamps(
+            "s3",
+            "Setup database",
+            now - Duration::days(1),
+            now - Duration::days(1),
+        );
 
         let mut list = SessionListView::with_sessions(vec![s1, s2, s3]);
         assert_eq!(list.selected_session_id.as_deref(), Some("s1"));
@@ -826,7 +852,11 @@ mod tests {
                 .collect()
         };
 
-        assert_eq!(list.filter_sessions().len(), 3, "no filter lists everything");
+        assert_eq!(
+            list.filter_sessions().len(),
+            3,
+            "no filter lists everything"
+        );
 
         list.set_harness_filter(Some("claude".to_string()));
         assert_eq!(ids(&list), vec!["claude_chat"]);

@@ -15,7 +15,8 @@ use hex_desktop::menu::{application_menus, init_menus};
 use hex_desktop::shortcuts::{desktop_keybindings, init_shortcuts};
 use hex_desktop::theme::HermesTheme;
 use hex_desktop::ui::modals::{
-    ActiveModal, CommandPaletteModal, ModelEntry, ModelPickerModal, PaletteAction, ToolApprovalChoice,
+    ActiveModal, CommandPaletteModal, ModelEntry, ModelPickerModal, PaletteAction,
+    ToolApprovalChoice,
 };
 use hex_desktop::ui::session_list::SessionItem;
 use hex_desktop::ui::shell::AppShell;
@@ -364,9 +365,7 @@ async fn test_desktop_cockpit_shortcuts_and_menus(cx: &mut TestAppContext) {
     });
 
     // 2. Test keybindings structure
-    let bindings = desktop_keybindings(
-        &hex_desktop::preferences::DesktopPreferences::default(),
-    );
+    let bindings = desktop_keybindings(&hex_desktop::preferences::DesktopPreferences::default());
     assert!(bindings.len() >= 10);
 
     // 3. Test application menus

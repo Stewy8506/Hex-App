@@ -100,12 +100,7 @@ fn assert_bounds_inside(
 #[gpui::test]
 async fn test_qa_matrix_home_and_viewports(cx: &mut TestAppContext) {
     let rt = test_rt();
-    let (view, vc) = boot_matrix_view(
-        cx,
-        &rt,
-        PathBuf::new(),
-        DesktopPreferences::default(),
-    );
+    let (view, vc) = boot_matrix_view(cx, &rt, PathBuf::new(), DesktopPreferences::default());
 
     for (w, h) in [(1440.0_f32, 900.0_f32), (1280.0_f32, 800.0_f32)] {
         vc.simulate_resize(size(px(w), px(h)));
@@ -126,12 +121,7 @@ async fn test_qa_matrix_home_and_viewports(cx: &mut TestAppContext) {
 async fn test_qa_matrix_chat_states_tools_approval_right_rail_and_modals(cx: &mut TestAppContext) {
     let rt = test_rt();
     let workspace = std::env::temp_dir();
-    let (view, vc) = boot_matrix_view(
-        cx,
-        &rt,
-        workspace,
-        DesktopPreferences::default(),
-    );
+    let (view, vc) = boot_matrix_view(cx, &rt, workspace, DesktopPreferences::default());
 
     // Populate representative chat states: user prompt, tool+diff, long markdown, pending approval, reconnect notice.
     vc.update(|_window, app| {
@@ -144,7 +134,9 @@ async fn test_qa_matrix_chat_states_tools_approval_right_rail_and_modals(cx: &mu
                 git_branch: "main".into(),
                 diff_stats: Some((12, 3)),
             };
-            v.shell.feed.set_reconnect_notice(Some("Reconnecting to runtime…".to_string()));
+            v.shell
+                .feed
+                .set_reconnect_notice(Some("Reconnecting to runtime…".to_string()));
             v.shell.feed.add_user_message_with_attachments(
                 "Inspect diff and run checks",
                 vec!["/tmp/matrix_spec.md".to_string()],
@@ -154,15 +146,22 @@ async fn test_qa_matrix_chat_states_tools_approval_right_rail_and_modals(cx: &mu
                 "## Summary\n\nAll checks passed.\n\n```rust\nfn ok() -> bool { true }\n```",
             )
             .with_work_duration(3.4);
-            let tool = ToolCallCard::new("tc_qa", "browser-use:browser-use", r#"{"url":"https://example.com"}"#)
-                .with_diff(DiffView::from_patch(
-                    "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old()\n+new()\n",
-                ))
-                .with_duration(180)
-                .with_output("navigated cleanly");
+            let tool = ToolCallCard::new(
+                "tc_qa",
+                "browser-use:browser-use",
+                r#"{"url":"https://example.com"}"#,
+            )
+            .with_diff(DiffView::from_patch(
+                "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old()\n+new()\n",
+            ))
+            .with_duration(180)
+            .with_output("navigated cleanly");
             assert_eq!(tool.status, ToolStatus::Success);
             assistant.push_tool_call(tool);
-            v.shell.feed.messages.push(std::rc::Rc::new(MessageItem::Assistant(assistant)));
+            v.shell
+                .feed
+                .messages
+                .push(std::rc::Rc::new(MessageItem::Assistant(assistant)));
             v.shell.feed.add_approval_card(ApprovalCard::new(
                 "appr_qa",
                 "terminal",
@@ -206,7 +205,12 @@ async fn test_qa_matrix_chat_states_tools_approval_right_rail_and_modals(cx: &mu
             v.shell.active_modal = ActiveModal::ModelPicker(ModelPickerModal::new(
                 "gemini-3.8-flash",
                 "gemini",
-                vec![ModelEntry::new("gemini-3.8-flash", "Gemini 3.8 Flash", "gemini", true)],
+                vec![ModelEntry::new(
+                    "gemini-3.8-flash",
+                    "Gemini 3.8 Flash",
+                    "gemini",
+                    true,
+                )],
             ));
             cx.notify();
         });

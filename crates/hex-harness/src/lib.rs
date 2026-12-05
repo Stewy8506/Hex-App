@@ -29,7 +29,9 @@ pub use adapter::{
     ApprovalChoice, ApprovalResponse, HarnessAdapter, NewSession, PromptRequest, SessionRef,
 };
 pub use capabilities::HarnessCapabilities;
-pub use catalog::{default_path as default_catalog_path, CatalogEntry, SessionCatalog, CATALOG_VERSION};
+pub use catalog::{
+    default_path as default_catalog_path, CatalogEntry, SessionCatalog, CATALOG_VERSION,
+};
 pub use error::HarnessError;
 pub use event::{
     AuthState, HarnessEvent, HarnessEventBus, HarnessEventReceiver, ModeOption, PermissionOption,

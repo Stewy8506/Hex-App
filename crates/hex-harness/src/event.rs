@@ -413,12 +413,10 @@ impl HarnessEventBus {
                     }
                     // Coalesce into an earlier delta for the same session if present
                     // rather than dropping text under a mixed burst.
-                    if let Some(existing) = guard
-                        .queue
-                        .iter_mut()
-                        .rev()
-                        .find(|candidate| candidate.session_id() == event.session_id() && candidate.is_coalescible_delta())
-                    {
+                    if let Some(existing) = guard.queue.iter_mut().rev().find(|candidate| {
+                        candidate.session_id() == event.session_id()
+                            && candidate.is_coalescible_delta()
+                    }) {
                         if existing.coalesce(&event) {
                             drop(guard);
                             channel.notify.notify_one();

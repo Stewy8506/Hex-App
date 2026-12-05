@@ -118,7 +118,11 @@ pub fn resolve_model_brand(provider_name: &str, model_id: &str) -> ModelBrand {
     {
         return ModelBrand::Anthropic;
     }
-    if has_token("glm") || lower_id.contains("glm-") || lower_id.contains("zhipu") || lower_id.starts_with("zai-org/") {
+    if has_token("glm")
+        || lower_id.contains("glm-")
+        || lower_id.contains("zhipu")
+        || lower_id.starts_with("zai-org/")
+    {
         return ModelBrand::Glm;
     }
     if lower_id.contains("qwen") || has_token("qwq") {
@@ -148,7 +152,10 @@ pub fn resolve_model_brand(provider_name: &str, model_id: &str) -> ModelBrand {
     if lower_id.contains("grok") || has_token("xai") || lower_id.starts_with("x-ai/") {
         return ModelBrand::XAi;
     }
-    if lower_id.contains("llama") || lower_id.starts_with("meta/") || lower_id.starts_with("meta-llama/") {
+    if lower_id.contains("llama")
+        || lower_id.starts_with("meta/")
+        || lower_id.starts_with("meta-llama/")
+    {
         return ModelBrand::Meta;
     }
 
@@ -193,11 +200,15 @@ pub fn render_model_brand_icon(
     let brand = resolve_model_brand(provider_name, model_id);
     let color = brand.color(provider_name, theme);
     match brand.brand_asset() {
-        Some(asset) => brand_icon_svg(asset, size).text_color(color).into_any_element(),
-        None if brand == ModelBrand::Local => {
-            icon_svg("terminal", size).text_color(color).into_any_element()
-        }
-        None => icon_svg("sparkles", size).text_color(color).into_any_element(),
+        Some(asset) => brand_icon_svg(asset, size)
+            .text_color(color)
+            .into_any_element(),
+        None if brand == ModelBrand::Local => icon_svg("terminal", size)
+            .text_color(color)
+            .into_any_element(),
+        None => icon_svg("sparkles", size)
+            .text_color(color)
+            .into_any_element(),
     }
 }
 
@@ -233,7 +244,8 @@ pub fn render_agent_brand_icon(
         return brand_icon_svg("gemini", size).text_color(tint(theme.brand_color("gemini")));
     }
     if lower_id.contains("qwen") || lower_name.contains("qwen") {
-        return brand_icon_svg("qwen", size).text_color(tint(ModelBrand::Qwen.color("qwen", theme)));
+        return brand_icon_svg("qwen", size)
+            .text_color(tint(ModelBrand::Qwen.color("qwen", theme)));
     }
     if lower_id.contains("deepseek") || lower_name.contains("deepseek") {
         return brand_icon_svg("deepseek", size)
@@ -411,7 +423,8 @@ fn strip_quant_suffix(base: &str) -> Option<(&str, String)> {
                 .or_else(|| suffix.strip_prefix("ud-"))
                 .unwrap_or(suffix);
             let head = without_ud.split('_').next().unwrap_or(without_ud);
-            let valid = (head.starts_with(['Q', 'q']) && head[1..].bytes().all(|b| b.is_ascii_digit()))
+            let valid = (head.starts_with(['Q', 'q'])
+                && head[1..].bytes().all(|b| b.is_ascii_digit()))
                 || (head.len() >= 3
                     && head[..2].eq_ignore_ascii_case("iq")
                     && head[2..].bytes().all(|b| b.is_ascii_digit()))
@@ -551,9 +564,7 @@ pub fn model_display_parts(raw: &str) -> ModelDisplayParts {
     let lower_base = base.to_ascii_lowercase();
     let pretty_base = if lower_base.starts_with("claude-") && base.len() > 7 {
         let without_vendor = format_dotted_digit_hyphens(&base[7..]);
-        apply_vendor_and_param_casing(&title_case_words(
-            &without_vendor.replace(['-', '_'], " "),
-        ))
+        apply_vendor_and_param_casing(&title_case_words(&without_vendor.replace(['-', '_'], " ")))
     } else {
         apply_vendor_and_param_casing(&title_case_words(&base.replace(['-', '_'], " ")))
     };
@@ -786,30 +797,29 @@ impl SendButton {
 
     pub fn render_with_background(&self, bg_color: Hsla) -> Div {
         let enabled = self.is_streaming || self.can_send;
-        let mut button = div()
-            .w(px(36.0))
-            .h(px(36.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(bg_color)
-            .child(
-                // Mockup: 16px stroke arrow-up (#cfcfcf), stop glyph while streaming.
-                if self.is_streaming {
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(crate::theme::PILL_TEXT_COLOR)
-                        .child("■")
-                } else {
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon_svg("arrow-up", 16.0).text_color(crate::theme::PILL_TEXT_COLOR))
-                },
-            );
+        let mut button =
+            div()
+                .w(px(36.0))
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(bg_color)
+                .child(
+                    // Mockup: 16px stroke arrow-up (#cfcfcf), stop glyph while streaming.
+                    if self.is_streaming {
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(crate::theme::PILL_TEXT_COLOR)
+                            .child("■")
+                    } else {
+                        div().flex().items_center().justify_center().child(
+                            icon_svg("arrow-up", 16.0).text_color(crate::theme::PILL_TEXT_COLOR),
+                        )
+                    },
+                );
         if enabled {
             button = button.cursor_pointer();
         } else {
@@ -918,7 +928,10 @@ mod tests {
             resolve_model_brand("custom", "nvidia/llama-3.1-nemotron-70b"),
             ModelBrand::Nvidia
         );
-        assert_eq!(resolve_model_brand("custom", "gpt-6-luna"), ModelBrand::OpenAi);
+        assert_eq!(
+            resolve_model_brand("custom", "gpt-6-luna"),
+            ModelBrand::OpenAi
+        );
         assert_eq!(resolve_model_brand("openai", "o3-mini"), ModelBrand::OpenAi);
         assert_eq!(
             resolve_model_brand("Custom OpenAI-Compatible Endpoint", "gemini-4-neon:free"),

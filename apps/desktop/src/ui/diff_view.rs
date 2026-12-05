@@ -236,7 +236,8 @@ impl DiffView {
         let mut container = div().w_full().min_w_0().flex().flex_col();
         for file in &self.diff.files {
             let total_lines = file.hunks.iter().map(|h| h.lines.len()).sum::<usize>();
-            container = container.child(self.render_file_body(file, total_lines, total_lines, theme));
+            container =
+                container.child(self.render_file_body(file, total_lines, total_lines, theme));
         }
         container
     }

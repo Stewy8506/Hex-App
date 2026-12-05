@@ -570,7 +570,11 @@ pub fn shortcut_catalog(preferences: &DesktopPreferences) -> Vec<ShortcutHelpRow
         ("Tabs & Windows", "New window", "secondary-shift-n"),
         ("Tabs & Windows", "New tab", "secondary-t"),
         ("Tabs & Windows", "Reopen closed tab", "secondary-shift-t"),
-        ("Tabs & Windows", "Close tab (or last window)", "secondary-w"),
+        (
+            "Tabs & Windows",
+            "Close tab (or last window)",
+            "secondary-w",
+        ),
         ("Tabs & Windows", "Switch to tab 1–8 / last", "secondary-1"),
         ("Tabs & Windows", "Next tab", "ctrl-tab"),
         ("Tabs & Windows", "Previous tab", "ctrl-shift-tab"),

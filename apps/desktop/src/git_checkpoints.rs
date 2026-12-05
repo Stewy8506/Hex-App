@@ -27,10 +27,20 @@ pub struct Checkpoint {
 fn ref_prefix(session: &str) -> String {
     let sanitized: String = session
         .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') { ch } else { '-' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
         .collect();
     let sanitized = sanitized.trim_matches('-');
-    let session = if sanitized.is_empty() { "workspace" } else { sanitized };
+    let session = if sanitized.is_empty() {
+        "workspace"
+    } else {
+        sanitized
+    };
     format!("refs/hex/checkpoints/{session}/")
 }
 
@@ -54,13 +64,23 @@ fn capture_with_index(
     let head = head_output
         .status
         .success()
-        .then(|| String::from_utf8_lossy(&head_output.stdout).trim().to_string())
+        .then(|| {
+            String::from_utf8_lossy(&head_output.stdout)
+                .trim()
+                .to_string()
+        })
         .filter(|head| !head.is_empty());
     let index_env = [("GIT_INDEX_FILE", index.to_string_lossy().to_string())];
     if head.is_some() {
-        require_ok(git_env(repo, &["read-tree", "HEAD"], &index_env)?, "read-tree HEAD failed.")?;
+        require_ok(
+            git_env(repo, &["read-tree", "HEAD"], &index_env)?,
+            "read-tree HEAD failed.",
+        )?;
     } else {
-        require_ok(git_env(repo, &["read-tree", "--empty"], &index_env)?, "read-tree failed.")?;
+        require_ok(
+            git_env(repo, &["read-tree", "--empty"], &index_env)?,
+            "read-tree failed.",
+        )?;
     }
     require_ok(
         git_env(repo, &["add", "-A", "--", "."], &index_env)?,
@@ -76,7 +96,11 @@ fn capture_with_index(
         ("GIT_COMMITTER_NAME", "HEX Checkpoint".to_string()),
         ("GIT_COMMITTER_EMAIL", "checkpoint@hex.local".to_string()),
     ];
-    let subject = if label.trim().is_empty() { "Checkpoint".to_string() } else { label.trim().to_string() };
+    let subject = if label.trim().is_empty() {
+        "Checkpoint".to_string()
+    } else {
+        label.trim().to_string()
+    };
     let mut args = vec!["commit-tree", tree_id.as_str(), "-m", subject.as_str()];
     if let Some(head) = head.as_deref() {
         args.extend(["-p", head]);
@@ -122,15 +146,29 @@ pub fn list(root: &Path, session: &str) -> Result<Vec<Checkpoint>, String> {
             let mut fields = line.split('\0');
             let commit = fields.next()?.to_string();
             let label = fields.next().unwrap_or_default().to_string();
-            let created_at = fields.next().and_then(|stamp| stamp.parse().ok()).unwrap_or(0);
+            let created_at = fields
+                .next()
+                .and_then(|stamp| stamp.parse().ok())
+                .unwrap_or(0);
             let reference = fields.next().unwrap_or_default().to_string();
-            Some((created_at, reference, Checkpoint { commit, label, created_at }))
+            Some((
+                created_at,
+                reference,
+                Checkpoint {
+                    commit,
+                    label,
+                    created_at,
+                },
+            ))
         })
         .collect();
     // Same-second captures tie on committerdate; the zero-padded sequence in
     // the ref name breaks ties in capture order.
     checkpoints.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
-    Ok(checkpoints.into_iter().map(|(_, _, checkpoint)| checkpoint).collect())
+    Ok(checkpoints
+        .into_iter()
+        .map(|(_, _, checkpoint)| checkpoint)
+        .collect())
 }
 
 /// Rewrites the index and work tree to the checkpoint tree. Files tracked at
@@ -142,8 +180,14 @@ pub fn restore(root: &Path, commit: &str) -> Result<(), String> {
     let repo = repo_root(root)?;
     let current = git(&repo, &["ls-files", "-z"])?;
     let checkpoint_files = git(&repo, &["ls-tree", "-r", "-z", "--name-only", commit])?;
-    require_ok(checkpoint_files.clone(), "could not read the checkpoint tree.")?;
-    require_ok(git(&repo, &["read-tree", commit])?, "could not reset the index to the checkpoint.")?;
+    require_ok(
+        checkpoint_files.clone(),
+        "could not read the checkpoint tree.",
+    )?;
+    require_ok(
+        git(&repo, &["read-tree", commit])?,
+        "could not reset the index to the checkpoint.",
+    )?;
     require_ok(
         git(&repo, &["checkout-index", "-a", "-f"])?,
         "could not write checkpoint files to the workspace.",
@@ -171,7 +215,12 @@ fn prune(repo: &Path, session: &str) -> Result<(), String> {
     let prefix = ref_prefix(session);
     let output = git(
         repo,
-        &["for-each-ref", "--sort=committerdate", "--format=%(refname)", prefix.as_str()],
+        &[
+            "for-each-ref",
+            "--sort=committerdate",
+            "--format=%(refname)",
+            prefix.as_str(),
+        ],
     )?;
     require_ok(output.clone(), "could not prune checkpoints.")?;
     let refs: Vec<&str> = std::str::from_utf8(&output.stdout)
@@ -193,7 +242,10 @@ fn prune(repo: &Path, session: &str) -> Result<(), String> {
 pub fn delete_refs(root: &Path, session: &str) -> Result<(), String> {
     let repo = repo_root(root)?;
     let prefix = ref_prefix(session);
-    let output = git(&repo, &["for-each-ref", "--format=%(refname)", prefix.as_str()])?;
+    let output = git(
+        &repo,
+        &["for-each-ref", "--format=%(refname)", prefix.as_str()],
+    )?;
     require_ok(output.clone(), "could not list checkpoint refs.")?;
     for reference in String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -218,10 +270,7 @@ pub(crate) fn repo_root(root: &Path) -> Result<PathBuf, String> {
 
 fn temp_index_path() -> PathBuf {
     let seq = INDEX_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "hex-checkpoint-index-{}-{seq}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("hex-checkpoint-index-{}-{seq}", std::process::id()))
 }
 
 fn require_ok(output: Output, fallback: &str) -> Result<(), String> {
@@ -230,7 +279,11 @@ fn require_ok(output: Output, fallback: &str) -> Result<(), String> {
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stderr = stderr.trim();
-    Err(if stderr.is_empty() { fallback.to_string() } else { stderr.to_string() })
+    Err(if stderr.is_empty() {
+        fallback.to_string()
+    } else {
+        stderr.to_string()
+    })
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Output, String> {
@@ -301,7 +354,10 @@ mod tests {
         );
         // 64 hex chars are valid SHA-256 object ids; beyond that is rejected.
         let sha256 = "a".repeat(64);
-        assert_ne!(restore(dir.path(), &sha256).unwrap_err(), "Not a checkpoint commit.");
+        assert_ne!(
+            restore(dir.path(), &sha256).unwrap_err(),
+            "Not a checkpoint commit."
+        );
         assert_eq!(
             restore(dir.path(), &"a".repeat(65)).unwrap_err(),
             "Not a checkpoint commit."
@@ -351,12 +407,21 @@ mod tests {
         assert_eq!(listed[0].commit, first.commit);
 
         restore(root, &first.commit).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
-        assert!(!root.join("b.txt").exists(), "files added after the checkpoint are removed");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "one\n"
+        );
+        assert!(
+            !root.join("b.txt").exists(),
+            "files added after the checkpoint are removed"
+        );
 
         // Restoring is idempotent.
         restore(root, &first.commit).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "one\n"
+        );
     }
 
     #[test]
@@ -372,6 +437,9 @@ mod tests {
         }
         let listed = list(root, "sess-b").unwrap();
         assert_eq!(listed.len(), MAX_CHECKPOINTS_PER_SESSION);
-        assert_eq!(listed[0].label, format!("cp {}", MAX_CHECKPOINTS_PER_SESSION + 2));
+        assert_eq!(
+            listed[0].label,
+            format!("cp {}", MAX_CHECKPOINTS_PER_SESSION + 2)
+        );
     }
 }

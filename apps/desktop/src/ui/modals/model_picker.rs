@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
 use crate::ui::modals::text_input::{
-    backspace as text_backspace, delete as text_delete, input_content, insert_text, move_horizontal,
-    move_to as text_move_to, move_to_edge, select_all, selected_text,
+    backspace as text_backspace, delete as text_delete, input_content, insert_text,
+    move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 use crate::ui::model_pill::{
@@ -171,8 +171,7 @@ enum ModelPickerRow {
     Model(usize),
 }
 
-pub type ModelSelectHandler =
-    Rc<dyn Fn(String, String, &ClickEvent, &mut Window, &mut App)>;
+pub type ModelSelectHandler = Rc<dyn Fn(String, String, &ClickEvent, &mut Window, &mut App)>;
 pub type ModelRetryHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type ModelFavoriteHandler = Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>;
 pub type ModelStageSwitchHandler = Rc<dyn Fn(ModelPickerStage, &ClickEvent, &mut Window, &mut App)>;
@@ -962,8 +961,11 @@ impl ModelPickerModal {
             .unwrap_or(active_idx);
         let (_, preview_label) = REASONING_EFFORT_OPTIONS[preview_idx];
 
-        let raw_model_label =
-            model_display_name(&self.selected_model_id, &self.selected_provider, &self.models);
+        let raw_model_label = model_display_name(
+            &self.selected_model_id,
+            &self.selected_provider,
+            &self.models,
+        );
         let clean_name = clean_model_display_label(&raw_model_label);
         let model_label = if clean_name.is_empty() {
             "Choose model".to_string()
@@ -1330,13 +1332,11 @@ fn render_model_row(
         .rounded(px(4.0))
         .cursor_pointer()
         .hover(|s| s.bg(theme.mockup_seg_active))
-        .child(
-            icon_svg("star", 12.0).text_color(if is_favorite {
-                theme.warning_amber()
-            } else {
-                theme.mockup_text_dim
-            }),
-        );
+        .child(icon_svg("star", 12.0).text_color(if is_favorite {
+            theme.warning_amber()
+        } else {
+            theme.mockup_text_dim
+        }));
     if let Some(on_toggle_fav) = actions.on_toggle_favorite.clone() {
         let fav_id = model.id.clone();
         star_btn = star_btn.on_click(move |event, window, cx| {
@@ -1352,7 +1352,12 @@ fn render_model_row(
         .min_w_0()
         .flex_1()
         .child(star_btn)
-        .child(render_model_brand_icon(&model.provider, &model.id, theme, 13.0))
+        .child(render_model_brand_icon(
+            &model.provider,
+            &model.id,
+            theme,
+            13.0,
+        ))
         .child(
             div()
                 .min_w_0()
@@ -1567,7 +1572,10 @@ mod tests {
         assert_eq!(picker.selected_model_id, "qwen2.5-coder-32b");
         assert_eq!(picker.selected_provider, "Local");
         assert_eq!(picker.highlighted_index, 2);
-        assert_eq!(picker.highlighted_model().unwrap().display_label(), "Qwen (Ollama)");
+        assert_eq!(
+            picker.highlighted_model().unwrap().display_label(),
+            "Qwen (Ollama)"
+        );
     }
 
     #[test]
@@ -1578,7 +1586,10 @@ mod tests {
         ];
         let picker = ModelPickerModal::new("shared-id", "Local", models.clone());
         assert_eq!(picker.highlighted_index, 1);
-        assert_eq!(picker.highlighted_model().unwrap().display_label(), "Local Shared");
+        assert_eq!(
+            picker.highlighted_model().unwrap().display_label(),
+            "Local Shared"
+        );
         assert_ne!(model_row_id(&models[0]), model_row_id(&models[1]));
     }
 
@@ -1645,7 +1656,12 @@ mod tests {
     #[test]
     fn favorites_pin_to_top_and_custom_endpoint_uses_host_header() {
         let models = vec![
-            ModelEntry::new("gpt-6-luna", "gpt-6-luna (Custom OpenAI-Compatible Endpoint)", "custom", false),
+            ModelEntry::new(
+                "gpt-6-luna",
+                "gpt-6-luna (Custom OpenAI-Compatible Endpoint)",
+                "custom",
+                false,
+            ),
             ModelEntry::new("aion-3.0", "Aion 3.0", "custom", false),
         ];
         let mut favs = HashSet::new();

@@ -532,7 +532,10 @@ mod planning_tests {
 
     #[test]
     fn mode_slash_cycles_or_selects_a_valid_mode() {
-        assert_eq!(parse_slash_dispatch("/mode"), Some(SlashDispatch::CycleMode));
+        assert_eq!(
+            parse_slash_dispatch("/mode"),
+            Some(SlashDispatch::CycleMode)
+        );
         assert_eq!(
             parse_slash_dispatch("/MODE ask"),
             Some(SlashDispatch::SetMode {

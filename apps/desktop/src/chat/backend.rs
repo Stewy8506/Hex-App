@@ -64,8 +64,7 @@ impl ChatView {
             .iter()
             .find(|model| {
                 model.id == active_model
-                    && (reported_provider.is_empty()
-                        || model.provider.trim() == reported_provider)
+                    && (reported_provider.is_empty() || model.provider.trim() == reported_provider)
             })
             .map(|model| model.provider.clone())
             .unwrap_or_default();
@@ -117,7 +116,9 @@ impl ChatView {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let res = rt.spawn(async move { bridge.list_models(&sid).await }).await;
+            let res = rt
+                .spawn(async move { bridge.list_models(&sid).await })
+                .await;
             this.update(cx, |view, cx| {
                 if view.model_identity_generation != generation
                     || view.shell.active_session_id != session_id
@@ -243,9 +244,9 @@ impl ChatView {
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
-                .spawn(async move {
-                    crate::harness::claude::probe_claude_auth_status(&command).await
-                })
+                .spawn(
+                    async move { crate::harness::claude::probe_claude_auth_status(&command).await },
+                )
                 .await;
             this.update(cx, |view, cx| {
                 view.claude_auth_probe_in_flight = false;
@@ -317,9 +318,9 @@ impl ChatView {
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
-                .spawn(async move {
-                    crate::harness::qoder::probe_qoder_auth_status(&command).await
-                })
+                .spawn(
+                    async move { crate::harness::qoder::probe_qoder_auth_status(&command).await },
+                )
                 .await;
             this.update(cx, |view, cx| {
                 view.qoder_auth_probe_in_flight = false;
@@ -439,9 +440,9 @@ impl ChatView {
         self.supervisor_active = true;
         self.model_identity_generation = self.model_identity_generation.wrapping_add(1);
         self.shell.sidebar.provider_status.state = ProviderState::Reconnecting;
-        self.shell
-            .feed
-            .set_reconnect_notice(Some("Connection lost — reconnecting to HEX runtime…".to_string()));
+        self.shell.feed.set_reconnect_notice(Some(
+            "Connection lost — reconnecting to HEX runtime…".to_string(),
+        ));
         cx.notify();
 
         let bridge = self.bridge.clone();
@@ -449,9 +450,7 @@ impl ChatView {
         cx.spawn(async move |this, cx| {
             let b = bridge.clone();
             let result = rt
-                .spawn(async move {
-                    b.reconnect_with_attempts(Duration::from_secs(16), 5).await
-                })
+                .spawn(async move { b.reconnect_with_attempts(Duration::from_secs(16), 5).await })
                 .await;
             this.update(cx, |view, cx| {
                 view.supervisor_active = false;
@@ -577,13 +576,15 @@ impl ChatView {
                         is_cloud: crate::ui::sidebar::is_cloud_project_location(&p.path, &p.stack),
                     })
                     .collect();
-                view.shell.sidebar.active_project_is_cloud = view.shell.sidebar.active_project_is_cloud();
+                view.shell.sidebar.active_project_is_cloud =
+                    view.shell.sidebar.active_project_is_cloud();
 
                 let current_empty = view.workspace.as_os_str().is_empty();
                 let current_matches_registered = !current_empty
-                    && resp.projects.iter().any(|p| {
-                        std::path::Path::new(&p.path) == view.workspace.as_path()
-                    });
+                    && resp
+                        .projects
+                        .iter()
+                        .any(|p| std::path::Path::new(&p.path) == view.workspace.as_path());
 
                 if current_empty || (!resp.initialized && !current_matches_registered) {
                     if let Some(first) = resp.projects.first() {
@@ -713,7 +714,13 @@ impl ChatView {
     ) {
         self.reset_workspace_sessions(cx);
         let active = PathBuf::from(&resp.active_workspace);
-        if !self.shell.sidebar.projects.iter().any(|p| p.path == resp.project.path) {
+        if !self
+            .shell
+            .sidebar
+            .projects
+            .iter()
+            .any(|p| p.path == resp.project.path)
+        {
             self.shell.sidebar.projects.insert(
                 0,
                 SidebarProject {
@@ -749,7 +756,8 @@ impl ChatView {
                 active: active_path.as_deref() == Some(project.path.as_str()),
             })
             .collect();
-        self.shell.open_project_picker(ProjectPickerModal::new(rows));
+        self.shell
+            .open_project_picker(ProjectPickerModal::new(rows));
         cx.notify();
     }
 
@@ -843,18 +851,14 @@ impl ChatView {
                 cx.spawn(async move |this, cx| {
                     let res = rt
                         .spawn(async move {
-                            bridge
-                                .project_add(&folder, Some(name.as_str()), true)
-                                .await
+                            bridge.project_add(&folder, Some(name.as_str()), true).await
                         })
                         .await;
                     this.update(cx, |view, cx| {
                         match res {
                             Ok(Ok(resp)) => {
-                                if matches!(
-                                    view.shell.active_modal,
-                                    ActiveModal::CreateProject(_)
-                                ) {
+                                if matches!(view.shell.active_modal, ActiveModal::CreateProject(_))
+                                {
                                     view.shell.dismiss_modal();
                                 }
                                 view.adopt_added_project(resp, cx);
@@ -1003,9 +1007,7 @@ impl ChatView {
         // later stray click remove a project without a fresh confirmation.
         let armed_path = path;
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(6))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(6)).await;
             this.update(cx, |view, cx| {
                 if view.pending_project_remove.as_deref() == Some(armed_path.as_str()) {
                     view.pending_project_remove = None;
@@ -1046,8 +1048,7 @@ impl ChatView {
                             path: p.path.clone(),
                             stack: p.stack.clone(),
                             is_cloud: crate::ui::sidebar::is_cloud_project_location(
-                                &p.path,
-                                &p.stack,
+                                &p.path, &p.stack,
                             ),
                         })
                         .collect();
@@ -1170,7 +1171,9 @@ impl ChatView {
                             existing
                                 .as_ref()
                                 .map(|session| session.title.clone())
-                                .filter(|title| !title.trim().is_empty() && title != "Untitled chat")
+                                .filter(|title| {
+                                    !title.trim().is_empty() && title != "Untitled chat"
+                                })
                         })
                         .unwrap_or_else(|| "Untitled chat".to_string());
                     let mut session = SessionItem::with_optional_timestamps(
@@ -1240,9 +1243,7 @@ impl ChatView {
                 let stale: Vec<String> = view
                     .sessions
                     .iter()
-                    .filter(|(id, _)| {
-                        !listed_ids.contains(*id) && view.harness.is_hex_session(id)
-                    })
+                    .filter(|(id, _)| !listed_ids.contains(*id) && view.harness.is_hex_session(id))
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in stale {
@@ -1294,7 +1295,11 @@ impl ChatView {
         }
     }
 
-    pub(super) fn start_session_title_hydration(&mut self, session_id: String, cx: &mut Context<Self>) {
+    pub(super) fn start_session_title_hydration(
+        &mut self,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
         self.title_hydration_in_flight.insert(session_id.clone());
         self.title_hydration_attempted.insert(session_id.clone());
         let revision = self
@@ -1394,11 +1399,7 @@ impl ChatView {
             this.update(cx, |view, cx| {
                 view.title_hydration_in_flight.remove(&sid);
                 let pending_title = view.pending_inferred_session_titles.get(&sid).cloned();
-                let current_revision = view
-                    .session_title_revisions
-                    .get(&sid)
-                    .copied()
-                    .unwrap_or(0);
+                let current_revision = view.session_title_revisions.get(&sid).copied().unwrap_or(0);
                 if current_revision == revision {
                     let confirmed_title = match &res {
                         Ok(Ok(resp)) if !resp.title.trim().is_empty() => Some(resp.title.clone()),
@@ -1472,9 +1473,7 @@ impl ChatView {
             loop {
                 match rx.try_recv() {
                     Ok(event) => {
-                        let coalesced = batch
-                            .last_mut()
-                            .is_some_and(|last| last.coalesce(&event));
+                        let coalesced = batch.last_mut().is_some_and(|last| last.coalesce(&event));
                         if !coalesced {
                             batch.push(event);
                         }
@@ -1688,10 +1687,9 @@ impl ChatView {
                         || line.contains("error")
                         || line.contains("Error"))
                 {
-                    self.shell.feed.add_system_notice(format!(
-                        "{}: {line}",
-                        kind.display_name()
-                    ));
+                    self.shell
+                        .feed
+                        .add_system_notice(format!("{}: {line}", kind.display_name()));
                     cx.notify();
                 }
                 return;
@@ -2016,9 +2014,8 @@ impl ChatView {
                         "delegate" | "subagent_status" | "subagent_wait"
                     );
                     let mut card = ToolCallCard::new(call_id, tool_name, arguments_json);
-                    if let Some(presentation) = self
-                        .extension_presentation
-                        .card_for_tool(&card.tool_name)
+                    if let Some(presentation) =
+                        self.extension_presentation.card_for_tool(&card.tool_name)
                     {
                         card = card.with_presentation(presentation.clone());
                     }
@@ -2320,10 +2317,9 @@ impl ChatView {
             }
             self.close_clarification(sid, format!("{} disconnected.", kind.display_name()));
         }
-        self.shell.feed.add_system_notice(format!(
-            "{} disconnected ({reason}).",
-            kind.display_name()
-        ));
+        self.shell
+            .feed
+            .add_system_notice(format!("{} disconnected ({reason}).", kind.display_name()));
         self.sync_transport_state();
         cx.notify();
     }
@@ -2335,5 +2331,4 @@ impl ChatView {
             .map(|id| self.running_turns.contains(id))
             .unwrap_or(false)
     }
-
 }

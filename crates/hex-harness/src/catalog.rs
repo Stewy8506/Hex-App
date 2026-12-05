@@ -86,9 +86,7 @@ impl SessionCatalog {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default())
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(err) => return Err(format!("could not read session catalog: {err}")),
         };
         if text.trim().is_empty() {
@@ -235,7 +233,10 @@ mod tests {
             loaded.instance_for("ui-1"),
             HarnessInstanceId::new("claude-acp")
         );
-        assert_eq!(loaded.resume_target("ui-1").unwrap().native_session_id, "native-1");
+        assert_eq!(
+            loaded.resume_target("ui-1").unwrap().native_session_id,
+            "native-1"
+        );
         assert!(!loaded.needs_transcript_replay("ui-1"));
     }
 

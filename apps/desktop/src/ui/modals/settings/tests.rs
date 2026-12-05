@@ -44,7 +44,10 @@ fn test_load_failure_retains_detail() {
     let mut modal = SettingsModal::loading();
     modal.mark_load_failed("config/get failed: permission denied");
     assert!(modal.load_failed);
-    assert_eq!(modal.error.as_deref(), Some("config/get failed: permission denied"));
+    assert_eq!(
+        modal.error.as_deref(),
+        Some("config/get failed: permission denied")
+    );
 }
 
 #[test]
@@ -273,9 +276,12 @@ fn test_notification_delivery_toggles_send_bool_updates() {
 
     modal.selected = alerts_idx;
     modal.handle_key("enter");
-    assert_eq!(modal.dirty_updates(), serde_json::json!({
-        "notifications": { "alerts": true }
-    }));
+    assert_eq!(
+        modal.dirty_updates(),
+        serde_json::json!({
+            "notifications": { "alerts": true }
+        })
+    );
     assert_eq!(modal.dirty_count(), 1);
     // Backend rows never leak into desktop preference changes.
     assert!(modal.changed_desktop_preferences().is_none());
@@ -340,10 +346,7 @@ fn test_tool_inventory_is_live_searchable_and_read_only() {
     modal.apply_view(&sample_view());
     modal.select_section(SettingsSection::Tools);
     assert_eq!(modal.tools, InventoryState::Loading);
-    assert_eq!(
-        modal.selected_action(),
-        Some("desktop.action.extensions")
-    );
+    assert_eq!(modal.selected_action(), Some("desktop.action.extensions"));
 
     modal.set_tools(vec![
         ToolDefinition {
@@ -363,8 +366,7 @@ fn test_tool_inventory_is_live_searchable_and_read_only() {
         .fields
         .iter()
         .filter(|field| {
-            field.key() == "desktop.info.tools"
-                && matches!(field, SettingField::Info { .. })
+            field.key() == "desktop.info.tools" && matches!(field, SettingField::Info { .. })
         })
         .collect::<Vec<_>>();
     assert_eq!(info.len(), 2);
@@ -396,8 +398,7 @@ fn test_tool_inventory_is_live_searchable_and_read_only() {
             .fields
             .iter()
             .filter(|field| {
-                field.key() == "desktop.info.tools"
-                    && matches!(field, SettingField::Info { .. })
+                field.key() == "desktop.info.tools" && matches!(field, SettingField::Info { .. })
             })
             .count(),
         2
@@ -509,7 +510,11 @@ fn test_tool_policy_cycles_applies_and_preserves_failed_drafts() {
 
     modal.fail_tool_policy("revision conflict");
     assert!(!modal.busy);
-    assert!(modal.error.as_deref().unwrap().contains("revision conflict"));
+    assert!(modal
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("revision conflict"));
     assert_eq!(
         modal.tool_policy_drafts.get("write_file"),
         Some(&ToolPolicyMode::Default)
@@ -883,7 +888,8 @@ fn test_provider_model_endpoint_links_to_the_existing_config_field() {
 
 #[test]
 fn test_skill_inventory_parses_gates_and_preserves_read_only_state() {
-    let output = "Registered Skills (2):\n  • write_docs (gate: review)\n  • audit_code (gate: allow)";
+    let output =
+        "Registered Skills (2):\n  • write_docs (gate: review)\n  • audit_code (gate: allow)";
     let skills = parse_skills_output(output).unwrap();
     assert_eq!(skills.len(), 2);
     assert_eq!(skills[0].name, "audit_code");
@@ -927,13 +933,11 @@ fn test_skill_inventory_parses_gates_and_preserves_read_only_state() {
     modal.push_char("audit_code");
     assert_eq!(
         modal.search_results(),
-        vec![
-            modal
-                .fields
-                .iter()
-                .position(|field| field.label() == "audit_code")
-                .unwrap()
-        ]
+        vec![modal
+            .fields
+            .iter()
+            .position(|field| field.label() == "audit_code")
+            .unwrap()]
     );
     assert_eq!(modal.handle_key("enter"), None);
     assert!(!modal.editing);
@@ -1097,9 +1101,9 @@ fn test_skill_status_rows_toggle_and_dispatch_runtime_command() {
     let quarantined_index = modal
         .fields
         .iter()
-        .position(|field| {
-            matches!(field, SettingField::Info { label, .. } if label == "quarantine_me")
-        })
+        .position(
+            |field| matches!(field, SettingField::Info { label, .. } if label == "quarantine_me"),
+        )
         .unwrap();
     assert!(quarantined_index > disabled_index);
 
@@ -1308,10 +1312,7 @@ fn test_keybind_reset_removes_a_persisted_override() {
 #[test]
 fn test_explicitly_unbound_shortcut_stays_unbound_when_reloaded() {
     let preferences = DesktopPreferences {
-        keybindings: BTreeMap::from([(
-            ShortcutId::CommandPalette.id().to_string(),
-            String::new(),
-        )]),
+        keybindings: BTreeMap::from([(ShortcutId::CommandPalette.id().to_string(), String::new())]),
         ..DesktopPreferences::default()
     };
     let mut modal = SettingsModal::loading_with_preferences(preferences);
@@ -1500,7 +1501,10 @@ fn test_text_cursor_editing_and_grapheme_deletion() {
     modal.handle_key("enter");
     modal.handle_key("left");
     modal.push_char("!");
-    assert_eq!(modal.fields[provider_idx].display(), "e\u{301}👩\u{200d}💻!x");
+    assert_eq!(
+        modal.fields[provider_idx].display(),
+        "e\u{301}👩\u{200d}💻!x"
+    );
     modal.backspace();
     modal.handle_key("left");
     modal.delete();
@@ -1741,8 +1745,8 @@ fn agent_nav_group_exposes_agents_section_and_local_settings() {
 
 #[test]
 fn configuration_doc_matches_section_and_descriptor_counts() {
-    let doc_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/configuration.md");
+    let doc_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/configuration.md");
     let doc = std::fs::read_to_string(&doc_path).expect("read docs/configuration.md");
     let expected_sections = format!("**{} sections**", SettingsSection::ALL.len());
     let expected_descriptors = format!("**{} setting descriptors**", SETTING_DESCRIPTORS.len());

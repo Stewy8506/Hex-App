@@ -36,7 +36,9 @@ impl ChatView {
         let has_conversation = self.shell.feed.messages.iter().any(|item| {
             matches!(
                 item.as_ref(),
-                MessageItem::User(_) | MessageItem::Assistant(_) | MessageItem::Approval(_)
+                MessageItem::User(_)
+                    | MessageItem::Assistant(_)
+                    | MessageItem::Approval(_)
                     | MessageItem::Clarify(_)
                     | MessageItem::PlanArtifact(_)
             )
@@ -314,25 +316,26 @@ impl ChatView {
     pub(super) fn sync_sidebar_agent_pill(&mut self) {
         self.shell.sidebar.active_agent_name = self.harness.active_instance_name();
         self.shell.sidebar.active_agent_id = self.harness.active_id().as_str().to_string();
-        self.shell
-            .sidebar
-            .session_list
-            .set_harness_filter(Some(self.harness.agent_key_for_instance(self.harness.active_id())));
+        self.shell.sidebar.session_list.set_harness_filter(Some(
+            self.harness
+                .agent_key_for_instance(self.harness.active_id()),
+        ));
     }
 
     pub(super) fn upsert_session_tab(&mut self, session_id: String, force_new_tab: bool) {
-        if let Some(existing) = self
-            .tabs
-            .iter()
-            .position(|tab| matches!(tab, BrowserTab::Session { session_id: id } if id == &session_id))
-        {
+        if let Some(existing) = self.tabs.iter().position(
+            |tab| matches!(tab, BrowserTab::Session { session_id: id } if id == &session_id),
+        ) {
             self.active_tab_index = existing;
             self.unread_tabs.remove(&session_id);
             return;
         }
         if !force_new_tab {
             if let Some(tab) = self.tabs.get_mut(self.active_tab_index) {
-                if let BrowserTab::Session { session_id: replaced } = tab {
+                if let BrowserTab::Session {
+                    session_id: replaced,
+                } = tab
+                {
                     let replaced = replaced.clone();
                     self.unread_tabs.remove(&replaced);
                     if let Some(state) = self.tab_sessions.remove(&replaced) {
@@ -431,12 +434,8 @@ impl ChatView {
         if self.harness.resume_target(&id).is_none() {
             // The HEX bridge created this session, so it owns the routing
             // entry no matter which agent the switcher has active.
-            self.harness.record_session_on(
-                &hex_harness::HarnessInstanceId::hex(),
-                &id,
-                &id,
-                true,
-            );
+            self.harness
+                .record_session_on(&hex_harness::HarnessInstanceId::hex(), &id, &id, true);
         }
         self.shell.feed = MessageFeed::new();
         self.force_feed_resync();
@@ -466,18 +465,18 @@ impl ChatView {
         let home_prompt = self.pending_home_prompt.take();
         if let Some(text) = home_prompt {
             self.show_home = false;
-            self.shell
-                .sidebar
-                .collapse_projects_except((!resp.cwd.trim().is_empty()).then_some(resp.cwd.as_str()));
+            self.shell.sidebar.collapse_projects_except(
+                (!resp.cwd.trim().is_empty()).then_some(resp.cwd.as_str()),
+            );
             if was_home {
                 self.trigger_home_to_chat_transition();
             }
             self.submit_text(text, cx);
         } else if opens_view {
             self.show_home = false;
-            self.shell
-                .sidebar
-                .collapse_projects_except((!resp.cwd.trim().is_empty()).then_some(resp.cwd.as_str()));
+            self.shell.sidebar.collapse_projects_except(
+                (!resp.cwd.trim().is_empty()).then_some(resp.cwd.as_str()),
+            );
             if was_home {
                 self.trigger_home_to_chat_transition();
             }
@@ -507,12 +506,8 @@ impl ChatView {
         // a legacy session loaded from the HEX bridge belongs to HEX, not
         // to whichever agent the switcher has active.
         if self.harness.resume_target(&id).is_none() {
-            self.harness.record_session_on(
-                &hex_harness::HarnessInstanceId::hex(),
-                &id,
-                &id,
-                true,
-            );
+            self.harness
+                .record_session_on(&hex_harness::HarnessInstanceId::hex(), &id, &id, true);
         }
         self.mark_turn_finished(&id);
         self.turn_assistants.remove(&id);
@@ -530,7 +525,9 @@ impl ChatView {
             .cloned();
         let needs_inferred_title = existing
             .as_ref()
-            .map(|session| !session.title_is_explicit && is_placeholder_session_title(&session.title))
+            .map(|session| {
+                !session.title_is_explicit && is_placeholder_session_title(&session.title)
+            })
             .unwrap_or(true);
         let title_is_explicit = existing
             .as_ref()
@@ -598,7 +595,12 @@ impl ChatView {
         self.switch_session_tab(id, false, cx);
     }
 
-    pub(super) fn switch_session_tab(&mut self, id: String, open_in_new_tab: bool, cx: &mut Context<Self>) {
+    pub(super) fn switch_session_tab(
+        &mut self,
+        id: String,
+        open_in_new_tab: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.creating_session {
             return;
         }
@@ -639,7 +641,11 @@ impl ChatView {
         }) else {
             return;
         };
-        if let Some(cwd) = target_cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        if let Some(cwd) = target_cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
             let cwd_path = PathBuf::from(cwd);
             if cwd_path != self.workspace && cwd_path.is_dir() {
                 self.apply_active_workspace(cwd_path, cx);
@@ -693,10 +699,7 @@ impl ChatView {
             self.composer_bloom_gen = 0;
             self.planning = planning;
             self.todos_expanded = default_todos_expanded(&self.planning.todos);
-            self.update_model_identity(
-                self.current_model.clone(),
-                self.current_provider.clone(),
-            );
+            self.update_model_identity(self.current_model.clone(), self.current_provider.clone());
             self.upsert_session_tab(id.clone(), open_in_new_tab);
             self.shell.select_session(id.clone());
             self.reset_context_usage();
@@ -899,13 +902,14 @@ impl ChatView {
             } else {
                 home::CONTINUE_DEFAULT_LIMIT
             };
-            let cmp_session = |a: &&crate::ui::session_list::SessionItem,
-                               b: &&crate::ui::session_list::SessionItem| {
-                b.is_pinned
-                    .cmp(&a.is_pinned)
-                    .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
-                    .then_with(|| a.id.cmp(&b.id))
-            };
+            let cmp_session =
+                |a: &&crate::ui::session_list::SessionItem,
+                 b: &&crate::ui::session_list::SessionItem| {
+                    b.is_pinned
+                        .cmp(&a.is_pinned)
+                        .then_with(|| b.effective_timestamp().cmp(&a.effective_timestamp()))
+                        .then_with(|| a.id.cmp(&b.id))
+                };
             if limit < total && limit > 0 {
                 recent.select_nth_unstable_by(limit, cmp_session);
                 recent[..limit].sort_by(cmp_session);
@@ -921,24 +925,21 @@ impl ChatView {
                     title: s.title.clone(),
                     relative_time: s.compact_relative_time(now),
                     is_cloud: s.is_cloud,
-                    project: s
-                        .project_name()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            if s.cwd.as_deref().unwrap_or("").trim().is_empty() {
-                                "Chat".to_string()
-                            } else {
-                                workspace.to_string()
-                            }
-                        }),
+                    project: s.project_name().map(str::to_string).unwrap_or_else(|| {
+                        if s.cwd.as_deref().unwrap_or("").trim().is_empty() {
+                            "Chat".to_string()
+                        } else {
+                            workspace.to_string()
+                        }
+                    }),
                     running: self.running_turns.contains(&s.id),
                     pending_review: pending_sessions.contains(&s.id),
                 })
                 .collect();
             (rows, total, hidden)
         };
-        let show_continue_toggle =
-            hidden_recent > 0 || (self.home_continue_expanded && total_recent > home::CONTINUE_DEFAULT_LIMIT);
+        let show_continue_toggle = hidden_recent > 0
+            || (self.home_continue_expanded && total_recent > home::CONTINUE_DEFAULT_LIMIT);
 
         let (dock_retract, dock_visible) = self.home_dock_retract_state(cx);
         let effective_dock_opacity = (dock_opacity * dock_retract).clamp(0.0, 1.0);
@@ -954,10 +955,8 @@ impl ChatView {
                 "Choose project".to_string()
             };
             let raw_branch = self.shell.sidebar.git_branch.trim();
-            let has_branch = has_proj
-                && !raw_branch.is_empty()
-                && raw_branch != "…"
-                && raw_branch != "no git";
+            let has_branch =
+                has_proj && !raw_branch.is_empty() && raw_branch != "…" && raw_branch != "no git";
             let branch_label = if !has_proj {
                 "No branch".to_string()
             } else if raw_branch == "…" {
@@ -1035,13 +1034,13 @@ impl ChatView {
                         this.open_project_picker(cx);
                     }
                 }))
-                .child(crate::ui::icon_svg("git-branch", 13.5).text_color(
-                    if has_branch {
+                .child(
+                    crate::ui::icon_svg("git-branch", 13.5).text_color(if has_branch {
                         theme.mockup_text_muted
                     } else {
                         theme.mockup_text_dim
-                    },
-                ))
+                    }),
+                )
                 .child(
                     div()
                         .max_w(px(210.0))
@@ -1080,17 +1079,16 @@ impl ChatView {
                         .border_t_0()
                         .border_color(theme.mockup_dock_border)
                         .when(dock_interactive, |dock| {
-                            dock
-                                .child(
-                                    div()
-                                        .on_children_prepainted(move |children, _, _| {
-                                            if let Some(&bounds) = children.first() {
-                                                project_pill_bounds.set(Some(bounds));
-                                            }
-                                        })
-                                        .child(project_button),
-                                )
-                                .child(branch_button)
+                            dock.child(
+                                div()
+                                    .on_children_prepainted(move |children, _, _| {
+                                        if let Some(&bounds) = children.first() {
+                                            project_pill_bounds.set(Some(bounds));
+                                        }
+                                    })
+                                    .child(project_button),
+                            )
+                            .child(branch_button)
                         }),
                 )
         } else {
@@ -1490,9 +1488,8 @@ impl ChatView {
             return;
         }
         if !self.bridge.is_connected() {
-            self.home_connection_error = Some(
-                "Not connected to the HEX runtime — cannot start a new chat.".to_string(),
-            );
+            self.home_connection_error =
+                Some("Not connected to the HEX runtime — cannot start a new chat.".to_string());
             cx.notify();
             return;
         }
@@ -1523,7 +1520,8 @@ impl ChatView {
                     Ok(Ok(resp)) => view.adopt_session(resp, true, cx),
                     Ok(Err(err)) => {
                         view.pending_home_prompt = None;
-                        view.home_connection_error = Some(format!("Could not create session: {err}"));
+                        view.home_connection_error =
+                            Some(format!("Could not create session: {err}"));
                         cx.notify();
                     }
                     Err(err) => {
@@ -1537,5 +1535,4 @@ impl ChatView {
         })
         .detach();
     }
-
 }

@@ -7,7 +7,9 @@ use hex_protocol::models::{CloudAuthStatus, CloudDevice};
 
 use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
-use crate::ui::modals::text_input::{button, select_all, text_field, ButtonTone, ModalClickHandler};
+use crate::ui::modals::text_input::{
+    button, select_all, text_field, ButtonTone, ModalClickHandler,
+};
 use crate::ui::modals::MODAL_CARD_WIDTH_WIDE;
 
 /// Active view mode inside [`AccountModal`].
@@ -45,9 +47,8 @@ pub enum AccountInteraction {
 }
 
 /// Click handler callback wired into [`AccountModal::render`].
-pub type AccountHandler = std::rc::Rc<
-    dyn Fn(AccountInteraction, &ClickEvent, &mut Window, &mut App),
->;
+pub type AccountHandler =
+    std::rc::Rc<dyn Fn(AccountInteraction, &ClickEvent, &mut Window, &mut App)>;
 
 #[derive(Debug, Clone)]
 pub struct AccountModal {
@@ -99,7 +100,10 @@ impl Default for AccountModal {
 
 impl AccountModal {
     pub fn new(status: Option<CloudAuthStatus>) -> Self {
-        let logged_in = status.as_ref().map(|status| status.logged_in).unwrap_or(false);
+        let logged_in = status
+            .as_ref()
+            .map(|status| status.logged_in)
+            .unwrap_or(false);
         let email = status
             .as_ref()
             .and_then(|status| status.email.clone())
@@ -159,8 +163,16 @@ impl AccountModal {
             return None;
         }
         match self.focus_index {
-            0 => Some((&mut self.email, &mut self.email_cursor, &mut self.email_anchor)),
-            1 => Some((&mut self.password, &mut self.password_cursor, &mut self.password_anchor)),
+            0 => Some((
+                &mut self.email,
+                &mut self.email_cursor,
+                &mut self.email_anchor,
+            )),
+            1 => Some((
+                &mut self.password,
+                &mut self.password_cursor,
+                &mut self.password_anchor,
+            )),
             _ => None,
         }
     }
@@ -223,7 +235,9 @@ impl AccountModal {
         } else {
             (&self.email, self.email_cursor, self.email_anchor)
         };
-        Some(crate::ui::modals::text_input::selected_text(value, cursor, anchor))
+        Some(crate::ui::modals::text_input::selected_text(
+            value, cursor, anchor,
+        ))
     }
 
     fn row_count(&self) -> usize {
@@ -307,10 +321,7 @@ impl AccountModal {
         }
     }
 
-    pub fn handle_interaction(
-        &mut self,
-        interaction: AccountInteraction,
-    ) -> Option<AccountAction> {
+    pub fn handle_interaction(&mut self, interaction: AccountInteraction) -> Option<AccountAction> {
         if self.busy {
             return None;
         }
@@ -767,12 +778,12 @@ fn render_device_row(
     } else {
         "member"
     };
-    let handler = AccountModal::click_handler(
-        &on_action,
-        AccountInteraction::ActivateRow(index),
-    );
+    let handler = AccountModal::click_handler(&on_action, AccountInteraction::ActivateRow(index));
     div()
-        .id(SharedString::from(format!("account_device_{}", device.device_record_id)))
+        .id(SharedString::from(format!(
+            "account_device_{}",
+            device.device_record_id
+        )))
         .h(px(56.0))
         .w_full()
         .flex()
@@ -832,10 +843,7 @@ fn render_device_row(
                                 .text_color(theme.mockup_text_dim)
                                 .child(format!(
                                     "{} · {host_tag}",
-                                    device
-                                        .platform
-                                        .clone()
-                                        .unwrap_or_else(|| "unknown".into()),
+                                    device.platform.clone().unwrap_or_else(|| "unknown".into()),
                                 )),
                         ),
                 ),
@@ -867,10 +875,7 @@ fn render_sign_out_row(
     on_action: AccountHandler,
     index: usize,
 ) -> Stateful<Div> {
-    let handler = AccountModal::click_handler(
-        &on_action,
-        AccountInteraction::ActivateRow(index),
-    );
+    let handler = AccountModal::click_handler(&on_action, AccountInteraction::ActivateRow(index));
     div()
         .id("account_sign_out")
         .h(px(56.0))
@@ -911,8 +916,8 @@ fn render_sign_out_row(
 
 #[cfg(test)]
 mod tests {
-    use core::prelude::v1::test;
     use super::*;
+    use core::prelude::v1::test;
 
     fn logged_in_status() -> CloudAuthStatus {
         CloudAuthStatus {

@@ -302,7 +302,10 @@ impl ClaudeClient {
 
 /// Decode one stdout line into publisher calls.
 fn handle_frame(shared: &Shared, frame: Value) {
-    let kind = frame.get("type").and_then(Value::as_str).unwrap_or_default();
+    let kind = frame
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     match kind {
         "system" => {
             let subtype = frame
@@ -335,7 +338,9 @@ fn handle_frame(shared: &Shared, frame: Value) {
             let blocks = frame
                 .get("message")
                 .and_then(|message| message.get("content"))
-                .and_then(|content| serde_json::from_value::<Vec<ContentBlock>>(content.clone()).ok())
+                .and_then(|content| {
+                    serde_json::from_value::<Vec<ContentBlock>>(content.clone()).ok()
+                })
                 .unwrap_or_default();
             for block in blocks {
                 match block {
@@ -354,9 +359,7 @@ fn handle_frame(shared: &Shared, frame: Value) {
                         }
                     }
                     ContentBlock::ToolUse { id, name, input } => {
-                        shared
-                            .events
-                            .send(ServerEvent::ToolUse { id, name, input });
+                        shared.events.send(ServerEvent::ToolUse { id, name, input });
                     }
                     ContentBlock::ToolResult {
                         tool_use_id,
@@ -377,7 +380,9 @@ fn handle_frame(shared: &Shared, frame: Value) {
             let blocks = frame
                 .get("message")
                 .and_then(|message| message.get("content"))
-                .and_then(|content| serde_json::from_value::<Vec<ContentBlock>>(content.clone()).ok())
+                .and_then(|content| {
+                    serde_json::from_value::<Vec<ContentBlock>>(content.clone()).ok()
+                })
                 .unwrap_or_default();
             for block in blocks {
                 if let ContentBlock::ToolResult {
@@ -408,18 +413,18 @@ fn handle_frame(shared: &Shared, frame: Value) {
                 Some("text_delta") => {
                     if let Some(text) = delta.get("text").and_then(Value::as_str) {
                         if !text.is_empty() {
-                            shared
-                                .events
-                                .send(ServerEvent::TextDelta { text: text.to_string() });
+                            shared.events.send(ServerEvent::TextDelta {
+                                text: text.to_string(),
+                            });
                         }
                     }
                 }
                 Some("thinking_delta") => {
                     if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                         if !text.is_empty() {
-                            shared
-                                .events
-                                .send(ServerEvent::ThinkingDelta { text: text.to_string() });
+                            shared.events.send(ServerEvent::ThinkingDelta {
+                                text: text.to_string(),
+                            });
                         }
                     }
                 }
@@ -476,12 +481,7 @@ fn handle_frame(shared: &Shared, frame: Value) {
                 return;
             };
             if let Some(request_id) = response.get("request_id").and_then(Value::as_str) {
-                if let Some(tx) = shared
-                    .pending_controls
-                    .lock()
-                    .unwrap()
-                    .remove(request_id)
-                {
+                if let Some(tx) = shared.pending_controls.lock().unwrap().remove(request_id) {
                     let _ = tx.send(());
                 }
             }

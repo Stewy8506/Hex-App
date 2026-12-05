@@ -24,9 +24,9 @@ use crate::models::{
     ConfigSetResponse, ExtensionCredentialDeleteParams, ExtensionCredentialDeleteResponse,
     ExtensionCredentialSetParams, ExtensionCredentialSetResponse, ExtensionDetailResponse,
     ExtensionHealthResponse, ExtensionIdParams, ExtensionInstallParams, ExtensionLockDocument,
-    ExtensionLockSyncResult, ExtensionLockWriteResult, ExtensionMutationResponse, ExtensionSearchParams,
-    ExtensionSearchResponse, ExtensionSetEnabledParams, ExtensionSourceAddParams, ExtensionSourceIdParams,
-    ExtensionSourcesResponse,
+    ExtensionLockSyncResult, ExtensionLockWriteResult, ExtensionMutationResponse,
+    ExtensionSearchParams, ExtensionSearchResponse, ExtensionSetEnabledParams,
+    ExtensionSourceAddParams, ExtensionSourceIdParams, ExtensionSourcesResponse,
     ExtensionUninstallResponse, ExtensionUpdatesResponse, ExtensionsListResponse,
     GcPreviewResponse, InitializeParams, InitializeResponse, JsonRpcNotification, JsonRpcRequest,
     McpServerRemoveParams, McpServerSaveParams, McpServersResponse, ModelCatalog,
@@ -1026,9 +1026,7 @@ impl AcpClient {
             .await
     }
 
-    pub async fn extensions_sources_list(
-        &self,
-    ) -> Result<ExtensionSourcesResponse, AcpError> {
+    pub async fn extensions_sources_list(&self) -> Result<ExtensionSourcesResponse, AcpError> {
         self.send_request("extensions/sources/list", serde_json::json!({}))
             .await
     }
@@ -1046,7 +1044,9 @@ impl AcpClient {
     ) -> Result<ExtensionSourcesResponse, AcpError> {
         self.send_request(
             "extensions/sources/remove",
-            ExtensionSourceIdParams { id: source_id.to_string() },
+            ExtensionSourceIdParams {
+                id: source_id.to_string(),
+            },
         )
         .await
     }
@@ -1062,9 +1062,7 @@ impl AcpClient {
         .await
     }
 
-    pub async fn extensions_lock_read(
-        &self,
-    ) -> Result<ExtensionLockDocument, AcpError> {
+    pub async fn extensions_lock_read(&self) -> Result<ExtensionLockDocument, AcpError> {
         self.send_request("extensions/lock/read", serde_json::json!({}))
             .await
     }
@@ -1149,10 +1147,7 @@ impl AcpClient {
     }
 
     /// Remove an MCP server from both config scopes and unregister its tools.
-    pub async fn mcp_server_remove(
-        &self,
-        id: &str,
-    ) -> Result<McpServersResponse, AcpError> {
+    pub async fn mcp_server_remove(&self, id: &str) -> Result<McpServersResponse, AcpError> {
         self.send_request(
             "mcp/servers/remove",
             McpServerRemoveParams { id: id.to_string() },
@@ -1624,10 +1619,7 @@ impl AcpClient {
     }
 
     /// Request cancellation of one active cloud task (`cloud/tasks/cancel`).
-    pub async fn cloud_task_cancel(
-        &self,
-        task_id: &str,
-    ) -> Result<CloudTaskResponse, AcpError> {
+    pub async fn cloud_task_cancel(&self, task_id: &str) -> Result<CloudTaskResponse, AcpError> {
         self.send_request(
             "cloud/tasks/cancel",
             CloudTaskCancelParams {

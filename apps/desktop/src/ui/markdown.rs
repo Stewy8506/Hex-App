@@ -253,7 +253,9 @@ fn math_open(line: &str) -> Option<(MathFence, &str)> {
     if let Some(rest) = trimmed.strip_prefix("$$") {
         return Some((MathFence::Dollar, rest));
     }
-    trimmed.strip_prefix("\\[").map(|rest| (MathFence::Bracket, rest))
+    trimmed
+        .strip_prefix("\\[")
+        .map(|rest| (MathFence::Bracket, rest))
 }
 
 fn math_close(fence: MathFence, text: &str) -> Option<String> {
@@ -752,7 +754,9 @@ pub fn safe_link_url(url: &str) -> Option<String> {
     let lower = url.to_ascii_lowercase();
     let authority = if let Some(rest) = lower.strip_prefix("https://") {
         rest
-    } else { lower.strip_prefix("http://")? };
+    } else {
+        lower.strip_prefix("http://")?
+    };
     let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.starts_with('.') || authority.ends_with('.') {
         return None;
@@ -824,7 +828,10 @@ mod tests {
             Some("https://example.com/docs".into())
         );
         assert_eq!(safe_link_url("hex-cite://1"), None);
-        assert_eq!(safe_citation_url("hex-cite://1"), Some("hex-cite://1".into()));
+        assert_eq!(
+            safe_citation_url("hex-cite://1"),
+            Some("hex-cite://1".into())
+        );
         assert_eq!(safe_citation_url("hex-cite://abc"), None);
         let cited = parse_inline("Claim [[1]](hex-cite://1)");
         assert!(cited
@@ -886,9 +893,7 @@ mod tests {
         assert!(nested
             .iter()
             .any(|t| t.text == "bold " && t.bold && !t.italic));
-        assert!(nested
-            .iter()
-            .any(|t| t.text == "and" && t.bold && t.italic));
+        assert!(nested.iter().any(|t| t.text == "and" && t.bold && t.italic));
         assert!(nested
             .iter()
             .any(|t| t.text == "both" && t.bold && t.italic));
@@ -901,9 +906,7 @@ mod tests {
     fn display_math_parses_single_line_and_multiline_fences() {
         let blocks = parse_markdown("$$x^2$$\n\n$$\n\\frac{a}{b}\n$$");
         assert!(matches!(blocks[0], MarkdownBlock::Math(ref body) if body == "x^2"));
-        assert!(
-            matches!(blocks[1], MarkdownBlock::Math(ref body) if body == "\\frac{a}{b}")
-        );
+        assert!(matches!(blocks[1], MarkdownBlock::Math(ref body) if body == "\\frac{a}{b}"));
 
         let bracket = parse_markdown("\\[ \\sqrt{2} \\]");
         assert!(matches!(bracket[0], MarkdownBlock::Math(ref body) if body == "\\sqrt{2}"));
@@ -915,9 +918,7 @@ mod tests {
         let joined: String = tokens.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(joined, "energy E = mc² and α stay readable");
         assert!(tokens.iter().any(|t| t.text == "E = mc²" && !t.code));
-        assert!(tokens
-            .iter()
-            .any(|t| t.text == "α" && !t.code && !t.bold));
+        assert!(tokens.iter().any(|t| t.text == "α" && !t.code && !t.bold));
     }
 
     #[test]

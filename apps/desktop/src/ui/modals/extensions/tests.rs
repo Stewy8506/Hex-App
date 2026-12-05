@@ -64,8 +64,7 @@ fn marketplace_entry(id: &str, installable: bool) -> MarketplaceEntry {
             ..Default::default()
         },
         installable,
-        unavailable_reason: (!installable)
-            .then(|| "Package execution is not enabled.".to_string()),
+        unavailable_reason: (!installable).then(|| "Package execution is not enabled.".to_string()),
         updated_at: None,
         icon_url: None,
         icon_path: None,
@@ -80,8 +79,7 @@ fn marketplace_entry(id: &str, installable: bool) -> MarketplaceEntry {
 fn discover_loads_once_deduplicates_and_never_enables_on_install() {
     let mut modal = ExtensionsModal::new();
     assert!(!modal.show_installed);
-    let action =
-        modal.handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::Extensions));
+    let action = modal.handle_interaction(ExtensionsInteraction::SetTab(ExtensionsTab::Extensions));
     assert!(matches!(action, Some(ExtensionsInteraction::Search)));
     assert!(modal.busy);
     let response = ExtensionSearchResponse {
@@ -133,12 +131,13 @@ fn mcp_server(id: &str, scope: &str, registered: bool) -> McpServerSummary {
     McpServerSummary {
         id: id.to_string(),
         transport: "stdio".to_string(),
-        command: vec!["npx".to_string(), "-y".to_string(), "@scope/pkg".to_string()],
+        command: vec![
+            "npx".to_string(),
+            "-y".to_string(),
+            "@scope/pkg".to_string(),
+        ],
         url: String::new(),
-        env: std::collections::BTreeMap::from([(
-            "API_KEY".to_string(),
-            "secret".to_string(),
-        )]),
+        env: std::collections::BTreeMap::from([("API_KEY".to_string(), "secret".to_string())]),
         cwd: None,
         scope: scope.to_string(),
         registered,
@@ -183,12 +182,12 @@ fn mcp_command_line_and_env_round_trip() {
 
     // Header names may carry hyphens; values may carry commas when quoted.
     let headers = parse_env_pairs("X-Api-Key=hunter2, ALLOW='a,b'").unwrap();
-    assert_eq!(headers.get("X-Api-Key").map(String::as_str), Some("hunter2"));
-    assert_eq!(headers.get("ALLOW").map(String::as_str), Some("a,b"));
     assert_eq!(
-        join_env_pairs(&headers),
-        "ALLOW=\"a,b\", X-Api-Key=hunter2"
+        headers.get("X-Api-Key").map(String::as_str),
+        Some("hunter2")
     );
+    assert_eq!(headers.get("ALLOW").map(String::as_str), Some("a,b"));
+    assert_eq!(join_env_pairs(&headers), "ALLOW=\"a,b\", X-Api-Key=hunter2");
     assert!(parse_env_pairs("bad key=1").is_err());
     let quoted = parse_env_pairs("QUOTED=\"a,b\"").unwrap();
     assert_eq!(quoted.get("QUOTED").map(String::as_str), Some("a,b"));
@@ -282,7 +281,10 @@ fn mcp_save_and_remove_produce_network_actions() {
     assert_eq!(params.id, "local-docs");
     assert_eq!(params.previous_id.as_deref(), Some("local-docs"));
     assert_eq!(params.command, vec!["npx", "-y", "@scope/pkg"]);
-    assert_eq!(params.env.get("API_KEY").map(String::as_str), Some("secret"));
+    assert_eq!(
+        params.env.get("API_KEY").map(String::as_str),
+        Some("secret")
+    );
     assert!(modal.busy);
 
     modal.finish_mcp_save(mcp_listing(vec![mcp_server("local-docs", "global", true)]));
@@ -433,17 +435,31 @@ fn filters_runtime_skills_and_tools_with_builtin_priority() {
 
 #[test]
 fn logo_slug_inference_and_section_toggles_work() {
-    assert_eq!(infer_logo_slug("io.github.github", "GitHub", "Version control"), "github");
-    assert_eq!(infer_logo_slug("org.postgres", "Postgres", "Databases"), "postgres");
-    assert_eq!(infer_logo_slug("unknown.id", "Custom Helper", "Other"), "skill");
+    assert_eq!(
+        infer_logo_slug("io.github.github", "GitHub", "Version control"),
+        "github"
+    );
+    assert_eq!(
+        infer_logo_slug("org.postgres", "Postgres", "Databases"),
+        "postgres"
+    );
+    assert_eq!(
+        infer_logo_slug("unknown.id", "Custom Helper", "Other"),
+        "skill"
+    );
 
     let mut modal = ExtensionsModal::new();
     modal.handle_interaction(ExtensionsInteraction::ToggleSection("Featured".to_string()));
     assert!(modal.expanded_sections.contains("Featured"));
     modal.handle_interaction(ExtensionsInteraction::ToggleSection("Featured".to_string()));
     assert!(!modal.expanded_sections.contains("Featured"));
-    modal.handle_interaction(ExtensionsInteraction::SelectMarketplace("io.example.weather".to_string()));
-    assert_eq!(modal.selected_marketplace_id.as_deref(), Some("io.example.weather"));
+    modal.handle_interaction(ExtensionsInteraction::SelectMarketplace(
+        "io.example.weather".to_string(),
+    ));
+    assert_eq!(
+        modal.selected_marketplace_id.as_deref(),
+        Some("io.example.weather")
+    );
     modal.handle_key("escape");
     assert_eq!(modal.selected_marketplace_id, None);
 }

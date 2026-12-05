@@ -34,7 +34,12 @@ pub enum ExtensionsTab {
 }
 
 impl ExtensionsTab {
-    pub const ALL: [Self; 4] = [Self::Extensions, Self::Skills, Self::Connectors, Self::Servers];
+    pub const ALL: [Self; 4] = [
+        Self::Extensions,
+        Self::Skills,
+        Self::Connectors,
+        Self::Servers,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -58,7 +63,10 @@ pub enum ExtensionsInteraction {
     CheckUpdates,
     Update(String),
     LockProject,
-    ApplyTheme { extension_id: String, theme_id: String },
+    ApplyTheme {
+        extension_id: String,
+        theme_id: String,
+    },
     ResetTheme,
     Select(String),
     SelectMarketplace(String),
@@ -193,7 +201,11 @@ impl Default for McpDraft {
 
 impl McpDraft {
     pub fn for_edit(server: &McpServerSummary) -> Self {
-        let scope = if server.scope == "global" { "global" } else { "project" };
+        let scope = if server.scope == "global" {
+            "global"
+        } else {
+            "project"
+        };
         Self {
             editing: Some(server.id.clone()),
             scope: scope.to_string(),
@@ -246,10 +258,7 @@ impl McpDraft {
         self.focus_field(next);
     }
 
-    fn edit_focused(
-        &mut self,
-        edit: impl FnOnce(&mut String, &mut usize, &mut usize),
-    ) {
+    fn edit_focused(&mut self, edit: impl FnOnce(&mut String, &mut usize, &mut usize)) {
         let stdio = self.is_stdio();
         let Self {
             cursor,
@@ -367,9 +376,7 @@ impl McpDraft {
                 "http://".len()
             };
             let rest = &url[scheme_len..];
-            let authority_end = rest
-                .find(['/', '?', '#'])
-                .unwrap_or(rest.len());
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             if rest[..authority_end].contains('@') {
                 return Err("URL userinfo is rejected; pass auth through headers.".to_string());
             }
@@ -847,7 +854,12 @@ impl ExtensionsModal {
     }
 
     fn begin_mcp_edit(&mut self, id: &str) {
-        let Some(server) = self.mcp_servers.iter().find(|server| server.id == id).cloned() else {
+        let Some(server) = self
+            .mcp_servers
+            .iter()
+            .find(|server| server.id == id)
+            .cloned()
+        else {
             return;
         };
         self.mcp_draft = Some(McpDraft::for_edit(&server));
@@ -930,9 +942,11 @@ impl ExtensionsModal {
         skills.sort_by(|left, right| {
             let left_builtin = left.extension_id.is_none();
             let right_builtin = right.extension_id.is_none();
-            right_builtin
-                .cmp(&left_builtin)
-                .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
+            right_builtin.cmp(&left_builtin).then_with(|| {
+                left.name
+                    .to_ascii_lowercase()
+                    .cmp(&right.name.to_ascii_lowercase())
+            })
         });
         skills
     }
@@ -962,7 +976,9 @@ impl ExtensionsModal {
         }
         match self.active_tab {
             ExtensionsTab::Extensions => self.filtered_marketplace().len(),
-            ExtensionsTab::Skills if !self.runtime_skills.is_empty() => self.filtered_skills().len(),
+            ExtensionsTab::Skills if !self.runtime_skills.is_empty() => {
+                self.filtered_skills().len()
+            }
             ExtensionsTab::Connectors => {
                 self.filtered_marketplace().len() + self.filtered_tools().len()
             }
@@ -1005,7 +1021,11 @@ impl ExtensionsModal {
 
     pub fn text_selection(&self) -> Option<(Zeroizing<String>, usize, usize)> {
         if let Some(draft) = &self.mcp_draft {
-            Some((draft.focused_text().clone().into(), draft.cursor, draft.anchor))
+            Some((
+                draft.focused_text().clone().into(),
+                draft.cursor,
+                draft.anchor,
+            ))
         } else if let Some(draft) = &self.credential_draft {
             Some((draft.value.clone(), draft.cursor, draft.anchor))
         } else if self.searching {
@@ -1806,28 +1826,17 @@ impl ExtensionsModal {
                         body = body
                             .child(self.render_hero(theme, viewport_width))
                             .child(self.render_categories(theme, motion, on_action.clone()))
-                            .child(self.render_marketplace_sections(
-                                theme,
-                                motion,
-                                columns,
-                                on_action,
-                            ));
+                            .child(
+                                self.render_marketplace_sections(theme, motion, columns, on_action),
+                            );
                     }
                     ExtensionsTab::Skills => {
-                        body = body.child(self.render_skills_grid(
-                            theme,
-                            motion,
-                            columns,
-                            on_action,
-                        ));
+                        body =
+                            body.child(self.render_skills_grid(theme, motion, columns, on_action));
                     }
                     ExtensionsTab::Connectors => {
-                        body = body.child(self.render_connectors_view(
-                            theme,
-                            motion,
-                            columns,
-                            on_action,
-                        ));
+                        body = body
+                            .child(self.render_connectors_view(theme, motion, columns, on_action));
                     }
                     ExtensionsTab::Servers => {
                         body = body.child(self.render_servers_view(theme, motion, on_action));
@@ -1898,12 +1907,7 @@ impl ExtensionsModal {
                             .on_click({
                                 let on_action = on_action.clone();
                                 move |event, window, cx| {
-                                    on_action(
-                                        ExtensionsInteraction::SetTab(tab),
-                                        event,
-                                        window,
-                                        cx,
-                                    )
+                                    on_action(ExtensionsInteraction::SetTab(tab), event, window, cx)
                                 }
                             })
                             .child(
@@ -1960,25 +1964,24 @@ impl ExtensionsModal {
                             .on_click({
                                 let on_action = on_action.clone();
                                 move |event, window, cx| {
-                                    on_action(
-                                        ExtensionsInteraction::FocusSearch,
-                                        event,
-                                        window,
-                                        cx,
-                                    )
+                                    on_action(ExtensionsInteraction::FocusSearch, event, window, cx)
                                 }
                             })
                             .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
                             .child(
-                                div().flex_1().min_w_0().overflow_hidden().child(input_content(
-                                    &value,
-                                    cursor,
-                                    anchor,
-                                    placeholder,
-                                    false,
-                                    self.searching,
-                                    theme,
-                                )),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(input_content(
+                                        &value,
+                                        cursor,
+                                        anchor,
+                                        placeholder,
+                                        false,
+                                        self.searching,
+                                        theme,
+                                    )),
                             )
                             .when(!value.is_empty(), |bar| {
                                 bar.child(
@@ -2005,8 +2008,7 @@ impl ExtensionsModal {
                                             }
                                         })
                                         .child(
-                                            icon_svg("x", 12.0)
-                                                .text_color(theme.mockup_text_dim),
+                                            icon_svg("x", 12.0).text_color(theme.mockup_text_dim),
                                         ),
                                 )
                             }),
@@ -2240,7 +2242,11 @@ impl ExtensionsModal {
                     } else {
                         theme.mockup_text_muted
                     })
-                    .hover(|style| style.bg(theme.mockup_hover).text_color(theme.mockup_text_bright))
+                    .hover(|style| {
+                        style
+                            .bg(theme.mockup_hover)
+                            .text_color(theme.mockup_text_bright)
+                    })
                     .text_size(theme.font(12.0))
                     .font_weight(if active {
                         FontWeight::MEDIUM
@@ -2359,7 +2365,11 @@ impl ExtensionsModal {
                 .child(primary_button(
                     theme,
                     motion,
-                    if self.busy { "Searching…" } else { "Load marketplace" },
+                    if self.busy {
+                        "Searching…"
+                    } else {
+                        "Load marketplace"
+                    },
                     "extensions_empty_search",
                     !self.busy,
                     ExtensionsInteraction::Search,
@@ -2455,7 +2465,11 @@ impl ExtensionsModal {
                 .copied()
                 .filter(|entry| entry.featured || entry.verified)
                 .collect();
-            let list = if featured.is_empty() { entries } else { featured };
+            let list = if featured.is_empty() {
+                entries
+            } else {
+                featured
+            };
             container = container.child(self.render_marketplace_section(
                 "Featured",
                 &list,
@@ -2506,7 +2520,11 @@ impl ExtensionsModal {
         on_action: ExtensionsHandler,
     ) -> Div {
         let expanded = always_expanded || self.expanded_sections.contains(title);
-        let limit = if expanded { entries.len() } else { 6.min(entries.len()) };
+        let limit = if expanded {
+            entries.len()
+        } else {
+            6.min(entries.len())
+        };
         let visible = &entries[..limit];
         let hidden = &entries[limit..];
 
@@ -2533,11 +2551,8 @@ impl ExtensionsModal {
                 .gap(theme.space(14.0))
                 .items_center();
             for entry in row {
-                row_div = row_div.child(self.render_marketplace_tile(
-                    entry,
-                    theme,
-                    on_action.clone(),
-                ));
+                row_div =
+                    row_div.child(self.render_marketplace_tile(entry, theme, on_action.clone()));
             }
             for _ in row.len()..columns {
                 row_div = row_div.child(div().flex_1().min_w_0());
@@ -2600,7 +2615,11 @@ impl ExtensionsModal {
                     .child(if expanded { "View less" } else { "View more" })
                     .child(
                         icon_svg(
-                            if expanded { "chevron-up" } else { "chevron-down" },
+                            if expanded {
+                                "chevron-up"
+                            } else {
+                                "chevron-down"
+                            },
                             12.0,
                         )
                         .text_color(theme.mockup_text_dim),
@@ -2898,7 +2917,11 @@ impl ExtensionsModal {
                         primary_button(
                             theme,
                             motion,
-                            if self.busy { "Installing…" } else { "Install" },
+                            if self.busy {
+                                "Installing…"
+                            } else {
+                                "Install"
+                            },
                             "extensions_marketplace_detail_install",
                             !self.busy,
                             ExtensionsInteraction::InstallMarketplace(entry.id.clone()),
@@ -3081,7 +3104,9 @@ impl ExtensionsModal {
                     div()
                         .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_muted)
-                        .child("Explore Extensions & Connectors in Discover or add a local folder."),
+                        .child(
+                            "Explore Extensions & Connectors in Discover or add a local folder.",
+                        ),
                 )
                 .child(
                     div()
@@ -3427,18 +3452,16 @@ impl ExtensionsModal {
             .gap(theme.space(22.0));
 
         if !market_connectors.is_empty() {
-            container = container.child(
-                div().w_full().min_w_0().px(theme.space(28.0)).child(
-                    self.render_marketplace_section(
-                        "MCP Connectors",
-                        &market_connectors,
-                        false,
-                        columns,
-                        theme,
-                        on_action.clone(),
-                    ),
+            container = container.child(div().w_full().min_w_0().px(theme.space(28.0)).child(
+                self.render_marketplace_section(
+                    "MCP Connectors",
+                    &market_connectors,
+                    false,
+                    columns,
+                    theme,
+                    on_action.clone(),
                 ),
-            );
+            ));
         }
 
         if !tools.is_empty() {
@@ -3518,7 +3541,11 @@ impl ExtensionsModal {
             .filter(|server| server.registered)
             .count();
         let total = self.mcp_servers.len();
-        let tools: usize = self.mcp_servers.iter().map(|server| server.tool_count).sum();
+        let tools: usize = self
+            .mcp_servers
+            .iter()
+            .map(|server| server.tool_count)
+            .sum();
         let mut container = div()
             .w_full()
             .min_w_0()
@@ -3649,19 +3676,29 @@ impl ExtensionsModal {
                 container = container.child(empty);
             }
         } else {
-            let mut rows = div().w_full().min_w_0().flex().flex_col().gap(theme.space(8.0));
+            let mut rows = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(theme.space(8.0));
             for server in servers {
                 rows = rows.child(self.render_mcp_row(server, theme, motion, on_action.clone()));
             }
             container = container.child(rows);
         }
 
-        let mut paths = div().w_full().flex().flex_col().gap(theme.space(2.0)).child(
-            div()
-                .text_size(theme.font(11.0))
-                .text_color(theme.mockup_text_dim)
-                .child(format!("Global config · {}", self.mcp_config_path)),
-        );
+        let mut paths = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space(2.0))
+            .child(
+                div()
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(format!("Global config · {}", self.mcp_config_path)),
+            );
         if !self.mcp_project_config_path.is_empty() {
             paths = paths.child(
                 div()
@@ -3892,7 +3929,11 @@ impl ExtensionsModal {
         } else {
             join_command_line(&server.command)
         };
-        let transport = if server.transport == "http" { "HTTP" } else { "Stdio" };
+        let transport = if server.transport == "http" {
+            "HTTP"
+        } else {
+            "Stdio"
+        };
         let scope = mcp_scope_label(&server.scope);
         let mut row = div()
             .id(SharedString::from(format!(
@@ -3994,7 +4035,13 @@ impl ExtensionsModal {
             );
 
         if !server.tools.is_empty() {
-            let mut names = server.tools.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
+            let mut names = server
+                .tools
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" · ");
             if server.tools.len() > 4 {
                 names.push_str(&format!(" +{}", server.tools.len() - 4));
             }
@@ -4563,7 +4610,10 @@ impl ExtensionsModal {
                         "Themes apply only to native GPUI color tokens. No scripts, HTML, or remote styles are executed.",
                     ),
             );
-        let themes = detail.manifest.get("themes").and_then(|value| value.as_array());
+        let themes = detail
+            .manifest
+            .get("themes")
+            .and_then(|value| value.as_array());
         let Some(themes) = themes.filter(|themes| !themes.is_empty()) else {
             return section.child(
                 div()
@@ -4950,7 +5000,10 @@ fn infer_logo_slug(id: &str, name: &str, category: &str) -> &'static str {
         "youtube"
     } else if text.contains("spotify") {
         "spotify"
-    } else if text.contains("smart-home") || text.contains("homeassistant") || text.contains("home-assistant") {
+    } else if text.contains("smart-home")
+        || text.contains("homeassistant")
+        || text.contains("home-assistant")
+    {
         "homeassistant"
     } else if text.contains("python") || text.contains("pytest") {
         "python"
@@ -5010,7 +5063,12 @@ fn infer_logo_slug(id: &str, name: &str, category: &str) -> &'static str {
         "filesystem"
     } else if text.contains("memory") || text.contains("knowledge-graph") {
         "memory"
-    } else if text.contains("file") || text.contains("glob") || text.contains("grep") || text.contains("read") || text.contains("write") {
+    } else if text.contains("file")
+        || text.contains("glob")
+        || text.contains("grep")
+        || text.contains("read")
+        || text.contains("write")
+    {
         "files"
     } else if text.contains("test") || text.contains("debug") || text.contains("tdd") {
         "testing"
@@ -5287,7 +5345,13 @@ where
                 .text_color(theme.mockup_text_muted)
                 .child(label),
         )
-        .child(div().flex().flex_row().gap(theme.space(6.0)).children(chips))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(theme.space(6.0))
+                .children(chips),
+        )
 }
 
 fn status_chip(theme: &HermesTheme, status: &str) -> Div {
@@ -5341,7 +5405,11 @@ fn info_section(theme: &HermesTheme, title: &str, items: Vec<String>) -> Div {
         }))
 }
 
-fn with_button_feedback(button: Stateful<Div>, name: &'static str, motion: Option<ModalMotion<'_>>) -> Stateful<Div> {
+fn with_button_feedback(
+    button: Stateful<Div>,
+    name: &'static str,
+    motion: Option<ModalMotion<'_>>,
+) -> Stateful<Div> {
     if let Some(motion) = motion {
         modal_press(button, name, motion)
     } else {

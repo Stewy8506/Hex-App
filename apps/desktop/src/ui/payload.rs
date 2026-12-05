@@ -255,12 +255,9 @@ pub fn preview_text_shared(text: &str, max_lines: usize) -> (SharedString, bool)
 
     if let Some(hit) = PREVIEW_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let pos = cache
-            .entries
-            .iter()
-            .position(|entry| {
-                entry.hash == hash && entry.max_lines == max_lines && entry.len == text.len()
-            })?;
+        let pos = cache.entries.iter().position(|entry| {
+            entry.hash == hash && entry.max_lines == max_lines && entry.len == text.len()
+        })?;
         let entry = cache.entries.remove(pos).expect("valid cache position");
         let result = (entry.preview.clone(), entry.truncated);
         cache.entries.push_back(entry);
@@ -377,8 +374,7 @@ mod tests {
         assert!(preview.contains("line 499"));
         assert!(!preview.contains("line 99\n"));
 
-        let unicode = "👩\u{200d}💻 line ".to_string()
-            + &"filler\n".repeat(500);
+        let unicode = "👩\u{200d}💻 line ".to_string() + &"filler\n".repeat(500);
         let (preview, truncated) = tail_text(&unicode, 400);
         assert!(truncated);
         assert!(preview.len() <= PAYLOAD_MAX_CHARS);
@@ -402,7 +398,10 @@ mod tests {
         for value in 1..=5 {
             cache.push(value, |_| 1);
         }
-        assert_eq!(cache.entries.iter().copied().collect::<Vec<_>>(), vec![4, 5]);
+        assert_eq!(
+            cache.entries.iter().copied().collect::<Vec<_>>(),
+            vec![4, 5]
+        );
     }
 
     #[test]

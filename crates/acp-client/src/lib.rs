@@ -17,11 +17,11 @@ pub mod transport;
 pub use client::{AcpClient, ClientConfig, PermissionReply, PermissionRequested, TransportClosed};
 pub use error::AcpClientError;
 pub use protocol::{
-    AgentCapabilities, AuthenticateRequest, AvailableCommand, ClientCapabilities, FsCapabilities,
-    ClientInfo as AcpClientInfo, ContentBlock, Implementation, InitializeRequest,
-    InitializeResponse, ModelInfo, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOutcome,
-    PlanEntry, PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest,
-    PromptResponse, RequestPermissionRequest, SessionMode, SessionModeState, SessionModelState, SessionNotification,
-    SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, UsageUpdate,
+    AgentCapabilities, AuthenticateRequest, AvailableCommand, ClientCapabilities,
+    ClientInfo as AcpClientInfo, ContentBlock, FsCapabilities, Implementation, InitializeRequest,
+    InitializeResponse, ModelInfo, NewSessionRequest, NewSessionResponse, PermissionOption,
+    PermissionOutcome, PlanEntry, PlanEntryPriority, PlanEntryStatus, PromptCapabilities,
+    PromptRequest, PromptResponse, RequestPermissionRequest, SessionMode, SessionModeState,
+    SessionModelState, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, UsageUpdate,
 };

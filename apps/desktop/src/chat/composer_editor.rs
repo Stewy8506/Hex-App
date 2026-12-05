@@ -196,9 +196,7 @@ impl ChatView {
         let version = env!("CARGO_PKG_VERSION");
         if !self.bridge.is_connected() {
             self.show_toast_error(
-                format!(
-                    "Cannot check for updates while offline (v{version}, {channel} channel)."
-                ),
+                format!("Cannot check for updates while offline (v{version}, {channel} channel)."),
                 cx,
             );
             return;
@@ -268,7 +266,12 @@ impl ChatView {
         .detach();
     }
 
-    pub(super) fn on_submit(&mut self, _: &shortcuts::SubmitPrompt, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_submit(
+        &mut self,
+        _: &shortcuts::SubmitPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.context_menu.take().is_some() {
             cx.notify();
             return;
@@ -336,19 +339,39 @@ impl ChatView {
         self.set_session_mode(self.session_mode.next(), cx);
     }
 
-    pub(super) fn on_new_chat(&mut self, _: &shortcuts::NewChat, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_new_chat(
+        &mut self,
+        _: &shortcuts::NewChat,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.request_new_chat(cx);
     }
 
-    pub(super) fn on_new_tab(&mut self, _: &shortcuts::NewTab, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_new_tab(
+        &mut self,
+        _: &shortcuts::NewTab,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_new_tab(cx);
     }
 
-    pub(super) fn on_next_tab(&mut self, _: &shortcuts::NextTab, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_next_tab(
+        &mut self,
+        _: &shortcuts::NextTab,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cycle_tab(1, cx);
     }
 
-    pub(super) fn on_prev_tab(&mut self, _: &shortcuts::PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_prev_tab(
+        &mut self,
+        _: &shortcuts::PrevTab,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cycle_tab(-1, cx);
     }
 
@@ -361,39 +384,84 @@ impl ChatView {
         self.reopen_closed_tab(cx);
     }
 
-    pub(super) fn on_select_tab_1(&mut self, _: &shortcuts::SelectTab1, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_1(
+        &mut self,
+        _: &shortcuts::SelectTab1,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(0, cx);
     }
 
-    pub(super) fn on_select_tab_2(&mut self, _: &shortcuts::SelectTab2, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_2(
+        &mut self,
+        _: &shortcuts::SelectTab2,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(1, cx);
     }
 
-    pub(super) fn on_select_tab_3(&mut self, _: &shortcuts::SelectTab3, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_3(
+        &mut self,
+        _: &shortcuts::SelectTab3,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(2, cx);
     }
 
-    pub(super) fn on_select_tab_4(&mut self, _: &shortcuts::SelectTab4, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_4(
+        &mut self,
+        _: &shortcuts::SelectTab4,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(3, cx);
     }
 
-    pub(super) fn on_select_tab_5(&mut self, _: &shortcuts::SelectTab5, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_5(
+        &mut self,
+        _: &shortcuts::SelectTab5,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(4, cx);
     }
 
-    pub(super) fn on_select_tab_6(&mut self, _: &shortcuts::SelectTab6, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_6(
+        &mut self,
+        _: &shortcuts::SelectTab6,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(5, cx);
     }
 
-    pub(super) fn on_select_tab_7(&mut self, _: &shortcuts::SelectTab7, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_7(
+        &mut self,
+        _: &shortcuts::SelectTab7,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(6, cx);
     }
 
-    pub(super) fn on_select_tab_8(&mut self, _: &shortcuts::SelectTab8, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_8(
+        &mut self,
+        _: &shortcuts::SelectTab8,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(7, cx);
     }
 
-    pub(super) fn on_select_tab_9(&mut self, _: &shortcuts::SelectTab9, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_tab_9(
+        &mut self,
+        _: &shortcuts::SelectTab9,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_tab_slot(8, cx);
     }
 
@@ -483,7 +551,11 @@ impl ChatView {
         match action {
             FindAction::Close => self.find.reset(),
             FindAction::Next | FindAction::Previous => {
-                let delta = if matches!(action, FindAction::Next) { 1 } else { -1 };
+                let delta = if matches!(action, FindAction::Next) {
+                    1
+                } else {
+                    -1
+                };
                 if let Some(index) = self.find.step(delta) {
                     self.feed_list.scroll_to_reveal_item(index);
                 }
@@ -699,16 +771,19 @@ impl ChatView {
         self.redo_composer(cx);
     }
 
-    pub(super) fn on_copy(&mut self, _: &shortcuts::Copy, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_copy(
+        &mut self,
+        _: &shortcuts::Copy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_modal_key("cmd-c", cx) {
             return;
         }
         if self.show_tasks && !self.shell.active_modal.is_open() {
             if let Some(draft) = &self.cloud_tasks.draft {
                 if !draft.payload_ref.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        draft.payload_ref.clone(),
-                    ));
+                    cx.write_to_clipboard(ClipboardItem::new_string(draft.payload_ref.clone()));
                 }
             }
             return;
@@ -750,7 +825,12 @@ impl ChatView {
         }
     }
 
-    pub(super) fn on_cut(&mut self, _: &shortcuts::Cut, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_cut(
+        &mut self,
+        _: &shortcuts::Cut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_modal_key("cmd-x", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -783,7 +863,12 @@ impl ChatView {
         }
     }
 
-    pub(super) fn on_paste(&mut self, _: &shortcuts::Paste, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_paste(
+        &mut self,
+        _: &shortcuts::Paste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_modal_key("cmd-v", cx) {
             return;
         }
@@ -834,7 +919,12 @@ impl ChatView {
         }
     }
 
-    pub(super) fn on_select_all(&mut self, _: &shortcuts::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_all(
+        &mut self,
+        _: &shortcuts::SelectAll,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_modal_key("cmd-a", cx) {
             return;
         }
@@ -874,7 +964,12 @@ impl ChatView {
         self.replace_text_in_range(None, "\n", window, cx);
     }
 
-    pub(super) fn on_backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_backspace(
+        &mut self,
+        _: &Backspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_modal_key("backspace", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -954,7 +1049,12 @@ impl ChatView {
         }
     }
 
-    pub(super) fn on_select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_left(
+        &mut self,
+        _: &SelectLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_modal_key("shift-left", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -978,7 +1078,12 @@ impl ChatView {
         self.select_to(self.previous_boundary(self.cursor_offset()), cx);
     }
 
-    pub(super) fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_right(
+        &mut self,
+        _: &SelectRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.handle_modal_key("shift-right", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -1095,7 +1200,12 @@ impl ChatView {
         self.move_vertically(false, cx);
     }
 
-    pub(super) fn on_select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_home(
+        &mut self,
+        _: &SelectHome,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.apply_editor_motion(TextUnit::Line, false, true, cx);
     }
 
@@ -1111,19 +1221,39 @@ impl ChatView {
         self.apply_editor_motion(TextUnit::Word, true, false, cx);
     }
 
-    pub(super) fn on_select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.apply_editor_motion(TextUnit::Word, false, true, cx);
     }
 
-    pub(super) fn on_select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.apply_editor_motion(TextUnit::Word, true, true, cx);
     }
 
-    pub(super) fn on_document_start(&mut self, _: &DocumentStart, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_document_start(
+        &mut self,
+        _: &DocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.apply_editor_motion(TextUnit::Document, false, false, cx);
     }
 
-    pub(super) fn on_document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_document_end(
+        &mut self,
+        _: &DocumentEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.apply_editor_motion(TextUnit::Document, true, false, cx);
     }
 
@@ -1172,7 +1302,12 @@ impl ChatView {
         self.apply_editor_delete(TextUnit::Line, false, window, cx);
     }
 
-    pub(super) fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.find.is_open()
             && !self.show_home
             && !self.show_teams
@@ -1193,10 +1328,11 @@ impl ChatView {
             && !self.show_tasks
             && !self.shell.active_modal.is_open()
             && self.mention_popover_open()
-            && self.handle_mention_key(event, window, cx) {
-                cx.stop_propagation();
-                return;
-            }
+            && self.handle_mention_key(event, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.show_teams && !self.shell.active_modal.is_open() {
             let key = event.keystroke.key.as_str();
             let text = event.keystroke.key_char.clone();
@@ -1412,7 +1548,12 @@ impl ChatView {
         cx.notify();
     }
 
-    pub(super) fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), cx);
         }
@@ -1494,7 +1635,9 @@ impl ChatView {
                     .flatten();
                 if let Some((rt, path, bytes)) = pending {
                     let res = rt
-                        .spawn_blocking(move || crate::drafts::DraftStore::write_snapshot(&path, &bytes))
+                        .spawn_blocking(move || {
+                            crate::drafts::DraftStore::write_snapshot(&path, &bytes)
+                        })
                         .await;
                     if let Ok(Err(error)) = res {
                         log::warn!("failed to persist drafts: {error}");
@@ -1588,7 +1731,11 @@ impl ChatView {
         motion::RevealMotion::for_identity(cx.entity().entity_id(), "attachment_reveal", path)
     }
 
-    pub(super) fn approval_spring(&self, cx: &Context<Self>, approval_id: &str) -> motion::SpringKey {
+    pub(super) fn approval_spring(
+        &self,
+        cx: &Context<Self>,
+        approval_id: &str,
+    ) -> motion::SpringKey {
         motion::SpringKey::for_slot(
             cx.entity().entity_id(),
             "approval_state",
@@ -1712,7 +1859,11 @@ impl ChatView {
             !continues && (kind == TextEditKind::Replace || new_text.chars().count() > 1);
     }
 
-    pub(super) fn restore_composer_snapshot(&mut self, snapshot: ComposerSnapshot, cx: &mut Context<Self>) {
+    pub(super) fn restore_composer_snapshot(
+        &mut self,
+        snapshot: ComposerSnapshot,
+        cx: &mut Context<Self>,
+    ) {
         self.content = snapshot.content;
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = snapshot.selection_reversed;
@@ -1745,9 +1896,9 @@ impl ChatView {
     pub(super) fn modal_accepts_text_edit(&self) -> bool {
         match &self.shell.active_modal {
             ActiveModal::ModelPicker(picker) => picker.stage == ModelPickerStage::Models,
-            ActiveModal::Palette(_) | ActiveModal::BranchPicker(_) | ActiveModal::SessionSearch(_) => {
-                true
-            }
+            ActiveModal::Palette(_)
+            | ActiveModal::BranchPicker(_)
+            | ActiveModal::SessionSearch(_) => true,
             ActiveModal::ProjectPicker(_) | ActiveModal::CreateProject(_) => true,
             ActiveModal::Shortcuts(_) => true,
             ActiveModal::Changes(_) => true,
@@ -1803,7 +1954,9 @@ impl ChatView {
 
     pub(super) fn modal_text_state(&self) -> Option<(Zeroizing<String>, usize, usize)> {
         match &self.shell.active_modal {
-            ActiveModal::Palette(modal) => Some((modal.query.clone().into(), modal.cursor, modal.anchor)),
+            ActiveModal::Palette(modal) => {
+                Some((modal.query.clone().into(), modal.cursor, modal.anchor))
+            }
             ActiveModal::BranchPicker(modal) => {
                 Some((modal.query.clone().into(), modal.cursor, modal.anchor))
             }
@@ -1818,15 +1971,25 @@ impl ChatView {
                 modal.search_cursor,
                 modal.search_anchor,
             )),
-            ActiveModal::SessionSearch(modal) => Some((modal.query.clone().into(), modal.cursor, modal.anchor)),
+            ActiveModal::SessionSearch(modal) => {
+                Some((modal.query.clone().into(), modal.cursor, modal.anchor))
+            }
             ActiveModal::Changes(modal) => {
                 Some((modal.message.clone().into(), modal.cursor, modal.anchor))
             }
             ActiveModal::Account(modal) => {
                 if modal.focus_password() {
-                    Some((modal.password.clone().into(), modal.password_cursor, modal.password_anchor))
+                    Some((
+                        modal.password.clone().into(),
+                        modal.password_cursor,
+                        modal.password_anchor,
+                    ))
                 } else {
-                    Some((modal.email.clone().into(), modal.email_cursor, modal.email_anchor))
+                    Some((
+                        modal.email.clone().into(),
+                        modal.email_cursor,
+                        modal.email_anchor,
+                    ))
                 }
             }
             ActiveModal::SessionAction(modal) => Some((
@@ -2048,7 +2211,9 @@ impl ChatView {
         if !self.modal_accepts_text_edit() {
             return;
         }
-        let replacing = self.modal_selected_text().is_some_and(|text| !text.is_empty());
+        let replacing = self
+            .modal_selected_text()
+            .is_some_and(|text| !text.is_empty());
         let kind = if replacing || text.chars().count() > 1 {
             TextEditKind::Replace
         } else {
@@ -2173,7 +2338,12 @@ impl ChatView {
 
     /// Opens the native file picker and stages the picked files as prompt
     /// attachments (deduped; the runtime enforces its own count/size budget).
-    pub(super) fn open_file_picker(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_file_picker(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A synchronous modal nests the macOS run loop while GPUI holds AppCell.
         let dialog = rfd::AsyncFileDialog::new()
             .set_title("Attach files")
@@ -2205,10 +2375,7 @@ impl ChatView {
             self.stage_attachment(path, window, cx);
         }
         if added > 0 {
-            let mut summary = format!(
-                "Attached {added} file{}",
-                if added == 1 { "" } else { "s" }
-            );
+            let mut summary = format!("Attached {added} file{}", if added == 1 { "" } else { "s" });
             if batch.duplicates > 0 {
                 summary.push_str(&format!(
                     " ({} duplicate{} skipped)",
@@ -2250,7 +2417,12 @@ impl ChatView {
         }
     }
 
-    pub(super) fn stage_attachment(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stage_attachment(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.attachments.contains(&path) {
             return;
         }
@@ -2284,9 +2456,9 @@ impl ChatView {
             .unwrap_or_else(std::env::temp_dir)
             .join("attachments");
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.shell.feed.add_system_notice(format!(
-                "Could not create the pasted-image folder: {error}"
-            ));
+            self.shell
+                .feed
+                .add_system_notice(format!("Could not create the pasted-image folder: {error}"));
             cx.notify();
             return;
         }
@@ -2298,9 +2470,9 @@ impl ChatView {
             path = dir.join(format!("pasted-{stamp}-{bump}.{extension}"));
         }
         if let Err(error) = std::fs::write(&path, bytes) {
-            self.shell.feed.add_system_notice(format!(
-                "Could not save the pasted image: {error}"
-            ));
+            self.shell
+                .feed
+                .add_system_notice(format!("Could not save the pasted image: {error}"));
             cx.notify();
             return;
         }
@@ -2340,7 +2512,12 @@ impl ChatView {
         }
     }
 
-    pub(super) fn remove_attachment(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_attachment(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self
             .attachments
             .iter()
@@ -2487,7 +2664,11 @@ impl ChatView {
         (line, offset - starts[line])
     }
 
-    pub(super) fn wrapped_index_for_local(&self, local: Point<Pixels>, lines: &[WrappedLine]) -> usize {
+    pub(super) fn wrapped_index_for_local(
+        &self,
+        local: Point<Pixels>,
+        lines: &[WrappedLine],
+    ) -> usize {
         if lines.is_empty() {
             return self.content.len();
         }
@@ -2502,7 +2683,9 @@ impl ChatView {
             let para_h = line_height * (w.wrap_boundaries.len() + 1) as f32;
             if target_y < para_y + para_h || i + 1 == lines.len() {
                 let rel_y = (target_y - para_y).clamp(px(0.0), (para_h - px(0.5)).max(px(0.0)));
-                let col = match w.closest_index_for_position(point(local.x.max(px(0.0)), rel_y), line_height) {
+                let col = match w
+                    .closest_index_for_position(point(local.x.max(px(0.0)), rel_y), line_height)
+                {
                     Ok(idx) | Err(idx) => idx,
                 };
                 return (starts.get(i).copied().unwrap_or(0) + col).min(self.content.len());
@@ -2529,7 +2712,9 @@ impl ChatView {
                 let pos = w
                     .position_for_index(col.min(w.len()), line_height)
                     .unwrap_or(point(px(0.0), px(0.0)));
-                let target_abs_y = para_top + pos.y + line_height * 0.5
+                let target_abs_y = para_top
+                    + pos.y
+                    + line_height * 0.5
                     + if up { -line_height } else { line_height };
                 if target_abs_y < px(0.0) || target_abs_y >= total_h {
                     return;
@@ -2569,7 +2754,6 @@ impl ChatView {
         };
         self.wrapped_index_for_local(local, lines)
     }
-
 }
 
 impl EntityInputHandler for ChatView {
@@ -2763,8 +2947,8 @@ impl EntityInputHandler for ChatView {
                 self.abort_modal_ime();
                 return;
             }
-            self.modal_marked_range = (!new_text.is_empty())
-                .then(|| range.start..range.start + new_text.len());
+            self.modal_marked_range =
+                (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
             let selected = new_selected_range_utf16
                 .as_ref()
                 .map(|selection| {
@@ -2780,8 +2964,7 @@ impl EntityInputHandler for ChatView {
                         }
                         utf8_offset
                     };
-                    range.start + convert(selection.start)
-                        ..range.start + convert(selection.end)
+                    range.start + convert(selection.start)..range.start + convert(selection.end)
                 })
                 .unwrap_or_else(|| {
                     self.modal_marked_range
@@ -3027,9 +3210,9 @@ impl Element for ComposerElement {
                             .filter(|w| *w > px(10.0)),
                     )
                 };
-                let default_inner_w = px(
-                    crate::ui::feed::FEED_COLUMN_WIDTH - 2.0 * crate::ui::composer::CARD_PADDING_X,
-                );
+                let default_inner_w =
+                    px(crate::ui::feed::FEED_COLUMN_WIDTH
+                        - 2.0 * crate::ui::composer::CARD_PADDING_X);
                 let avail_w = known_dimensions
                     .width
                     .or(match available_space.width {
@@ -3328,13 +3511,7 @@ mod attachment_validation_tests {
         let missing = dir.path().join("ghost.txt");
 
         let batch = classify_attachment_paths(
-            &[
-                small.clone(),
-                small.clone(),
-                subdir,
-                large,
-                missing,
-            ],
+            &[small.clone(), small.clone(), subdir, large, missing],
             &[],
             1024,
         );
@@ -3346,4 +3523,3 @@ mod attachment_validation_tests {
         assert!(batch.rejected[2].contains("not found or unreadable"));
     }
 }
-

@@ -14,7 +14,10 @@ use hex_harness::{
 fn qoder_live_end_to_end() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let candidate = launch::qoder_candidate(&path);
-    assert!(candidate.available, "qodercli must be on PATH for this smoke test");
+    assert!(
+        candidate.available,
+        "qodercli must be on PATH for this smoke test"
+    );
     assert_eq!(candidate.kind, HarnessKind::Qoder);
 
     let workspace = std::env::temp_dir().join(format!("hex-qoder-smoke-{}", std::process::id()));
@@ -85,9 +88,16 @@ fn qoder_live_end_to_end() {
             HarnessEvent::TurnComplete { .. } => saw_complete = true,
             HarnessEvent::ModeOptions { modes, .. } => {
                 saw_modes = true;
-                println!("modes: {:?}", modes.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+                println!(
+                    "modes: {:?}",
+                    modes.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+                );
             }
-            HarnessEvent::Connected { server_name, server_version, .. } => {
+            HarnessEvent::Connected {
+                server_name,
+                server_version,
+                ..
+            } => {
                 println!("connected: {server_name} {server_version}");
             }
             HarnessEvent::Diagnostic { line, .. } => diagnostics.push(line),
@@ -102,8 +112,13 @@ fn qoder_live_end_to_end() {
 
     println!("streamed text: {text:?}");
     println!("diagnostics: {diagnostics:?}");
-    outcome.expect("runtime timeout").expect("qoder live turn failed");
+    outcome
+        .expect("runtime timeout")
+        .expect("qoder live turn failed");
     assert!(saw_complete, "turn should complete");
     assert!(saw_modes, "Qoder advertises session modes");
-    assert!(text.contains("QODER-SMOKE-OK"), "expected streamed reply, got {text:?}");
+    assert!(
+        text.contains("QODER-SMOKE-OK"),
+        "expected streamed reply, got {text:?}"
+    );
 }

@@ -119,7 +119,8 @@ impl CheckpointsModal {
         if next != self.selected {
             self.selected = next;
             self.confirm = None;
-            self.scroll_handle.scroll_to_item(next, ScrollStrategy::Center);
+            self.scroll_handle
+                .scroll_to_item(next, ScrollStrategy::Center);
         }
     }
 
@@ -254,32 +255,28 @@ impl CheckpointsModal {
             let rows_action = on_action.clone();
             let scroll_handle = self.scroll_handle.clone();
             let row_count = checkpoints.len();
-            let list = uniform_list(
-                "checkpoints_rows",
-                row_count,
-                move |range, _window, cx| {
-                    let motion = ModalMotion {
-                        owner: motion.owner,
-                        cx,
-                    };
-                    range
-                        .map(|index| {
-                            let checkpoint = &checkpoints[index];
-                            render_checkpoint_row(
-                                index,
-                                checkpoint,
-                                index == selected,
-                                confirm.as_deref() == Some(checkpoint.commit.as_str()),
-                                busy,
-                                &theme_rows,
-                                motion,
-                                rows_action.clone(),
-                            )
-                            .into_any_element()
-                        })
-                        .collect::<Vec<_>>()
-                },
-            )
+            let list = uniform_list("checkpoints_rows", row_count, move |range, _window, cx| {
+                let motion = ModalMotion {
+                    owner: motion.owner,
+                    cx,
+                };
+                range
+                    .map(|index| {
+                        let checkpoint = &checkpoints[index];
+                        render_checkpoint_row(
+                            index,
+                            checkpoint,
+                            index == selected,
+                            confirm.as_deref() == Some(checkpoint.commit.as_str()),
+                            busy,
+                            &theme_rows,
+                            motion,
+                            rows_action.clone(),
+                        )
+                        .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            })
             .track_scroll(scroll_handle)
             .w_full()
             .h_full();
@@ -341,7 +338,11 @@ impl CheckpointsModal {
                     } else {
                         theme.mockup_text_dim
                     }))
-                    .child(if self.busy { "Working…" } else { "Capture now" }),
+                    .child(if self.busy {
+                        "Working…"
+                    } else {
+                        "Capture now"
+                    }),
                 "checkpoints_capture",
                 motion,
             )
@@ -464,22 +465,21 @@ fn render_checkpoint_row(
     let select = on_action.clone();
     let restore = on_action;
     let commit_for_click = commit.clone();
-    modal_press(row, "checkpoint_row", motion)
-        .on_click(move |event, window, cx| {
-            if busy {
-                return;
-            }
-            if confirming {
-                restore(
-                    CheckpointsInteraction::Restore(commit_for_click.clone()),
-                    event,
-                    window,
-                    cx,
-                );
-            } else {
-                select(CheckpointsInteraction::Select(index), event, window, cx);
-            }
-        })
+    modal_press(row, "checkpoint_row", motion).on_click(move |event, window, cx| {
+        if busy {
+            return;
+        }
+        if confirming {
+            restore(
+                CheckpointsInteraction::Restore(commit_for_click.clone()),
+                event,
+                window,
+                cx,
+            );
+        } else {
+            select(CheckpointsInteraction::Select(index), event, window, cx);
+        }
+    })
 }
 
 #[cfg(test)]
@@ -501,7 +501,10 @@ mod tests {
         modal.set_checkpoints(vec![checkpoint("one"), checkpoint("two")]);
         assert_eq!(modal.activate_restore(), None);
         assert!(modal.confirm.is_some());
-        assert_eq!(modal.activate_restore(), Some(modal.checkpoints[0].commit.clone()));
+        assert_eq!(
+            modal.activate_restore(),
+            Some(modal.checkpoints[0].commit.clone())
+        );
         assert_eq!(modal.confirm, None);
     }
 
