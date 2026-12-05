@@ -1218,7 +1218,7 @@ impl ChatView {
             session.updated_at = Some(chrono::Utc::now());
         }
 
-        self.running_turns.insert(session_id.clone());
+        self.mark_turn_running(session_id.clone());
         self.turn_started.insert(session_id.clone(), Instant::now());
         self.ensure_sidebar_process_poll(cx);
         self.sync_transport_state();
@@ -1281,13 +1281,28 @@ impl ChatView {
         .detach();
     }
 
+    /// Record a running turn locally and in the bridge-wide registry so quit
+    /// guards in other windows see it.
+    pub(super) fn mark_turn_running(&mut self, session_id: impl Into<String>) {
+        let session_id = session_id.into();
+        self.bridge.mark_turn_active(&session_id);
+        self.running_turns.insert(session_id);
+    }
+
+    /// Clear a running-turn marker locally and in the bridge-wide registry,
+    /// returning whether this window still had it set.
+    pub(super) fn mark_turn_finished(&mut self, session_id: &str) -> bool {
+        self.bridge.mark_turn_finished(session_id);
+        self.running_turns.remove(session_id)
+    }
+
     pub(super) fn finish_turn(
         &mut self,
         session_id: &str,
         result: Result<Result<SessionPromptResponse, AcpError>, tokio::task::JoinError>,
         cx: &mut Context<Self>,
     ) {
-        self.running_turns.remove(session_id);
+        self.mark_turn_finished(session_id);
         self.close_clarification(
             session_id,
             "Turn ended before the clarification was answered.".to_string(),

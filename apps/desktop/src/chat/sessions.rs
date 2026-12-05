@@ -514,7 +514,7 @@ impl ChatView {
                 true,
             );
         }
-        self.running_turns.remove(&id);
+        self.mark_turn_finished(&id);
         self.turn_assistants.remove(&id);
         self.shell.feed = feed;
         self.force_feed_resync();

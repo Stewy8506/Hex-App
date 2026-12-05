@@ -4057,6 +4057,37 @@
     }
 
     #[gpui::test]
+    fn quit_guard_counts_turns_running_in_other_windows(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|window, app| {
+            view.update(app, |view, cx| {
+                // Simulate a second cockpit window sharing the same bridge:
+                // its turn is in flight while this window has no local work.
+                let other_window = view.bridge.clone();
+                other_window.mark_turn_active("ses_other_window");
+                assert!(view.running_turns.is_empty());
+
+                assert_eq!(view.active_work_counts_for_app(), (1, 0));
+
+                view.on_quit(&Quit, window, cx);
+                assert!(matches!(
+                    view.shell.active_modal,
+                    ActiveModal::ConfirmClose(CloseConfirmModal {
+                        target: CloseConfirmTarget::Quit,
+                        running_count: 1,
+                        ..
+                    })
+                ));
+
+                // A process-wide cancel clears the shared registry, not just
+                // the focused window's mirror.
+                assert_eq!(other_window.clear_active_turns(), vec!["ses_other_window"]);
+                assert_eq!(other_window.active_turn_count(), 0);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn request_remove_project_requires_second_click_confirm(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, true);
         vc.update(|_window, app| {

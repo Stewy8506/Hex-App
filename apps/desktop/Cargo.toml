@@ -55,6 +55,12 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
     "UNUserNotificationCenter",
 ] }
 
+# xattr 0.2.3 (pulled in by zed-async-tar via gpui_http_client) references
+# libc::ENOATTR, which libc removed in 0.2.190. Pin until the upstream xattr
+# dependency is fixed; otherwise the Linux CI check fails to compile.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.189"
+
 [dev-dependencies]
 tempfile = "3.8"
 gpui = { version = "0.2.2", features = ["test-support"] }

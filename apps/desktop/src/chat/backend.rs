@@ -2281,7 +2281,7 @@ impl ChatView {
             .cloned()
             .collect();
         for sid in &affected_turns {
-            self.running_turns.remove(sid);
+            self.mark_turn_finished(sid);
             self.turn_started.remove(sid);
             let elapsed = self
                 .thought_starts

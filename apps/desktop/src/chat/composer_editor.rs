@@ -9,6 +9,15 @@ impl ChatView {
         (self.running_turns.len(), self.pending_approval_count())
     }
 
+    /// Work counts across every window sharing this bridge. Quit is
+    /// process-wide, so the guard must not depend on which window has focus.
+    pub(super) fn active_work_counts_for_app(&self) -> (usize, usize) {
+        let mut sessions: HashSet<&str> = self.running_turns.iter().map(String::as_str).collect();
+        let shared = self.bridge.active_turn_ids();
+        sessions.extend(shared.iter().map(String::as_str));
+        (sessions.len(), self.pending_approval_count())
+    }
+
     pub(super) fn pending_approvals_for_session(&self, session_id: &str) -> usize {
         let active = matches!(
             &self.shell.active_modal,
@@ -48,6 +57,9 @@ impl ChatView {
             }
             CloseConfirmTarget::CloseWindow => {
                 let running: Vec<String> = self.running_turns.drain().collect();
+                for session_id in &running {
+                    self.bridge.mark_turn_finished(session_id);
+                }
                 for session_id in running {
                     self.cancel_session_background(session_id);
                 }
@@ -62,7 +74,14 @@ impl ChatView {
                 }
             }
             CloseConfirmTarget::Quit => {
-                let running: Vec<String> = self.running_turns.drain().collect();
+                // Quit is process-wide: cancel turns running in every window,
+                // then clear this window's local mirror.
+                let mut running = self.bridge.clear_active_turns();
+                for session_id in self.running_turns.drain() {
+                    if !running.contains(&session_id) {
+                        running.push(session_id);
+                    }
+                }
                 for session_id in running {
                     self.cancel_session_background(session_id);
                 }
@@ -97,7 +116,7 @@ impl ChatView {
     }
 
     pub(super) fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
-        let (running_count, pending_approvals) = self.active_work_counts_for_window();
+        let (running_count, pending_approvals) = self.active_work_counts_for_app();
         if running_count > 0 || pending_approvals > 0 {
             self.shell.open_confirm_close(CloseConfirmModal::new(
                 CloseConfirmTarget::Quit,

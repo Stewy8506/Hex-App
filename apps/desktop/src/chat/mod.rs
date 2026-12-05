@@ -3952,7 +3952,7 @@ impl ChatView {
                     },
                 );
                 view.turn_assistants.insert(session_id.clone(), assistant_id);
-                view.running_turns.insert(session_id.clone());
+                view.mark_turn_running(session_id.clone());
                 if let ActiveModal::QuickAsk(modal) = &mut view.shell.active_modal {
                     modal.set_live(session_id.clone());
                 }
@@ -4044,7 +4044,7 @@ impl ChatView {
         self.quick_ask_generation = self.quick_ask_generation.wrapping_add(1);
         self.shell.dismiss_modal();
         if let Some(id) = session_id {
-            let was_running = self.running_turns.remove(&id);
+            let was_running = self.mark_turn_finished(&id);
             self.pop_cached_session(&id);
             self.turn_assistants.remove(&id);
             self.discard_runtime_session(id, was_running, cx);
@@ -7080,7 +7080,7 @@ impl ChatView {
     /// markers and subagent snapshots for deleted sessions live for the whole
     /// app run.
     fn forget_session_state(&mut self, session_id: &str) {
-        self.running_turns.remove(session_id);
+        self.mark_turn_finished(session_id);
         self.turn_assistants.remove(session_id);
         self.thought_starts.remove(session_id);
         self.pending_planning.remove(session_id);
