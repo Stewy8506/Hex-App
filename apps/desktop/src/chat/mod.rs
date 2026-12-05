@@ -10184,7 +10184,7 @@ impl ChatView {
                         })
                         .ok();
                     });
-                modal.render(theme, on_action)
+                modal.render(theme, on_action, Some(&self.modal_focus_handle))
             }
             ActiveModal::SessionAction(modal) => {
                 let session_id = modal.session_id.clone();
@@ -10232,7 +10232,13 @@ impl ChatView {
                         })
                         .ok();
                     });
-                modal.render(theme, motion, viewport_width, on_action)
+                modal.render(
+                    theme,
+                    motion,
+                    viewport_width,
+                    on_action,
+                    Some(&self.modal_focus_handle),
+                )
             }
             ActiveModal::Settings(modal) => {
                 let view = cx.entity().downgrade();

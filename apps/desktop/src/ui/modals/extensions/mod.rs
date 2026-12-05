@@ -1728,8 +1728,9 @@ impl ExtensionsModal {
         motion: ModalMotion<'_>,
         viewport_width: f32,
         on_action: ExtensionsHandler,
+        focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
-        div()
+        let mut root = div()
             .w(px(EXTENSIONS_CARD_WIDTH))
             .max_w_full()
             .h(px(740.0))
@@ -1738,7 +1739,11 @@ impl ExtensionsModal {
             .flex_col()
             .bg(theme.mockup_surface)
             .text_color(theme.mockup_text)
-            .child(self.render_layout(theme, Some(motion), viewport_width, on_action, true))
+            .child(self.render_layout(theme, Some(motion), viewport_width, on_action, true));
+        if let Some(handle) = focus_handle {
+            root = root.track_focus(handle);
+        }
+        root
     }
 
     /// Renders Extensions as a full main-pane workspace page (reached from the sidebar).

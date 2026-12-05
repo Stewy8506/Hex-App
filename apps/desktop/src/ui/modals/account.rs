@@ -436,53 +436,61 @@ impl AccountModal {
         }
     }
 
-    pub fn render(&self, theme: &HermesTheme, on_action: AccountHandler) -> Div {
+    pub fn render(
+        &self,
+        theme: &HermesTheme,
+        on_action: AccountHandler,
+        focus_handle: Option<&gpui::FocusHandle>,
+    ) -> Div {
         let mut card = div()
             .w(px(MODAL_CARD_WIDTH_WIDE))
             .max_h(px(520.0))
             .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(theme.mockup_border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(theme.font(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.mockup_text_bright)
-                                    .child(self.title()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.font(11.0))
-                                    .text_color(theme.mockup_text_dim)
-                                    .child(self.status_line()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(crate::theme::RadiusTokens::MICRO))
-                            .bg(theme.mockup_hover)
-                            .border_1()
-                            .border_color(theme.mockup_border)
-                            .text_size(theme.font(11.0))
-                            .font_family(theme.font_mono()[0].clone())
-                            .text_color(theme.mockup_text_dim)
-                            .child("Esc"),
-                    ),
-            );
+            .flex_col();
+        if let Some(handle) = focus_handle {
+            card = card.track_focus(handle);
+        }
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(theme.font(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.mockup_text_bright)
+                                .child(self.title()),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.font(11.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child(self.status_line()),
+                        ),
+                )
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(crate::theme::RadiusTokens::MICRO))
+                        .bg(theme.mockup_hover)
+                        .border_1()
+                        .border_color(theme.mockup_border)
+                        .text_size(theme.font(11.0))
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_color(theme.mockup_text_dim)
+                        .child("Esc"),
+                ),
+        );
 
         card = card.child(if let Some(confirmation) = self.confirmation {
             self.render_confirmation(theme, confirmation, on_action.clone())
