@@ -73,3 +73,28 @@ fn p2_spacing_literal_calls_do_not_increase() {
         "P2.1 ratchet: raw spacing literal calls increased ({count} > 2). Exclude motion offsets only when truly non-layout; prefer theme.space(...). Use theme.space(...) or spacing tokens."
     );
 }
+
+#[test]
+fn p2_no_numeric_rounded_px_literals_in_ui() {
+    let mut files = Vec::new();
+    collect_rs_files(&ui_dir(), &mut files);
+    let mut offenders = Vec::new();
+    for path in files {
+        let text = fs::read_to_string(&path).expect("read rs");
+        for (i, line) in text.lines().enumerate() {
+            if line.contains(".rounded(px(") {
+                // Allow tokenized values like RadiusTokens::X; flag numeric literals.
+                let after = line.split(".rounded(px(").nth(1).unwrap_or("");
+                let ch = after.chars().next().unwrap_or(' ');
+                if ch.is_ascii_digit() || ch == '-' {
+                    offenders.push(format!("{}:{}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "P2.3 ratchet: use RadiusTokens instead of numeric rounded(px(...)) in UI:\n{}",
+        offenders.join("\n")
+    );
+}
