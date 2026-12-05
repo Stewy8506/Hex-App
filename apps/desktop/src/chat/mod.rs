@@ -10208,7 +10208,13 @@ impl ChatView {
                         })
                         .ok();
                     });
-                modal.render(theme, motion, on_action)
+                modal.render(
+                    theme,
+                    motion,
+                    on_action,
+                    Some(&self.modal_close_focus_handle),
+                    Some(&self.modal_primary_focus_handle),
+                )
             }
             ActiveModal::Extensions(modal) => {
                 let generation = self.extensions_generation;

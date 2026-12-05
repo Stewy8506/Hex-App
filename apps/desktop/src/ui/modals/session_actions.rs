@@ -423,6 +423,8 @@ impl SessionActionModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: SessionActionHandler,
+        secondary_focus: Option<&gpui::FocusHandle>,
+        primary_focus: Option<&gpui::FocusHandle>,
     ) -> Div {
         let mut card = div()
             .w(px(crate::ui::modals::MODAL_CARD_WIDTH_WIDE))
@@ -515,28 +517,40 @@ impl SessionActionModal {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(button(
-                                "Cancel",
-                                ButtonTone::Neutral,
-                                !self.busy,
-                                false,
-                                theme,
-                                Self::click_handler(
-                                    &on_action,
-                                    SessionActionInteraction::CancelRename,
-                                ),
-                            ))
-                            .child(button(
-                                "Rename",
-                                ButtonTone::Accent,
-                                !self.busy && !self.draft.trim().is_empty(),
-                                true,
-                                theme,
-                                Self::click_handler(
-                                    &on_action,
-                                    SessionActionInteraction::SubmitRename,
-                                ),
-                            )),
+                            .child({
+                                let mut wrap = div();
+                                if let Some(h) = secondary_focus {
+                                    wrap = wrap.track_focus(h);
+                                }
+                                wrap.child(button(
+                                    "Cancel",
+                                    ButtonTone::Neutral,
+                                    !self.busy,
+                                    false,
+                                    theme,
+                                    Self::click_handler(
+                                        &on_action,
+                                        SessionActionInteraction::CancelRename,
+                                    ),
+                                ))
+                            })
+                            .child({
+                                let mut wrap = div();
+                                if let Some(h) = primary_focus {
+                                    wrap = wrap.track_focus(h);
+                                }
+                                wrap.child(button(
+                                    "Rename",
+                                    ButtonTone::Accent,
+                                    !self.busy && !self.draft.trim().is_empty(),
+                                    true,
+                                    theme,
+                                    Self::click_handler(
+                                        &on_action,
+                                        SessionActionInteraction::SubmitRename,
+                                    ),
+                                ))
+                            }),
                     );
             }
             SessionActionMode::DeleteConfirm => {
@@ -555,28 +569,40 @@ impl SessionActionModal {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(button(
-                                "Cancel",
-                                ButtonTone::Neutral,
-                                true,
-                                !self.confirm_focused,
-                                theme,
-                                Self::click_handler(
-                                    &on_action,
-                                    SessionActionInteraction::CancelDelete,
-                                ),
-                            ))
-                            .child(button(
-                                "Delete forever",
-                                ButtonTone::Destructive,
-                                true,
-                                self.confirm_focused,
-                                theme,
-                                Self::click_handler(
-                                    &on_action,
-                                    SessionActionInteraction::ConfirmDelete,
-                                ),
-                            )),
+                            .child({
+                                let mut wrap = div();
+                                if let Some(h) = secondary_focus {
+                                    wrap = wrap.track_focus(h);
+                                }
+                                wrap.child(button(
+                                    "Cancel",
+                                    ButtonTone::Neutral,
+                                    true,
+                                    !self.confirm_focused,
+                                    theme,
+                                    Self::click_handler(
+                                        &on_action,
+                                        SessionActionInteraction::CancelDelete,
+                                    ),
+                                ))
+                            })
+                            .child({
+                                let mut wrap = div();
+                                if let Some(h) = primary_focus {
+                                    wrap = wrap.track_focus(h);
+                                }
+                                wrap.child(button(
+                                    "Delete forever",
+                                    ButtonTone::Destructive,
+                                    true,
+                                    self.confirm_focused,
+                                    theme,
+                                    Self::click_handler(
+                                        &on_action,
+                                        SessionActionInteraction::ConfirmDelete,
+                                    ),
+                                ))
+                            }),
                     );
             }
         }
