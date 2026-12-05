@@ -194,6 +194,7 @@ pub struct ModelPickerActions {
     pub effort_track_bounds: Option<Rc<std::cell::Cell<Option<Bounds<Pixels>>>>>,
     pub drag_effort_t: Option<f32>,
     pub max_list_height: Option<f32>,
+    pub input_focus_handle: Option<FocusHandle>,
 }
 
 /// Model Picker popover state and rendering.
@@ -776,22 +777,26 @@ impl ModelPickerModal {
                 );
             }
         }
+        let mut search_input = div().flex_1().min_w_0().child(
+            input_content(
+                &self.search_query,
+                self.search_cursor,
+                self.search_anchor,
+                "Filter models...",
+                false,
+                true,
+                theme,
+            )
+            .flex_1()
+            .min_w_0()
+            .text_size(theme.font(13.0)),
+        );
+        if let Some(handle) = &actions.input_focus_handle {
+            search_input = search_input.track_focus(handle);
+        }
         header = header
             .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
-            .child(
-                input_content(
-                    &self.search_query,
-                    self.search_cursor,
-                    self.search_anchor,
-                    "Filter models...",
-                    false,
-                    true,
-                    theme,
-                )
-                .flex_1()
-                .min_w_0()
-                .text_size(theme.font(13.0)),
-            );
+            .child(search_input);
         if let Some(on_refresh) = actions.on_refresh.clone() {
             let mut refresh_btn = div()
                 .id("model_picker_refresh")

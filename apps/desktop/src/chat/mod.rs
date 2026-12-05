@@ -10161,6 +10161,7 @@ impl ChatView {
                         effort_track_bounds: Some(effort_track_bounds),
                         drag_effort_t,
                         max_list_height: max_picker_list_height,
+                        input_focus_handle: Some(self.modal_focus_handle.clone()),
                     },
                 )
             }
