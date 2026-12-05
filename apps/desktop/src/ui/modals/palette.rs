@@ -550,16 +550,21 @@ impl CommandPaletteModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: PaletteActionHandler,
+        input_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
         let filtered = self.filtered_items();
-        let search = div()
+        let mut search = div()
             .flex()
             .items_center()
             .px_4()
             .py_3()
             .border_b_1()
             .border_color(theme.mockup_border)
-            .gap_3()
+            .gap_3();
+        if let Some(handle) = input_focus_handle {
+            search = search.track_focus(handle);
+        }
+        let search = search
             .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
             .child(
                 input_content(

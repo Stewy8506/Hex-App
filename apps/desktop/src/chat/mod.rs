@@ -10002,7 +10002,7 @@ impl ChatView {
                         })
                         .ok();
                     });
-                palette.render(theme, motion, on_action)
+                palette.render(theme, motion, on_action, Some(&self.modal_focus_handle))
             }
             ActiveModal::ModelPicker(picker) => {
                 let request_id = picker.request_id;
