@@ -748,6 +748,7 @@ pub fn render_shortcuts_modal(
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
     on_close: &ShortcutsCloseHandler,
+    close_focus_handle: Option<&gpui::FocusHandle>,
 ) -> Div {
     let filtered = modal.filtered_rows();
     let close_cb = on_close.clone();
@@ -847,8 +848,8 @@ pub fn render_shortcuts_modal(
                         .text_color(theme.mockup_text_bright)
                         .child("Keyboard Shortcuts"),
                 )
-                .child(modal_press(
-                    div()
+                .child({
+                    let mut close_btn = div()
                         .id("shortcuts_modal_close")
                         .debug_selector(|| "shortcuts_modal_close".to_string())
                         .tooltip(crate::ui::pill::text_tooltip("Close"))
@@ -856,11 +857,18 @@ pub fn render_shortcuts_modal(
                         .p(theme.space(4.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .hover(|style| style.bg(theme.mockup_row_hover))
-                        .on_click(move |event, window, cx| close_cb(event, window, cx))
-                        .child(crate::ui::icon_svg("x", 14.0).text_color(theme.mockup_text_dim)),
-                    "shortcuts_modal_close",
-                    motion,
-                )),
+                        .on_click(move |event, window, cx| close_cb(event, window, cx));
+                    if let Some(handle) = close_focus_handle {
+                        close_btn = close_btn.track_focus(handle);
+                    }
+                    modal_press(
+                        close_btn.child(
+                            crate::ui::icon_svg("x", 14.0).text_color(theme.mockup_text_dim),
+                        ),
+                        "shortcuts_modal_close",
+                        motion,
+                    )
+                }),
         )
         .child(
             div()

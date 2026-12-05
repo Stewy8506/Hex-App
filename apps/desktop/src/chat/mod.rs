@@ -10410,7 +10410,13 @@ impl ChatView {
                         })
                         .ok();
                     });
-                render_shortcuts_modal(modal, theme, motion, &on_close)
+                render_shortcuts_modal(
+                    modal,
+                    theme,
+                    motion,
+                    &on_close,
+                    Some(&self.modal_close_focus_handle),
+                )
             }
             ActiveModal::ConfirmClose(modal) => {
                 let view = cx.entity().downgrade();
