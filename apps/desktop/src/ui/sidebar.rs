@@ -143,7 +143,7 @@ pub const SEARCH_ICON: f32 = 15.0;
 /// Project/session row icons: folder, chevrons, feature icons.
 pub const PROJECT_ICON: f32 = 15.0;
 pub const CHEVRON_ICON: f32 = 13.0;
-pub const FEATURE_ICON: f32 = 17.0;
+pub const FEATURE_ICON: f32 = 18.0;
 /// Single-level indent for project child sessions (aligns under folder label).
 pub const SESSION_ROW_INDENT: f32 = 22.0;
 pub const SESSION_ROW_HEIGHT: f32 = 27.0;
@@ -300,6 +300,8 @@ pub struct SidebarView {
     pub pending_approvals: usize,
     /// Whether the pending approval count is shown.
     pub pending_approvals_visible: bool,
+    /// Whether the settings surface/modal is currently open.
+    pub settings_open: bool,
     /// Session ids with a live turn (drives slot spinners and the running dot).
     pub running_sessions: HashSet<String>,
     /// Session ids with a pending approval (drives "Review" chips).
@@ -356,6 +358,7 @@ impl SidebarView {
             agent_picker_open: false,
             pending_approvals: 0,
             pending_approvals_visible: true,
+            settings_open: false,
             running_sessions: HashSet::new(),
             review_sessions: HashSet::new(),
             projects_collapsed: false,
@@ -393,6 +396,7 @@ impl SidebarView {
             agent_picker_open: false,
             pending_approvals: 0,
             pending_approvals_visible: true,
+            settings_open: false,
             running_sessions: HashSet::new(),
             review_sessions: HashSet::new(),
             projects_collapsed: false,
@@ -1385,7 +1389,7 @@ impl SidebarView {
                 "sidebar_settings_gear",
                 "settings",
                 "Settings",
-                false,
+                self.settings_open,
                 false,
                 handlers.on_settings.clone(),
             );
@@ -1496,19 +1500,19 @@ impl SidebarView {
             };
 
         let mut gear = div()
-            .id("sidebar_settings_gear")
-            .debug_selector(|| "sidebar_settings_gear".to_string())
+            .id("sidebar_account_footer_settings")
+            .debug_selector(|| "sidebar_account_footer_settings".to_string())
             .tooltip(crate::ui::pill::text_tooltip("Settings"))
             .flex_none()
             .p(theme.space(6.0))
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.mockup_row_hover))
-            .child(Self::tinted_icon(
-                "settings",
-                FEATURE_ICON,
-                theme.mockup_text_dim,
-            ));
+            .hover(|s| {
+                s.bg(theme.mockup_row_hover)
+                    .text_color(theme.mockup_text_bright)
+            })
+            .active(|s| s.opacity(0.72))
+            .child(Self::tinted_icon("settings", 18.0, theme.mockup_text_dim));
         if let Some(on_settings) = &handlers.on_settings {
             let on_settings = on_settings.clone();
             gear = gear
@@ -2211,7 +2215,7 @@ mod tests {
         assert_eq!(SEARCH_ICON, 15.0);
         assert_eq!(PROJECT_ICON, 15.0);
         assert_eq!(CHEVRON_ICON, 13.0);
-        assert_eq!(FEATURE_ICON, 17.0);
+        assert_eq!(FEATURE_ICON, 18.0);
         assert_eq!(SESSION_ROW_INDENT, 22.0);
         assert_eq!(SESSION_SLOT, 16.0);
         assert_eq!(RUNNING_DOT, 7.0);

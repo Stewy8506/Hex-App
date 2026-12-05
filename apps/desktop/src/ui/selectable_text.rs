@@ -42,6 +42,7 @@ pub struct TextSelectionGlobal {
     pub cursor_text: String,
     pub cursor: usize,
     pub dragging: bool,
+    pub last_drag_pos: Option<Point<Pixels>>,
     blocks: Vec<PaintedTextBlock>,
 }
 
@@ -275,7 +276,35 @@ impl TextSelectionGlobal {
         self.dragging
     }
 
+    /// Returns a vertical scroll delta (pixels) when dragging near a viewport edge.
+    /// Positive scrolls down, negative scrolls up.
+    pub fn edge_scroll_delta(
+        &self,
+        viewport: Bounds<Pixels>,
+        margin: Pixels,
+        max_step: f32,
+    ) -> Option<f32> {
+        if !self.dragging {
+            return None;
+        }
+        let pos = self.last_drag_pos?;
+        let top = f32::from(viewport.origin.y);
+        let bottom = f32::from(viewport.origin.y + viewport.size.height);
+        let y = f32::from(pos.y);
+        let m = f32::from(margin).max(1.0);
+        if y < top + m {
+            let t = ((top + m - y) / m).clamp(0.0, 1.0);
+            return Some(-(max_step * t));
+        }
+        if y > bottom - m {
+            let t = ((y - (bottom - m)) / m).clamp(0.0, 1.0);
+            return Some(max_step * t);
+        }
+        None
+    }
+
     pub fn drag_at(&mut self, pos: Point<Pixels>) {
+        self.last_drag_pos = Some(pos);
         self.update_drag_at_position(pos);
     }
 
@@ -366,6 +395,7 @@ impl TextSelectionGlobal {
 
     pub fn end_drag(&mut self) {
         self.dragging = false;
+        self.last_drag_pos = None;
     }
 
     pub fn clear(&mut self) {

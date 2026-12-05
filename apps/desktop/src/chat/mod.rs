@@ -8944,6 +8944,8 @@ impl Render for ChatView {
         // Opening a modal moves focus into it; closing returns focus to the
         // composer. Background activity never steals focus.
         let modal_open = self.shell.active_modal.is_open();
+        self.shell.sidebar.settings_open =
+            matches!(self.shell.active_modal, ActiveModal::Settings(_));
         if modal_open != self.last_modal_open {
             self.clear_modal_history();
         }

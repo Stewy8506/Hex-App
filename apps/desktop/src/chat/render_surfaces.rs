@@ -1645,6 +1645,25 @@ impl ChatView {
             self.feed_synced_revision = feed_revision;
         }
         self.feed_synced_streaming_row = streaming_row;
+
+        // P1.16: edge auto-scroll while drag-selecting text.
+        if let Some(sel) = cx.try_global::<crate::ui::TextSelectionGlobal>() {
+            if sel.is_dragging() {
+                let vp = window.viewport_size();
+                let viewport = Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: vp,
+                };
+                if let Some(delta) = sel.edge_scroll_delta(viewport, px(36.0), 18.0) {
+                    let mut top = self.feed_list.logical_scroll_top();
+                    let next = (f32::from(top.offset_in_item) + delta).max(0.0);
+                    top.offset_in_item = px(next);
+                    self.feed_list.scroll_to(top);
+                    cx.notify();
+                }
+            }
+        }
+
         let view_entity = cx.entity().clone();
         let weak = view_entity.downgrade();
         let item_at: Rc<dyn Fn(usize, &App) -> Option<Rc<MessageItem>>> =
