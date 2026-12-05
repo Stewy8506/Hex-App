@@ -681,7 +681,7 @@ impl SidebarView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(SIDEBAR_TITLE_SIZE))
+                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text)
                     .child("New chat"),
@@ -749,7 +749,7 @@ impl SidebarView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(SIDEBAR_HEADER_SIZE))
+                    .text_size(theme.font(SIDEBAR_HEADER_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("Projects"),
             )
@@ -932,7 +932,7 @@ impl SidebarView {
             .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(theme.mockup_row_hover))
-            .text_size(px(12.5))
+            .text_size(theme.font(12.5))
             .text_color(theme.mockup_text_dim)
             .child(label);
         if let Some(on_toggle_chats) = &handlers.on_toggle_project_chats {
@@ -1085,7 +1085,7 @@ impl SidebarView {
                 .items_center()
                 .justify_center()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::SPINNER_SIZE))
+                .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                 .text_color(theme.accent_blue);
             if reduced {
                 glyph
@@ -1219,7 +1219,7 @@ impl SidebarView {
                 r.child(
                     div()
                         .flex_none()
-                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                         .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .px_2()
@@ -1527,7 +1527,7 @@ impl SidebarView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(MockupTypeScale::AVATAR_SIZE))
+                    .text_size(theme.font(MockupTypeScale::AVATAR_SIZE))
                     .text_color(theme.mockup_text_base)
                     .child(avatar_content),
             )
@@ -1538,7 +1538,7 @@ impl SidebarView {
                     .line_height(px(MockupTypeScale::ACCOUNT_LINE_HEIGHT))
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::ACCOUNT_NAME_SIZE))
+                            .text_size(theme.font(MockupTypeScale::ACCOUNT_NAME_SIZE))
                             .text_color(theme.mockup_text)
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1546,7 +1546,7 @@ impl SidebarView {
                     )
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::ACCOUNT_SUB_SIZE))
+                            .text_size(theme.font(MockupTypeScale::ACCOUNT_SUB_SIZE))
                             .text_color(theme.mockup_text_dim)
                             .overflow_hidden()
                             .text_ellipsis()
@@ -2042,7 +2042,7 @@ impl SidebarView {
                     .mt(theme.space(8.0))
                     .px(theme.space(ROW_PADDING_X))
                     .pb(theme.space(2.0))
-                    .text_size(px(SIDEBAR_HEADER_SIZE))
+                    .text_size(theme.font(SIDEBAR_HEADER_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("Recents"),
             );
@@ -2074,7 +2074,7 @@ impl SidebarView {
                     div()
                         .px(px(ROW_PADDING_X))
                         .pl(px(SESSION_ROW_INDENT))
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.mockup_text_dim)
                         .child("ARCHIVED"),

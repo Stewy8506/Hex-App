@@ -389,7 +389,7 @@ pub fn context_bar(fraction: f64, band: GaugeThreshold, theme: &HermesTheme) -> 
         .items_center()
         .gap(px(CONTEXT_GAP))
         .pl(px(CONTEXT_PADDING_LEFT))
-        .text_size(px(CONTEXT_LABEL_SIZE))
+        .text_size(theme.font(CONTEXT_LABEL_SIZE))
         .text_color(theme.mockup_text_muted)
         .child(
             div()

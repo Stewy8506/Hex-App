@@ -790,7 +790,7 @@ impl ModelPickerModal {
                 )
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.0)),
+                .text_size(theme.font(13.0)),
             );
         if let Some(on_refresh) = actions.on_refresh.clone() {
             let mut refresh_btn = div()
@@ -821,7 +821,7 @@ impl ModelPickerModal {
                 .bg(theme.mockup_hover)
                 .border_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .font_family(theme.typography.font_mono[0].clone())
                 .text_color(theme.mockup_text_dim)
                 .child("Esc"),
@@ -853,7 +853,7 @@ impl ModelPickerModal {
                     .py_1p5()
                     .border_b_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(format!("Partial catalog warning: {warning}")),
             );
@@ -879,7 +879,7 @@ impl ModelPickerModal {
                     .bg(theme.mockup_hover)
                     .border_1()
                     .border_color(theme.mockup_border_strong)
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_bright)
                     .child("Try again");
                 if let Some(cb) = on_retry {
@@ -910,7 +910,7 @@ impl ModelPickerModal {
                         .bg(theme.mockup_hover)
                         .border_1()
                         .border_color(theme.mockup_border_strong)
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(theme.mockup_text_bright)
                         .child(retry_label.clone());
                     if let Some(cb) = on_retry {
@@ -1038,7 +1038,7 @@ impl ModelPickerModal {
                 div()
                     .max_w(px(176.0))
                     .truncate()
-                    .text_size(px(13.5))
+                    .text_size(theme.font(13.5))
                     .text_color(theme.mockup_text_muted)
                     .child(model_label),
             )
@@ -1169,7 +1169,7 @@ impl ModelPickerModal {
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(17.0))
+                        .text_size(theme.font(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.accent_blue())
                         .child(preview_label),
@@ -1285,7 +1285,7 @@ fn render_provider_row(provider: &str, theme: HermesTheme) -> Div {
         .px_3()
         .flex()
         .items_center()
-        .text_size(px(11.0))
+        .text_size(theme.font(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(provider.to_uppercase())
@@ -1362,7 +1362,7 @@ fn render_model_row(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .font_weight(if is_selected {
                     FontWeight::SEMIBOLD
                 } else {
@@ -1381,7 +1381,7 @@ fn render_model_row(
         left = left.child(
             div()
                 .flex_none()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .text_color(theme.mockup_text_dim)
                 .child(variant_label.join(" · ")),
         );
@@ -1396,7 +1396,7 @@ fn render_model_row(
                 .bg(theme.sage_bg())
                 .border_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.sage_fg())
                 .child("FREE"),
@@ -1412,7 +1412,7 @@ fn render_model_row(
                 .bg(theme.mockup_hover)
                 .border_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text_dim)
                 .child("LATEST"),
@@ -1427,7 +1427,7 @@ fn render_model_row(
                 .py(px(1.0))
                 .rounded(px(4.0))
                 .bg(theme.sage_bg())
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .text_color(theme.sage_fg())
                 .child("LOCAL"),
         );
@@ -1492,7 +1492,7 @@ fn render_picker_message(
         .text_center()
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text_bright)
                 .child(title),
@@ -1500,7 +1500,7 @@ fn render_picker_message(
         .child(
             div()
                 .max_w_full()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .text_color(theme.mockup_text_dim)
                 .child(detail),
         );

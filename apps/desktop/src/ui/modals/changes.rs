@@ -325,7 +325,7 @@ impl ChangesModal {
             .child(icon_svg("git-branch", 16.0).text_color(theme.mockup_text_dim))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(theme.font(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child("Review changes"),
@@ -339,7 +339,7 @@ impl ChangesModal {
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_pill)
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(branch.to_string()),
                 )
@@ -378,7 +378,7 @@ impl ChangesModal {
                 .border_t_1()
                 .border_color(theme.mockup_border)
                 .bg(theme.rose_bg)
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(theme.rose_fg)
                 .child(error.clone())
         });
@@ -400,7 +400,7 @@ impl ChangesModal {
             .border_1()
             .border_color(theme.mockup_border)
             .bg(theme.mockup_canvas)
-            .text_size(px(13.0))
+            .text_size(theme.font(13.0))
             .child(input_content(
                 &self.message,
                 self.cursor,
@@ -434,7 +434,7 @@ impl ChangesModal {
                 } else {
                     theme.mockup_pill
                 })
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if commit_ready {
                     theme.accent_blue()
@@ -551,7 +551,7 @@ impl ChangesModal {
                 div()
                     .flex_none()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(kind_color(entry.kind, theme))
                     .child(entry.kind.label()),
             )
@@ -563,7 +563,7 @@ impl ChangesModal {
                         .py(px(1.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_pill)
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child("staged"),
                 )
@@ -574,7 +574,7 @@ impl ChangesModal {
                     .min_w_0()
                     .truncate()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text)
                     .child(entry.path.clone()),
             )
@@ -586,7 +586,7 @@ impl ChangesModal {
                         .items_center()
                         .gap(px(6.0))
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .child(div().text_color(theme.sage_fg()).child(format!("+{adds}")))
                         .child(div().text_color(theme.rose_fg()).child(format!("-{dels}"))),
                 )
@@ -595,7 +595,7 @@ impl ChangesModal {
         let diff_body = if self.diff_loading {
             div()
                 .p(px(16.0))
-                .text_size(px(12.5))
+                .text_size(theme.font(12.5))
                 .text_color(theme.mockup_text_dim)
                 .child("Loading diff…")
         } else if let Some(diff_view) = parsed_diff {
@@ -603,7 +603,7 @@ impl ChangesModal {
         } else {
             div()
                 .p(px(16.0))
-                .text_size(px(12.5))
+                .text_size(theme.font(12.5))
                 .text_color(theme.mockup_text_dim)
                 .child("No textual changes (binary file or empty diff).")
         };
@@ -644,7 +644,7 @@ fn centered_note(theme: &HermesTheme, text: &str) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(13.0))
+        .text_size(theme.font(13.0))
         .text_color(theme.mockup_text_dim)
         .child(text.to_string())
 }
@@ -729,7 +729,7 @@ fn render_file_row(
                 .flex_none()
                 .w(px(14.0))
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(status_color)
                 .child(status),
@@ -740,7 +740,7 @@ fn render_file_row(
                 .min_w_0()
                 .truncate()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(if included {
                     theme.mockup_text
                 } else {

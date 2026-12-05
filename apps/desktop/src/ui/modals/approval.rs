@@ -209,10 +209,14 @@ impl ToolApprovalModal {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_size(px(16.0)).child(icon_svg("design", 16.0)))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(theme.font(16.0))
+                            .child(icon_svg("design", 16.0)),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
                             .child("Privileged Tool Approval"),
@@ -231,7 +235,7 @@ impl ToolApprovalModal {
                             .bg(theme.mockup_hover)
                             .border_1()
                             .border_color(theme.mockup_border)
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .font_family(theme.typography.font_mono[0].clone())
                             .text_color(theme.accent_blue())
                             .child(self.tool_name.clone()),
@@ -242,7 +246,7 @@ impl ToolApprovalModal {
                             .py_0p5()
                             .rounded(px(4.0))
                             .bg(badge_bg)
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(badge_fg)
                             .child(self.risk_class.clone()),
@@ -257,7 +261,7 @@ impl ToolApprovalModal {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child("COMMAND / ARGUMENTS:"),
             )
@@ -273,7 +277,7 @@ impl ToolApprovalModal {
                     .border_1()
                     .border_color(theme.mockup_border)
                     .font_family(theme.typography.font_mono[0].clone())
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_bright)
                     .whitespace_nowrap()
                     .child(self.command.clone()),
@@ -292,7 +296,7 @@ impl ToolApprovalModal {
             .border_color(theme.mockup_border)
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text_dim)
                     .child("DECISION:"),
@@ -355,7 +359,7 @@ impl ToolApprovalModal {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(if lease_active {
                                 theme.mockup_body
                             } else {
@@ -369,14 +373,14 @@ impl ToolApprovalModal {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(theme.font(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.mockup_text_bright)
                                     .child("Grant a 15-minute lease for this exact action"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child("Applies only to \"Allow again for this session\"; the identical command skips approval until the lease expires (hotkey: l)"),
                             ),
@@ -388,7 +392,7 @@ impl ToolApprovalModal {
                     .py_0p5()
                     .rounded(px(3.0))
                     .bg(theme.mockup_border)
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("15m"),
@@ -435,13 +439,13 @@ impl ToolApprovalModal {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(theme.rose_fg())
                             .child("Deny"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.rose_fg())
                             .child("(Esc)"),
                     ),
@@ -474,7 +478,7 @@ impl ToolApprovalModal {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_body)
                             .child(if self.choice == ToolApprovalChoice::Deny {
@@ -485,7 +489,7 @@ impl ToolApprovalModal {
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_body)
                             .child("↵"),
                     ),
@@ -512,7 +516,7 @@ impl ToolApprovalModal {
         if let Some(ref desc) = self.description {
             root = root.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_muted)
                     .child(desc.clone()),
             );
@@ -602,7 +606,7 @@ impl ToolApprovalModal {
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(if is_selected {
                                 theme.mockup_text_bright
                             } else {
@@ -617,7 +621,7 @@ impl ToolApprovalModal {
                     .rounded(px(3.0))
                     .bg(theme.mockup_border)
                     .font_family(theme.typography.font_mono[0].clone())
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(option.hotkey()),
             )

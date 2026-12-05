@@ -183,14 +183,14 @@ impl CheckpointsModal {
             .child(icon_svg("refresh", 16.0).text_color(theme.mockup_text_dim))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(theme.font(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child("Checkpoints"),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_dim)
                     .child("Workspace snapshots you can roll back to"),
             )
@@ -222,7 +222,7 @@ impl CheckpointsModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .text_color(theme.mockup_text_dim)
                 .child("Loading checkpoints…")
         } else if self.checkpoints.is_empty() {
@@ -236,13 +236,13 @@ impl CheckpointsModal {
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(theme.mockup_text_dim)
                         .child("No checkpoints yet"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .text_color(theme.mockup_text_dim)
                         .child("A snapshot is captured automatically before each turn."),
                 )
@@ -298,7 +298,7 @@ impl CheckpointsModal {
                 .border_t_1()
                 .border_color(theme.mockup_border)
                 .bg(theme.rose_bg)
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(theme.rose_fg)
                 .child(error.clone())
         });
@@ -322,7 +322,7 @@ impl CheckpointsModal {
                     } else {
                         theme.mockup_pill
                     })
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if capture_ready {
                         theme.accent_blue()
@@ -361,7 +361,7 @@ impl CheckpointsModal {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child("Enter restores the highlighted snapshot: tracked files return to it (edits made after it are lost), untracked files are kept, and a safety checkpoint preserves the current state."),
             )
@@ -423,7 +423,7 @@ fn render_checkpoint_row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(if confirming {
                             theme.rose_fg()
                         } else {
@@ -444,7 +444,7 @@ fn render_checkpoint_row(
                         .items_center()
                         .gap(px(8.0))
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(when)
                         .child(short),
@@ -453,7 +453,7 @@ fn render_checkpoint_row(
         .child(
             div()
                 .flex_none()
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .text_color(if confirming {
                     theme.rose_fg()
                 } else {

@@ -518,14 +518,14 @@ impl CloudTasksView {
                         .border_1()
                         .border_color(theme.rose_fg())
                         .text_color(theme.rose_fg())
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .child(error.clone()),
                 );
             }
             if let Some(status) = &self.status {
                 content = content.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(theme.mockup_text_muted)
                         .child(status.clone()),
                 );
@@ -549,7 +549,7 @@ impl CloudTasksView {
                     .child(div().text_color(theme.accent_blue).child(icon_svg("bolt", 16.0)))
                     .child(
                         div()
-                            .text_size(px(24.0))
+                            .text_size(theme.font(24.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text)
                             .child("Cloud Tasks"),
@@ -557,7 +557,7 @@ impl CloudTasksView {
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme.font(13.0))
                     .text_color(theme.mockup_text_muted)
                     .child(
                         "Queue long-running work on HEX cloud. Payloads stay in encrypted object storage; this desktop only handles references, limits, and status.",
@@ -606,14 +606,14 @@ impl CloudTasksView {
             .gap(px(10.0))
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme.font(14.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text)
                     .child("Sign in to use cloud tasks"),
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme.font(13.0))
                     .text_color(theme.mockup_text_muted)
                     .child(
                         "Cloud tasks run on HEX cloud workers. Sign in from Account to queue work and follow status here.",
@@ -664,7 +664,7 @@ impl CloudTasksView {
             .gap(px(12.0))
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme.font(14.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text)
                     .child("Queue a task"),
@@ -672,7 +672,7 @@ impl CloudTasksView {
             .child(field)
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(
                         "Only encrypted payload references are accepted; the queue never receives plaintext prompts.",
@@ -776,7 +776,7 @@ impl CloudTasksView {
 
     fn preset_label(&self, theme: &HermesTheme, label: &str) -> Div {
         div()
-            .text_size(px(11.0))
+            .text_size(theme.font(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.mockup_text_muted)
             .child(label.to_string())
@@ -800,14 +800,14 @@ impl CloudTasksView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(theme.font(14.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
                             .child("Queue"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_muted)
                             .child(format!("{} cloud tasks", self.tasks.len())),
                     ),
@@ -815,7 +815,7 @@ impl CloudTasksView {
             .when(self.tasks.is_empty(), |empty| {
                 empty.child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(theme.mockup_text_muted)
                         .child(if self.busy || !self.loaded {
                             "Loading cloud tasks…"
@@ -860,7 +860,7 @@ impl CloudTasksView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(theme.mockup_text)
                             .child(task.task_id.clone()),
                     )
@@ -884,7 +884,7 @@ impl CloudTasksView {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(relative_age(task.updated_at)),
             );
@@ -939,7 +939,7 @@ impl CloudTasksView {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(theme.mockup_text_muted)
                             .child("Cancel this cloud task?"),
                     )
@@ -974,7 +974,7 @@ impl CloudTasksView {
             .overflow_hidden()
             .text_ellipsis()
             .font_family(theme.font_mono()[0].clone())
-            .text_size(px(11.0))
+            .text_size(theme.font(11.0))
             .text_color(color)
             .child(text)
     }
@@ -986,7 +986,7 @@ impl CloudTasksView {
             .py(px(4.0))
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_chip)
-            .text_size(px(11.0))
+            .text_size(theme.font(11.0))
             .text_color(color)
             .child(label.to_string())
     }
@@ -1034,7 +1034,7 @@ fn mini_button(
         .text_color(foreground)
         .border_1()
         .border_color(border)
-        .text_size(px(11.0))
+        .text_size(theme.font(11.0))
         .font_weight(FontWeight::MEDIUM)
         .opacity(if enabled { 1.0 } else { 0.45 })
         .child(label.to_string());
@@ -1075,7 +1075,7 @@ fn preset_chip(
         } else {
             theme.mockup_text_muted
         })
-        .text_size(px(11.0))
+        .text_size(theme.font(11.0))
         .font_weight(FontWeight::MEDIUM)
         .opacity(if enabled { 1.0 } else { 0.55 })
         .child(label.to_string());

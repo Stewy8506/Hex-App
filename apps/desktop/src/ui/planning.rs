@@ -100,7 +100,7 @@ impl ClarificationState {
                     .flex_row()
                     .items_center()
                     .gap(px(7.0))
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if self.submitting {
                         theme.mockup_text_muted
@@ -121,7 +121,7 @@ impl ClarificationState {
             .child(
                 div()
                     .w_full()
-                    .text_size(px(14.5))
+                    .text_size(theme.font(14.5))
                     .line_height(px(21.0))
                     .text_color(theme.mockup_text_bright)
                     .child(request.question.clone()),
@@ -131,7 +131,7 @@ impl ClarificationState {
             card = card.child(
                 div()
                     .w_full()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .line_height(px(18.0))
                     .text_color(theme.mockup_text_muted)
                     .child(request.context.clone()),
@@ -164,7 +164,7 @@ impl ClarificationState {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .line_height(px(17.0))
                 .text_color(theme.mockup_text_dim)
                 .child(if request.allow_freeform {
@@ -225,7 +225,7 @@ impl ClarifyCard {
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.mockup_text)
                         .child(self.request.question.clone()),
@@ -233,7 +233,7 @@ impl ClarifyCard {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(color)
                         .child(label),
                 ),
@@ -241,7 +241,7 @@ impl ClarifyCard {
         if let Some(detail) = detail.filter(|detail| !detail.trim().is_empty()) {
             card = card.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .line_height(px(18.0))
                     .text_color(theme.mockup_text_muted)
                     .child(detail),
@@ -324,7 +324,7 @@ impl PlanArtifactCard {
                 render_markdown(markdown, theme, &format!("plan_{}", self.instance_id), None)
             }
             _ => div()
-                .text_size(px(12.5))
+                .text_size(theme.font(12.5))
                 .text_color(theme.mockup_text_dim)
                 .child("Plan content was not included in this notification."),
         };
@@ -374,7 +374,7 @@ impl PlanArtifactCard {
                             .gap(px(3.0))
                             .child(
                                 div()
-                                    .text_size(px(13.5))
+                                    .text_size(theme.font(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .child(title.to_string()),
@@ -382,7 +382,7 @@ impl PlanArtifactCard {
                             .child(
                                 div()
                                     .font_family(theme.font_mono()[0].clone())
-                                    .text_size(px(11.0))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(path.clone()),
                             ),
@@ -469,7 +469,7 @@ pub fn render_todo_stack_collapsible(
         .child(
             div()
                 .flex_1()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.mockup_text_muted)
                 .child(format!("Tasks  {completed}/{} complete", todos.len())),
@@ -477,7 +477,7 @@ pub fn render_todo_stack_collapsible(
         .when(in_progress > 0, |row| {
             row.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.warning_amber())
                     .child(format!("{in_progress} active")),
             )
@@ -533,7 +533,7 @@ pub fn render_todo_stack_collapsible(
                     .child(
                         div()
                             .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(11.5))
+                            .text_size(theme.font(11.5))
                             .text_color(color)
                             .child(marker),
                     )
@@ -541,7 +541,7 @@ pub fn render_todo_stack_collapsible(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .line_height(px(18.0))
                             .text_color(if todo.status == TodoStatus::Cancelled {
                                 theme.mockup_text_dim

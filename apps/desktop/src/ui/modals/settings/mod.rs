@@ -3358,7 +3358,7 @@ impl SettingsModal {
                 })
                 .child(
                     div()
-                        .text_size(px(MockupTypeScale::BASE_SIZE))
+                        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                         .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
                         .text_color(if selected {
                             theme.mockup_text_bright
@@ -3451,7 +3451,7 @@ impl SettingsModal {
                         )
                         .child(
                             div()
-                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                 .text_color(theme.mockup_text_dim)
                                 .child(header_subtitle),
                         ),
@@ -3507,7 +3507,7 @@ impl SettingsModal {
                     .flex()
                     .items_center()
                     .gap(theme.space(6.0))
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .when(is_active, |this| {
                         this.bg(theme.mockup_seg_active)
                             .font_weight(FontWeight::MEDIUM)
@@ -3572,7 +3572,7 @@ impl SettingsModal {
                 )
                 .flex_1()
                 .min_w_0()
-                .text_size(px(MockupTypeScale::BASE_SIZE)),
+                .text_size(theme.font(MockupTypeScale::BASE_SIZE)),
             )
             .child(
                 div()
@@ -3581,7 +3581,7 @@ impl SettingsModal {
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("/"),
             );
@@ -3601,7 +3601,7 @@ impl SettingsModal {
                     .gap(theme.space(2.0))
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
                             .child("Runtime offline — showing local device settings only."),
@@ -3609,7 +3609,7 @@ impl SettingsModal {
                     .when(self.error.is_some(), |this| {
                         this.child(
                             div()
-                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                 .text_color(theme.rose_fg())
                                 .child(self.error.clone().unwrap_or_default()),
                         )
@@ -3630,7 +3630,7 @@ impl SettingsModal {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(MockupTypeScale::BASE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("Loading settings…"),
             );
@@ -3662,7 +3662,7 @@ impl SettingsModal {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(MockupTypeScale::BASE_SIZE))
+                        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                         .text_color(theme.mockup_text_dim)
                         .child(message),
                 );
@@ -3768,7 +3768,7 @@ impl SettingsModal {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text_muted)
                     .hover(|s| {
@@ -3792,7 +3792,7 @@ impl SettingsModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .bg(if save_ready {
                     theme.accent_blue
@@ -3841,7 +3841,7 @@ impl SettingsModal {
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(footer_note.1)
                         .child(footer_note.0),
                 )
@@ -4080,7 +4080,7 @@ fn render_segmented_pills(
             .px(theme.space(8.0))
             .py(theme.space(3.0))
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
-            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
             .when(is_active, |this| {
                 this.bg(theme.mockup_seg_active)
                     .font_weight(FontWeight::MEDIUM)
@@ -4174,7 +4174,7 @@ fn render_dropdown_menu(
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::BASE_SIZE))
+                            .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                             .when(is_current, |this| this.font_weight(FontWeight::MEDIUM))
                             .text_color(if opt.value == "__custom__" {
                                 theme.accent_blue
@@ -4201,7 +4201,7 @@ fn render_dropdown_menu(
         if is_current {
             item = item.child(
                 div()
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.accent_blue)
                     .child("✓"),
             );
@@ -4264,7 +4264,7 @@ fn render_storage_paths_block(
                 .border_color(theme.mockup_border)
                 .child(
                     div()
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_muted)
                         .child(label),
                 )
@@ -4276,7 +4276,7 @@ fn render_storage_paths_block(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_dim)
                         .child(display.to_string()),
                 ),
@@ -4379,7 +4379,7 @@ fn render_setting_row(
                     })
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                             .text_color(if value.is_empty() {
                                 theme.mockup_text_dim
                             } else {
@@ -4417,7 +4417,7 @@ fn render_setting_row(
                             theme,
                         )
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE)),
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE)),
                     )
                     .into_any_element()
             } else {
@@ -4429,7 +4429,7 @@ fn render_setting_row(
                     .border_1()
                     .border_color(theme.mockup_dock_border)
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(if value.is_empty() {
                         theme.mockup_text_dim
                     } else {
@@ -4474,7 +4474,7 @@ fn render_setting_row(
                             theme,
                         )
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE)),
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE)),
                     )
                     .into_any_element()
             } else {
@@ -4486,7 +4486,7 @@ fn render_setting_row(
                     .border_1()
                     .border_color(theme.mockup_dock_border)
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(if value.is_empty() {
                         theme.mockup_text_dim
                     } else {
@@ -4571,7 +4571,7 @@ fn render_setting_row(
                     })
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                             .text_color(if value.is_none() {
                                 theme.mockup_text_dim
                             } else {
@@ -4613,7 +4613,7 @@ fn render_setting_row(
                     theme.mockup_border_strong
                 })
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(if capturing || value.is_none() {
                     theme.accent_blue
                 } else {
@@ -4633,7 +4633,7 @@ fn render_setting_row(
             .bg(theme.mockup_pill)
             .border_1()
             .border_color(theme.mockup_border_strong)
-            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.accent_blue)
             .child(value.clone())
@@ -4644,7 +4644,7 @@ fn render_setting_row(
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_dock)
             .font_family(theme.font_mono()[0].clone())
-            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
             .text_color(if value.is_empty() {
                 theme.mockup_text_dim
             } else {
@@ -4687,13 +4687,13 @@ fn render_setting_row(
                                 theme,
                             )
                             .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(MockupTypeScale::HINT_SIZE)),
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE)),
                         ),
                 );
             } else {
                 row = row.child(
                     div()
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(if provider.credential_configured {
                             theme.mockup_text_bright
                         } else {
@@ -4721,7 +4721,7 @@ fn render_setting_row(
                     .bg(theme.mockup_pill)
                     .border_1()
                     .border_color(theme.mockup_border_strong)
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.accent_blue)
                     .cursor_pointer()
                     .child(
@@ -4762,7 +4762,7 @@ fn render_setting_row(
                     } else {
                         theme.mockup_border_strong
                     })
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(if confirming {
                         theme.rose_fg()
                     } else {
@@ -4789,7 +4789,7 @@ fn render_setting_row(
                     .py(theme.space(3.0))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_dock)
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("Fixed · deny")
                     .into_any_element()
@@ -4850,7 +4850,7 @@ fn render_setting_row(
                 .gap(theme.space(8.0))
                 .child(
                     div()
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_dim)
                         .child(gate.clone()),
                 )
@@ -4908,7 +4908,7 @@ fn render_setting_row(
 
     let mut label_row = div().flex().items_center().gap(theme.space(6.0)).child(
         div()
-            .text_size(px(MockupTypeScale::BASE_SIZE))
+            .text_size(theme.font(MockupTypeScale::BASE_SIZE))
             .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
             .text_color(if selected {
                 theme.mockup_text_bright
@@ -4960,7 +4960,7 @@ fn render_setting_row(
                 .child(label_row)
                 .child(
                     div()
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_dim)
                         .child(if filtering {
                             format!("{} · {}", descriptor.section.title(), description)

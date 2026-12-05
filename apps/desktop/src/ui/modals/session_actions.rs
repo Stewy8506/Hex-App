@@ -433,14 +433,14 @@ impl SessionActionModal {
             .py(px(18.0))
             .child(
                 div()
-                    .text_size(px(MockupTypeScale::FEATURE_LABEL_SIZE))
+                    .text_size(theme.font(MockupTypeScale::FEATURE_LABEL_SIZE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text)
                     .child(self.title()),
             )
             .child(
                 div()
-                    .text_size(px(MockupTypeScale::BASE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -478,7 +478,7 @@ impl SessionActionModal {
                         })
                         .when(is_selected, |c| c.bg(theme.mockup_hover))
                         .when(!is_selected, |c| c.hover(|s| s.bg(theme.mockup_hover)))
-                        .text_size(px(MockupTypeScale::BASE_SIZE))
+                        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                         .when(is_selected, |c| c.text_color(theme.mockup_text))
                         .when(!is_selected, |c| {
                             c.text_color(theme.mockup_session_inactive)
@@ -543,7 +543,7 @@ impl SessionActionModal {
                 card = card
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::BASE_SIZE))
+                            .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                             .text_color(theme.mockup_text_dim)
                             .child(
                                 "This permanently removes the transcript from this workspace. \
@@ -584,7 +584,7 @@ impl SessionActionModal {
         if let Some(error) = &self.error {
             card = card.child(
                 div()
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.rose_fg())
                     .child(error.clone()),
             );
@@ -598,7 +598,7 @@ impl SessionActionModal {
         card = card.child(
             div()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child(hint),
         );
@@ -745,7 +745,7 @@ impl SessionSearchModal {
             .py(px(18.0))
             .child(
                 div()
-                    .text_size(px(MockupTypeScale::FEATURE_LABEL_SIZE))
+                    .text_size(theme.font(MockupTypeScale::FEATURE_LABEL_SIZE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text)
                     .child("Search chats"),
@@ -765,7 +765,7 @@ impl SessionSearchModal {
 
         card = card.child(
             div()
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child("Scope: chat titles, project names & loaded messages"),
         );
@@ -777,7 +777,7 @@ impl SessionSearchModal {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(MockupTypeScale::BASE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("No chats match this search."),
             );
@@ -826,7 +826,7 @@ impl SessionSearchModal {
         card.child(
             div()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child("↑↓ — choose · Enter — open · Esc — close"),
         )
@@ -855,7 +855,7 @@ fn render_search_row(
         .px(px(12.0))
         .rounded(px(8.0))
         .cursor_pointer()
-        .text_size(px(MockupTypeScale::BASE_SIZE))
+        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
         .when(selected, |this| this.bg(theme.mockup_hover))
         .when(!selected, |this| {
             this.hover(|this| this.bg(theme.mockup_hover))
@@ -882,7 +882,7 @@ fn render_search_row(
                             .py(px(1.5))
                             .rounded(px(99.0))
                             .bg(gpui::Hsla::from(theme.accent_blue()).opacity(0.16))
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.accent_blue())
                             .child("Draft"),
@@ -892,7 +892,7 @@ fn render_search_row(
                     el.child(
                         div()
                             .flex_none()
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                             .text_color(theme.mockup_text_dim)
                             .child(project.to_string()),
                     )
@@ -901,7 +901,7 @@ fn render_search_row(
         .child(
             div()
                 .flex_none()
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child(session.relative_time(now)),
         );

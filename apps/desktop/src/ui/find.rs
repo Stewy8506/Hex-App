@@ -208,7 +208,7 @@ impl ConversationFind {
                     .flex_row()
                     .items_center()
                     .gap(px(1.0))
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(if placeholder {
                         theme.mockup_text_dim
                     } else {
@@ -224,7 +224,7 @@ impl ConversationFind {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_family(theme.font_mono()[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child(self.status()),
@@ -232,7 +232,7 @@ impl ConversationFind {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child("Esc closes"),
             )

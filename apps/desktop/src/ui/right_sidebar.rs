@@ -707,7 +707,7 @@ impl RightSidebarView {
                 .px(px(SECTION_PAD_X + 2.0))
                 .pt(px(15.0))
                 .pb(px(9.0))
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text_muted)
                 .child("Context"),
@@ -822,7 +822,7 @@ fn section_header(theme: &HermesTheme, title: &str) -> Div {
     div()
         .px(px(ROW_PAD_X))
         .pb(px(4.0))
-        .text_size(px(12.0))
+        .text_size(theme.font(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.mockup_text_muted)
         .child(SharedString::from(title.to_string()))
@@ -867,7 +867,7 @@ fn file_kind_badge(theme: &HermesTheme, kind: RightFileKind) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.0))
+            .text_size(theme.font(11.0))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.accent_blue)
             .child("M↓"),
@@ -903,7 +903,7 @@ fn show_more_row(
             .py(px(4.0))
             .rounded(px(ROW_RADIUS))
             .hover(|s| s.bg(theme.mockup_row_hover))
-            .text_size(px(12.0))
+            .text_size(theme.font(12.0))
             .text_color(theme.mockup_text_dim)
             .on_click(move |_, window, cx| {
                 if let Some(cb) = &toggle {
@@ -954,7 +954,7 @@ fn render_context_usage_section(theme: &HermesTheme, info: &RightContextInfo) ->
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .child(
                     div()
                         .text_color(theme.mockup_text)
@@ -972,7 +972,7 @@ fn render_context_usage_section(theme: &HermesTheme, info: &RightContextInfo) ->
     if info.last_output_tokens > 0 {
         detail = detail.child(
             div()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .text_color(theme.mockup_text_dim)
                 .child(SharedString::from(format!(
                     "Last reply · {} tokens",
@@ -1014,7 +1014,7 @@ fn render_environment_section(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text)
                     .child("No changes"),
             );
@@ -1028,7 +1028,7 @@ fn render_environment_section(
                     .items_center()
                     .gap(px(8.0))
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .child(
                         div()
                             .text_color(theme.sage_fg())
@@ -1048,7 +1048,7 @@ fn render_environment_section(
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child("Review"),
                 )
@@ -1069,7 +1069,7 @@ fn render_environment_section(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text)
                     .child(if env.is_cloud { "Cloud" } else { "Local" }),
             ),
@@ -1084,7 +1084,7 @@ fn render_environment_section(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text)
                         .child(branch.clone()),
                 ),
@@ -1176,7 +1176,7 @@ fn render_processes_section(
                         .min_w_0()
                         .truncate()
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(theme.mockup_text)
                         .child(SharedString::from(entry.command.clone())),
                 )
@@ -1285,7 +1285,7 @@ fn render_subagents_section(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text)
                     .child(label),
             )
@@ -1343,7 +1343,7 @@ fn render_skills_tools_section(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text)
                     .child(entry.name.clone()),
             );
@@ -1361,7 +1361,7 @@ fn render_skills_tools_section(
                 div()
                     .flex_none()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(format!("×{}", entry.count)),
             );
@@ -1428,7 +1428,7 @@ fn render_websites_section(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text)
                         .child(entry.display_label.clone()),
                 ),
@@ -1485,7 +1485,7 @@ fn render_artifacts_section(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text)
                         .child(entry.title.clone()),
                 ),
@@ -1542,7 +1542,7 @@ fn render_sources_section(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text)
                         .child(entry.label.clone()),
                 ),

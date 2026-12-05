@@ -68,7 +68,7 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
         return div().flex().flex_col().items_center().child(
             div()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(46.0))
+                .text_size(theme.font(46.0))
                 .line_height(px(46.0))
                 .font_weight(MockupTypeScale::LOGO_WEIGHT)
                 .text_color(theme.mockup_text_bright)
@@ -87,7 +87,7 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
     };
 
     let mut title = div()
-        .text_size(px(if is_claude { 48.0 } else { 40.0 }))
+        .text_size(theme.font(if is_claude { 48.0 } else { 40.0 }))
         .line_height(px(if is_claude { 54.0 } else { 46.0 }))
         .font_weight(if is_claude {
             FontWeight::MEDIUM
@@ -327,7 +327,7 @@ pub fn render_continue_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(MockupTypeScale::BASE_SIZE))
+                .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                 .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT))
                 .text_color(theme.mockup_text)
                 .child(row.title.clone()),
@@ -344,7 +344,7 @@ pub fn render_continue_row(
         .child(
             div()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(CONTINUE_PROJECT_SIZE))
+                .text_size(theme.font(CONTINUE_PROJECT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .min_w_0()
                 .max_w(px(160.0))
@@ -356,7 +356,7 @@ pub fn render_continue_row(
             r.child(
                 div()
                     .flex_none()
-                    .text_size(px(MockupTypeScale::CHIP_SIZE))
+                    .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                     .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .px_2()
@@ -372,7 +372,7 @@ pub fn render_continue_row(
         })
         .child(
             div()
-                .text_size(px(CONTINUE_TIME_SIZE))
+                .text_size(theme.font(CONTINUE_TIME_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .w(px(CONTINUE_TIME_WIDTH))
                 .flex_none()
@@ -411,7 +411,7 @@ pub fn render_continue_toggle(
         .px(theme.space(CONTINUE_ROW_PADDING_X))
         .py(px(6.0))
         .rounded(px(crate::theme::RadiusTokens::ROW))
-        .text_size(px(MockupTypeScale::CONTINUE_HEADER_SIZE))
+        .text_size(theme.font(MockupTypeScale::CONTINUE_HEADER_SIZE))
         .text_color(theme.mockup_text_dim)
         .hover(|s| {
             s.text_color(theme.mockup_text_muted)

@@ -423,14 +423,14 @@ impl ProcessesModal {
             .child(icon_svg("terminal", 16.0).text_color(theme.mockup_text_dim))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(theme.font(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child("Background Processes"),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_dim)
                     .child("PTY sessions supervised by the runtime"),
             )
@@ -462,7 +462,7 @@ impl ProcessesModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .text_color(theme.mockup_text_dim)
                 .child("Listing background processes…")
         } else if self.processes.is_empty() {
@@ -476,13 +476,13 @@ impl ProcessesModal {
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(theme.mockup_text_dim)
                         .child("No background processes"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .text_color(theme.mockup_text_dim)
                         .child("Processes the agent starts appear here."),
                 )
@@ -540,7 +540,7 @@ impl ProcessesModal {
                 .py(px(8.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.mockup_text)
                         .child("Output"),
@@ -548,14 +548,14 @@ impl ProcessesModal {
                 .child(
                     div()
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(short_id.clone()),
                 )
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(if entry.state.running() {
                             "Live tail"
@@ -566,13 +566,13 @@ impl ProcessesModal {
 
             let content = if self.output_loading {
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_dim)
                     .child("Reading output…")
             } else if let Some(output) = self.output.as_deref() {
                 if output.is_empty() {
                     div()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .text_color(theme.mockup_text_dim)
                         .child("No output yet.")
                 } else {
@@ -586,7 +586,7 @@ impl ProcessesModal {
                                 .max_h(px(OUTPUT_MAX_HEIGHT))
                                 .scroll_both(&format!("processes_output_scroll_{short_id}"))
                                 .font_family(theme.font_mono()[0].clone())
-                                .text_size(px(11.0))
+                                .text_size(theme.font(11.0))
                                 .line_height(px(16.0))
                                 .whitespace_nowrap()
                                 .text_color(theme.mockup_text_muted)
@@ -595,7 +595,7 @@ impl ProcessesModal {
                         .when(truncated, |block| {
                             block.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child("Showing the last 400 lines of this slice."),
                             )
@@ -603,7 +603,7 @@ impl ProcessesModal {
                 }
             } else {
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_dim)
                     .child("Select the process to load its output.")
             };
@@ -626,7 +626,7 @@ impl ProcessesModal {
                 .border_t_1()
                 .border_color(theme.mockup_border)
                 .bg(theme.rose_bg)
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(theme.rose_fg)
                 .child(error.clone())
         });
@@ -653,7 +653,7 @@ impl ProcessesModal {
                     .px(px(12.0))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if refresh_enabled {
                         theme.mockup_text
@@ -695,7 +695,7 @@ impl ProcessesModal {
                     } else {
                         theme.mockup_pill
                     })
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if armed {
                         theme.rose_fg()
@@ -753,7 +753,7 @@ impl ProcessesModal {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(if selected_running {
                         "Enter stops the highlighted process · r refreshes"
@@ -829,7 +829,7 @@ fn render_process_row(
                     div()
                         .truncate()
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(if confirming {
                             theme.rose_fg()
                         } else {
@@ -844,7 +844,7 @@ fn render_process_row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(entry.meta_line()),
                 ),
@@ -852,7 +852,7 @@ fn render_process_row(
         .child(
             div()
                 .flex_none()
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .text_color(if confirming {
                     theme.rose_fg()
                 } else {

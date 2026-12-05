@@ -528,7 +528,7 @@ fn style_inline_node(
             .rounded(px(4.0))
             .bg(theme.mockup_inline_code_bg)
             .font_family(theme.font_mono()[0].clone())
-            .text_size(px(MockupTypeScale::INLINE_CODE_SIZE))
+            .text_size(theme.font(MockupTypeScale::INLINE_CODE_SIZE))
             .text_color(theme.mockup_text);
     }
     if is_bold {
@@ -600,7 +600,7 @@ fn render_inline_tokens_styled(
                             .mx(px(2.0))
                             .rounded(px(5.0))
                             .bg(theme.mockup_accent_chip_bg)
-                            .text_size(px(MockupTypeScale::CHIP_SIZE))
+                            .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .hover(|this| {
                                 this.bg(theme.mockup_hover)
@@ -1107,7 +1107,7 @@ fn render_code_block(
                 .px(px(6.0))
                 .py(px(3.0))
                 .rounded(px(5.0))
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .cursor_pointer()
                 .hover(|this| this.bg(theme.mockup_hover).text_color(theme.mockup_text))
@@ -1148,7 +1148,7 @@ fn render_code_block(
                 .py(px(5.0))
                 .border_b_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child(div().min_w_0().truncate().child(label.to_string()))
                 .child(actions),
@@ -1162,7 +1162,7 @@ fn render_code_block(
                 .px(px(12.0))
                 .py(px(10.0))
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::DIFF_SIZE))
+                .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
                 .text_color(theme.mockup_text_base)
                 .whitespace_nowrap()
@@ -1210,7 +1210,7 @@ fn render_math_block(
         .justify_center()
         .px(px(28.0))
         .py(px(10.0))
-        .text_size(px(MockupTypeScale::BASE_SIZE + 8.0))
+        .text_size(theme.font(MockupTypeScale::BASE_SIZE + 8.0))
         .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT + 8.0))
         .text_color(theme.mockup_text_bright)
         .child(crate::ui::SelectableText::new(
@@ -1265,7 +1265,7 @@ fn render_mermaid_block(
             line = line.child(
                 div()
                     .flex_none()
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("↳"),
             );
@@ -1277,7 +1277,7 @@ fn render_mermaid_block(
                         .py(px(1.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_inline_code_bg)
-                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                         .text_color(theme.mockup_text_dim)
                         .child(SharedString::from(label.clone())),
                 );
@@ -1302,7 +1302,7 @@ fn render_mermaid_block(
                 .border_1()
                 .border_color(border)
                 .bg(theme.mockup_seg_active)
-                .text_size(px(MockupTypeScale::BASE_SIZE))
+                .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                 .text_color(theme.mockup_text)
                 .child(SharedString::from(node.label.clone())),
         );
@@ -1336,7 +1336,7 @@ fn render_mermaid_block(
             .pt(px(6.0))
             .border_t_1()
             .border_color(theme.mockup_border)
-            .text_size(px(MockupTypeScale::CHIP_SIZE))
+            .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
             .text_color(theme.mockup_text_dim);
         for extra in extras {
             footer = footer.child(div().min_w_0().truncate().child(extra));
@@ -1402,7 +1402,7 @@ fn action_button(
         .flex_row()
         .items_center()
         .gap(px(ACTION_BUTTON_GAP))
-        .text_size(px(MockupTypeScale::ACTION_BAR_SIZE))
+        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
         .text_color(theme.mockup_text_dim)
         .hover(|s| s.text_color(theme.mockup_text))
         .child(action_icon(
@@ -1472,7 +1472,7 @@ pub fn mockup_action_bar(
     if let Some(tokens) = token_count {
         row = row.child(
             div()
-                .text_size(px(MockupTypeScale::TOKEN_COUNT_SIZE))
+                .text_size(theme.font(MockupTypeScale::TOKEN_COUNT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child(tokens),
         );
@@ -1664,20 +1664,20 @@ impl UserMessageCard {
                                     div()
                                         .max_w(px(220.0))
                                         .truncate()
-                                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                         .text_color(theme.mockup_text)
                                         .child(file_display_name(name)),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(MockupTypeScale::CHIP_SIZE))
+                                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                                         .text_color(theme.mockup_text_dim)
                                         .child(format!("PDF · {}", format_file_size(size))),
                                 ),
                         )
                         .child(
                             div()
-                                .text_size(px(MockupTypeScale::CHIP_SIZE))
+                                .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                                 .text_color(theme.accent_blue())
                                 .child("Open"),
                         ),
@@ -1691,7 +1691,7 @@ impl UserMessageCard {
                 chips = chips.child(
                     div()
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
@@ -1733,7 +1733,7 @@ impl UserMessageCard {
                     .px(px(6.0))
                     .py(px(3.0))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .cursor_pointer()
                     .opacity(0.0)
@@ -2260,7 +2260,7 @@ impl AssistantMessageView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_dim)
                     .child(summary),
             );
@@ -2426,7 +2426,7 @@ impl AssistantMessageView {
                 .items_center()
                 .justify_center()
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .text_color(theme.accent_blue());
             if reduced {
                 spinner
@@ -2481,7 +2481,7 @@ impl AssistantMessageView {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if is_failed {
                         theme.rose_fg()
@@ -2496,7 +2496,7 @@ impl AssistantMessageView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_dim)
                     .child(format!("· {preview}")),
             );
@@ -2508,7 +2508,7 @@ impl AssistantMessageView {
                 div()
                     .flex_none()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
+                    .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child(dur),
             );
@@ -2644,7 +2644,7 @@ impl AssistantMessageView {
                         move || format!("work_duration_{id}")
                     })
                     .w_full()
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text_dim)
                     .child(label),
             );
@@ -2706,7 +2706,7 @@ impl AssistantMessageView {
     fn render_streaming_spinner(&self, theme: &HermesTheme, reduced: bool) -> AnyElement {
         let spinner = div()
             .font_family(theme.font_mono()[0].clone())
-            .text_size(px(MockupTypeScale::SPINNER_SIZE))
+            .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
             .text_color(theme.accent_blue());
         if reduced {
             spinner
@@ -2815,7 +2815,7 @@ impl AssistantMessageView {
             .rounded(px(CHANGES_RADIUS))
             .border_1()
             .border_color(theme.mockup_border)
-            .text_size(px(MockupTypeScale::CHANGES_SIZE))
+            .text_size(theme.font(MockupTypeScale::CHANGES_SIZE))
             .text_color(theme.mockup_text_muted)
             .group("changes_hdr")
             .child(action_icon(

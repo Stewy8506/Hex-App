@@ -171,7 +171,7 @@ impl ApprovalCard {
                         .absolute()
                         .right_0()
                         .whitespace_nowrap()
-                        .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
+                        .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))
                         .text_color(visual.color(theme, progress))
                         .opacity(progress)
                         .child(visual.state.label()),
@@ -181,7 +181,7 @@ impl ApprovalCard {
                         .absolute()
                         .right_0()
                         .whitespace_nowrap()
-                        .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
+                        .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))
                         .text_color(visual.color(theme, progress))
                         .opacity(1.0 - progress)
                         .child(visual.from_state.label()),
@@ -192,7 +192,7 @@ impl ApprovalCard {
 
     fn static_label(&self, theme: &HermesTheme) -> Div {
         div()
-            .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
+            .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))
             .text_color(self.state.color(theme))
             .child(self.state.label())
     }
@@ -251,7 +251,7 @@ impl ApprovalCard {
                     .child(
                         div()
                             .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(crate::ui::tool_card::TOOL_NAME_SIZE))
+                            .text_size(theme.font(crate::ui::tool_card::TOOL_NAME_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
                             .child(self.tool_name.clone()),
@@ -266,7 +266,7 @@ impl ApprovalCard {
                             .rounded(px(5.0))
                             .border_1()
                             .border_color(risk_color)
-                            .text_size(px(crate::ui::tool_card::TOOL_META_SIZE))
+                            .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))
                             .text_color(risk_color)
                             .child(risk_text),
                     )
@@ -280,7 +280,7 @@ impl ApprovalCard {
                     .max_h(px(140.0))
                     .scroll_y(&format!("approval_{}_summary_scroll", self.approval_id))
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(crate::ui::tool_card::TOOL_BODY_SIZE))
+                    .text_size(theme.font(crate::ui::tool_card::TOOL_BODY_SIZE))
                     .line_height(px(crate::ui::tool_card::TOOL_BODY_LINE_HEIGHT))
                     .px(px(16.0))
                     .pb(px(10.0))
@@ -732,7 +732,7 @@ impl MessageFeed {
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
-                .text_size(px(MockupTypeScale::HINT_SIZE))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.rose_fg())
                 .child(notice.clone());
             if let Some(on_retry) = &empty_actions.on_retry_connect {
@@ -799,14 +799,14 @@ impl MessageFeed {
             let spinner_el: AnyElement = if motion::MotionSystem::is_reduced(cx) {
                 div()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(MockupTypeScale::SPINNER_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                     .text_color(theme.accent_blue())
                     .child(motion::spinner_frame(Duration::ZERO).to_string())
                     .into_any_element()
             } else {
                 div()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(MockupTypeScale::SPINNER_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                     .text_color(theme.accent_blue())
                     .with_animation(
                         "feed_connect_spin",
@@ -861,7 +861,7 @@ impl MessageFeed {
                     .child(spinner_el)
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(theme.font(13.0))
                             .text_color(theme.mockup_text_muted)
                             .child("Connecting to session…"),
                     ),
@@ -927,7 +927,7 @@ impl MessageFeed {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
                         .text_color(theme.mockup_text_dim)
                         .child(notice.clone()),
@@ -1053,7 +1053,7 @@ impl MessageFeed {
                         .bg(theme.mockup_diff_del_bg)
                         .px_3()
                         .py(px(6.0))
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.rose_fg())
                         .child(notice.clone()),
                 ),
@@ -1073,13 +1073,13 @@ impl MessageFeed {
                         .child(
                             div()
                                 .font_family(theme.font_mono()[0].clone())
-                                .text_size(px(MockupTypeScale::SPINNER_SIZE))
+                                .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                                 .text_color(theme.accent_blue())
                                 .child(motion::spinner_frame(Duration::ZERO).to_string()),
                         )
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(theme.font(13.0))
                                 .text_color(theme.mockup_text_muted)
                                 .child("Connecting to session…"),
                         ),
@@ -1106,7 +1106,7 @@ impl MessageFeed {
                             .w_full()
                             .flex()
                             .justify_center()
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                             .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
                             .text_color(theme.mockup_text_dim)
                             .child(notice.clone()),
@@ -1251,7 +1251,7 @@ pub fn render_empty_state(
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)
-            .text_size(px(12.5))
+            .text_size(theme.font(12.5))
             .text_color(theme.mockup_text_muted)
             .cursor_pointer()
             .hover(|s| {

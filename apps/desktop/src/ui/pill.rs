@@ -26,7 +26,7 @@ impl Render for TextTooltip {
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
-            .text_size(px(11.5))
+            .text_size(theme.font(11.5))
             .text_color(theme.mockup_text)
             .shadow_md()
             .whitespace_nowrap()

@@ -196,14 +196,14 @@ impl QuickAskModal {
             .child(icon_svg("sparkles", 16.0).text_color(theme.mockup_text_dim))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(theme.font(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child("Quick Ask"),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_dim)
                     .child("Answers without opening a chat"),
             )
@@ -250,7 +250,7 @@ impl QuickAskModal {
                 )
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.5)),
+                .text_size(theme.font(13.5)),
             )
             .child({
                 let ask = on_action.clone();
@@ -271,7 +271,7 @@ impl QuickAskModal {
                         } else {
                             theme.mockup_pill
                         })
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if ready {
                             theme.accent_blue()
@@ -301,7 +301,7 @@ impl QuickAskModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.5))
+                .text_size(theme.font(12.5))
                 .text_color(theme.mockup_text_dim)
                 .child(if self.phase == QuickAskPhase::Starting {
                     "Starting a quick session…"
@@ -316,15 +316,18 @@ impl QuickAskModal {
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    div().text_size(px(12.5)).text_color(theme.rose_fg()).child(
-                        self.error
-                            .clone()
-                            .unwrap_or_else(|| "Quick ask failed.".to_string()),
-                    ),
+                    div()
+                        .text_size(theme.font(12.5))
+                        .text_color(theme.rose_fg())
+                        .child(
+                            self.error
+                                .clone()
+                                .unwrap_or_else(|| "Quick ask failed.".to_string()),
+                        ),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .text_color(theme.mockup_text_dim)
                         .child("Edit the prompt and press Enter to retry."),
                 ),
@@ -333,12 +336,12 @@ impl QuickAskModal {
                     render_markdown(answer.text, theme, "quick_ask_answer", None)
                 } else if let Some(notice) = answer.notice {
                     div()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_dim)
                         .child(notice.to_string())
                 } else {
                     div()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_dim)
                         .child("Thinking…")
                 };
@@ -372,7 +375,7 @@ impl QuickAskModal {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(if answer.streaming {
                         "Streaming… Enter opens this exchange in chat · Esc closes the overlay."
@@ -396,7 +399,7 @@ impl QuickAskModal {
                         .px(px(11.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_accent_chip_bg)
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.accent_blue())
                         .cursor_pointer()
