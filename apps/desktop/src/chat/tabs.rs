@@ -854,12 +854,13 @@ impl ChatView {
         theme: &HermesTheme,
         drag_selector: &'static str,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let progress =
             motion::MotionSystem::value(cx, self.tab_strip_motion_key(cx)).clamp(0.0, 1.0);
         let should_show = self.tabs.len() > 1 && !self.show_tab_overview;
         if !should_show && progress <= 0.01 {
             return div()
+                .id("browser_tab_strip_empty")
                 .debug_selector(|| "browser_tab_strip".to_string())
                 .flex_1()
                 .h_full()
@@ -877,6 +878,7 @@ impl ChatView {
             self.tabs.len() > 1 || matches!(self.tabs.first(), Some(BrowserTab::Session { .. }));
         let reduced_motion = motion::MotionSystem::is_reduced(cx);
         let mut row = div()
+            .id("browser_tab_strip")
             .debug_selector(|| "browser_tab_strip".to_string())
             .flex_1()
             .h_full()
@@ -889,7 +891,7 @@ impl ChatView {
             .pr(px(4.0))
             .opacity(progress)
             .mt(px((1.0 - progress) * -6.0))
-            .overflow_hidden();
+            .overflow_scroll();
 
         for (idx, tab) in self.tabs.iter().enumerate() {
             let is_active = idx == self.active_tab_index
