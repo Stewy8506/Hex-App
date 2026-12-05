@@ -290,7 +290,7 @@ pub fn preview_notice(theme: &HermesTheme) -> Div {
         .py(px(6.0))
         .border_t_1()
         .border_color(theme.mockup_border)
-        .text_size(px(MockupTypeScale::HINT_SIZE))
+        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
         .text_color(theme.mockup_text_dim)
         .child("Preview truncated — copy for the full payload")
 }
@@ -319,7 +319,7 @@ pub fn copy_button(
         .px(px(6.0))
         .py(px(3.0))
         .rounded(px(5.0))
-        .text_size(px(MockupTypeScale::HINT_SIZE))
+        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
         .text_color(theme.mockup_text_dim)
         .cursor_pointer()
         .hover(|this| this.bg(theme.mockup_hover).text_color(theme.mockup_text))

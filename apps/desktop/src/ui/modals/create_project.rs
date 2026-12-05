@@ -151,14 +151,14 @@ impl CreateProjectModal {
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(theme.font(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child("Create project"),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_muted)
                     .child("Give the project a name and choose its source folder."),
             );
@@ -169,7 +169,7 @@ impl CreateProjectModal {
             .gap(px(5.0))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text_muted)
                     .child("Name"),
@@ -187,7 +187,7 @@ impl CreateProjectModal {
                     .border_1()
                     .border_color(theme.accent_blue)
                     .font_family(theme.typography.font_mono[0].clone())
-                    .text_size(px(13.0))
+                    .text_size(theme.font(13.0))
                     .child(input_content(
                         &self.name,
                         self.cursor,
@@ -222,7 +222,7 @@ impl CreateProjectModal {
                             .flex_1()
                             .min_w_0()
                             .font_family(theme.typography.font_mono[0].clone())
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(theme.mockup_text)
                             .truncate()
                             .child(path.clone()),
@@ -263,7 +263,7 @@ impl CreateProjectModal {
                 .child(icon_svg("plus", 14.0).text_color(theme.accent_blue()))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(theme.mockup_text_muted)
                         .child("Choose a folder…"),
                 )
@@ -281,7 +281,7 @@ impl CreateProjectModal {
             .gap(px(5.0))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text_muted)
                     .child("Source folder"),
@@ -289,7 +289,7 @@ impl CreateProjectModal {
             .child(folder_row)
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child("HEX works in place — files are not copied."),
             );
@@ -301,7 +301,7 @@ impl CreateProjectModal {
                 .py(px(8.0))
                 .rounded(px(8.0))
                 .bg(theme.rose_bg)
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(theme.rose_fg)
                 .child(error.clone())
         });

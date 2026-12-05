@@ -251,7 +251,7 @@ impl ProjectPickerModal {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.0))
+                    .text_size(theme.font(13.0))
                     .child(input_content(
                         &self.query,
                         self.cursor,
@@ -268,7 +268,7 @@ impl ProjectPickerModal {
                     .py_0p5()
                     .rounded(px(4.0))
                     .bg(theme.mockup_pill)
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("Esc"),
@@ -338,7 +338,7 @@ impl ProjectPickerModal {
                             .flex()
                             .items_center()
                             .px(px(12.0))
-                            .text_size(px(12.5))
+                            .text_size(theme_clone.font(12.5))
                             .text_color(theme_clone.mockup_text_dim)
                             .child(empty_message.clone())
                             .into_any_element(),
@@ -389,7 +389,7 @@ fn render_section_header(title: &'static str, theme: &HermesTheme) -> Div {
         .flex()
         .items_center()
         .px_3()
-        .text_size(px(11.0))
+        .text_size(theme.font(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(title)
@@ -435,7 +435,7 @@ fn render_new_project_row(
                 .child(icon_svg("plus", 14.0).text_color(theme.accent_blue()))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.mockup_text_bright)
                         .child("New project"),
@@ -508,7 +508,7 @@ fn render_project_row(
                         .flex_1()
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(theme.font(13.0))
                                 .text_color(if selected || project.active {
                                     theme.mockup_text_bright
                                 } else {
@@ -519,7 +519,7 @@ fn render_project_row(
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme.font(11.0))
                                 .font_family(theme.typography.font_mono[0].clone())
                                 .text_color(theme.mockup_text_dim)
                                 .truncate()
@@ -569,7 +569,7 @@ fn render_open_folder_row(
                 .child(icon_svg("folder", 14.0).text_color(theme.mockup_text_dim))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(if selected {
                             theme.mockup_text_bright
                         } else {

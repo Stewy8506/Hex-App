@@ -193,7 +193,7 @@ impl ThinkingDisclosure {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(MockupTypeScale::INLINE_CODE_SIZE))
+                    .text_size(theme.font(MockupTypeScale::INLINE_CODE_SIZE))
                     .text_color(if self.is_generating {
                         theme.accent_blue()
                     } else {
@@ -239,7 +239,7 @@ impl ThinkingDisclosure {
                 .px(px(12.0))
                 .py(px(10.0))
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(MockupTypeScale::INLINE_CODE_SIZE))
+                .text_size(theme.font(MockupTypeScale::INLINE_CODE_SIZE))
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
                 .whitespace_normal()
                 .text_color(theme.mockup_text_muted)

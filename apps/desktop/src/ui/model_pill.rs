@@ -724,7 +724,7 @@ impl ModelSelectorPill {
             .rounded(px(8.0))
             .px(px(8.0))
             .py(px(5.0))
-            .text_size(px(13.5))
+            .text_size(theme.font(13.5))
             .line_height(px(18.0))
             .text_color(label_color)
             .hover(|s| s.bg(theme.mockup_hover))
@@ -744,7 +744,7 @@ impl ModelSelectorPill {
                     .bg(theme.sage_bg())
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.sage_fg())
                     .child("FREE"),
@@ -753,7 +753,7 @@ impl ModelSelectorPill {
         if let Some(effort) = self.formatted_effort() {
             row = row.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text_dim)
                     .child(effort),
             );

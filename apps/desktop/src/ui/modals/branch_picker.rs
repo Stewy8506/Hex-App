@@ -296,7 +296,7 @@ impl BranchPickerModal {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(14.5))
+                    .text_size(theme.font(14.5))
                     .child(input_content(
                         &self.query,
                         self.cursor,
@@ -313,7 +313,7 @@ impl BranchPickerModal {
                     .py_0p5()
                     .rounded(px(4.0))
                     .bg(theme.mockup_pill)
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("Esc"),
@@ -338,7 +338,7 @@ impl BranchPickerModal {
                     theme.transparent()
                 })
                 .hover(|s| s.bg(theme.mockup_row_hover))
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .text_color(if self.create_mode {
                     theme.accent_blue()
                 } else {
@@ -375,7 +375,7 @@ impl BranchPickerModal {
                 .border_b_1()
                 .border_color(theme.mockup_border)
                 .bg(theme.rose_bg)
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(theme.rose_fg)
                 .child(err.clone())
         });
@@ -390,7 +390,7 @@ impl BranchPickerModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .text_color(theme.mockup_text_dim)
                 .child("Loading local branches…")
         } else if self.create_mode {
@@ -414,7 +414,7 @@ impl BranchPickerModal {
                     div()
                         .px_3()
                         .py(px(18.0))
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_dim)
                         .child("Type a valid branch name without spaces and press Enter."),
                 );
@@ -431,7 +431,7 @@ impl BranchPickerModal {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(theme.mockup_text_dim)
                         .child("No matching branches found"),
                 )
@@ -531,7 +531,7 @@ fn render_section_header(title: &'static str, theme: &HermesTheme) -> Div {
         .flex()
         .items_center()
         .px_3()
-        .text_size(px(11.0))
+        .text_size(theme.font(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(title)
@@ -594,7 +594,7 @@ fn render_branch_row(
                 .child(
                     div()
                         .font_family(theme.typography.font_mono[0].clone())
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(if selected || is_current {
                             theme.mockup_text_bright
                         } else {
@@ -658,7 +658,7 @@ fn render_create_row(
                 .child(icon_svg("plus", 14.0).text_color(theme.accent_blue()))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(theme.mockup_text_bright)
                         .truncate()
                         .child(format!("Create branch \"{name}\"")),
@@ -670,7 +670,7 @@ fn render_create_row(
                 .py_0p5()
                 .rounded(px(4.0))
                 .bg(theme.mockup_pill)
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .font_family(theme.typography.font_mono[0].clone())
                 .text_color(theme.mockup_text_dim)
                 .child("Enter"),

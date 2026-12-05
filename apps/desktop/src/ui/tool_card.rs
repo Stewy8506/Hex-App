@@ -623,7 +623,7 @@ impl ToolCallCard {
             ToolStatus::Running => {
                 let spinner = div()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(MockupTypeScale::SPINNER_SIZE))
+                    .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                     .text_color(theme.accent_blue());
                 if reduced {
                     spinner
@@ -675,7 +675,7 @@ impl ToolCallCard {
                     .child(
                         div()
                             .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(TOOL_NAME_SIZE))
+                            .text_size(theme.font(TOOL_NAME_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
                             .child(
@@ -694,7 +694,7 @@ impl ToolCallCard {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(TOOL_META_SIZE))
+                            .text_size(theme.font(TOOL_META_SIZE))
                             .text_color(theme.mockup_text_dim)
                             .child(duration_str),
                     )
@@ -724,7 +724,7 @@ impl ToolCallCard {
                         div()
                             .w(px(120.0))
                             .flex_shrink_0()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(label.clone()),
                     )
@@ -732,7 +732,7 @@ impl ToolCallCard {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.5))
+                            .text_size(theme.font(11.5))
                             .text_color(theme.mockup_text)
                             .child(text.clone()),
                     ),
@@ -774,7 +774,7 @@ impl ToolCallCard {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(TOOL_META_SIZE))
+                    .text_size(theme.font(TOOL_META_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child(label.to_string()),
             )
@@ -887,7 +887,7 @@ impl ToolCallCard {
                 if is_output { "output" } else { "input" }
             ))
             .font_family(theme.font_mono()[0].clone())
-            .text_size(px(TOOL_BODY_SIZE))
+            .text_size(theme.font(TOOL_BODY_SIZE))
             .line_height(px(TOOL_BODY_LINE_HEIGHT))
             .px(px(TOOL_BLOCK_PADDING_X))
             .py(px(TOOL_BLOCK_PADDING_Y))

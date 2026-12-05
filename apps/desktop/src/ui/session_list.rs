@@ -639,7 +639,7 @@ impl SessionListView {
                 div()
                     .px(px(10.0))
                     .py(px(12.0))
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_dim)
                     .child(message),
             );

@@ -573,7 +573,7 @@ impl CommandPaletteModal {
                 )
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.5)),
+                .text_size(theme.font(13.5)),
             )
             .child(
                 div()
@@ -583,7 +583,7 @@ impl CommandPaletteModal {
                     .bg(theme.mockup_hover)
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("Esc"),
@@ -600,13 +600,13 @@ impl CommandPaletteModal {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .text_color(theme.mockup_text_dim)
                         .child("No matching commands found"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(format!("No results for \"{}\"", self.query)),
                 )
@@ -668,7 +668,7 @@ fn render_palette_header(category: PaletteCategory, theme: &HermesTheme) -> Div 
         .flex()
         .items_center()
         .px_3()
-        .text_size(px(11.0))
+        .text_size(theme.font(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(category.title())
@@ -725,7 +725,7 @@ fn render_palette_row(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(theme.font(12.5))
                                 .font_weight(if selected {
                                     FontWeight::MEDIUM
                                 } else {
@@ -742,7 +742,7 @@ fn render_palette_row(
                         .when_some(item.subtitle.as_ref(), |this, subtitle| {
                             this.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .truncate()
                                     .child(subtitle.clone()),
@@ -758,7 +758,7 @@ fn render_palette_row(
                     .rounded(px(3.0))
                     .bg(theme.mockup_border)
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(if selected {
                         theme.mockup_text_bright
                     } else {

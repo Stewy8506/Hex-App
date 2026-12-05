@@ -560,14 +560,14 @@ pub fn render_about_with_context(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(20.0))
+                                .text_size(theme.font(20.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.mockup_text)
                                 .child("HEX Desktop"),
                         )
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(theme.font(13.0))
                                 .text_color(theme.mockup_text_muted)
                                 .child("Native GPU-accelerated workbench for HEX Agent"),
                         ),
@@ -585,7 +585,7 @@ pub fn render_about_with_context(
                 .flex_col()
                 .gap(px(6.0))
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(theme.mockup_text_dim)
                 .child(format!(
                     "Version      {} ({} · {})",
@@ -605,7 +605,7 @@ pub fn render_about_with_context(
             div()
                 .mt(px(4.0))
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .text_color(theme.mockup_text_dim)
                 .child("Press Enter or Esc to close"),
         )

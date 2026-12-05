@@ -374,7 +374,7 @@ pub fn text_field(
         .gap(px(5.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text_muted)
                 .child(label.to_string()),
@@ -397,7 +397,7 @@ pub fn text_field(
                 })
                 .when(focused, |this| this.shadow_sm())
                 .font_family(theme.font_mono()[0].clone())
-                .text_size(px(13.0))
+                .text_size(theme.font(13.0))
                 .cursor_pointer()
                 .child(input_content(
                     value,
@@ -484,7 +484,7 @@ pub fn button(
             this
         })
         .when(!enabled, |this| this.opacity(0.45))
-        .text_size(px(12.0))
+        .text_size(theme.font(12.0))
         .font_weight(FontWeight::MEDIUM)
         .child(label.to_string())
 }

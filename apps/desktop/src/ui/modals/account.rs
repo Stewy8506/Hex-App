@@ -457,14 +457,14 @@ impl AccountModal {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(14.0))
+                                    .text_size(theme.font(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .child(self.title()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(self.status_line()),
                             ),
@@ -477,7 +477,7 @@ impl AccountModal {
                             .bg(theme.mockup_hover)
                             .border_1()
                             .border_color(theme.mockup_border)
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .font_family(theme.font_mono()[0].clone())
                             .text_color(theme.mockup_text_dim)
                             .child("Esc"),
@@ -515,7 +515,7 @@ impl AccountModal {
                 .border_color(theme.mockup_border)
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(hint),
                 )
@@ -535,7 +535,7 @@ impl AccountModal {
         };
         div()
             .max_w(px(280.0))
-            .text_size(px(11.0))
+            .text_size(theme.font(11.0))
             .text_color(foreground)
             .text_ellipsis()
             .child(text)
@@ -586,7 +586,7 @@ impl AccountModal {
             ))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(match self.mode {
                         AccountMode::Register => {
@@ -656,14 +656,14 @@ impl AccountModal {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(theme.font(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text)
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text_dim)
                     .child(detail),
             )
@@ -703,7 +703,7 @@ impl AccountModal {
                 .gap_3()
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(theme.mockup_text_dim)
                         .child("No enrolled devices"),
                 )
@@ -827,7 +827,7 @@ fn render_device_row(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(theme.font(12.0))
                                 .font_family(theme.font_mono()[0].clone())
                                 .text_color(if selected {
                                     theme.mockup_text_bright
@@ -839,7 +839,7 @@ fn render_device_row(
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme.font(11.0))
                                 .text_color(theme.mockup_text_dim)
                                 .child(format!(
                                     "{} · {host_tag}",
@@ -858,7 +858,7 @@ fn render_device_row(
                 } else {
                     theme.sage_bg
                 })
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .text_color(if revoked {
                     theme.rose_fg
                 } else {
@@ -904,7 +904,7 @@ fn render_sign_out_row(
         .child(icon_svg("settings", 14.0).text_color(theme.mockup_text_muted))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .text_color(if selected {
                     theme.mockup_text_bright
                 } else {
