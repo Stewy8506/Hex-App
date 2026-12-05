@@ -9934,7 +9934,14 @@ impl ChatView {
                         view.update(cx, |this, cx| this.switch_session(id, cx)).ok();
                     },
                 );
-            return state.render(theme, &refs, now, on_open, motion);
+            return state.render(
+                theme,
+                &refs,
+                now,
+                on_open,
+                motion,
+                Some(&self.modal_focus_handle),
+            );
         }
 
         match active {

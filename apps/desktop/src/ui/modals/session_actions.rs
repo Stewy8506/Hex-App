@@ -734,6 +734,7 @@ impl SessionSearchModal {
         now: DateTime<Utc>,
         on_open: std::rc::Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>,
         motion: ModalMotion<'_>,
+        input_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
         let mut card = div()
             .w(px(520.0))
@@ -750,18 +751,26 @@ impl SessionSearchModal {
                     .text_color(theme.mockup_text)
                     .child("Search chats"),
             )
-            .child(crate::ui::modals::text_input::text_field(
-                "Search",
-                &self.query,
-                self.cursor,
-                self.anchor,
-                "Type to filter chats…",
-                false,
-                true,
-                false,
-                theme,
-                None,
-            ));
+            .child({
+                let mut field = div()
+                    .w_full()
+                    .child(crate::ui::modals::text_input::text_field(
+                        "Search",
+                        &self.query,
+                        self.cursor,
+                        self.anchor,
+                        "Type to filter chats…",
+                        false,
+                        true,
+                        false,
+                        theme,
+                        None,
+                    ));
+                if let Some(handle) = input_focus_handle {
+                    field = field.track_focus(handle);
+                }
+                field
+            });
 
         card = card.child(
             div()
