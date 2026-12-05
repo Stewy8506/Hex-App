@@ -26,8 +26,15 @@ Hex Desktop is a native cockpit for the Python agent runtime. The two communicat
 ```bash
 git clone https://github.com/Stewy8506/Hex-App.git Hex-App
 cd Hex-App
-cargo run -p hex-desktop
+./scripts/run-desktop.sh
 ```
+
+The launcher auto-detects an installed Xcode when `xcode-select` points at
+Command Line Tools, which do not include the Metal shader compiler. If you
+prefer plain Cargo, select Xcode once with
+`sudo xcode-select -s /Applications/Xcode.app`, or export
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` before running
+`cargo run -p hex-desktop`.
 
 Building `hex-desktop` is self-contained (via `vendor/hex-protocol`). To run an agent session against a local HEX runtime checkout, clone sibling [Hex-Agent](https://github.com/Stewy8506/Hex-Agent) at `../Harness` (or set `HEX_REPO_ROOT=/path/to/Harness` / `HEX_PYTHON_BIN=/path/to/python`):
 
