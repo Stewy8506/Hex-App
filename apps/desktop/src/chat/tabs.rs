@@ -135,13 +135,28 @@ impl ChatView {
         self.sync_tab_preferences();
     }
 
+    pub(super) fn tab_has_active_work(&self, session_id: &str) -> bool {
+        self.running_turns.contains(session_id)
+            || self.pending_approvals_for_session(session_id) > 0
+    }
+
     pub(super) fn close_other_tabs(&mut self, keep_index: usize, cx: &mut Context<Self>) {
         if keep_index >= self.tabs.len() || self.creating_session || self.tabs.len() <= 1 {
             return;
         }
+        let busy = self.tabs.iter().enumerate().any(|(idx, tab)| {
+            idx != keep_index
+                && matches!(tab, BrowserTab::Session { session_id } if self.tab_has_active_work(session_id))
+        });
+        if busy {
+            self.show_toast_info(
+                "Finish or cancel running work before closing other tabs.",
+                cx,
+            );
+            return;
+        }
         let kept = self.tabs[keep_index].clone();
         let active_was_kept = keep_index == self.active_tab_index;
-        let old_active_index = self.active_tab_index;
         if !active_was_kept {
             self.save_active_session();
         }
@@ -151,10 +166,11 @@ impl ChatView {
                 self.closed_tabs.push(tab.clone());
                 if let BrowserTab::Session { session_id } = tab {
                     self.unread_tabs.remove(&session_id);
-                    if idx != old_active_index {
-                        if let Some(state) = self.tab_sessions.remove(&session_id) {
-                            self.sessions.put(session_id, state);
-                        }
+                    // The old active session was snapshotted into `tab_sessions`
+                    // above; move every closed session back to the LRU so no
+                    // state is retained for a tab that no longer exists.
+                    if let Some(state) = self.tab_sessions.remove(&session_id) {
+                        self.sessions.put(session_id, state);
                     }
                 }
             }
@@ -175,6 +191,16 @@ impl ChatView {
 
     pub(super) fn close_tabs_to_right(&mut self, index: usize, cx: &mut Context<Self>) {
         if index + 1 >= self.tabs.len() || self.creating_session {
+            return;
+        }
+        let busy = self.tabs[index + 1..].iter().any(|tab| {
+            matches!(tab, BrowserTab::Session { session_id } if self.tab_has_active_work(session_id))
+        });
+        if busy {
+            self.show_toast_info(
+                "Finish or cancel running work before closing tabs to the right.",
+                cx,
+            );
             return;
         }
         let active_closed = self.active_tab_index > index;

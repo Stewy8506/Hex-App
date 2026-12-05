@@ -4244,6 +4244,43 @@
     }
 
     #[gpui::test]
+    fn bulk_tab_close_keeps_tabs_that_still_have_running_work(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.tabs = vec![
+                    BrowserTab::Session {
+                        session_id: "ses_bulk_a".to_string(),
+                    },
+                    BrowserTab::Session {
+                        session_id: "ses_bulk_b".to_string(),
+                    },
+                    BrowserTab::Session {
+                        session_id: "ses_bulk_c".to_string(),
+                    },
+                ];
+                view.active_tab_index = 1;
+                view.running_turns.insert("ses_bulk_c".to_string());
+
+                // Bulk close must not silently drop a tab whose turn is running.
+                view.close_other_tabs(0, cx);
+                assert_eq!(view.tabs.len(), 3);
+                assert!(view
+                    .toast_message
+                    .as_deref()
+                    .is_some_and(|toast| toast.contains("running work")));
+                view.close_tabs_to_right(0, cx);
+                assert_eq!(view.tabs.len(), 3);
+
+                // Once the turn finishes, both commands close normally.
+                view.running_turns.remove("ses_bulk_c");
+                view.close_tabs_to_right(0, cx);
+                assert_eq!(view.tabs.len(), 1);
+            });
+        });
+    }
+
+    #[gpui::test]
     fn context_menus_tab_bulk_close_and_modal_tab_trap_work(cx: &mut TestAppContext) {
         let (view, vc) = modal_test_view(cx, true);
         vc.update(|_window, app| {

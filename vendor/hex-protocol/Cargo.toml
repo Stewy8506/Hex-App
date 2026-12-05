@@ -3,6 +3,7 @@ name = "hex-protocol"
 version = "0.1.0"
 edition = "2021"
 description = "Agent Client Protocol (ACP) JSON-RPC 2.0 client, models, and diff parser for HEX Agent"
+license = "Apache-2.0"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }

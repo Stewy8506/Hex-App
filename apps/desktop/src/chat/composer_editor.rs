@@ -1447,8 +1447,8 @@ impl ChatView {
             self.draft_oversize_warned = false;
         }
         self.sync_session_list_metadata();
-        // An oversize draft removes any previously persisted entry; the flush
-        // must still run so that removal reaches disk.
+        // Oversize drafts are skipped without touching the last persisted
+        // revision; only flush when the store actually changed.
         if self.drafts.is_dirty() && !self.draft_flush_pending {
             self.draft_flush_pending = true;
             cx.spawn(async move |this, cx| {

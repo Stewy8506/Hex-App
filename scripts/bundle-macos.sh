@@ -39,6 +39,15 @@ fi
 
 build_for_arch() {
   local arch="$1"
+  # Accept the common macOS spelling as well as the Rust target triple name.
+  case "${arch}" in
+    arm64) arch="aarch64" ;;
+    host|aarch64|x86_64) ;;
+    *)
+      echo "error: unsupported macOS architecture '${arch}' (use host, aarch64, x86_64, or universal)" >&2
+      exit 1
+      ;;
+  esac
   if [[ "${arch}" == "host" ]]; then
     cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p hex-desktop --locked "${PROFILE_FLAGS[@]}"
     echo "${ROOT_DIR}/target/${TARGET_SUBDIR}/hex-desktop"

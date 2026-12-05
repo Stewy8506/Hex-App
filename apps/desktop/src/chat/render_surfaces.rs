@@ -889,12 +889,10 @@ impl ChatView {
                     ),
                     send,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.planning.clarification.is_some() {
-                        this.submit_prompt(cx);
-                    } else if this.active_turn_running() {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.active_turn_running() {
                         this.cancel_turn(cx);
-                    } else {
+                    } else if can_send {
                         this.submit_prompt(cx);
                     }
                 }))

@@ -997,8 +997,24 @@ impl ChatView {
             .find(|project| project.path == path)
             .map(|project| project.name.clone())
             .unwrap_or_else(|| path.clone());
-        self.pending_project_remove = Some(path);
+        self.pending_project_remove = Some(path.clone());
         self.show_toast(format!("Click × again to remove “{name}”"), cx);
+        // Keep the confirm armed only briefly. A stale armed flag would let a
+        // later stray click remove a project without a fresh confirmation.
+        let armed_path = path;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(6))
+                .await;
+            this.update(cx, |view, cx| {
+                if view.pending_project_remove.as_deref() == Some(armed_path.as_str()) {
+                    view.pending_project_remove = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn remove_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {

@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 const DRAFT_ENTRY_CAP: usize = 200;
 const DRAFT_ENTRY_RETAIN: usize = 128;
 /// Drafts larger than this are kept for the running session but not persisted,
-/// so an accidental paste of a huge log cannot bloat `drafts.json`.
+/// so an accidental paste of a huge log cannot bloat `drafts.json`. Any
+/// previously saved draft for the same session is left untouched rather than
+/// deleted.
 const DRAFT_PERSIST_LIMIT: usize = 256 * 1024;
 
 /// Human-facing size of [`persist_limit`] for UI notices.
@@ -119,7 +121,9 @@ impl DraftStore {
             return self.remove(session_id);
         }
         if content.len() > DRAFT_PERSIST_LIMIT {
-            self.remove(session_id);
+            // Never delete an existing saved draft just because the new content
+            // is too large to persist. The oversized text stays in the live
+            // editor buffer; the last persisted revision is preserved.
             return false;
         }
         let updated_at = chrono::Utc::now().timestamp();
@@ -309,12 +313,19 @@ mod tests {
     }
 
     #[test]
-    fn oversized_drafts_are_not_persisted() {
+    fn oversized_drafts_are_not_persisted_and_do_not_delete_saved_drafts() {
         let directory = tempfile::tempdir().expect("temp directory");
         let mut store = store_in(&directory);
         let huge = "x".repeat(DRAFT_PERSIST_LIMIT + 1);
+
+        // A first oversized draft has nothing to replace.
         assert!(!store.set("session-a", &huge));
         assert_eq!(store.get("session-a"), None);
+
+        // A later oversized draft must not erase the last persisted revision.
+        assert!(store.set("session-a", "keep me"));
+        assert!(!store.set("session-a", &huge));
+        assert_eq!(store.get("session-a"), Some("keep me"));
     }
 
     #[test]

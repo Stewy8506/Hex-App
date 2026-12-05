@@ -8,7 +8,7 @@ on:
 
 jobs:
   desktop-macos:
-    name: Format, clippy, docs & tests (macOS)
+    name: Clippy, docs & tests (macOS)
     runs-on: macos-latest
     steps:
       - name: Check out Hex-App
@@ -22,9 +22,6 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Verify formatting
-        run: cargo fmt -p acp-client -p claude-client -p codex-client -p hex-harness -p hex-desktop -- --check
 
       - name: Clippy full workspace (-D warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

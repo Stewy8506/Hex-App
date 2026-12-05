@@ -10,7 +10,7 @@
 //! - Automatic reconnect loop with exponential backoff
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +56,10 @@ pub struct AcpBridge {
     is_connected: Arc<AtomicBool>,
     state: Arc<std::sync::Mutex<ConnectionState>>,
     workspace_root: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    /// Monotonic id for the most recently attached client. A transport close
+    /// handler only tears down the bridge when it still owns this id, so a
+    /// stale close from a previous connection cannot clobber a newer one.
+    connection_generation: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for AcpBridge {
@@ -98,6 +102,7 @@ impl AcpBridge {
             is_connected: Arc::new(AtomicBool::new(false)),
             state: Arc::new(std::sync::Mutex::new(ConnectionState::Disconnected)),
             workspace_root: Arc::new(std::sync::Mutex::new(None)),
+            connection_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -109,6 +114,7 @@ impl AcpBridge {
             is_connected: Arc::new(AtomicBool::new(false)),
             state: Arc::new(std::sync::Mutex::new(ConnectionState::Disconnected)),
             workspace_root: Arc::new(std::sync::Mutex::new(Some(workspace_root.into()))),
+            connection_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -248,15 +254,21 @@ impl AcpBridge {
         let is_connected = Arc::clone(&self.is_connected);
         let state = Arc::clone(&self.state);
         let client_slot = Arc::clone(&self.client);
+        let generation_slot = Arc::clone(&self.connection_generation);
 
-        {
+        // Bump and read the generation while holding the client lock, so a
+        // close handler either runs fully before this attach or sees the new
+        // generation and leaves the fresh client alone.
+        let generation = {
             let mut lock = self.client.lock().await;
+            let generation = generation_slot.fetch_add(1, Ordering::SeqCst) + 1;
             *lock = Some(client);
             is_connected.store(true, Ordering::SeqCst);
             if let Ok(mut guard) = state.lock() {
                 *guard = ConnectionState::Connected;
             }
-        }
+            generation
+        };
         emit_bus_event(
             &event_tx,
             AcpEvent::Connected {
@@ -279,9 +291,15 @@ impl AcpBridge {
         let close_tx = event_tx.clone();
         let close_connected = Arc::clone(&is_connected);
         let close_state = Arc::clone(&state);
+        let close_generation = Arc::clone(&generation_slot);
         tokio::spawn(async move {
             if closed_rx.recv().await.is_ok() {
                 let mut lock = client_slot.lock().await;
+                // A reconnect may have attached a newer client while this
+                // close was in flight; never tear that connection down.
+                if close_generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
                 *lock = None;
                 close_connected.store(false, Ordering::SeqCst);
                 if let Ok(mut guard) = close_state.lock() {
