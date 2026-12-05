@@ -402,7 +402,7 @@ impl QuickAskModal {
                         .on_click(move |event, window, cx| {
                             open(QuickAskInteraction::OpenInChat, event, window, cx);
                         })
-                        .child(icon_svg("chat", 13.0).text_color(theme.accent_blue()))
+                        .child(icon_svg("chat", 14.0).text_color(theme.accent_blue()))
                         .child("Open in chat"),
                     "quick_ask_open",
                     motion,
@@ -412,6 +412,7 @@ impl QuickAskModal {
         div()
             .debug_selector(|| "quick_ask_root".to_string())
             .w(px(560.0))
+            .max_w_full()
             .flex()
             .flex_col()
             .bg(theme.mockup_surface)

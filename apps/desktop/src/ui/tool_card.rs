@@ -739,7 +739,7 @@ impl ToolCallCard {
                         div()
                             .w(px(120.0))
                             .flex_shrink_0()
-                            .text_size(px(10.5))
+                            .text_size(px(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(label.clone()),
                     )
@@ -771,7 +771,7 @@ impl ToolCallCard {
         let progress = reveal
             .map(|(reveal, cx)| reveal.values(cx).spatial)
             .unwrap_or(f32::from(expanded));
-        let caret = icon_svg("chevron-right", 10.5)
+        let caret = icon_svg("chevron-right", 12.0)
             .text_color(theme.mockup_text_dim)
             .with_transformation(Transformation::rotate(radians(
                 progress.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2,

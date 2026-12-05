@@ -778,7 +778,7 @@ impl ModelPickerModal {
             }
         }
         header = header
-            .child(icon_svg("search", 13.0).text_color(theme.mockup_text_dim))
+            .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
             .child(
                 input_content(
                     &self.search_query,
@@ -822,7 +822,7 @@ impl ModelPickerModal {
                 .bg(theme.mockup_hover)
                 .border_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(10.0))
+                .text_size(px(11.0))
                 .font_family(theme.typography.font_mono[0].clone())
                 .text_color(theme.mockup_text_dim)
                 .child("Esc"),
@@ -1003,7 +1003,7 @@ impl ModelPickerModal {
                 .justify_center()
                 .hover(|s| s.bg(theme.mockup_hover))
                 .on_click(move |event, window, cx| on_refresh(event, window, cx))
-                .child(icon_svg("refresh", 13.0).text_color(if self.is_refreshing {
+                .child(icon_svg("refresh", 14.0).text_color(if self.is_refreshing {
                     theme.accent_blue()
                 } else {
                     theme.mockup_text_dim
@@ -1283,7 +1283,7 @@ fn render_provider_row(provider: &str, theme: HermesTheme) -> Div {
         .px_3()
         .flex()
         .items_center()
-        .text_size(px(10.5))
+        .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(provider.to_uppercase())
@@ -1391,7 +1391,7 @@ fn render_model_row(
                 .bg(theme.sage_bg())
                 .border_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(9.5))
+                .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.sage_fg())
                 .child("FREE"),
@@ -1407,7 +1407,7 @@ fn render_model_row(
                 .bg(theme.mockup_hover)
                 .border_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(9.5))
+                .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text_dim)
                 .child("LATEST"),
@@ -1422,13 +1422,13 @@ fn render_model_row(
                 .py(px(1.0))
                 .rounded(px(4.0))
                 .bg(theme.sage_bg())
-                .text_size(px(9.5))
+                .text_size(px(11.0))
                 .text_color(theme.sage_fg())
                 .child("LOCAL"),
         );
     }
     if is_selected {
-        right = right.child(icon_svg("check", 13.0).text_color(theme.mockup_text_bright));
+        right = right.child(icon_svg("check", 14.0).text_color(theme.mockup_text_bright));
     }
 
     let mut row = div()

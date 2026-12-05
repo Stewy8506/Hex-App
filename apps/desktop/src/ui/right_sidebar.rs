@@ -847,7 +847,7 @@ fn icon_badge(theme: &HermesTheme, icon_name: &str, tint: Rgba) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(div().text_color(tint).child(icon_svg(icon_name, 13.0)))
+        .child(div().text_color(tint).child(icon_svg(icon_name, 14.0)))
 }
 
 fn file_kind_badge(theme: &HermesTheme, kind: RightFileKind) -> Div {
@@ -863,7 +863,7 @@ fn file_kind_badge(theme: &HermesTheme, kind: RightFileKind) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(9.5))
+            .text_size(px(11.0))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.accent_blue)
             .child("M↓"),
@@ -1118,11 +1118,11 @@ fn process_status_badge(theme: &HermesTheme, status: RightProcessStatus) -> Div 
             .bg(theme.warning_amber),
         RightProcessStatus::Completed => div()
             .text_color(theme.sage_fg())
-            .child(icon_svg("check", 9.0)),
-        RightProcessStatus::Failed => div().text_color(theme.rose_fg()).child(icon_svg("x", 9.0)),
+            .child(icon_svg("check", 12.0)),
+        RightProcessStatus::Failed => div().text_color(theme.rose_fg()).child(icon_svg("x", 12.0)),
         RightProcessStatus::Killed => div()
             .text_color(theme.mockup_text_dim)
-            .child(icon_svg("x", 9.0)),
+            .child(icon_svg("x", 12.0)),
     };
     div()
         .w(px(size))
@@ -1244,7 +1244,7 @@ fn render_subagents_section(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_color(theme.sage_fg()).child(icon_svg("check", 9.0))),
+                .child(div().text_color(theme.sage_fg()).child(icon_svg("check", 12.0))),
             RightSubagentStatus::Failed | RightSubagentStatus::Interrupted => div()
                 .w(px(15.0))
                 .h(px(15.0))
@@ -1255,7 +1255,7 @@ fn render_subagents_section(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_color(theme.rose_fg()).child(icon_svg("x", 9.0))),
+                .child(div().text_color(theme.rose_fg()).child(icon_svg("x", 12.0))),
         };
 
         let on_select = handlers.on_select_subagent.clone();

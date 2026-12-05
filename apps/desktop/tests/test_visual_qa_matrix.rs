@@ -10,7 +10,10 @@ use hex_desktop::preferences::DesktopPreferences;
 use hex_desktop::theme::{HermesTheme, InterfaceDensity, InterfaceTextSize, ThemePreset};
 use hex_desktop::ui::feed::{ApprovalCard, ApprovalCardState, EmptyStateContext, MessageItem};
 use hex_desktop::ui::message::AssistantMessageView;
-use hex_desktop::ui::modals::{ActiveModal, ModelEntry, ModelPickerModal, SettingsModal};
+use hex_desktop::ui::modals::{
+    ActiveModal, AgentPickerModal, ChangesModal, CheckpointsModal, ModelEntry, ModelPickerModal,
+    ProjectPickerModal, SettingsModal, ShortcutsModal,
+};
 use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::tool_card::{ToolCallCard, ToolStatus};
 use hex_desktop::ui::DiffView;
@@ -249,5 +252,43 @@ async fn test_qa_matrix_themes_density_and_large_text_variants(cx: &mut TestAppC
         vc.simulate_resize(size(px(900.0), px(600.0)));
         assert_bounds_inside(vc, "session_header", 900.0, 600.0);
         assert_bounds_inside(vc, "session_feed_incoming", 900.0, 600.0);
+
+        // P2.12: Every modal must stay cleanly operable inside 900x600 with ExtraLarge text.
+        if preset == ThemePreset::Hermes {
+            let modals: Vec<ActiveModal> = vec![
+                {
+                    let mut p = hex_desktop::ui::modals::CommandPaletteModal::default();
+                    p.items = vec![];
+                    ActiveModal::Palette(p)
+                },
+                ActiveModal::Settings(SettingsModal::loading()),
+                ActiveModal::Changes(ChangesModal::loading("main")),
+                ActiveModal::Checkpoints(CheckpointsModal::loading("ses_qa")),
+                ActiveModal::Shortcuts(ShortcutsModal::new(Vec::new())),
+                ActiveModal::About,
+                ActiveModal::ModelPicker(ModelPickerModal::new(
+                    "gemini-3.8-flash",
+                    "gemini",
+                    vec![ModelEntry::new(
+                        "gemini-3.8-flash",
+                        "Gemini 3.8 Flash",
+                        "gemini",
+                        true,
+                    )],
+                )),
+                ActiveModal::AgentPicker(AgentPickerModal::new(Vec::new())),
+                ActiveModal::ProjectPicker(ProjectPickerModal::new(Vec::new())),
+            ];
+            for modal in modals {
+                vc.update(|_, app| {
+                    view.update(app, |v, cx| {
+                        v.shell.active_modal = modal;
+                        cx.notify();
+                    });
+                });
+                settle_motion(vc, &view);
+                assert_bounds_inside(vc, "modal_card_scroll", 900.0, 600.0);
+            }
+        }
     }
 }

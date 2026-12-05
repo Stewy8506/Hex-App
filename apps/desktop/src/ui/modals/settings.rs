@@ -4103,17 +4103,17 @@ impl SettingsModal {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(3.0))
-            .p(px(12.0))
+            .gap(theme.space(3.0))
+            .p(theme.space(12.0))
             .bg(theme.mockup_sidebar)
             .border_r_1()
             .border_color(theme.mockup_border)
             .child(
                 div()
-                    .px(px(10.0))
-                    .pt(px(4.0))
-                    .pb(px(10.0))
-                    .text_size(px(15.0))
+                    .px(theme.space(10.0))
+                    .pt(theme.space(4.0))
+                    .pb(theme.space(10.0))
+                    .text_size(theme.font(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child("Settings"),
@@ -4136,8 +4136,8 @@ impl SettingsModal {
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(10.0))
-                .rounded(px(7.0))
+                .px(theme.space(10.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .when(selected, |this| this.bg(theme.mockup_seg_active))
                 .when(!selected && !self.busy, |this| {
                     this.hover(|this| this.bg(theme.mockup_row_hover))
@@ -4182,7 +4182,8 @@ impl SettingsModal {
             .debug_selector(|| "settings_content".to_string())
             .w(px(900.0))
             .max_w_full()
-            .h(px(600.0))
+            .h(px(520.0))
+            .max_h(px(600.0))
             .flex()
             .flex_row()
             .child(self.render_navigation(theme, motion, on_action.clone()));
@@ -4193,9 +4194,9 @@ impl SettingsModal {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .px(px(24.0))
-            .py(px(18.0));
+            .gap(theme.space(12.0))
+            .px(theme.space(24.0))
+            .py(theme.space(18.0));
 
         let visible_indices = self.visible_indices();
         let header_title = if filtering {
@@ -4219,15 +4220,15 @@ impl SettingsModal {
                 .flex()
                 .items_start()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(theme.space(2.0))
                         .child(
                             div()
-                                .text_size(px(18.0))
+                                .text_size(theme.font(18.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.mockup_text_bright)
                                 .child(header_title),
@@ -4245,11 +4246,11 @@ impl SettingsModal {
                         .debug_selector(|| "settings_close_button".to_string())
                         .w(px(28.0))
                         .h(px(28.0))
-                        .rounded(px(6.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(16.0))
+                        .text_size(theme.font(16.0))
                         .text_color(theme.mockup_text_muted)
                         .hover(|s| {
                             s.bg(theme.mockup_row_hover)
@@ -4266,9 +4267,9 @@ impl SettingsModal {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.0))
-                .p(px(3.0))
-                .rounded(px(8.0))
+                .gap(theme.space(4.0))
+                .p(theme.space(3.0))
+                .rounded(px(crate::theme::RadiusTokens::ROW))
                 .bg(theme.mockup_dock)
                 .border_1()
                 .border_color(theme.mockup_dock_border);
@@ -4284,12 +4285,12 @@ impl SettingsModal {
                 let mut tab = div()
                     .id(SharedString::from(sec_id))
                     .debug_selector(move || sec_debug.clone())
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
+                    .px(theme.space(10.0))
+                    .py(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .text_size(px(MockupTypeScale::HINT_SIZE))
                     .when(is_active, |this| {
                         this.bg(theme.mockup_seg_active)
@@ -4327,9 +4328,9 @@ impl SettingsModal {
             .h(px(36.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .px(px(12.0))
-            .rounded(px(8.0))
+            .gap(theme.space(10.0))
+            .px(theme.space(12.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_dock)
             .border_1()
             .border_color(if self.searching {
@@ -4357,9 +4358,9 @@ impl SettingsModal {
             )
             .child(
                 div()
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .rounded(px(4.0))
+                    .px(theme.space(6.0))
+                    .py(theme.space(1.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .font_family(theme.font_mono()[0].clone())
                     .text_size(px(MockupTypeScale::HINT_SIZE))
@@ -4371,15 +4372,15 @@ impl SettingsModal {
         if self.load_failed {
             content = content.child(
                 div()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(7.0))
+                    .px(theme.space(12.0))
+                    .py(theme.space(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.mockup_border_strong)
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(theme.space(2.0))
                     .child(
                         div()
                             .text_size(px(MockupTypeScale::HINT_SIZE))
@@ -4455,7 +4456,7 @@ impl SettingsModal {
                     .track_scroll(&self.scroll_handle)
                     .flex()
                     .flex_col()
-                    .pr(px(4.0));
+                    .pr(theme.space(4.0));
 
                 let selected_provider = self.fields.iter().find_map(|field| match field {
                     SettingField::Text { key, value, .. } if *key == "model.cloudProvider" => {
@@ -4523,7 +4524,7 @@ impl SettingsModal {
             ("All changes saved".to_string(), theme.mockup_text_dim)
         };
 
-        let mut actions = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+        let mut actions = div().flex().items_center().gap(theme.space(8.0)).flex_shrink_0();
         if dirty > 0 && !self.busy {
             let discard_handler = settings_click_handler(&on_action, SettingsInteraction::Discard);
             actions = actions.child(modal_press(
@@ -4531,8 +4532,8 @@ impl SettingsModal {
                     .id("settings_discard_button")
                     .debug_selector(|| "settings_discard_button".into())
                     .h(px(30.0))
-                    .px(px(12.0))
-                    .rounded(px(6.0))
+                    .px(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .border_1()
                     .border_color(theme.mockup_border_strong)
@@ -4558,8 +4559,8 @@ impl SettingsModal {
                 .id("settings_save_row")
                 .debug_selector(|| "settings_save_row".into())
                 .h(px(30.0))
-                .px(px(14.0))
-                .rounded(px(6.0))
+                .px(theme.space(14.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -4599,13 +4600,13 @@ impl SettingsModal {
         content = content.child(
             div()
                 .w_full()
-                .pt(px(12.0))
+                .pt(theme.space(12.0))
                 .border_t_1()
                 .border_color(theme.mockup_border)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .child(
                     div()
                         .flex_1()
@@ -4787,7 +4788,7 @@ fn render_toggle_switch(
         .w(px(36.0))
         .h(px(20.0))
         .rounded_full()
-        .p(px(2.0))
+        .p(theme.space(2.0))
         .flex()
         .items_center()
         .when(checked, |this| {
@@ -4839,9 +4840,9 @@ fn render_segmented_pills(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(7.0))
+        .gap(theme.space(2.0))
+        .p(theme.space(2.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(theme.mockup_dock)
         .border_1()
         .border_color(theme.mockup_dock_border);
@@ -4854,9 +4855,9 @@ fn render_segmented_pills(
         let mut btn = div()
             .id(SharedString::from(selector))
             .debug_selector(move || debug_sel.clone())
-            .px(px(8.0))
-            .py(px(3.0))
-            .rounded(px(5.0))
+            .px(theme.space(8.0))
+            .py(theme.space(3.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .text_size(px(MockupTypeScale::HINT_SIZE))
             .when(is_active, |this| {
                 this.bg(theme.mockup_seg_active)
@@ -4897,10 +4898,10 @@ fn render_dropdown_menu(
         .id(SharedString::from(menu_id))
         .debug_selector(move || menu_debug.clone())
         .w_full()
-        .mt(px(4.0))
-        .mb(px(6.0))
-        .p(px(4.0))
-        .rounded(px(8.0))
+        .mt(theme.space(4.0))
+        .mb(theme.space(6.0))
+        .p(theme.space(4.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(theme.mockup_dock)
         .border_1()
         .border_color(theme.mockup_border_strong)
@@ -4910,7 +4911,7 @@ fn render_dropdown_menu(
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .flex()
         .flex_col()
-        .gap(px(2.0));
+        .gap(theme.space(2.0));
 
     for (opt_idx, opt) in options.iter().enumerate() {
         let is_current = opt.value != "__custom__" && current_value == Some(opt.value.as_str());
@@ -4924,13 +4925,13 @@ fn render_dropdown_menu(
             .id(SharedString::from(opt_id))
             .debug_selector(move || opt_debug.clone())
             .w_full()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(5.0))
+            .px(theme.space(10.0))
+            .py(theme.space(6.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .when(is_current, |this| this.bg(theme.mockup_seg_active))
             .when(!is_current && !busy, |this| {
                 this.hover(|s| s.bg(theme.mockup_row_hover))
@@ -4947,7 +4948,7 @@ fn render_dropdown_menu(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .min_w_0()
                     .child(
                         div()
@@ -4965,11 +4966,11 @@ fn render_dropdown_menu(
                     .when_some(opt.meta.clone(), |this, meta| {
                         this.child(
                             div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
+                                .px(theme.space(5.0))
+                                .py(theme.space(1.0))
+                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                 .bg(theme.mockup_pill)
-                                .text_size(px(10.0))
+                                .text_size(theme.font(11.0))
                                 .text_color(theme.mockup_text_dim)
                                 .child(meta),
                         )
@@ -4986,7 +4987,7 @@ fn render_dropdown_menu(
             item = item.child(
                 div()
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(10.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(opt.value.clone()),
             );
@@ -5005,18 +5006,18 @@ fn render_storage_paths_block(
 ) -> Div {
     let mut block = div()
         .w_full()
-        .pt(px(16.0))
-        .pb(px(8.0))
+        .pt(theme.space(16.0))
+        .pb(theme.space(8.0))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(theme.space(6.0))
         .child(
             div()
-                .pb(px(6.0))
-                .px(px(6.0))
+                .pb(theme.space(6.0))
+                .px(theme.space(6.0))
                 .border_b_1()
                 .border_color(theme.mockup_border)
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.mockup_text_dim)
                 .child("PATHS"),
@@ -5031,12 +5032,12 @@ fn render_storage_paths_block(
         block = block.child(
             div()
                 .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
+                .px(theme.space(8.0))
+                .py(theme.space(6.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .border_b_1()
                 .border_color(theme.mockup_border)
                 .child(
@@ -5134,7 +5135,7 @@ fn render_setting_row(
                     .h(px(28.0))
                     .max_w(px(240.0))
                     .px(px(10.0))
-                    .rounded(px(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .border_1()
                     .border_color(if dropdown_open {
@@ -5144,7 +5145,7 @@ fn render_setting_row(
                     })
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .when(!busy, |this| {
                         this.cursor_pointer()
                             .hover(|s| s.bg(theme.mockup_pill_hover))
@@ -5168,7 +5169,7 @@ fn render_setting_row(
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(if dropdown_open { "⌃" } else { "⌄" }),
                     )
@@ -5177,9 +5178,9 @@ fn render_setting_row(
                 div()
                     .min_w(px(170.0))
                     .max_w(px(260.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
+                    .px(theme.space(8.0))
+                    .py(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.accent_blue)
@@ -5199,9 +5200,9 @@ fn render_setting_row(
                     .into_any_element()
             } else {
                 div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
+                    .px(theme.space(8.0))
+                    .py(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.mockup_dock_border)
@@ -5234,9 +5235,9 @@ fn render_setting_row(
             if selected && editing {
                 div()
                     .min_w(px(90.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
+                    .px(theme.space(8.0))
+                    .py(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.accent_blue)
@@ -5256,9 +5257,9 @@ fn render_setting_row(
                     .into_any_element()
             } else {
                 div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
+                    .px(theme.space(8.0))
+                    .py(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.mockup_dock_border)
@@ -5325,8 +5326,8 @@ fn render_setting_row(
                     .id(SharedString::from(trigger_id))
                     .debug_selector(move || trigger_debug.clone())
                     .h(px(28.0))
-                    .px(px(10.0))
-                    .rounded(px(6.0))
+                    .px(theme.space(10.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .border_1()
                     .border_color(if dropdown_open {
@@ -5336,7 +5337,7 @@ fn render_setting_row(
                     })
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .when(!busy, |this| {
                         this.cursor_pointer()
                             .hover(|s| s.bg(theme.mockup_pill_hover))
@@ -5358,7 +5359,7 @@ fn render_setting_row(
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(if dropdown_open { "⌃" } else { "⌄" }),
                     )
@@ -5379,9 +5380,9 @@ fn render_setting_row(
                 .map(shortcuts::display_keystroke)
                 .unwrap_or_else(|| "Unbound".to_string());
             div()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
+                .px(theme.space(9.0))
+                .py(theme.space(4.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .bg(theme.mockup_pill)
                 .border_1()
                 .border_color(if capturing {
@@ -5404,9 +5405,9 @@ fn render_setting_row(
                 .into_any_element()
         }
         SettingField::Action { value, .. } => div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
+            .px(theme.space(10.0))
+            .py(theme.space(4.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_pill)
             .border_1()
             .border_color(theme.mockup_border_strong)
@@ -5416,9 +5417,9 @@ fn render_setting_row(
             .child(value.clone())
             .into_any_element(),
         SettingField::Info { value, .. } => div()
-            .px(px(8.0))
-            .py(px(3.0))
-            .rounded(px(5.0))
+            .px(theme.space(8.0))
+            .py(theme.space(3.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_dock)
             .font_family(theme.font_mono()[0].clone())
             .text_size(px(MockupTypeScale::HINT_SIZE))
@@ -5434,7 +5435,7 @@ fn render_setting_row(
             })
             .into_any_element(),
         SettingField::Provider { provider, .. } => {
-            let mut row = div().flex().flex_row().items_center().gap(px(8.0));
+            let mut row = div().flex().flex_row().items_center().gap(theme.space(8.0));
             let draft = provider_drafts.get(&provider.id);
             let editing_endpoint = draft
                 .map(|draft| draft.kind == ProviderDraftKind::Endpoint)
@@ -5446,9 +5447,9 @@ fn render_setting_row(
                 row = row.child(
                     div()
                         .min_w(px(190.0))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
+                        .px(theme.space(8.0))
+                        .py(theme.space(4.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_dock)
                         .border_1()
                         .border_color(theme.accent_blue)
@@ -5495,9 +5496,9 @@ fn render_setting_row(
                 let mut endpoint = div()
                     .id(SharedString::from(selector))
                     .debug_selector(move || debug_selector.clone())
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(5.0))
+                    .px(theme.space(7.0))
+                    .py(theme.space(3.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .border_1()
                     .border_color(theme.mockup_border_strong)
@@ -5533,9 +5534,9 @@ fn render_setting_row(
                 let mut remove = div()
                     .id(SharedString::from(selector))
                     .debug_selector(move || debug_selector.clone())
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(5.0))
+                    .px(theme.space(7.0))
+                    .py(theme.space(3.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .border_1()
                     .border_color(if confirming {
                         theme.rose_fg()
@@ -5565,9 +5566,9 @@ fn render_setting_row(
         SettingField::ToolPolicy { name, policy, .. } => {
             if !policy.writable {
                 div()
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(5.0))
+                    .px(theme.space(8.0))
+                    .py(theme.space(3.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_dock)
                     .text_size(px(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
@@ -5627,7 +5628,7 @@ fn render_setting_row(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
+                .gap(theme.space(8.0))
                 .child(
                     div()
                         .text_size(px(MockupTypeScale::HINT_SIZE))
@@ -5689,7 +5690,7 @@ fn render_setting_row(
     let mut label_row = div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(theme.space(6.0))
         .child(
             div()
                 .text_size(px(MockupTypeScale::BASE_SIZE))
@@ -5711,16 +5712,16 @@ fn render_setting_row(
         .debug_selector(move || row_selector.clone())
         .w_full()
         .min_h(px(52.0))
-        .py(px(10.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
+        .py(theme.space(10.0))
+        .px(theme.space(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .border_b_1()
         .border_color(theme.mockup_border)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(16.0))
+        .gap(theme.space(16.0))
         .when(selected, |this| this.bg(theme.mockup_row_hover))
         .when(!selected && !busy, |this| {
             this.hover(|this| this.bg(theme.mockup_row_hover))
@@ -5735,7 +5736,7 @@ fn render_setting_row(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(theme.space(2.0))
                 .child(label_row)
                 .child(
                     div()

@@ -324,10 +324,13 @@ pub fn render_modal_container(
                 .justify_center()
                 .child(
                     div()
+                        .w_full()
                         .mt(px(MODAL_CARD_RISE * (1.0 - card_progress)))
                         .opacity(scrim_progress)
                         .max_h(max_height)
                         .max_w_full()
+                        .flex()
+                        .justify_center()
                         .child(
                             div()
                                 .id(SharedString::from(format!(
@@ -834,6 +837,7 @@ pub fn render_shortcuts_modal(
     div()
         .w(px(520.0))
         .max_w_full()
+        .max_w_full()
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -882,7 +886,7 @@ pub fn render_shortcuts_modal(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(crate::ui::icon_svg("search", 13.0).text_color(theme.mockup_text_dim))
+                .child(crate::ui::icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
                 .child(
                     div()
                         .flex_1()

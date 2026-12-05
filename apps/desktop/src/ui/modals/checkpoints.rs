@@ -287,6 +287,7 @@ impl CheckpointsModal {
             div()
                 .debug_selector(|| "checkpoints_list".to_string())
                 .w_full()
+                .max_h(px(LIST_HEIGHT))
                 .h(px(height))
                 .overflow_hidden()
                 .child(list)
@@ -335,7 +336,7 @@ impl CheckpointsModal {
                     .on_click(move |event, window, cx| {
                         capture(CheckpointsInteraction::Capture, event, window, cx);
                     })
-                    .child(icon_svg("plus", 13.0).text_color(if capture_ready {
+                    .child(icon_svg("plus", 14.0).text_color(if capture_ready {
                         theme.accent_blue()
                     } else {
                         theme.mockup_text_dim
@@ -367,6 +368,7 @@ impl CheckpointsModal {
 
         div()
             .w(px(640.0))
+            .max_w_full()
             .flex()
             .flex_col()
             .bg(theme.mockup_surface)

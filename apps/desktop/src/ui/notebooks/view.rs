@@ -42,10 +42,10 @@ fn action_pill(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
-        .px(px(9.0))
-        .py(px(5.0))
-        .rounded(px(8.0))
+        .gap(theme.space(5.0))
+        .px(theme.space(9.0))
+        .py(theme.space(5.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .border_1()
         .border_color(if active {
             theme.mockup_accent_border
@@ -57,7 +57,7 @@ fn action_pill(
         } else {
             theme.mockup_pill
         })
-        .text_size(px(12.0))
+        .text_size(theme.font(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if active {
             theme.accent_blue()
@@ -66,7 +66,7 @@ fn action_pill(
         });
 
     if let Some(icon_name) = icon {
-        pill = pill.child(icon_svg(icon_name, 13.0).text_color(if active {
+        pill = pill.child(icon_svg(icon_name, 14.0).text_color(if active {
             theme.accent_blue()
         } else {
             theme.mockup_text_muted
@@ -98,7 +98,7 @@ fn multiline_input_content(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(2.0));
+        .gap(theme.space(2.0));
     if value.is_empty() {
         return container.child(
             div()
@@ -107,7 +107,7 @@ fn multiline_input_content(
                 .items_center()
                 .text_color(theme.mockup_text_dim)
                 .when(focused, |c| {
-                    c.child(div().w(px(1.5)).h(px(15.0)).bg(theme.accent_blue()).mr(px(2.0)))
+                    c.child(div().w(px(1.5)).h(px(15.0)).bg(theme.accent_blue()).mr(theme.space(2.0)))
                 })
                 .child(placeholder.to_string()),
         );
@@ -140,7 +140,7 @@ fn multiline_input_content(
                 .child(
                     div()
                         .bg(theme.selection_tint())
-                        .rounded(px(2.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .child(raw_line[s_start..s_end].to_string()),
                 )
                 .child(raw_line[s_end..].to_string());
@@ -196,14 +196,14 @@ impl NotebookWorkspace {
             root = root.child(
                 div()
                     .mx(px(16.0))
-                    .mt(px(8.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(8.0))
+                    .mt(theme.space(8.0))
+                    .px(theme.space(12.0))
+                    .py(theme.space(7.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.rose_bg)
                     .border_1()
                     .border_color(theme.rose_fg)
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .text_color(theme.rose_fg)
                     .child(err.clone()),
             );
@@ -211,14 +211,14 @@ impl NotebookWorkspace {
             root = root.child(
                 div()
                     .mx(px(16.0))
-                    .mt(px(8.0))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
+                    .mt(theme.space(8.0))
+                    .px(theme.space(12.0))
+                    .py(theme.space(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_muted)
                     .child(status.clone()),
             );
@@ -283,29 +283,29 @@ impl NotebookWorkspace {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(24.0))
+            .p(theme.space(24.0))
             .bg(theme.mockup_canvas)
             .child(
                 div()
                     .max_w(px(420.0))
-                    .p(px(20.0))
-                    .rounded(px(14.0))
+                    .p(theme.space(20.0))
+                    .rounded(px(crate::theme::RadiusTokens::PANEL))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(theme.mockup_border)
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
-                            .child(icon_svg("notebooks", 18.0).text_color(theme.accent_blue()))
+                            .gap(theme.space(8.0))
+                            .child(icon_svg("notebooks", 16.0).text_color(theme.accent_blue()))
                             .child(
                                 div()
-                                    .text_size(px(16.0))
+                                    .text_size(theme.font(16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .child("Notebooks directory unavailable"),
@@ -313,7 +313,7 @@ impl NotebookWorkspace {
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(theme.font(13.0))
                             .line_height(px(19.0))
                             .text_color(theme.mockup_text_muted)
                             .child("Could not resolve ~/.hex/notebooks/ storage on this system."),
@@ -332,29 +332,29 @@ impl NotebookWorkspace {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(24.0))
+            .p(theme.space(24.0))
             .child(
                 div()
                     .max_w(px(380.0))
-                    .p(px(20.0))
-                    .rounded(px(14.0))
+                    .p(theme.space(20.0))
+                    .rounded(px(crate::theme::RadiusTokens::PANEL))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(theme.mockup_border)
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(theme.space(12.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(theme.font(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
                             .child("Create your first notebook"),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(theme.font(13.0))
                             .text_color(theme.mockup_text_muted)
                             .child("Gather local files, AST slices, PDFs, and web docs into one standalone grounded research space."),
                     )
@@ -401,7 +401,7 @@ impl NotebookWorkspace {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .min_w_0();
 
         if self.renaming_notebook {
@@ -414,9 +414,9 @@ impl NotebookWorkspace {
                     div()
                         .id("nb_rename_input")
                         .min_w(px(180.0))
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
+                        .px(theme.space(10.0))
+                        .py(theme.space(5.0))
+                        .rounded(px(crate::theme::RadiusTokens::ROW))
                         .bg(theme.mockup_surface)
                         .border_1()
                         .border_color(if is_focused {
@@ -424,7 +424,7 @@ impl NotebookWorkspace {
                         } else {
                             theme.mockup_border_strong
                         })
-                        .text_size(px(13.0))
+                        .text_size(theme.font(13.0))
                         .cursor_pointer()
                         .on_click(move |ev, w, cx| {
                             on_focus(
@@ -482,10 +482,10 @@ impl NotebookWorkspace {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(7.0))
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(9.0))
+                        .gap(theme.space(7.0))
+                        .px(theme.space(10.0))
+                        .py(theme.space(5.0))
+                        .rounded(px(crate::theme::RadiusTokens::ROW))
                         .bg(theme.mockup_dock)
                         .border_1()
                         .border_color(theme.mockup_dock_border)
@@ -498,7 +498,7 @@ impl NotebookWorkspace {
                             div()
                                 .max_w(px(220.0))
                                 .truncate()
-                                .text_size(px(13.5))
+                                .text_size(theme.font(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.mockup_text_bright)
                                 .child(nb_title),
@@ -560,7 +560,7 @@ impl NotebookWorkspace {
                 });
         }
 
-        let mut right = div().flex().flex_row().items_center().gap(px(6.0));
+        let mut right = div().flex().flex_row().items_center().gap(theme.space(6.0));
         if compact_mode {
             let on_src_tab = on_action.clone();
             let on_chat_tab = on_action.clone();
@@ -642,15 +642,15 @@ impl NotebookWorkspace {
             .debug_selector(|| "nb_top_bar".to_string())
             .w_full()
             .flex_none()
-            .px(px(16.0))
-            .py(px(10.0))
+            .px(theme.space(16.0))
+            .py(theme.space(10.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
+            .gap(theme.space(10.0))
             .child(left)
             .child(right)
     }
@@ -668,15 +668,15 @@ impl NotebookWorkspace {
             .left(px(16.0))
             .w(px(300.0))
             .max_h(px(340.0))
-            .rounded(px(12.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
             .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
-            .p(px(6.0))
+            .p(theme.space(6.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(theme.space(2.0))
             .scroll_y("nb_switcher_scroll");
 
         for meta in &self.index.notebooks {
@@ -687,9 +687,9 @@ impl NotebookWorkspace {
                 div()
                     .id(SharedString::from(format!("nb_switch_item_{}", meta.id)))
                     .cursor_pointer()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(8.0))
+                    .px(theme.space(10.0))
+                    .py(theme.space(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .when(is_current, |c| c.bg(theme.mockup_seg_active))
                     .hover(|s| s.bg(theme.mockup_hover))
                     .on_click(move |ev, w, cx| {
@@ -704,7 +704,7 @@ impl NotebookWorkspace {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
                             .flex_1()
@@ -714,14 +714,14 @@ impl NotebookWorkspace {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(theme.font(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.mockup_text)
                                     .child(meta.title.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(format!(
                                         "{} sources · {} notes · {} cells",
@@ -730,7 +730,7 @@ impl NotebookWorkspace {
                             ),
                     )
                     .when(is_current, |c| {
-                        c.child(icon_svg("check", 13.0).text_color(theme.accent_blue()))
+                        c.child(icon_svg("check", 14.0).text_color(theme.accent_blue()))
                     }),
             );
         }
@@ -763,7 +763,7 @@ impl NotebookWorkspace {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(px(5.0))
+            .gap(theme.space(5.0))
             .child(action_pill(
                 "nb_add_file",
                 "+ File",
@@ -865,18 +865,18 @@ impl NotebookWorkspace {
             .scroll_y("nb_sources_list_scroll")
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .pr(px(2.0));
+            .gap(theme.space(6.0))
+            .pr(theme.space(2.0));
 
         if filtered_sources.is_empty() {
             list = list.child(
                 div()
-                    .p(px(12.0))
-                    .rounded(px(10.0))
+                    .p(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .line_height(px(18.0))
                     .text_color(theme.mockup_text_muted)
                     .child(if notebook.sources.is_empty() {
@@ -903,10 +903,10 @@ impl NotebookWorkspace {
             .h_full()
             .min_h_0()
             .bg(theme.mockup_sidebar)
-            .p(px(12.0))
+            .p(theme.space(12.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(theme.space(10.0))
             .child(
                 div()
                     .flex()
@@ -915,14 +915,14 @@ impl NotebookWorkspace {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(theme.font(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
                             .child(format!("Sources ({included_count}/{total_count})")),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(format!("~{tokens_est} tok")),
                     ),
@@ -940,15 +940,15 @@ impl NotebookWorkspace {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .child(
                         div()
                             .id("nb_source_filter_input")
                             .flex_1()
                             .min_w_0()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(7.0))
+                            .px(theme.space(8.0))
+                            .py(theme.space(5.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_surface)
                             .border_1()
                             .border_color(if filter_focused {
@@ -956,7 +956,7 @@ impl NotebookWorkspace {
                             } else {
                                 theme.mockup_border
                             })
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .cursor_pointer()
                             .on_click(move |ev, w, cx| {
                                 on_filter_focus(
@@ -1017,14 +1017,14 @@ impl NotebookWorkspace {
         let on_close = on_action.clone();
         let mut drawer = div()
             .debug_selector(|| "nb_add_source_drawer".to_string())
-            .p(px(10.0))
-            .rounded(px(10.0))
+            .p(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
             .flex()
             .flex_col()
-            .gap(px(8.0));
+            .gap(theme.space(8.0));
 
         let heading = match mode {
             AddSourceMode::Url => "Add Web URL (web_extract)",
@@ -1040,7 +1040,7 @@ impl NotebookWorkspace {
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.mockup_text)
                         .child(heading),
@@ -1049,8 +1049,8 @@ impl NotebookWorkspace {
                     div()
                         .id("nb_add_drawer_close")
                         .cursor_pointer()
-                        .p(px(3.0))
-                        .rounded(px(5.0))
+                        .p(theme.space(3.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .hover(|s| s.bg(theme.mockup_hover))
                         .on_click(move |ev, w, cx| on_close(NotebookAction::CloseAddSource, ev, w, cx))
                         .child(icon_svg("x", 12.0).text_color(theme.mockup_text_dim)),
@@ -1066,9 +1066,9 @@ impl NotebookWorkspace {
                     .child(
                         div()
                             .id("nb_url_input")
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
+                            .px(theme.space(8.0))
+                            .py(theme.space(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_sidebar)
                             .border_1()
                             .border_color(if focused {
@@ -1076,7 +1076,7 @@ impl NotebookWorkspace {
                             } else {
                                 theme.mockup_border
                             })
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .cursor_pointer()
                             .on_click(move |ev, w, cx| {
                                 on_focus(
@@ -1118,9 +1118,9 @@ impl NotebookWorkspace {
                     .child(
                         div()
                             .id("nb_websearch_input")
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
+                            .px(theme.space(8.0))
+                            .py(theme.space(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_sidebar)
                             .border_1()
                             .border_color(if focused {
@@ -1128,7 +1128,7 @@ impl NotebookWorkspace {
                             } else {
                                 theme.mockup_border
                             })
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .cursor_pointer()
                             .on_click(move |ev, w, cx| {
                                 on_focus(
@@ -1168,22 +1168,22 @@ impl NotebookWorkspace {
                         .scroll_y("nb_websearch_hits")
                         .flex()
                         .flex_col()
-                        .gap(px(5.0));
+                        .gap(theme.space(5.0));
                     for (ix, hit) in self.web_search_hits.iter().enumerate() {
                         let on_import = on_action.clone();
                         hits_col = hits_col.child(
                             div()
-                                .p(px(7.0))
-                                .rounded(px(7.0))
+                                .p(theme.space(7.0))
+                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                 .bg(theme.mockup_sidebar)
                                 .border_1()
                                 .border_color(theme.mockup_border)
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
+                                .gap(theme.space(4.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(theme.font(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.mockup_text)
                                         .truncate()
@@ -1191,7 +1191,7 @@ impl NotebookWorkspace {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(theme.font(11.0))
                                         .text_color(theme.mockup_text_dim)
                                         .truncate()
                                         .child(hit.url.clone()),
@@ -1224,9 +1224,9 @@ impl NotebookWorkspace {
                     .child(
                         div()
                             .id("nb_graphify_input")
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
+                            .px(theme.space(8.0))
+                            .py(theme.space(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_sidebar)
                             .border_1()
                             .border_color(if focused {
@@ -1234,7 +1234,7 @@ impl NotebookWorkspace {
                             } else {
                                 theme.mockup_border
                             })
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .cursor_pointer()
                             .on_click(move |ev, w, cx| {
                                 on_focus(
@@ -1278,9 +1278,9 @@ impl NotebookWorkspace {
                     .child(
                         div()
                             .id("nb_paste_title")
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
+                            .px(theme.space(8.0))
+                            .py(theme.space(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_sidebar)
                             .border_1()
                             .border_color(if title_focused {
@@ -1288,7 +1288,7 @@ impl NotebookWorkspace {
                             } else {
                                 theme.mockup_border
                             })
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .cursor_pointer()
                             .on_click(move |ev, w, cx| {
                                 on_tf(
@@ -1311,7 +1311,7 @@ impl NotebookWorkspace {
                     .child(
                         div()
                             .id("nb_paste_body")
-                            .rounded(px(7.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_sidebar)
                             .border_1()
                             .border_color(if body_focused {
@@ -1333,9 +1333,9 @@ impl NotebookWorkspace {
                                     .min_h(px(72.0))
                                     .max_h(px(140.0))
                                     .scroll_y("nb_paste_body_scroll")
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .text_size(px(12.0))
+                                    .px(theme.space(8.0))
+                                    .py(theme.space(6.0))
+                                    .text_size(theme.font(12.0))
                                     .child(multiline_input_content(
                                         &self.paste_body,
                                         self.text_state.cursor,
@@ -1382,8 +1382,8 @@ impl NotebookWorkspace {
 
         div()
             .id(SharedString::from(format!("nb_src_row_{}", src.id)))
-            .p(px(9.0))
-            .rounded(px(9.0))
+            .p(theme.space(9.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(if is_inspected {
                 theme.mockup_seg_active
             } else {
@@ -1397,18 +1397,18 @@ impl NotebookWorkspace {
             })
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(theme.space(5.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(theme.space(7.0))
                     .child(
                         div()
                             .id(SharedString::from(format!("nb_src_check_{}", src.id)))
                             .size(px(16.0))
-                            .rounded(px(4.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .border_1()
                             .border_color(if src.included {
                                 theme.accent_blue
@@ -1434,7 +1434,7 @@ impl NotebookWorkspace {
                             })
                             .when(src.included, |c| {
                                 c.child(
-                                    icon_svg("check", 11.0)
+                                    icon_svg("check", 12.0)
                                         .text_color(theme.accent_contrast_fg()),
                                 )
                             }),
@@ -1461,7 +1461,7 @@ impl NotebookWorkspace {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.5))
+                                    .text_size(theme.font(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if src.included {
                                         theme.mockup_text
@@ -1475,8 +1475,8 @@ impl NotebookWorkspace {
                         div()
                             .id(SharedString::from(format!("nb_src_del_{}", src.id)))
                             .cursor_pointer()
-                            .p(px(2.0))
-                            .rounded(px(4.0))
+                            .p(theme.space(2.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .hover(|s| s.bg(theme.mockup_hover))
                             .on_click(move |ev, w, cx| {
                                 on_remove(
@@ -1486,7 +1486,7 @@ impl NotebookWorkspace {
                                     cx,
                                 )
                             })
-                            .child(icon_svg("x", 11.0).text_color(theme.mockup_text_dim)),
+                            .child(icon_svg("x", 12.0).text_color(theme.mockup_text_dim)),
                     ),
             )
             .child(
@@ -1495,7 +1495,7 @@ impl NotebookWorkspace {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .child(
                         div()
                             .flex_1()
@@ -1503,14 +1503,14 @@ impl NotebookWorkspace {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(theme.space(5.0))
                             .child(
                                 div()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .px(theme.space(5.0))
+                                    .py(theme.space(1.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                     .bg(theme.mockup_chip)
-                                    .text_size(px(10.5))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_muted)
                                     .child(src.kind.badge_label()),
                             )
@@ -1519,7 +1519,7 @@ impl NotebookWorkspace {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(src.kind.subtitle()),
                             ),
@@ -1529,11 +1529,11 @@ impl NotebookWorkspace {
                             div()
                                 .id(SharedString::from(format!("nb_src_refresh_{}", src.id)))
                                 .cursor_pointer()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
+                                .px(theme.space(6.0))
+                                .py(theme.space(1.0))
+                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                 .bg(theme.mockup_accent_chip_bg)
-                                .text_size(px(10.5))
+                                .text_size(theme.font(11.0))
                                 .text_color(theme.warning_amber())
                                 .on_click(move |ev, w, cx| {
                                     on_refresh(
@@ -1578,12 +1578,12 @@ impl NotebookWorkspace {
             .min_h_0()
             .max_h(px(230.0))
             .scroll_both("nb_inspector_lines_scroll")
-            .p(px(8.0))
+            .p(theme.space(8.0))
             .flex()
             .flex_col()
-            .gap(px(1.0))
+            .gap(theme.space(1.0))
             .font_family(theme.font_mono()[0].clone())
-            .text_size(px(11.5))
+            .text_size(theme.font(11.5))
             .line_height(px(17.0));
 
         // Keep rendering responsive on huge files by centering window around highlighted range
@@ -1612,8 +1612,8 @@ impl NotebookWorkspace {
             lines_box = lines_box.child(
                 div()
                     .w_full()
-                    .px(px(4.0))
-                    .rounded(px(3.0))
+                    .px(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .when(highlighted, |row| {
                         row.bg(theme.mockup_accent_chip_bg)
                             .border_l_2()
@@ -1621,7 +1621,7 @@ impl NotebookWorkspace {
                     })
                     .flex()
                     .flex_row()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
                             .w(px(34.0))
@@ -1649,7 +1649,7 @@ impl NotebookWorkspace {
         div()
             .debug_selector(|| "nb_source_inspector".to_string())
             .flex_none()
-            .rounded(px(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
@@ -1658,15 +1658,15 @@ impl NotebookWorkspace {
             .overflow_hidden()
             .child(
                 div()
-                    .px(px(10.0))
-                    .py(px(7.0))
+                    .px(theme.space(10.0))
+                    .py(theme.space(7.0))
                     .border_b_1()
                     .border_color(theme.mockup_border)
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .child(
                         div()
                             .flex_1()
@@ -1676,7 +1676,7 @@ impl NotebookWorkspace {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.0))
+                                    .text_size(theme.font(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text)
                                     .child(src.title.clone()),
@@ -1684,7 +1684,7 @@ impl NotebookWorkspace {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(10.5))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.accent_blue())
                                     .child(header_meta),
                             ),
@@ -1693,8 +1693,8 @@ impl NotebookWorkspace {
                         div()
                             .id("nb_inspector_close")
                             .cursor_pointer()
-                            .p(px(3.0))
-                            .rounded(px(5.0))
+                            .p(theme.space(3.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .hover(|s| s.bg(theme.mockup_hover))
                             .on_click(move |ev, w, cx| {
                                 on_close(NotebookAction::CloseInspector, ev, w, cx)
@@ -1718,31 +1718,31 @@ impl NotebookWorkspace {
             .mx_auto()
             .flex()
             .flex_col()
-            .gap(px(18.0))
-            .py(px(18.0))
-            .px(px(20.0));
+            .gap(theme.space(18.0))
+            .py(theme.space(18.0))
+            .px(theme.space(20.0));
 
         if notebook.turns.is_empty() {
             feed_inner = feed_inner.child(
                 div()
-                    .p(px(18.0))
-                    .rounded(px(14.0))
+                    .p(theme.space(18.0))
+                    .rounded(px(crate::theme::RadiusTokens::PANEL))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(theme.mockup_border)
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(theme.font(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
                             .child(format!("Ask anything about {}", notebook.title)),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(theme.font(13.0))
                             .line_height(px(20.0))
                             .text_color(theme.mockup_text_muted)
                             .child(if notebook.included_sources_count() == 0 {
@@ -1777,13 +1777,13 @@ impl NotebookWorkspace {
         let composer = div()
             .w_full()
             .flex_none()
-            .px(px(20.0))
-            .pb(px(18.0))
-            .pt(px(8.0))
+            .px(theme.space(20.0))
+            .pb(theme.space(18.0))
+            .pt(theme.space(8.0))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .child(
                 div()
                     .w_full()
@@ -1792,8 +1792,8 @@ impl NotebookWorkspace {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .px(px(6.0))
-                    .text_size(px(12.0))
+                    .px(theme.space(6.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_dim)
                     .child(if included > 0 {
                         format!("Grounded in {included}/{total} checked sources · ~{tokens} tokens")
@@ -1818,7 +1818,7 @@ impl NotebookWorkspace {
                     .debug_selector(|| "nb_chat_composer_card".to_string())
                     .w_full()
                     .max_w(px(740.0))
-                    .rounded(px(18.0))
+                    .rounded(px(crate::theme::RadiusTokens::COMPOSER))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(if chat_focused {
@@ -1826,10 +1826,10 @@ impl NotebookWorkspace {
                     } else {
                         theme.mockup_border_strong
                     })
-                    .p(px(14.0))
+                    .p(theme.space(14.0))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(theme.space(12.0))
                     .cursor_pointer()
                     .on_click(move |ev, w, cx| {
                         on_focus_chat(
@@ -1844,7 +1844,7 @@ impl NotebookWorkspace {
                             .min_h(px(36.0))
                             .max_h(px(140.0))
                             .scroll_y("nb_chat_input_scroll")
-                            .text_size(px(14.5))
+                            .text_size(theme.font(14.5))
                             .line_height(px(21.0))
                             .child(multiline_input_content(
                                 &self.chat_draft,
@@ -1863,7 +1863,7 @@ impl NotebookWorkspace {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(theme.font(11.5))
                                     .text_color(theme.mockup_text_dim)
                                     .child("Enter to send · Shift+Enter newline · Click [n] to verify source"),
                             )
@@ -1921,11 +1921,11 @@ impl NotebookWorkspace {
                 .child(
                     div()
                         .max_w(px(480.0))
-                        .px(px(16.0))
-                        .py(px(10.0))
-                        .rounded(px(18.0))
+                        .px(theme.space(16.0))
+                        .py(theme.space(10.0))
+                        .rounded(px(crate::theme::RadiusTokens::COMPOSER))
                         .bg(theme.mockup_hover)
-                        .text_size(px(14.5))
+                        .text_size(theme.font(14.5))
                         .line_height(px(22.0))
                         .text_color(theme.mockup_text)
                         .child(turn.content.clone()),
@@ -1947,19 +1947,19 @@ impl NotebookWorkspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0));
+                    .gap(theme.space(10.0));
 
                 if let Some(thought) = &turn.thought {
                     if !thought.trim().is_empty() {
                         box_div = box_div.child(
                             div()
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .rounded(px(8.0))
+                                .px(theme.space(10.0))
+                                .py(theme.space(6.0))
+                                .rounded(px(crate::theme::RadiusTokens::ROW))
                                 .bg(theme.mockup_sidebar)
                                 .border_1()
                                 .border_color(theme.mockup_border)
-                                .text_size(px(12.0))
+                                .text_size(theme.font(12.0))
                                 .text_color(theme.mockup_text_dim)
                                 .child(format!(
                                     "Reasoning ({} chars)",
@@ -1972,7 +1972,7 @@ impl NotebookWorkspace {
                 if turn.content.is_empty() && turn.streaming {
                     box_div = box_div.child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(theme.font(13.5))
                             .text_color(theme.mockup_text_muted)
                             .child("Synthesizing grounded answer..."),
                     );
@@ -1989,18 +1989,18 @@ impl NotebookWorkspace {
                 if let Some(err) = &turn.error {
                     box_div = box_div.child(
                         div()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
+                            .px(theme.space(10.0))
+                            .py(theme.space(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::ROW))
                             .bg(theme.rose_bg)
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .text_color(theme.rose_fg)
                             .child(err.clone()),
                     );
                 }
 
                 if !turn.citations.is_empty() {
-                    let mut chips = div().flex().flex_row().flex_wrap().gap(px(6.0));
+                    let mut chips = div().flex().flex_row().flex_wrap().gap(theme.space(6.0));
                     for cite in &turn.citations {
                         let on_cite = on_action.clone();
                         let src_id = cite.source_id.clone();
@@ -2013,12 +2013,12 @@ impl NotebookWorkspace {
                                 .id(SharedString::from(cite_sel.clone()))
                                 .debug_selector(move || cite_sel)
                                 .cursor_pointer()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(6.0))
+                                .px(theme.space(8.0))
+                                .py(theme.space(3.0))
+                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                 .bg(theme.mockup_accent_chip_bg)
                                 .hover(|s| s.bg(theme.mockup_hover))
-                                .text_size(px(11.5))
+                                .text_size(theme.font(11.5))
                                 .text_color(theme.accent_blue())
                                 .on_click(move |ev, w, cx| {
                                     on_cite(
@@ -2045,7 +2045,7 @@ impl NotebookWorkspace {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(theme.space(8.0))
                             .child(action_pill(
                                 format!("nb_copy_turn_{}", turn.id),
                                 "Copy",
@@ -2110,7 +2110,7 @@ impl NotebookWorkspace {
         on_action: &NotebookActionHandler,
         on_copy: Option<&TextCopyHandler>,
     ) -> Div {
-        let mut gen_grid = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        let mut gen_grid = div().flex().flex_row().flex_wrap().gap(theme.space(6.0));
         for kind in StudioGeneratorKind::ALL {
             let is_running = self
                 .active_studio_job
@@ -2121,8 +2121,8 @@ impl NotebookWorkspace {
                 div()
                     .id(SharedString::from(format!("nb_studio_gen_{:?}", kind)))
                     .w(px(164.0))
-                    .p(px(9.0))
-                    .rounded(px(10.0))
+                    .p(theme.space(9.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(if is_running {
@@ -2139,10 +2139,10 @@ impl NotebookWorkspace {
                     })
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
+                    .gap(theme.space(3.0))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if is_running {
                                 theme.accent_blue()
@@ -2157,7 +2157,7 @@ impl NotebookWorkspace {
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(kind.short_description()),
                     ),
@@ -2172,7 +2172,7 @@ impl NotebookWorkspace {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(px(6.0))
+            .gap(theme.space(6.0))
             .child(action_pill(
                 "nb_add_blank_note",
                 "+ Note",
@@ -2222,8 +2222,8 @@ impl NotebookWorkspace {
             .scroll_y("nb_studio_stack_scroll")
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .pr(px(2.0));
+            .gap(theme.space(10.0))
+            .pr(theme.space(2.0));
 
         for note in &notebook.notes {
             stack = stack.child(self.render_studio_note(note, theme, on_action, on_copy));
@@ -2236,12 +2236,12 @@ impl NotebookWorkspace {
         if notebook.notes.is_empty() && notebook.cells.is_empty() {
             stack = stack.child(
                 div()
-                    .p(px(12.0))
-                    .rounded(px(10.0))
+                    .p(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(12.5))
+                    .text_size(theme.font(12.5))
                     .line_height(px(18.0))
                     .text_color(theme.mockup_text_muted)
                     .child("Generate a Briefing Doc, Study Guide, FAQ, or Timeline—or add editable Markdown notes and executable Python/Shell cells."),
@@ -2260,13 +2260,13 @@ impl NotebookWorkspace {
             .h_full()
             .min_h_0()
             .bg(theme.mockup_sidebar)
-            .p(px(12.0))
+            .p(theme.space(12.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(theme.space(10.0))
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme.font(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child("Studio & Notes"),
@@ -2305,8 +2305,8 @@ impl NotebookWorkspace {
         );
 
         let mut card = div()
-            .p(px(12.0))
-            .rounded(px(10.0))
+            .p(theme.space(12.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(if note.pinned {
@@ -2316,22 +2316,22 @@ impl NotebookWorkspace {
             })
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .child(if is_editing {
                         div()
                             .id(SharedString::from(format!("nb_note_title_in_{}", note.id)))
                             .flex_1()
                             .min_w_0()
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
+                            .px(theme.space(6.0))
+                            .py(theme.space(3.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_sidebar)
                             .border_1()
                             .border_color(if title_focused {
@@ -2339,7 +2339,7 @@ impl NotebookWorkspace {
                             } else {
                                 theme.mockup_border
                             })
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .cursor_pointer()
                             .on_click(move |ev, w, cx| {
                                 on_tf(
@@ -2368,15 +2368,15 @@ impl NotebookWorkspace {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(theme.space(6.0))
                             .when_some(note.generator, |d, kind| {
                                 d.child(
                                     div()
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
+                                        .px(theme.space(5.0))
+                                        .py(theme.space(1.0))
+                                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                         .bg(theme.mockup_accent_chip_bg)
-                                        .text_size(px(10.0))
+                                        .text_size(theme.font(11.0))
                                         .text_color(theme.accent_blue())
                                         .child(kind.label()),
                                 )
@@ -2384,7 +2384,7 @@ impl NotebookWorkspace {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(theme.font(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text)
                                     .child(note.title.clone()),
@@ -2396,7 +2396,7 @@ impl NotebookWorkspace {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(theme.space(4.0))
                             .child(action_pill(
                                 format!("nb_note_pin_{}", note.id),
                                 if note.pinned { "Pinned" } else { "Pin" },
@@ -2428,8 +2428,8 @@ impl NotebookWorkspace {
                                 div()
                                     .id(SharedString::from(format!("nb_note_del_{}", note.id)))
                                     .cursor_pointer()
-                                    .p(px(3.0))
-                                    .rounded(px(5.0))
+                                    .p(theme.space(3.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                     .hover(|s| s.bg(theme.mockup_hover))
                                     .on_click(move |ev, w, cx| {
                                         on_del(
@@ -2448,7 +2448,7 @@ impl NotebookWorkspace {
             card = card.child(
                 div()
                     .id(SharedString::from(format!("nb_note_body_in_{}", note.id)))
-                    .rounded(px(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_sidebar)
                     .border_1()
                     .border_color(if body_focused {
@@ -2472,9 +2472,9 @@ impl NotebookWorkspace {
                             .min_h(px(90.0))
                             .max_h(px(260.0))
                             .scroll_y(&format!("nb_note_edit_scroll_{}", note.id))
-                            .p(px(8.0))
+                            .p(theme.space(8.0))
                             .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .child(multiline_input_content(
                                 &note.markdown,
                                 self.text_state.cursor,
@@ -2532,8 +2532,8 @@ impl NotebookWorkspace {
         let on_fix = on_action.clone();
 
         let mut card = div()
-            .p(px(10.0))
-            .rounded(px(10.0))
+            .p(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(if code_focused {
@@ -2543,20 +2543,20 @@ impl NotebookWorkspace {
             })
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(theme.space(6.0))
                             .child(action_pill(
                                 format!("nb_cell_lang_{}", cell.id),
                                 cell.language.label(),
@@ -2575,7 +2575,7 @@ impl NotebookWorkspace {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(theme.font(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.mockup_text)
                                     .child(cell.title.clone()),
@@ -2586,7 +2586,7 @@ impl NotebookWorkspace {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(theme.space(5.0))
                             .child(if is_running {
                                 action_pill(
                                     format!("nb_cell_stop_{}", cell.id),
@@ -2626,8 +2626,8 @@ impl NotebookWorkspace {
                                 div()
                                     .id(SharedString::from(format!("nb_cell_del_{}", cell.id)))
                                     .cursor_pointer()
-                                    .p(px(3.0))
-                                    .rounded(px(5.0))
+                                    .p(theme.space(3.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                     .hover(|s| s.bg(theme.mockup_hover))
                                     .on_click(move |ev, w, cx| {
                                         on_del(
@@ -2644,7 +2644,7 @@ impl NotebookWorkspace {
             .child(
                 div()
                     .id(SharedString::from(format!("nb_cell_code_{}", cell.id)))
-                    .rounded(px(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_sidebar)
                     .border_1()
                     .border_color(if code_focused {
@@ -2668,9 +2668,9 @@ impl NotebookWorkspace {
                             .min_h(px(54.0))
                             .max_h(px(180.0))
                             .scroll_both(&format!("nb_cell_code_scroll_{}", cell.id))
-                            .p(px(8.0))
+                            .p(theme.space(8.0))
                             .font_family(theme.font_mono()[0].clone())
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .line_height(px(18.0))
                             .child(multiline_input_content(
                                 &cell.code,
@@ -2710,14 +2710,14 @@ impl NotebookWorkspace {
             );
 
             let mut out_box = div()
-                .rounded(px(8.0))
+                .rounded(px(crate::theme::RadiusTokens::ROW))
                 .bg(theme.mockup_body)
                 .border_1()
                 .border_color(theme.mockup_border)
-                .p(px(8.0))
+                .p(theme.space(8.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(theme.space(6.0))
                 .child(
                     div()
                         .flex()
@@ -2726,7 +2726,7 @@ impl NotebookWorkspace {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(theme.font(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(status_color)
                                 .child(meta_text),
@@ -2736,7 +2736,7 @@ impl NotebookWorkspace {
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(5.0))
+                                .gap(theme.space(5.0))
                                 .when(
                                     !cell.stdout.is_empty() || !cell.stderr.is_empty(),
                                     |c| {
@@ -2809,7 +2809,7 @@ impl NotebookWorkspace {
                         .max_h(px(150.0))
                         .scroll_both(&format!("nb_cell_stdout_{}", cell.id))
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .line_height(px(17.0))
                         .text_color(theme.mockup_text_base)
                         .whitespace_nowrap()
@@ -2821,11 +2821,11 @@ impl NotebookWorkspace {
                     div()
                         .max_h(px(120.0))
                         .scroll_both(&format!("nb_cell_stderr_{}", cell.id))
-                        .p(px(6.0))
-                        .rounded(px(6.0))
+                        .p(theme.space(6.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.rose_bg)
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .line_height(px(17.0))
                         .text_color(theme.rose_fg)
                         .whitespace_nowrap()

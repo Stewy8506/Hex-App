@@ -364,7 +364,7 @@ impl AgentPickerModal {
                         .on_click(move |event, window, cx| {
                             rescan_handler(AgentPickerInteraction::Rescan, event, window, cx)
                         })
-                        .child(icon_svg("refresh", 11.5).text_color(theme.mockup_text_dim))
+                        .child(icon_svg("refresh", 12.0).text_color(theme.mockup_text_dim))
                         .child("Rescan"),
                     "agent_picker_rescan_press",
                     motion,

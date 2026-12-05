@@ -107,7 +107,7 @@ impl ClarificationState {
                     } else {
                         theme.warning_amber()
                     })
-                    .child(icon_svg("design", 13.0).text_color(if self.submitting {
+                    .child(icon_svg("design", 14.0).text_color(if self.submitting {
                         theme.mockup_text_muted
                     } else {
                         theme.warning_amber()
@@ -221,7 +221,7 @@ impl ClarifyCard {
                 .flex_row()
                 .items_center()
                 .gap(px(7.0))
-                .child(icon_svg("design", 13.0).text_color(color))
+                .child(icon_svg("design", 14.0).text_color(color))
                 .child(
                     div()
                         .flex_1()
@@ -364,7 +364,7 @@ impl PlanArtifactCard {
                     .flex_row()
                     .items_start()
                     .gap(px(9.0))
-                    .child(icon_svg("files", 15.0).text_color(theme.accent_blue()))
+                    .child(icon_svg("files", 14.0).text_color(theme.accent_blue()))
                     .child(
                         div()
                             .flex_1()
@@ -382,7 +382,7 @@ impl PlanArtifactCard {
                             .child(
                                 div()
                                     .font_family(theme.font_mono()[0].clone())
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(path.clone()),
                             ),
@@ -477,7 +477,7 @@ pub fn render_todo_stack_collapsible(
         .when(in_progress > 0, |row| {
             row.child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .text_color(theme.warning_amber())
                     .child(format!("{in_progress} active")),
             )

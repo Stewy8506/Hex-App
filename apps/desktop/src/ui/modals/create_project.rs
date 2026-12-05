@@ -223,7 +223,7 @@ impl CreateProjectModal {
                                 cx.stop_propagation();
                                 clear_action(CreateProjectAction::ClearFolder, event, window, cx);
                             })
-                            .child(icon_svg("x", 13.0).text_color(theme.mockup_text_dim)),
+                            .child(icon_svg("x", 14.0).text_color(theme.mockup_text_dim)),
                     )
             }
             None => div()

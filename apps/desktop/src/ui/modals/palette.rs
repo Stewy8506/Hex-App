@@ -501,14 +501,15 @@ impl CommandPaletteModal {
                     .bg(theme.mockup_hover)
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("Esc"),
             );
         let results = if filtered.is_empty() {
             div()
-                .h(px(280.0))
+                .min_h(px(180.0))
+                .max_h(px(280.0))
                 .p_4()
                 .flex()
                 .flex_col()
@@ -563,7 +564,8 @@ impl CommandPaletteModal {
             .h_full();
             div()
                 .debug_selector(|| "palette_list".to_string())
-                .h(px(360.0))
+                .h(px(320.0))
+                .max_h(px(360.0))
                 .w_full()
                 .p_1()
                 .overflow_hidden()
@@ -571,6 +573,7 @@ impl CommandPaletteModal {
         };
         div()
             .w(px(560.0))
+            .max_w_full()
             .max_h(px(480.0))
             .flex()
             .flex_col()
@@ -587,7 +590,7 @@ fn render_palette_header(category: PaletteCategory, theme: &HermesTheme) -> Div 
         .flex()
         .items_center()
         .px_3()
-        .text_size(px(10.0))
+        .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(category.title())
@@ -661,7 +664,7 @@ fn render_palette_row(
                         .when_some(item.subtitle.as_ref(), |this, subtitle| {
                             this.child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .truncate()
                                     .child(subtitle.clone()),
@@ -677,7 +680,7 @@ fn render_palette_row(
                     .rounded(px(3.0))
                     .bg(theme.mockup_border)
                     .font_family(theme.font_mono()[0].clone())
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .text_color(if selected {
                         theme.mockup_text_bright
                     } else {

@@ -453,7 +453,7 @@ impl AccountModal {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(self.status_line()),
                             ),
@@ -466,7 +466,7 @@ impl AccountModal {
                             .bg(theme.mockup_hover)
                             .border_1()
                             .border_color(theme.mockup_border)
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .font_family(theme.font_mono()[0].clone())
                             .text_color(theme.mockup_text_dim)
                             .child("Esc"),
@@ -504,7 +504,7 @@ impl AccountModal {
                 .border_color(theme.mockup_border)
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(hint),
                 )
@@ -524,7 +524,7 @@ impl AccountModal {
         };
         div()
             .max_w(px(280.0))
-            .text_size(px(10.5))
+            .text_size(px(11.0))
             .text_color(foreground)
             .text_ellipsis()
             .child(text)
@@ -575,7 +575,7 @@ impl AccountModal {
             ))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(match self.mode {
                         AccountMode::Register => {
@@ -828,7 +828,7 @@ fn render_device_row(
                         )
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(px(11.0))
                                 .text_color(theme.mockup_text_dim)
                                 .child(format!(
                                     "{} · {host_tag}",
@@ -850,7 +850,7 @@ fn render_device_row(
                 } else {
                     theme.sage_bg
                 })
-                .text_size(px(10.0))
+                .text_size(px(11.0))
                 .text_color(if revoked {
                     theme.rose_fg
                 } else {

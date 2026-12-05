@@ -355,7 +355,7 @@ impl ToolApprovalModal {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .text_color(if lease_active {
                                 theme.mockup_body
                             } else {
@@ -376,7 +376,7 @@ impl ToolApprovalModal {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child("Applies only to \"Allow again for this session\"; the identical command skips approval until the lease expires (hotkey: l)"),
                             ),
@@ -388,7 +388,7 @@ impl ToolApprovalModal {
                     .py_0p5()
                     .rounded(px(3.0))
                     .bg(theme.mockup_border)
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("15m"),
@@ -441,7 +441,7 @@ impl ToolApprovalModal {
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .text_color(theme.rose_fg())
                             .child("(Esc)"),
                     ),
@@ -485,7 +485,7 @@ impl ToolApprovalModal {
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .text_color(theme.mockup_body)
                             .child("↵"),
                     ),
@@ -617,7 +617,7 @@ impl ToolApprovalModal {
                     .rounded(px(3.0))
                     .bg(theme.mockup_border)
                     .font_family(theme.typography.font_mono[0].clone())
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(option.hotkey()),
             )

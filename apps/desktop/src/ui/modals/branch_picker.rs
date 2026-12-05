@@ -288,7 +288,7 @@ impl BranchPickerModal {
                     .py_0p5()
                     .rounded(px(4.0))
                     .bg(theme.mockup_pill)
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("Esc"),
@@ -487,6 +487,7 @@ impl BranchPickerModal {
 
         div()
             .w(px(560.0))
+            .max_w_full()
             .max_h(px(480.0))
             .flex()
             .flex_col()
@@ -505,7 +506,7 @@ fn render_section_header(title: &'static str, theme: &HermesTheme) -> Div {
         .flex()
         .items_center()
         .px_3()
-        .text_size(px(10.0))
+        .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(title)
@@ -634,7 +635,7 @@ fn render_create_row(
                 .py_0p5()
                 .rounded(px(4.0))
                 .bg(theme.mockup_pill)
-                .text_size(px(10.0))
+                .text_size(px(11.0))
                 .font_family(theme.typography.font_mono[0].clone())
                 .text_color(theme.mockup_text_dim)
                 .child("Enter"),

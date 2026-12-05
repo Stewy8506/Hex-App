@@ -875,7 +875,7 @@ fn render_search_row(
                             .py(px(1.5))
                             .rounded(px(99.0))
                             .bg(gpui::Hsla::from(theme.accent_blue()).opacity(0.16))
-                            .text_size(px(10.5))
+                            .text_size(px(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.accent_blue())
                             .child("Draft"),

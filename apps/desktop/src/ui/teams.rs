@@ -567,10 +567,10 @@ impl TeamWorkspace {
             .size_full()
             .overflow_y_scroll()
             .bg(theme.mockup_canvas)
-            .p(px(28.0))
+            .p(theme.space(28.0))
             .flex()
             .flex_col()
-            .gap(px(20.0))
+            .gap(theme.space(20.0))
             .child(self.render_header(theme))
             .child(self.render_setup(theme, &on_action, &on_field));
 
@@ -585,8 +585,8 @@ impl TeamWorkspace {
         }
         if let Some(error) = &self.error {
             content = content.child(
-                div().p(px(12.0)).rounded(px(10.0)).border_1().border_color(theme.rose_fg())
-                    .text_color(theme.rose_fg()).text_size(px(13.0)).child(error.clone()),
+                div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).border_1().border_color(theme.rose_fg())
+                    .text_color(theme.rose_fg()).text_size(theme.font(13.0)).child(error.clone()),
             );
         }
         div().size_full().child(content.child(self.render_activity(theme)))
@@ -609,12 +609,12 @@ impl TeamWorkspace {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .flex_wrap();
         if connected.is_empty() && status.connecting.is_empty() {
             peers = peers.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_muted)
                     .child("No authenticated peer links yet"),
             );
@@ -630,7 +630,7 @@ impl TeamWorkspace {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.0))
+                .gap(theme.space(5.0))
                 .max_w(px(190.0))
                 .child(
                     div()
@@ -647,7 +647,7 @@ impl TeamWorkspace {
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_muted)
                         .overflow_hidden()
                         .text_ellipsis()
@@ -668,7 +668,7 @@ impl TeamWorkspace {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.0))
+                .gap(theme.space(5.0))
                 .max_w(px(190.0))
                 .child(
                     div()
@@ -679,7 +679,7 @@ impl TeamWorkspace {
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .overflow_hidden()
                         .text_ellipsis()
@@ -694,12 +694,12 @@ impl TeamWorkspace {
                 .w_full()
                 .flex_none()
                 .min_h(px(44.0))
-                .px(px(20.0))
-                .py(px(8.0))
+                .px(theme.space(20.0))
+                .py(theme.space(8.0))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(10.0))
+                .gap(theme.space(10.0))
                 .border_b_1()
                 .border_color(theme.mockup_border)
                 .bg(theme.mockup_surface)
@@ -711,7 +711,7 @@ impl TeamWorkspace {
                 .child(
                     div()
                         .max_w(px(210.0))
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.mockup_text)
                         .overflow_hidden()
@@ -744,7 +744,7 @@ impl TeamWorkspace {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.accent_blue)
                         .child("Open Teams"),
                 ),
@@ -752,12 +752,12 @@ impl TeamWorkspace {
     }
 
     fn render_header(&self, theme: &HermesTheme) -> Div {
-        div().flex().flex_col().gap(px(6.0))
-            .child(div().flex().items_center().gap(px(10.0))
-                .child(div().text_color(theme.accent_blue).child(icon_svg("team", 22.0)))
-                .child(div().text_size(px(24.0)).font_weight(FontWeight::SEMIBOLD)
+        div().flex().flex_col().gap(theme.space(6.0))
+            .child(div().flex().items_center().gap(theme.space(10.0))
+                .child(div().text_color(theme.accent_blue).child(icon_svg("team", 16.0)))
+                .child(div().text_size(theme.font(24.0)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text).child("Teams")))
-            .child(div().text_size(px(13.0)).text_color(theme.mockup_text_muted)
+            .child(div().text_size(theme.font(13.0)).text_color(theme.mockup_text_muted)
                 .child("Peer-executed turns, sequenced by a rotating Coordinator. Source and credentials stay on each device."))
     }
 
@@ -767,12 +767,12 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        let fields = div().flex().flex_row().gap(px(12.0))
+        let fields = div().flex().flex_row().gap(theme.space(12.0))
             .child(self.render_field(theme, SetupField::Team, "Team ID", "team_…", on_field))
             .child(self.render_field(theme, SetupField::Session, "Project session ID", "proj_…", on_field));
-        div().p(px(16.0)).rounded(px(14.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(12.0))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().p(theme.space(16.0)).rounded(px(crate::theme::RadiusTokens::PANEL)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(12.0))
+            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text).child("Project session"))
             .child(fields)
             .child(div().flex().justify_end()
@@ -789,8 +789,8 @@ impl TeamWorkspace {
         on_field: &TeamFieldHandler,
     ) -> Div {
         let coordinator = status.mode == "TEAM_PRIMARY_HOST";
-        div().flex().flex_col().gap(px(14.0))
-            .child(div().flex().flex_row().items_center().gap(px(8.0)).flex_wrap()
+        div().flex().flex_col().gap(theme.space(14.0))
+            .child(div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
                 .child(self.chip(if coordinator { "Coordinator" } else { "Replica" }, theme.accent_blue, theme))
                 .child(self.chip(&format!("Epoch {}", status.host_epoch), theme.mockup_text_muted, theme))
                 .child(self.chip(&format!("Turn {} / {}", status.applied_turn_seq, status.committed_turn_seq), theme.mockup_text_muted, theme))
@@ -799,22 +799,22 @@ impl TeamWorkspace {
                 .when(status.approvals.as_ref().is_some_and(|approvals| !approvals.incoming.is_empty()), |pending| {
                     pending.child(self.chip(&format!("{} approvals", status.approvals.as_ref().map_or(0, |approvals| approvals.incoming.len())), theme.warning_amber(), theme))
                 })
-            .child(div().flex().flex_row().gap(px(8.0)).flex_wrap()
+            .child(div().flex().flex_row().gap(theme.space(8.0)).flex_wrap()
                 .child(Self::action_button(on_action, TeamAction::Refresh, "Refresh", ButtonTone::Neutral, !self.busy, theme))
                 .child(Self::action_button(on_action, TeamAction::Flush, "Flush turns", ButtonTone::Neutral, status.running && !self.busy, theme))
                 .child(Self::action_button(on_action, TeamAction::Stop, "Stop", ButtonTone::Destructive, status.running && !self.busy, theme)))
             .child(self.render_approvals(status, theme, on_action))
-            .child(div().text_size(px(11.0)).text_color(theme.mockup_text_dim)
+            .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
                 .child(format!("Session {} · Coordinator {}", status.project_session_id,
                     status.primary_device_record_id.as_deref().unwrap_or("electing"))))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(theme.font(14.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
                             .child("Peers & transport"),
@@ -822,10 +822,10 @@ impl TeamWorkspace {
                     .when(status.peers.is_empty(), |empty| {
                         empty.child(
                             div()
-                                .p(px(14.0))
-                                .rounded(px(10.0))
+                                .p(theme.space(14.0))
+                                .rounded(px(crate::theme::RadiusTokens::ROW))
                                 .bg(theme.mockup_surface)
-                                .text_size(px(13.0))
+                                .text_size(theme.font(13.0))
                                 .text_color(theme.mockup_text_muted)
                                 .child("No authenticated peer links yet. Eligible online peers connect automatically."),
                         )
@@ -833,20 +833,20 @@ impl TeamWorkspace {
                     .children(status.peers.iter().map(|peer| {
                         let transport = peer.transport.as_deref().unwrap_or("connecting");
                         div()
-                            .p(px(12.0))
-                            .rounded(px(10.0))
+                            .p(theme.space(12.0))
+                            .rounded(px(crate::theme::RadiusTokens::ROW))
                             .bg(theme.mockup_surface)
                             .border_1()
                             .border_color(theme.mockup_border)
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
+                            .gap(theme.space(8.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(theme.space(10.0))
                                     .child(
                                         div()
                                             .size(px(8.0))
@@ -859,10 +859,10 @@ impl TeamWorkspace {
                                             .min_w_0()
                                             .flex()
                                             .flex_col()
-                                            .gap(px(2.0))
+                                            .gap(theme.space(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(13.0))
+                                                    .text_size(theme.font(13.0))
                                                     .text_color(theme.mockup_text)
                                                     .overflow_hidden()
                                                     .text_ellipsis()
@@ -870,7 +870,7 @@ impl TeamWorkspace {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.0))
+                                                    .text_size(theme.font(11.0))
                                                     .text_color(theme.mockup_text_muted)
                                                     .child(format!(
                                                         "{} · {} pending",
@@ -893,7 +893,7 @@ impl TeamWorkspace {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .gap(px(8.0))
+                                    .gap(theme.space(8.0))
                                     .flex_wrap()
                                     .child(self.chip(
                                         &format!("{} scopes", peer.pending_scopes),
@@ -946,11 +946,11 @@ impl TeamWorkspace {
                             )
                     }))
             )
-            .child(div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-                .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
-                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM)
+            .child(div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+                .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
+                .child(div().text_size(theme.font(13.0)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text).child("Manual peer connection"))
-                .child(div().flex().flex_row().gap(px(12.0)).flex_wrap()
+                .child(div().flex().flex_row().gap(theme.space(12.0)).flex_wrap()
                     .child(self.render_field(theme, SetupField::Peer, "Peer device ID", "dev_…", on_field))
                     .child(self.render_field(theme, SetupField::Transport, "Transport", "auto · webrtc · relay", on_field)))
                 .child(div().flex().justify_end()
@@ -974,34 +974,34 @@ impl TeamWorkspace {
             return div();
         };
         let eligible = matches!(approvals.local_role.as_str(), "owner" | "admin" | "developer");
-        div().flex().flex_col().gap(px(8.0))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().flex().flex_col().gap(theme.space(8.0))
+            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text).child("Peer approvals"))
             .when(approvals.incoming.is_empty(), |empty| {
-                empty.child(div().text_size(px(12.0)).text_color(theme.mockup_text_muted)
+                empty.child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text_muted)
                     .child("No peer is waiting for a signed decision."))
             })
             .children(approvals.incoming.iter().map(|request| {
-                div().p(px(12.0)).rounded(px(10.0)).bg(theme.mockup_surface)
-                    .border_1().border_color(theme.mockup_border).flex().flex_col().gap(px(6.0))
-                    .child(div().flex().flex_row().items_center().flex_wrap().gap(px(8.0))
+                div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface)
+                    .border_1().border_color(theme.mockup_border).flex().flex_col().gap(theme.space(6.0))
+                    .child(div().flex().flex_row().items_center().flex_wrap().gap(theme.space(8.0))
                         .child(self.chip(&request.risk_class, theme.warning_amber(), theme))
-                        .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM)
+                        .child(div().text_size(theme.font(13.0)).font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text).child(request.tool_name.clone())))
-                    .child(div().text_size(px(12.0)).text_color(theme.mockup_text).child(request.summary.clone()))
-                    .child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                    .child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text).child(request.summary.clone()))
+                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                         .child(format!("{} · task {} · epoch {} · expires {}", request.author_device_record_id,
                             request.task_id, request.host_epoch, request.expires_at)))
-                    .child(div().text_size(px(10.0)).text_color(theme.mockup_text_dim)
+                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
                         .child(format!("Exact arguments SHA-256: {}", request.args_sha256)))
-                    .child(div().flex().justify_end().gap(px(8.0))
+                    .child(div().flex().justify_end().gap(theme.space(8.0))
                         .child(Self::action_button(on_action, TeamAction::Deny(request.request_id.clone()),
                             "Deny", ButtonTone::Destructive, eligible && status.running && !self.busy, theme))
                         .child(Self::action_button(on_action, TeamAction::Approve(request.request_id.clone()),
                             "Approve exact invocation", ButtonTone::Accent, eligible && status.running && !self.busy, theme)))
             }))
             .when(!approvals.outgoing.is_empty(), |outgoing| {
-                outgoing.child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                outgoing.child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                     .child(format!("{} local approval{} waiting for a peer.", approvals.outgoing.len(),
                         if approvals.outgoing.len() == 1 { "" } else { "s" })))
             })
@@ -1014,13 +1014,13 @@ impl TeamWorkspace {
         on_field: &TeamFieldHandler,
     ) -> Div {
         let Some(fastlane) = self.fastlane() else {
-            return div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface)
-                .text_size(px(13.0)).text_color(theme.mockup_text_muted)
+            return div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface)
+                .text_size(theme.font(13.0)).text_color(theme.mockup_text_muted)
                 .child("Fast-lane state is unavailable. Refresh the session to load signed peer activity.");
         };
-        let mut content = div().flex().flex_col().gap(px(16.0))
+        let mut content = div().flex().flex_col().gap(theme.space(16.0))
             .child(div().flex().flex_row().items_center().justify_between()
-                .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD)
+                .child(div().text_size(theme.font(16.0)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text).child("Live collaboration"))
                 .child(Self::action_button(on_action, TeamAction::ToggleBlackboard,
                     if self.blackboard_open { "Hide blackboard" } else { "Open blackboard" },
@@ -1028,11 +1028,11 @@ impl TeamWorkspace {
             .when(fastlane.store.corrupt, |warning| {
                 warning.child(
                     div()
-                        .p(px(12.0))
-                        .rounded(px(8.0))
+                        .p(theme.space(12.0))
+                        .rounded(px(crate::theme::RadiusTokens::ROW))
                         .border_1()
                         .border_color(theme.rose_fg())
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(theme.rose_fg())
                         .child("The local activity journal is corrupt. Existing verified state is shown, but new activity is rejected until the journal is repaired."),
                 )
@@ -1052,12 +1052,12 @@ impl TeamWorkspace {
         }
         if let Some(result) = &self.last_query {
             content = content.child(
-                div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-                    .border_color(theme.mockup_border).flex().flex_col().gap(px(6.0))
-                    .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM)
+                div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+                    .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(6.0))
+                    .child(div().text_size(theme.font(12.0)).font_weight(FontWeight::MEDIUM)
                         .text_color(theme.accent_blue).child(format!("Answer from {}", result.device_record_id)))
-                    .child(div().text_size(px(13.0)).text_color(theme.mockup_text).child(result.answer.clone()))
-                    .child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                    .child(div().text_size(theme.font(13.0)).text_color(theme.mockup_text).child(result.answer.clone()))
+                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                         .child(format!("{} · {}", if result.cached { "cached" } else { "uncached" },
                             if result.shared { "shared" } else { "local only" })))
             );
@@ -1066,19 +1066,19 @@ impl TeamWorkspace {
     }
 
     fn render_peer_states(&self, fastlane: &TeamActivityStatus, theme: &HermesTheme) -> Div {
-        div().flex().flex_col().gap(px(8.0))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().flex().flex_col().gap(theme.space(8.0))
+            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text).child("Peer state"))
-            .when(fastlane.peer_state.is_empty(), |c| c.child(div().text_size(px(12.0))
+            .when(fastlane.peer_state.is_empty(), |c| c.child(div().text_size(theme.font(12.0))
                 .text_color(theme.mockup_text_muted).child("No peer state events in this epoch.")))
             .children(fastlane.peer_state.iter().take(8).map(|event| {
-                div().p(px(10.0)).rounded(px(8.0)).bg(theme.mockup_surface)
-                    .flex().flex_row().items_center().gap(px(10.0))
+                div().p(theme.space(10.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface)
+                    .flex().flex_row().items_center().gap(theme.space(10.0))
                     .child(self.chip(event.data.get("state").and_then(|v| v.as_str()).unwrap_or(&event.kind),
                         theme.accent_blue, theme))
-                    .child(div().flex_1().min_w_0().text_size(px(12.0)).text_color(theme.mockup_text)
+                    .child(div().flex_1().min_w_0().text_size(theme.font(12.0)).text_color(theme.mockup_text)
                         .overflow_hidden().text_ellipsis().child(event.summary.clone()))
-                    .child(div().text_size(px(11.0)).text_color(theme.mockup_text_dim)
+                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
                         .child(event.author_device_record_id.clone()))
             }))
     }
@@ -1087,10 +1087,10 @@ impl TeamWorkspace {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(theme.font(14.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text)
                     .child("Verified activity"),
@@ -1098,27 +1098,27 @@ impl TeamWorkspace {
             .when(fastlane.recent.is_empty(), |empty| {
                 empty.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(theme.mockup_text_muted)
                         .child("No signed fast-lane events in this epoch."),
                 )
             })
             .children(fastlane.recent.iter().take(12).map(|event| {
                 div()
-                    .p(px(10.0))
-                    .rounded(px(8.0))
+                    .p(theme.space(10.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_surface)
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(self.chip(&event.kind, theme.accent_blue, theme))
                     .child(self.chip("signed", theme.sage_fg(), theme))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(theme.mockup_text)
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1126,7 +1126,7 @@ impl TeamWorkspace {
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(event.author_device_record_id.clone()),
                     )
@@ -1140,13 +1140,13 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
     ) -> Div {
         let local_device_id = self.status.as_ref().map(|status| status.local_device_id.as_str());
-        div().flex().flex_col().gap(px(8.0))
-            .child(div().flex().flex_row().items_center().gap(px(8.0))
-                .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().flex().flex_col().gap(theme.space(8.0))
+            .child(div().flex().flex_row().items_center().gap(theme.space(8.0))
+                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text).child("Active scopes"))
                 .child(self.chip(&format!("{} conflicts", fastlane.scope_locks.iter().filter(|lock| lock.conflicts).count()),
                     theme.warning_amber(), theme)))
-            .when(fastlane.scope_locks.is_empty(), |c| c.child(div().text_size(px(12.0))
+            .when(fastlane.scope_locks.is_empty(), |c| c.child(div().text_size(theme.font(12.0))
                 .text_color(theme.mockup_text_muted).child("No active file or symbol claims.")))
             .children(fastlane.scope_locks.iter().map(|lock| self.render_scope(lock, local_device_id, theme, on_action)))
     }
@@ -1162,20 +1162,20 @@ impl TeamWorkspace {
         let task_id = event.data.get("task_id").and_then(|value| value.as_str()).unwrap_or("");
         let claim_id = event.data.get("claim_id").and_then(|value| value.as_str()).unwrap_or("");
         let owned = local_device_id == Some(event.author_device_record_id.as_str());
-        div().p(px(12.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
+        div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
             .border_color(if lock.conflicts { theme.warning_amber() } else { theme.mockup_border })
-            .flex().flex_col().gap(px(6.0))
-            .child(div().flex().flex_row().items_center().gap(px(8.0)).flex_wrap()
+            .flex().flex_col().gap(theme.space(6.0))
+            .child(div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
                 .child(self.chip(if lock.conflicts { "Conflict" } else { "Claimed" },
                     if lock.conflicts { theme.warning_amber() } else { theme.sage_fg() }, theme))
-                .child(div().flex_1().text_size(px(12.0)).text_color(theme.mockup_text)
+                .child(div().flex_1().text_size(theme.font(12.0)).text_color(theme.mockup_text)
                     .child(event.summary.clone()))
-                .child(div().text_size(px(11.0)).text_color(theme.mockup_text_dim)
+                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
                     .child(format!("{} · expires {}", event.author_device_record_id, lock.expires_at))))
-            .child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+            .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                 .child(format!("{}{}", event.paths.join(", "), if event.symbols.is_empty() { String::new() } else { format!(" · {}", event.symbols.join(", ")) })))
             .when(owned && !task_id.is_empty() && !claim_id.is_empty(), |c| c
-                .child(div().flex().flex_row().gap(px(8.0))
+                .child(div().flex().flex_row().gap(theme.space(8.0))
                     .child(Self::action_button(on_action, TeamAction::Renew { task_id: task_id.into(), claim_id: claim_id.into() }, "Renew", ButtonTone::Neutral, !self.busy, theme))
                     .child(Self::action_button(on_action, TeamAction::Release { task_id: task_id.into(), claim_id: claim_id.into() }, "Release", ButtonTone::Neutral, !self.busy, theme))))
     }
@@ -1186,11 +1186,11 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
+            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text).child("Claim a soft scope"))
-            .child(div().flex().flex_row().gap(px(12.0)).flex_wrap()
+            .child(div().flex().flex_row().gap(theme.space(12.0)).flex_wrap()
                 .child(self.render_field(theme, SetupField::Task, "Task ID", "task_…", on_field))
                 .child(self.render_field(theme, SetupField::Ttl, "TTL seconds", "120", on_field))
                 .child(self.render_field(theme, SetupField::ClaimId, "Claim ID (optional)", "reuse to renew", on_field)))
@@ -1208,9 +1208,9 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
+            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text).child("Ask a peer"))
             .child(self.render_field(theme, SetupField::Peer, "Peer device ID", "dev_…", on_field))
             .child(self.render_field(theme, SetupField::Question, "Question", "Which interface is canonical?", on_field))
@@ -1225,28 +1225,28 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
-            .child(div().flex().flex_row().items_center().gap(px(8.0))
-                .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
+            .child(div().flex().flex_row().items_center().gap(theme.space(8.0))
+                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text).child("Shared task queue"))
                 .child(self.chip(&format!("{} open", self.task_queue.len()), theme.accent_blue, theme)))
             .when(self.task_queue.is_empty(), |empty| {
-                empty.child(div().text_size(px(12.0)).text_color(theme.mockup_text_muted)
+                empty.child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text_muted)
                     .child("No open offers. Refresh the session to load the signed queue."))
             })
             .children(self.task_queue.iter().map(|offer| self.render_offer(offer, theme, on_action)))
             .when_some(self.last_claim.as_ref(), |c, claim| {
-                c.child(div().p(px(10.0)).rounded(px(8.0)).border_1()
-                    .border_color(theme.sage_fg()).text_size(px(12.0)).text_color(theme.mockup_text)
+                c.child(div().p(theme.space(10.0)).rounded(px(crate::theme::RadiusTokens::ROW)).border_1()
+                    .border_color(theme.sage_fg()).text_size(theme.font(12.0)).text_color(theme.mockup_text)
                     .child(format!("Claimed {} ({}) by {} — offered by {}", claim.task_id, claim.claim_id,
                         if claim.claimed_by.is_empty() { "you" } else { &claim.claimed_by },
                         if claim.offered_by.is_empty() { "unknown" } else { &claim.offered_by })))
             })
-            .child(div().flex().flex_col().gap(px(6.0))
-                .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM)
+            .child(div().flex().flex_col().gap(theme.space(6.0))
+                .child(div().text_size(theme.font(13.0)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text).child("Offer a task"))
-                .child(div().flex().flex_row().gap(px(12.0)).flex_wrap()
+                .child(div().flex().flex_row().gap(theme.space(12.0)).flex_wrap()
                     .child(self.render_field(theme, SetupField::Task, "Task ID", "task_…", on_field))
                     .child(self.render_field(theme, SetupField::Goal, "Goal", "Rewrite the parser", on_field)))
                 .child(div().flex().justify_end()
@@ -1269,15 +1269,15 @@ impl TeamWorkspace {
         } else {
             format!("{} · {}", offer.paths.join(", "), offer.symbols.join(", "))
         };
-        div().p(px(12.0)).rounded(px(8.0)).border_1().border_color(theme.mockup_border)
-            .flex().flex_col().gap(px(6.0))
-            .child(div().flex().flex_row().items_center().gap(px(8.0)).flex_wrap()
+        div().p(theme.space(12.0)).rounded(px(crate::theme::RadiusTokens::ROW)).border_1().border_color(theme.mockup_border)
+            .flex().flex_col().gap(theme.space(6.0))
+            .child(div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
                 .child(self.chip(&offer.data.task_id, theme.accent_blue, theme))
-                .child(div().flex_1().min_w_0().text_size(px(12.0)).text_color(theme.mockup_text)
+                .child(div().flex_1().min_w_0().text_size(theme.font(12.0)).text_color(theme.mockup_text)
                     .overflow_hidden().text_ellipsis().child(offer.data.goal.clone()))
-                .child(div().text_size(px(11.0)).text_color(theme.mockup_text_dim)
+                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
                     .child(offer.author_device_record_id.clone())))
-            .when(!scope.is_empty(), |c| c.child(div().text_size(px(11.0))
+            .when(!scope.is_empty(), |c| c.child(div().text_size(theme.font(11.0))
                 .text_color(theme.mockup_text_muted).child(scope)))
             .child(div().flex().justify_end()
                 .child(Self::action_button(on_action,
@@ -1294,19 +1294,19 @@ impl TeamWorkspace {
         let vault = self.vault.as_ref();
         let stored = vault.map(|vault| vault.providers.clone()).unwrap_or_default();
         let keychain = vault.map(|vault| vault.keychain_available).unwrap_or(false);
-        div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
-            .child(div().flex().flex_row().items_center().gap(px(8.0)).flex_wrap()
-                .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
+            .child(div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
+                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text).child("Provider key vault"))
                 .child(self.chip(if keychain { "Keychain ready" } else { "Keychain unavailable" },
                     if keychain { theme.sage_fg() } else { theme.warning_amber() }, theme))
                 .child(self.chip(&format!("{} keys", stored.len()), theme.accent_blue, theme)))
-            .child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+            .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                 .child("Provider keys stay in the OS keychain and move directly between devices over the encrypted peer session — never through the backend."))
-            .when(!stored.is_empty(), |c| c.child(div().flex().flex_row().gap(px(6.0)).flex_wrap()
+            .when(!stored.is_empty(), |c| c.child(div().flex().flex_row().gap(theme.space(6.0)).flex_wrap()
                 .children(stored.iter().map(|provider| {
-                    div().flex().flex_row().items_center().gap(px(4.0))
+                    div().flex().flex_row().items_center().gap(theme.space(4.0))
                         .child(self.chip(provider, theme.accent_blue, theme))
                         .child(Self::action_button(on_action, TeamAction::VaultActivate(provider.clone()),
                             "Activate", ButtonTone::Neutral, !self.busy && keychain, theme))
@@ -1315,7 +1315,7 @@ impl TeamWorkspace {
                 "Providers (comma separated)", "anthropic, openai", on_field))
             .child(self.render_peers_vault(theme, on_action))
             .when_some(self.last_transfer.as_ref(), |c, transfer| {
-                c.child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                c.child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                     .child(if transfer.pushed.is_empty() {
                         format!("Pulled {} from {}.", transfer.imported.join(", "), transfer.peer_device_record_id)
                     } else {
@@ -1323,7 +1323,7 @@ impl TeamWorkspace {
                     }))
             })
             .when_some(self.last_conflicts.as_ref(), |c, report| {
-                c.child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                c.child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                     .child(if !report.checked {
                         format!("Conflict check skipped: {}", report.reason.as_deref().unwrap_or("jj is unavailable"))
                     } else if report.reported.is_empty() {
@@ -1341,14 +1341,14 @@ impl TeamWorkspace {
 
     fn render_peers_vault(&self, theme: &HermesTheme, on_action: &TeamActionHandler) -> Div {
         let Some(status) = self.live_status() else {
-            return div().text_size(px(12.0)).text_color(theme.mockup_text_muted)
+            return div().text_size(theme.font(12.0)).text_color(theme.mockup_text_muted)
                 .child("Start the runtime to transfer keys with enrolled peers.");
         };
-        div().flex().flex_col().gap(px(6.0))
+        div().flex().flex_col().gap(theme.space(6.0))
             .children(status.peers.iter().filter(|peer| !peer.closed).map(|peer| {
                 let ready = self.can_vault_transfer_to(&peer.device_record_id);
-                div().flex().flex_row().items_center().gap(px(8.0)).flex_wrap()
-                    .child(div().text_size(px(12.0)).text_color(theme.mockup_text)
+                div().flex().flex_row().items_center().gap(theme.space(8.0)).flex_wrap()
+                    .child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text)
                         .child(peer.device_record_id.clone()))
                     .child(div().flex_1())
                     .child(Self::action_button(on_action,
@@ -1361,14 +1361,14 @@ impl TeamWorkspace {
     }
 
     fn render_blackboard(&self, fastlane: &TeamActivityStatus, theme: &HermesTheme) -> Div {
-        div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(8.0))
+        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(8.0))
             .child(div().flex().flex_row().items_center().justify_between()
-                .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text).child("Blackboard"))
-                .child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                     .child(format!("{} journal events", fastlane.store.journal_events))))
-            .when(fastlane.blackboard.is_empty(), |c| c.child(div().text_size(px(12.0))
+            .when(fastlane.blackboard.is_empty(), |c| c.child(div().text_size(theme.font(12.0))
                 .text_color(theme.mockup_text_muted).child("No notes, contract changes, or cached answers yet.")))
             .children(fastlane.blackboard.iter().take(20).map(|event| self.render_blackboard_event(event, theme)))
     }
@@ -1394,16 +1394,16 @@ impl TeamWorkspace {
         } else {
             event.summary.clone()
         };
-        div().p(px(10.0)).rounded(px(8.0)).bg(theme.mockup_sidebar)
-            .flex().flex_col().gap(px(4.0))
-            .child(div().flex().flex_row().items_center().gap(px(8.0))
+        div().p(theme.space(10.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_sidebar)
+            .flex().flex_col().gap(theme.space(4.0))
+            .child(div().flex().flex_row().items_center().gap(theme.space(8.0))
                 .child(self.chip(event.kind.as_str(), if pinned { theme.warning_amber() } else { theme.accent_blue }, theme))
                 .when(pinned, |c| c.child(self.chip("Pinned", theme.warning_amber(), theme)))
-                .child(div().flex_1().text_size(px(11.0)).text_color(theme.mockup_text_dim)
+                .child(div().flex_1().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim)
                     .child(event.author_device_record_id.clone())))
-            .child(div().text_size(px(12.0)).text_color(theme.mockup_text).child(detail))
+            .child(div().text_size(theme.font(12.0)).text_color(theme.mockup_text).child(detail))
             .when(!event.paths.is_empty() || !event.symbols.is_empty(), |c| c.child(
-                div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                     .child(format!("{}{}", event.paths.join(", "), if event.symbols.is_empty() { String::new() } else { format!(" · {}", event.symbols.join(", ")) }))))
     }
 
@@ -1413,9 +1413,9 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
+            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text).child("Publish a blackboard note"))
             .child(self.render_field(theme, SetupField::Note, "Note", "Architectural invariant or coordination note", on_field))
             .child(div().flex().flex_row().items_center().justify_between()
@@ -1431,11 +1431,11 @@ impl TeamWorkspace {
         on_action: &TeamActionHandler,
         on_field: &TeamFieldHandler,
     ) -> Div {
-        div().p(px(14.0)).rounded(px(10.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+        div().p(theme.space(14.0)).rounded(px(crate::theme::RadiusTokens::ROW)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
+            .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text).child("Publish a contract change"))
-            .child(div().flex().flex_row().gap(px(12.0)).flex_wrap()
+            .child(div().flex().flex_row().gap(theme.space(12.0)).flex_wrap()
                 .child(self.render_field(theme, SetupField::ContractPath, "Path", "src/api.rs", on_field))
                 .child(self.render_field(theme, SetupField::ContractSymbol, "Public symbol", "run", on_field)))
             .child(self.render_field(theme, SetupField::ContractBefore, "Before", "Previous signature", on_field))
@@ -1446,25 +1446,25 @@ impl TeamWorkspace {
     }
 
     fn render_activity(&self, theme: &HermesTheme) -> Div {
-        div().p(px(16.0)).rounded(px(14.0)).bg(theme.mockup_surface).border_1()
-            .border_color(theme.mockup_border).flex().flex_col().gap(px(10.0))
+        div().p(theme.space(16.0)).rounded(px(crate::theme::RadiusTokens::PANEL)).bg(theme.mockup_surface).border_1()
+            .border_color(theme.mockup_border).flex().flex_col().gap(theme.space(10.0))
             .child(div().flex().flex_row().items_center().justify_between()
-                .child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM)
+                .child(div().text_size(theme.font(14.0)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text).child("Live activity"))
-                .child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted).child("Verified runtime events")))
-            .when(self.activity.is_empty(), |c| c.child(div().text_size(px(13.0))
+                .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted).child("Verified runtime events")))
+            .when(self.activity.is_empty(), |c| c.child(div().text_size(theme.font(13.0))
                 .text_color(theme.mockup_text_muted).child("No team events in this desktop session yet.")))
             .children(self.activity.iter().take(12).map(|event| {
                 let warning = event.kind == "team/runtime_error";
-                div().flex().flex_row().items_center().gap(px(10.0)).py(px(6.0))
+                div().flex().flex_row().items_center().gap(theme.space(10.0)).py(theme.space(6.0))
                     .border_b_1().border_color(theme.mockup_border)
                     .child(div().size(px(6.0)).rounded_full().bg(if warning { theme.rose_fg() } else { theme.accent_blue }))
-                    .child(div().flex_1().text_size(px(12.0)).text_color(theme.mockup_text)
+                    .child(div().flex_1().text_size(theme.font(12.0)).text_color(theme.mockup_text)
                         .child(event.kind.clone()))
                     .when(event.activity_kind.is_some(), |c| c.child(self.chip(event.activity_kind.as_deref().unwrap_or(""), theme.accent_blue, theme)))
                     .when(event.relayed == Some(true), |c| c.child(self.chip("relayed", theme.mockup_text_muted, theme)))
                     .when(event.duplicate == Some(true), |c| c.child(self.chip("duplicate", theme.warning_amber(), theme)))
-                    .child(div().text_size(px(11.0)).text_color(theme.mockup_text_muted)
+                    .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_muted)
                         .child(event.turn_seq.map(|seq| format!("turn {seq}")).unwrap_or_else(||
                             event.host_epoch.map(|epoch| format!("epoch {epoch}")).unwrap_or_default())))
             }))
@@ -1498,8 +1498,8 @@ impl TeamWorkspace {
     }
 
     fn chip(&self, label: &str, color: Rgba, theme: &HermesTheme) -> Div {
-        div().px(px(8.0)).py(px(4.0)).rounded(px(6.0)).bg(theme.mockup_chip)
-            .text_size(px(11.0)).text_color(color).child(label.to_string())
+        div().px(theme.space(8.0)).py(theme.space(4.0)).rounded(px(crate::theme::RadiusTokens::CONTROL)).bg(theme.mockup_chip)
+            .text_size(theme.font(11.0)).text_color(color).child(label.to_string())
     }
 }
 

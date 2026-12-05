@@ -2403,7 +2403,7 @@ impl AssistantMessageView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(crate::ui::icon_svg("x", 10.5).text_color(theme.rose_fg()))
+                .child(crate::ui::icon_svg("x", 12.0).text_color(theme.rose_fg()))
                 .into_any_element()
         } else {
             div()
@@ -2413,7 +2413,7 @@ impl AssistantMessageView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(crate::ui::icon_svg("check", 10.5).text_color(theme.sage_fg()))
+                .child(crate::ui::icon_svg("check", 12.0).text_color(theme.sage_fg()))
                 .into_any_element()
         };
 

@@ -543,7 +543,7 @@ impl CloudTasksView {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(div().text_color(theme.accent_blue).child(icon_svg("bolt", 22.0)))
+                    .child(div().text_color(theme.accent_blue).child(icon_svg("bolt", 16.0)))
                     .child(
                         div()
                             .text_size(px(24.0))

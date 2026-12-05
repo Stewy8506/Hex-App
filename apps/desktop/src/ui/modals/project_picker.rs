@@ -250,7 +250,7 @@ impl ProjectPickerModal {
                     .py_0p5()
                     .rounded(px(4.0))
                     .bg(theme.mockup_pill)
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child("Esc"),
@@ -370,7 +370,7 @@ fn render_section_header(title: &'static str, theme: &HermesTheme) -> Div {
         .flex()
         .items_center()
         .px_3()
-        .text_size(px(10.0))
+        .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.mockup_text_dim)
         .child(title)
@@ -417,7 +417,7 @@ fn render_new_project_row(
                 .items_center()
                 .gap_2p5()
                 .min_w_0()
-                .child(icon_svg("plus", 15.0).text_color(theme.accent_blue()))
+                .child(icon_svg("plus", 14.0).text_color(theme.accent_blue()))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -476,7 +476,7 @@ fn render_project_row(
                 .min_w_0()
                 .flex_1()
                 .child(
-                    icon_svg(if project.is_cloud { "cloud" } else { "folder" }, 15.0)
+                    icon_svg(if project.is_cloud { "cloud" } else { "folder" }, 14.0)
                         .text_color(if selected || project.active {
                             theme.accent_blue()
                         } else {
@@ -550,7 +550,7 @@ fn render_open_folder_row(
                 .items_center()
                 .gap_2p5()
                 .min_w_0()
-                .child(icon_svg("folder", 15.0).text_color(theme.mockup_text_dim))
+                .child(icon_svg("folder", 14.0).text_color(theme.mockup_text_dim))
                 .child(
                     div()
                         .text_size(px(13.0))

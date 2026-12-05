@@ -442,6 +442,7 @@ impl ChangesModal {
 
         div()
             .w(px(880.0))
+            .max_w_full()
             .flex()
             .flex_col()
             .bg(theme.mockup_surface)
@@ -599,7 +600,8 @@ impl ChangesModal {
 
         div()
             .w_full()
-            .h(px(BODY_HEIGHT))
+            .h(px(320.0))
+            .max_h(px(BODY_HEIGHT))
             .flex()
             .flex_row()
             .child(left)
@@ -610,7 +612,8 @@ impl ChangesModal {
 fn centered_note(theme: &HermesTheme, text: &str) -> Div {
     div()
         .w_full()
-        .h(px(BODY_HEIGHT))
+        .min_h(px(200.0))
+        .max_h(px(BODY_HEIGHT))
         .flex()
         .items_center()
         .justify_center()
@@ -670,7 +673,7 @@ fn render_file_row(
             )
         })
         .child(if included {
-            icon_svg("check", 10.0).text_color(theme.accent_blue()).into_any_element()
+            icon_svg("check", 12.0).text_color(theme.accent_blue()).into_any_element()
         } else {
             div().into_any_element()
         });

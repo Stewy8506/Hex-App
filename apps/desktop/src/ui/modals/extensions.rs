@@ -1858,11 +1858,11 @@ impl ExtensionsModal {
             .w_full()
             .min_w_0()
             .h(px(52.0))
-            .px(px(28.0))
+            .px(theme.space(28.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(14.0))
+            .gap(theme.space(14.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .child(
@@ -1870,7 +1870,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(20.0))
+                    .gap(theme.space(20.0))
                     .h_full()
                     .flex_none()
                     .children(ExtensionsTab::ALL.into_iter().map(|tab| {
@@ -1908,7 +1908,7 @@ impl ExtensionsModal {
                             })
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(theme.font(13.0))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -1924,7 +1924,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .min_w_0()
                     .child(icon_button(
                         theme,
@@ -1942,8 +1942,8 @@ impl ExtensionsModal {
                             .w(px(220.0))
                             .min_w(px(120.0))
                             .h(px(32.0))
-                            .px(px(10.0))
-                            .rounded(px(8.0))
+                            .px(theme.space(10.0))
+                            .rounded(px(crate::theme::RadiusTokens::ROW))
                             .bg(theme.mockup_surface)
                             .border_1()
                             .border_color(if self.searching {
@@ -1954,8 +1954,8 @@ impl ExtensionsModal {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(7.0))
-                            .text_size(px(12.0))
+                            .gap(theme.space(7.0))
+                            .text_size(theme.font(12.0))
                             .cursor_text()
                             .on_click({
                                 let on_action = on_action.clone();
@@ -1968,7 +1968,7 @@ impl ExtensionsModal {
                                     )
                                 }
                             })
-                            .child(icon_svg("search", 13.0).text_color(theme.mockup_text_dim))
+                            .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
                             .child(
                                 div().flex_1().min_w_0().overflow_hidden().child(input_content(
                                     &value,
@@ -1985,7 +1985,7 @@ impl ExtensionsModal {
                                     div()
                                         .id("extensions_search_clear")
                                         .size(px(18.0))
-                                        .rounded(px(4.0))
+                                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -2005,7 +2005,7 @@ impl ExtensionsModal {
                                             }
                                         })
                                         .child(
-                                            icon_svg("x", 10.0)
+                                            icon_svg("x", 12.0)
                                                 .text_color(theme.mockup_text_dim),
                                         ),
                                 )
@@ -2019,8 +2019,8 @@ impl ExtensionsModal {
                                     .id("extensions_installed_toggle")
                                     .debug_selector(|| "extensions_installed_toggle".to_string())
                                     .h(px(32.0))
-                                    .px(px(11.0))
-                                    .rounded(px(8.0))
+                                    .px(theme.space(11.0))
+                                    .rounded(px(crate::theme::RadiusTokens::ROW))
                                     .bg(if self.show_installed {
                                         theme.mockup_seg_active
                                     } else {
@@ -2035,7 +2035,7 @@ impl ExtensionsModal {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(theme.space(6.0))
                                     .flex_none()
                                     .cursor_pointer()
                                     .hover(|style| style.bg(theme.mockup_pill_hover))
@@ -2052,7 +2052,7 @@ impl ExtensionsModal {
                                     })
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(theme.font(12.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if self.show_installed {
                                                 theme.mockup_text_bright
@@ -2063,7 +2063,7 @@ impl ExtensionsModal {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
+                                            .text_size(theme.font(11.5))
                                             .text_color(theme.mockup_text_dim)
                                             .child(self.extensions.len().to_string()),
                                     ),
@@ -2099,31 +2099,31 @@ impl ExtensionsModal {
             .debug_selector(|| "extensions_hero".to_string())
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .pt(px(22.0))
-            .pb(px(14.0))
+            .px(theme.space(28.0))
+            .pt(theme.space(22.0))
+            .pb(theme.space(14.0))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(20.0))
+            .gap(theme.space(20.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(9.0))
+                            .gap(theme.space(9.0))
                             .flex_wrap()
                             .child(
                                 div()
-                                    .text_size(px(22.0))
+                                    .text_size(theme.font(22.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .child("Discover"),
@@ -2139,7 +2139,7 @@ impl ExtensionsModal {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(22.0))
+                                    .text_size(theme.font(22.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.accent_blue())
                                     .child("Hex Extensions"),
@@ -2147,7 +2147,7 @@ impl ExtensionsModal {
                     )
                     .child(
                         div()
-                            .text_size(px(17.5))
+                            .text_size(theme.font(17.5))
                             .line_height(px(23.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
@@ -2161,14 +2161,14 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
-                    .pr(px(8.0))
+                    .gap(theme.space(10.0))
+                    .pr(theme.space(8.0))
                     .child(floating_hero_tile(theme, "hex", 38.0, 0.0, 0.95))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
+                            .gap(theme.space(8.0))
                             .child(floating_hero_tile(theme, "github", 32.0, -4.0, 0.85))
                             .child(floating_hero_tile(theme, "postgres", 30.0, 3.0, 0.78)),
                     )
@@ -2207,12 +2207,12 @@ impl ExtensionsModal {
         div()
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .pt(px(4.0))
-            .pb(px(16.0))
+            .px(theme.space(28.0))
+            .pt(theme.space(4.0))
+            .pb(theme.space(16.0))
             .flex()
             .flex_wrap()
-            .gap(px(7.0))
+            .gap(theme.space(7.0))
             .children(categories.into_iter().map(|category| {
                 let active = self.category == category;
                 div()
@@ -2221,9 +2221,9 @@ impl ExtensionsModal {
                         safe_id(category)
                     )))
                     .debug_selector(move || format!("extensions_category_{}", safe_id(category)))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
+                    .px(theme.space(12.0))
+                    .py(theme.space(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(if active {
                         theme.mockup_seg_active
                     } else {
@@ -2241,7 +2241,7 @@ impl ExtensionsModal {
                         theme.mockup_text_muted
                     })
                     .hover(|style| style.bg(theme.mockup_hover).text_color(theme.mockup_text_bright))
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
@@ -2273,29 +2273,29 @@ impl ExtensionsModal {
             return div();
         }
         div()
-            .px(px(28.0))
-            .pb(px(12.0))
+            .px(theme.space(28.0))
+            .pb(theme.space(12.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Available updates"),
             )
             .children(self.updates.iter().map(|update| {
                 div()
-                    .p(px(12.0))
-                    .rounded(px(9.0))
+                    .p(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_body)
                     .border_1()
                     .border_color(theme.mockup_border)
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(12.0))
-                    .child(div().flex_1().text_size(px(11.5)).child(format!(
+                    .gap(theme.space(12.0))
+                    .child(div().flex_1().text_size(theme.font(11.5)).child(format!(
                         "{} · {} → {}",
                         update.id, update.current_version, update.latest_version
                     )))
@@ -2323,12 +2323,12 @@ impl ExtensionsModal {
             return div()
                 .w_full()
                 .min_w_0()
-                .px(px(28.0))
-                .py(px(48.0))
+                .px(theme.space(28.0))
+                .py(theme.space(48.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .child(render_logo_badge(
                     theme,
                     None,
@@ -2340,7 +2340,7 @@ impl ExtensionsModal {
                 ))
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(theme.font(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if self.busy {
                             "Fetching marketplace extensions…"
@@ -2352,7 +2352,7 @@ impl ExtensionsModal {
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_muted)
                         .child("Explore curated extensions, MCP connectors, and Git sources."),
                 )
@@ -2370,11 +2370,11 @@ impl ExtensionsModal {
         let mut container = div()
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .pb(px(28.0))
+            .px(theme.space(28.0))
+            .pb(theme.space(28.0))
             .flex()
             .flex_col()
-            .gap(px(22.0));
+            .gap(theme.space(22.0));
 
         let query_active = !self.query.trim().is_empty();
         if query_active {
@@ -2481,7 +2481,7 @@ impl ExtensionsModal {
         }
 
         if self.next_cursor.is_some() {
-            container = container.child(div().pt(px(4.0)).flex().justify_center().child(
+            container = container.child(div().pt(theme.space(4.0)).flex().justify_center().child(
                 secondary_button(
                     theme,
                     motion,
@@ -2515,10 +2515,10 @@ impl ExtensionsModal {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(theme.space(10.0))
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(theme.font(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child(title.to_string()),
@@ -2530,7 +2530,7 @@ impl ExtensionsModal {
                 .min_w_0()
                 .flex()
                 .flex_row()
-                .gap(px(14.0))
+                .gap(theme.space(14.0))
                 .items_center();
             for entry in row {
                 row_div = row_div.child(self.render_marketplace_tile(
@@ -2551,11 +2551,11 @@ impl ExtensionsModal {
             let mut footer = div()
                 .id(SharedString::from(toggle_id.clone()))
                 .debug_selector(move || toggle_id)
-                .pt(px(2.0))
+                .pt(theme.space(2.0))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
+                .gap(theme.space(8.0))
                 .cursor_pointer()
                 .on_click({
                     let on_action = on_action.clone();
@@ -2574,7 +2574,7 @@ impl ExtensionsModal {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(3.0))
+                        .gap(theme.space(3.0))
                         .children(hidden.iter().take(3).map(|entry| {
                             render_logo_badge(
                                 theme,
@@ -2593,8 +2593,8 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
-                    .text_size(px(12.0))
+                    .gap(theme.space(4.0))
+                    .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_muted)
                     .hover(|style| style.text_color(theme.mockup_text_bright))
                     .child(if expanded { "View less" } else { "View more" })
@@ -2630,13 +2630,13 @@ impl ExtensionsModal {
             .debug_selector(move || tile_id)
             .flex_1()
             .min_w_0()
-            .p(px(10.0))
-            .rounded(px(10.0))
+            .p(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .hover(|style| style.bg(theme.mockup_row_hover))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.0))
+            .gap(theme.space(12.0))
             .cursor_pointer()
             .on_click({
                 let on_action = on_action.clone();
@@ -2674,7 +2674,7 @@ impl ExtensionsModal {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(theme.space(2.0))
                     .child(
                         div()
                             .w_full()
@@ -2682,11 +2682,11 @@ impl ExtensionsModal {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(theme.space(5.0))
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(px(13.5))
+                                    .text_size(theme.font(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .truncate()
@@ -2697,7 +2697,7 @@ impl ExtensionsModal {
                     .child(
                         div()
                             .w_full()
-                            .text_size(px(11.5))
+                            .text_size(theme.font(11.5))
                             .line_height(px(16.0))
                             .text_color(theme.mockup_text_muted)
                             .line_clamp(1)
@@ -2712,7 +2712,7 @@ impl ExtensionsModal {
                     )))
                     .size(px(28.0))
                     .flex_none()
-                    .rounded(px(7.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2725,7 +2725,7 @@ impl ExtensionsModal {
                     )))
                     .size(px(28.0))
                     .flex_none()
-                    .rounded(px(7.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .border_1()
                     .border_color(theme.mockup_border)
                     .flex()
@@ -2754,7 +2754,7 @@ impl ExtensionsModal {
                             })
                     })
                     .when(self.busy, |btn| btn.opacity(0.45))
-                    .child(icon_svg("plus", 13.0).text_color(theme.mockup_text_muted))
+                    .child(icon_svg("plus", 14.0).text_color(theme.mockup_text_muted))
             } else {
                 div()
                     .id(SharedString::from(format!(
@@ -2763,14 +2763,14 @@ impl ExtensionsModal {
                     )))
                     .size(px(28.0))
                     .flex_none()
-                    .rounded(px(7.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .border_1()
                     .border_color(theme.mockup_border)
                     .opacity(0.35)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon_svg("plus", 13.0).text_color(theme.mockup_text_dim))
+                    .child(icon_svg("plus", 14.0).text_color(theme.mockup_text_dim))
             })
     }
 
@@ -2787,11 +2787,11 @@ impl ExtensionsModal {
             .find(|item| item.id == marketplace_id)
         else {
             return div()
-                .px(px(28.0))
-                .py(px(40.0))
+                .px(theme.space(28.0))
+                .py(theme.space(40.0))
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .child("Marketplace entry is no longer loaded.")
                 .child(secondary_button(
                     theme,
@@ -2815,17 +2815,17 @@ impl ExtensionsModal {
         div()
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .py(px(22.0))
+            .px(theme.space(28.0))
+            .py(theme.space(22.0))
             .flex()
             .flex_col()
-            .gap(px(18.0))
+            .gap(theme.space(18.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(theme.space(12.0))
                     .child(secondary_button(
                         theme,
                         motion,
@@ -2850,16 +2850,16 @@ impl ExtensionsModal {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(theme.space(2.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(theme.space(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(16.0))
+                                            .text_size(theme.font(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.mockup_text_bright)
                                             .truncate()
@@ -2869,7 +2869,7 @@ impl ExtensionsModal {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(theme.font(11.5))
                                     .text_color(theme.mockup_text_dim)
                                     .truncate()
                                     .child(format!(
@@ -2918,7 +2918,7 @@ impl ExtensionsModal {
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme.font(13.0))
                     .line_height(px(19.0))
                     .text_color(theme.mockup_text)
                     .child(entry.description.clone()),
@@ -2926,12 +2926,12 @@ impl ExtensionsModal {
             .when_some(entry.unavailable_reason.clone(), |view, reason| {
                 view.child(
                     div()
-                        .p(px(12.0))
-                        .rounded(px(9.0))
+                        .p(theme.space(12.0))
+                        .rounded(px(crate::theme::RadiusTokens::ROW))
                         .bg(theme.mockup_surface)
                         .border_1()
                         .border_color(theme.mockup_border)
-                        .text_size(px(12.0))
+                        .text_size(theme.font(12.0))
                         .text_color(theme.warning_amber())
                         .child(reason),
                 )
@@ -2972,30 +2972,30 @@ impl ExtensionsModal {
         let header = div()
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .pt(px(20.0))
-            .pb(px(12.0))
+            .px(theme.space(28.0))
+            .pt(theme.space(20.0))
+            .pb(theme.space(12.0))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(theme.space(12.0))
             .flex_wrap()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(theme.space(2.0))
                     .child(
                         div()
-                            .text_size(px(16.0))
+                            .text_size(theme.font(16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
                             .child(format!("Installed Extensions ({})", self.extensions.len())),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(theme.mockup_text_muted)
                             .child("Local and remote extensions stay disabled until approved."),
                     ),
@@ -3005,7 +3005,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(secondary_button(
                         theme,
                         motion,
@@ -3056,12 +3056,12 @@ impl ExtensionsModal {
             return div()
                 .w_full()
                 .min_w_0()
-                .px(px(28.0))
-                .py(px(56.0))
+                .px(theme.space(28.0))
+                .py(theme.space(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .child(render_logo_badge(
                     theme,
                     None,
@@ -3073,23 +3073,23 @@ impl ExtensionsModal {
                 ))
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(theme.font(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("No installed extensions"),
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_muted)
                         .child("Explore Extensions & Connectors in Discover or add a local folder."),
                 )
                 .child(
                     div()
-                        .pt(px(4.0))
+                        .pt(theme.space(4.0))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(theme.space(10.0))
                         .child(primary_button(
                             theme,
                             motion,
@@ -3113,18 +3113,18 @@ impl ExtensionsModal {
         let mut grid = div()
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .pb(px(28.0))
+            .px(theme.space(28.0))
+            .pb(theme.space(28.0))
             .flex()
             .flex_col()
-            .gap(px(12.0));
+            .gap(theme.space(12.0));
         for row in extensions.chunks(columns) {
             let mut cards = div()
                 .w_full()
                 .min_w_0()
                 .flex()
                 .flex_row()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .items_start();
             for extension in row {
                 let selected = extensions
@@ -3158,12 +3158,12 @@ impl ExtensionsModal {
             return div()
                 .w_full()
                 .min_w_0()
-                .px(px(28.0))
-                .py(px(56.0))
+                .px(theme.space(28.0))
+                .py(theme.space(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .child(render_logo_badge(
                     theme,
                     None,
@@ -3175,13 +3175,13 @@ impl ExtensionsModal {
                 ))
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(theme.font(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("No matching skills"),
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_muted)
                         .child("Clear the filter to see all built-in and extension skills."),
                 )
@@ -3206,12 +3206,12 @@ impl ExtensionsModal {
         let mut grid = div()
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .pt(px(20.0))
-            .pb(px(28.0))
+            .px(theme.space(28.0))
+            .pt(theme.space(20.0))
+            .pb(theme.space(28.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(theme.space(12.0))
             .child(
                 div()
                     .flex()
@@ -3220,14 +3220,14 @@ impl ExtensionsModal {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(theme.font(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
                             .child("Skills"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(theme.font(11.5))
                             .text_color(theme.mockup_text_dim)
                             .child(format!(
                                 "{builtin_count} built-in · {extension_skill_count} from extensions"
@@ -3240,7 +3240,7 @@ impl ExtensionsModal {
                 .min_w_0()
                 .flex()
                 .flex_row()
-                .gap(px(14.0))
+                .gap(theme.space(14.0))
                 .items_center();
             for skill in row {
                 cards = cards.child(self.render_skill_card(skill, false, theme, on_action.clone()));
@@ -3280,13 +3280,13 @@ impl ExtensionsModal {
             .debug_selector(|| format!("runtime_skill_card_{}", safe_id(&skill.id)))
             .flex_1()
             .min_w_0()
-            .p(px(10.0))
-            .rounded(px(10.0))
+            .p(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .hover(|style| style.bg(theme.mockup_row_hover))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.0));
+            .gap(theme.space(12.0));
         if let Some(extension_id) = skill.extension_id.clone() {
             card = card.cursor_pointer().on_click(move |event, window, cx| {
                 on_action(
@@ -3313,7 +3313,7 @@ impl ExtensionsModal {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(theme.space(2.0))
                 .child(
                     div()
                         .w_full()
@@ -3321,11 +3321,11 @@ impl ExtensionsModal {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(theme.space(5.0))
                         .child(
                             div()
                                 .min_w_0()
-                                .text_size(px(13.5))
+                                .text_size(theme.font(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.mockup_text_bright)
                                 .truncate()
@@ -3338,7 +3338,7 @@ impl ExtensionsModal {
                 .child(
                     div()
                         .w_full()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .line_height(px(16.0))
                         .text_color(theme.mockup_text_muted)
                         .line_clamp(1)
@@ -3353,7 +3353,7 @@ impl ExtensionsModal {
             div()
                 .size(px(28.0))
                 .flex_none()
-                .rounded(px(7.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -3379,12 +3379,12 @@ impl ExtensionsModal {
             return div()
                 .w_full()
                 .min_w_0()
-                .px(px(28.0))
-                .py(px(56.0))
+                .px(theme.space(28.0))
+                .py(theme.space(56.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(12.0))
+                .gap(theme.space(12.0))
                 .child(render_logo_badge(
                     theme,
                     None,
@@ -3396,13 +3396,13 @@ impl ExtensionsModal {
                 ))
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(theme.font(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("No connectors or tools available"),
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_muted)
                         .child("Connect to a runtime or browse Discover for MCP connectors."),
                 )
@@ -3420,15 +3420,15 @@ impl ExtensionsModal {
         let mut container = div()
             .w_full()
             .min_w_0()
-            .pt(px(20.0))
-            .pb(px(28.0))
+            .pt(theme.space(20.0))
+            .pb(theme.space(28.0))
             .flex()
             .flex_col()
-            .gap(px(22.0));
+            .gap(theme.space(22.0));
 
         if !market_connectors.is_empty() {
             container = container.child(
-                div().w_full().min_w_0().px(px(28.0)).child(
+                div().w_full().min_w_0().px(theme.space(28.0)).child(
                     self.render_marketplace_section(
                         "MCP Connectors",
                         &market_connectors,
@@ -3447,10 +3447,10 @@ impl ExtensionsModal {
             let mut grid = div()
                 .w_full()
                 .min_w_0()
-                .px(px(28.0))
+                .px(theme.space(28.0))
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(theme.space(10.0))
                 .child(
                     div()
                         .flex()
@@ -3459,14 +3459,14 @@ impl ExtensionsModal {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(theme.font(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.mockup_text_bright)
                                 .child("Live Harness Tools"),
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(theme.font(11.5))
                                 .text_color(theme.mockup_text_dim)
                                 .child(format!("{builtin_count} built-in · {mcp_count} MCP")),
                         ),
@@ -3477,7 +3477,7 @@ impl ExtensionsModal {
                     .min_w_0()
                     .flex()
                     .flex_row()
-                    .gap(px(14.0))
+                    .gap(theme.space(14.0))
                     .items_center();
                 for tool in row {
                     cards = cards.child(self.render_tool_card(tool, false, theme));
@@ -3494,8 +3494,8 @@ impl ExtensionsModal {
             container = container
                 .child(
                     div()
-                        .px(px(28.0))
-                        .text_size(px(13.5))
+                        .px(theme.space(28.0))
+                        .text_size(theme.font(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.mockup_text_bright)
                         .child(format!("Installed MCP Extensions ({})", extensions.len())),
@@ -3522,12 +3522,12 @@ impl ExtensionsModal {
         let mut container = div()
             .w_full()
             .min_w_0()
-            .px(px(28.0))
-            .pt(px(20.0))
-            .pb(px(28.0))
+            .px(theme.space(28.0))
+            .pt(theme.space(20.0))
+            .pb(theme.space(28.0))
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(theme.space(14.0))
             .child(
                 div()
                     .w_full()
@@ -3536,22 +3536,22 @@ impl ExtensionsModal {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap(theme.space(12.0))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
+                            .gap(theme.space(3.0))
                             .child(
                                 div()
-                                    .text_size(px(13.5))
+                                    .text_size(theme.font(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .child("Standalone MCP servers"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(theme.font(11.5))
                                     .text_color(theme.mockup_text_dim)
                                     .child(format!(
                                         "{total} configured · {live} live · {tools} tool(s)"
@@ -3570,7 +3570,7 @@ impl ExtensionsModal {
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .line_height(px(16.0))
                     .text_color(theme.mockup_text_muted)
                     .child("Servers listed here come from config.yaml. Extension-owned connectors live in Discover. ENV and header values are stored as plaintext in the config file."),
@@ -3579,12 +3579,12 @@ impl ExtensionsModal {
         if let Some(error) = self.mcp_error.clone() {
             container = container.child(
                 div()
-                    .p(px(12.0))
-                    .rounded(px(9.0))
+                    .p(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_body)
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.rose_fg)
                     .child(error),
             );
@@ -3600,11 +3600,11 @@ impl ExtensionsModal {
                 let filtering = !self.query.trim().is_empty();
                 let mut empty = div()
                     .w_full()
-                    .py(px(40.0))
+                    .py(theme.space(40.0))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(theme.space(10.0))
                     .child(render_logo_badge(
                         theme,
                         None,
@@ -3616,7 +3616,7 @@ impl ExtensionsModal {
                     ))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(theme.font(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.mockup_text_bright)
                             .child(if filtering {
@@ -3627,7 +3627,7 @@ impl ExtensionsModal {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(theme.font(11.5))
                             .text_color(theme.mockup_text_muted)
                             .child(if filtering {
                                 "Clear the search to see the full list."
@@ -3649,23 +3649,23 @@ impl ExtensionsModal {
                 container = container.child(empty);
             }
         } else {
-            let mut rows = div().w_full().min_w_0().flex().flex_col().gap(px(8.0));
+            let mut rows = div().w_full().min_w_0().flex().flex_col().gap(theme.space(8.0));
             for server in servers {
                 rows = rows.child(self.render_mcp_row(server, theme, motion, on_action.clone()));
             }
             container = container.child(rows);
         }
 
-        let mut paths = div().w_full().flex().flex_col().gap(px(2.0)).child(
+        let mut paths = div().w_full().flex().flex_col().gap(theme.space(2.0)).child(
             div()
-                .text_size(px(10.5))
+                .text_size(theme.font(11.0))
                 .text_color(theme.mockup_text_dim)
                 .child(format!("Global config · {}", self.mcp_config_path)),
         );
         if !self.mcp_project_config_path.is_empty() {
             paths = paths.child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(format!("Project config · {}", self.mcp_project_config_path)),
             );
@@ -3801,17 +3801,17 @@ impl ExtensionsModal {
         div()
             .w_full()
             .min_w_0()
-            .p(px(16.0))
-            .rounded(px(12.0))
+            .p(theme.space(16.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_body)
             .border_1()
             .border_color(theme.mockup_border_strong)
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(theme.space(12.0))
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(theme.font(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_bright)
                     .child(title),
@@ -3822,13 +3822,13 @@ impl ExtensionsModal {
                     .flex_row()
                     .flex_wrap()
                     .items_end()
-                    .gap(px(20.0))
+                    .gap(theme.space(20.0))
                     .child(transport_group)
                     .child(scope_group),
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(scope_caption),
             )
@@ -3840,7 +3840,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(primary_button(
                         theme,
                         motion,
@@ -3862,7 +3862,7 @@ impl ExtensionsModal {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(10.5))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(if stdio {
                                 "Saved to config.yaml and registered on the live runtime."
@@ -3902,8 +3902,8 @@ impl ExtensionsModal {
             .debug_selector(|| format!("mcp_server_row_{}", safe_id(&server.id)))
             .w_full()
             .min_w_0()
-            .p(px(12.0))
-            .rounded(px(10.0))
+            .p(theme.space(12.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(if editing {
                 theme.mockup_hover
             } else {
@@ -3917,7 +3917,7 @@ impl ExtensionsModal {
             })
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .child(
                 div()
                     .w_full()
@@ -3925,7 +3925,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(theme.space(10.0))
                     .child(render_logo_badge(
                         theme,
                         None,
@@ -3941,7 +3941,7 @@ impl ExtensionsModal {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(theme.space(2.0))
                             .child(
                                 div()
                                     .w_full()
@@ -3949,12 +3949,12 @@ impl ExtensionsModal {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(theme.space(6.0))
                                     .child(
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(12.5))
+                                            .text_size(theme.font(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.mockup_text_bright)
                                             .child(server.id.clone()),
@@ -3967,7 +3967,7 @@ impl ExtensionsModal {
                                     .w_full()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(10.5))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(target),
                             ),
@@ -3975,7 +3975,7 @@ impl ExtensionsModal {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(10.5))
+                            .text_size(theme.font(11.0))
                             .text_color(if server.error.is_some() {
                                 theme.rose_fg
                             } else if server.registered {
@@ -4003,7 +4003,7 @@ impl ExtensionsModal {
                     .w_full()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.5))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_muted)
                     .child(names),
             );
@@ -4013,7 +4013,7 @@ impl ExtensionsModal {
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(10.5))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.rose_fg)
                     .child(error),
             );
@@ -4026,12 +4026,12 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.rose_fg)
                             .child("Remove this server from config and unregister its tools?"),
                     )
@@ -4061,7 +4061,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(div().flex_1())
                     .child(secondary_button(
                         theme,
@@ -4102,13 +4102,13 @@ impl ExtensionsModal {
             .debug_selector(|| format!("runtime_tool_card_{}", safe_id(&tool.name)))
             .flex_1()
             .min_w_0()
-            .p(px(10.0))
-            .rounded(px(10.0))
+            .p(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .hover(|style| style.bg(theme.mockup_row_hover))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.0))
+            .gap(theme.space(12.0))
             .child(render_logo_badge(
                 theme,
                 None,
@@ -4125,7 +4125,7 @@ impl ExtensionsModal {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(theme.space(2.0))
                     .child(
                         div()
                             .w_full()
@@ -4133,11 +4133,11 @@ impl ExtensionsModal {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(theme.space(5.0))
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(px(13.5))
+                                    .text_size(theme.font(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .truncate()
@@ -4148,7 +4148,7 @@ impl ExtensionsModal {
                     .child(
                         div()
                             .w_full()
-                            .text_size(px(11.5))
+                            .text_size(theme.font(11.5))
                             .line_height(px(16.0))
                             .text_color(theme.mockup_text_muted)
                             .line_clamp(1)
@@ -4163,7 +4163,7 @@ impl ExtensionsModal {
                 div()
                     .size(px(28.0))
                     .flex_none()
-                    .rounded(px(7.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -4189,8 +4189,8 @@ impl ExtensionsModal {
             .flex_1()
             .min_w_0()
             .min_h(px(148.0))
-            .p(px(16.0))
-            .rounded(px(12.0))
+            .p(theme.space(16.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(if highlighted {
                 theme.mockup_hover
             } else {
@@ -4204,7 +4204,7 @@ impl ExtensionsModal {
             })
             .flex()
             .flex_col()
-            .gap(px(11.0))
+            .gap(theme.space(11.0))
             .cursor_pointer()
             .on_click({
                 let on_action = on_action.clone();
@@ -4222,7 +4222,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(11.0))
+                    .gap(theme.space(11.0))
                     .child(extension_avatar(theme, extension))
                     .child(
                         div()
@@ -4230,10 +4230,10 @@ impl ExtensionsModal {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
+                            .gap(theme.space(3.0))
                             .child(
                                 div()
-                                    .text_size(px(13.5))
+                                    .text_size(theme.font(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.mockup_text_bright)
                                     .truncate()
@@ -4241,7 +4241,7 @@ impl ExtensionsModal {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .truncate()
                                     .child(format!(
@@ -4262,12 +4262,12 @@ impl ExtensionsModal {
                                 safe_id(&extension.id)
                             )))
                             .size(px(25.0))
-                            .rounded(px(13.0))
+                            .rounded(px(crate::theme::RadiusTokens::PANEL))
                             .bg(theme.sage_bg())
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon_svg("check", 13.0).text_color(theme.sage_fg()))
+                            .child(icon_svg("check", 14.0).text_color(theme.sage_fg()))
                     } else {
                         div()
                             .id(SharedString::from(format!(
@@ -4275,7 +4275,7 @@ impl ExtensionsModal {
                                 safe_id(&extension.id)
                             )))
                             .size(px(25.0))
-                            .rounded(px(7.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_chip)
                             .border_1()
                             .border_color(theme.mockup_border_strong)
@@ -4293,14 +4293,14 @@ impl ExtensionsModal {
                                 })
                             })
                             .when(self.busy, |view| view.opacity(0.45))
-                            .child(icon_svg("plus", 13.0).text_color(theme.mockup_text_muted))
+                            .child(icon_svg("plus", 14.0).text_color(theme.mockup_text_muted))
                     }),
             )
             .child(
                 div()
                     .h(px(34.0))
                     .overflow_hidden()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_muted)
                     .child(extension.description.clone()),
             )
@@ -4310,11 +4310,11 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(theme.space(7.0))
                     .child(status_chip(theme, &extension.status))
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child(format!(
                                 "{} skills · {} connectors",
@@ -4324,7 +4324,7 @@ impl ExtensionsModal {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(theme.font(11.0))
                             .text_color(if selected {
                                 theme.accent_blue()
                             } else {
@@ -4392,17 +4392,17 @@ impl ExtensionsModal {
             )
         };
         let mut content = div()
-            .px(px(28.0))
-            .py(px(22.0))
+            .px(theme.space(28.0))
+            .py(theme.space(22.0))
             .flex()
             .flex_col()
-            .gap(px(18.0))
+            .gap(theme.space(18.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_start()
-                    .gap(px(16.0))
+                    .gap(theme.space(16.0))
                     .child(extension_avatar(theme, summary))
                     .child(
                         div()
@@ -4410,16 +4410,16 @@ impl ExtensionsModal {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(theme.space(6.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(9.0))
+                                    .gap(theme.space(9.0))
                                     .child(
                                         div()
-                                            .text_size(px(20.0))
+                                            .text_size(theme.font(20.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.mockup_text_bright)
                                             .child(summary.name.clone()),
@@ -4428,13 +4428,13 @@ impl ExtensionsModal {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(theme.font(12.5))
                                     .text_color(theme.mockup_text_muted)
                                     .child(summary.description.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(theme.font(11.0))
                                     .font_family(theme.font_mono()[0].clone())
                                     .text_color(theme.mockup_text_dim)
                                     .child(format!(
@@ -4458,7 +4458,7 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(theme.space(10.0))
                     .child(primary_action)
                     .when(
                         self.confirm_uninstall.as_deref() != Some(summary.id.as_str()),
@@ -4479,23 +4479,23 @@ impl ExtensionsModal {
         if self.confirm_uninstall.as_deref() == Some(summary.id.as_str()) {
             content = content.child(
                 div()
-                    .p(px(14.0))
-                    .rounded(px(10.0))
+                    .p(theme.space(14.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.rose_bg)
                     .border_1()
                     .border_color(theme.rose_fg)
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(theme.space(10.0))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Uninstall this extension?"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(theme.font(11.5))
                             .text_color(theme.mockup_text_muted)
                             .child(
                                 "Its MCP servers stop, skills are disabled, files are quarantined, and keychain credentials are deleted.",
@@ -4505,7 +4505,7 @@ impl ExtensionsModal {
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(8.0))
+                            .gap(theme.space(8.0))
                             .child(danger_button(
                                 theme,
                                 motion,
@@ -4548,16 +4548,16 @@ impl ExtensionsModal {
         let mut section = div()
             .flex()
             .flex_col()
-            .gap(px(9.0))
+            .gap(theme.space(9.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(theme.font(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Declarative themes"),
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(
                         "Themes apply only to native GPUI color tokens. No scripts, HTML, or remote styles are executed.",
@@ -4567,7 +4567,7 @@ impl ExtensionsModal {
         let Some(themes) = themes.filter(|themes| !themes.is_empty()) else {
             return section.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_muted)
                     .child("This extension does not provide themes."),
             );
@@ -4575,7 +4575,7 @@ impl ExtensionsModal {
         if !detail.summary.enabled {
             return section.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_muted)
                     .child("Approve and enable this extension before applying its themes."),
             );
@@ -4603,18 +4603,18 @@ impl ExtensionsModal {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(theme.space(10.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
-                            .child(div().text_size(px(12.0)).child(name.to_string()))
+                            .gap(theme.space(2.0))
+                            .child(div().text_size(theme.font(12.0)).child(name.to_string()))
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(
                                         item.get("description")
@@ -4659,7 +4659,7 @@ impl ExtensionsModal {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(theme.space(12.0))
             .child(info_section(
                 theme,
                 "Skills",
@@ -4710,13 +4710,13 @@ impl ExtensionsModal {
         motion: Option<ModalMotion<'_>>,
         on_action: ExtensionsHandler,
     ) -> Div {
-        let mut section = div().flex().flex_col().gap(px(9.0))
-            .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child("Credentials"))
-            .child(div().text_size(px(11.0)).text_color(theme.mockup_text_dim).child("Stored only in the OS keychain. Values are write-only and cannot be displayed or copied."));
+        let mut section = div().flex().flex_col().gap(theme.space(9.0))
+            .child(div().text_size(theme.font(12.0)).font_weight(FontWeight::SEMIBOLD).child("Credentials"))
+            .child(div().text_size(theme.font(11.0)).text_color(theme.mockup_text_dim).child("Stored only in the OS keychain. Values are write-only and cannot be displayed or copied."));
         if detail.secrets.is_empty() {
             return section.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_muted)
                     .child("This extension does not declare credentials."),
             );
@@ -4726,30 +4726,30 @@ impl ExtensionsModal {
                 draft.key == secret.key && draft.extension_id == detail.summary.id
             });
             let mut row = div()
-                .p(px(12.0))
-                .rounded(px(9.0))
+                .p(theme.space(12.0))
+                .rounded(px(crate::theme::RadiusTokens::ROW))
                 .bg(theme.mockup_body)
                 .border_1()
                 .border_color(theme.mockup_border)
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(theme.space(8.0))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(9.0))
+                        .gap(theme.space(9.0))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(theme.space(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(theme.font(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(if secret.label.is_empty() {
                                             secret.key.clone()
@@ -4759,7 +4759,7 @@ impl ExtensionsModal {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(theme.font(11.0))
                                         .text_color(theme.mockup_text_dim)
                                         .child(format!(
                                             "{} · {}",
@@ -4774,7 +4774,7 @@ impl ExtensionsModal {
                         )
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(theme.font(11.0))
                                 .text_color(if secret.configured {
                                     theme.sage_fg()
                                 } else {
@@ -4806,7 +4806,7 @@ impl ExtensionsModal {
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(8.0))
+                            .gap(theme.space(8.0))
                             .child(primary_button(
                                 theme,
                                 motion,
@@ -4831,7 +4831,7 @@ impl ExtensionsModal {
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(8.0))
+                        .gap(theme.space(8.0))
                         .child(secondary_button(
                             theme,
                             motion,
@@ -4870,17 +4870,17 @@ impl ExtensionsModal {
             return div();
         }
         div()
-            .px(px(28.0))
-            .py(px(10.0))
+            .px(theme.space(28.0))
+            .py(theme.space(10.0))
             .border_t_1()
             .border_color(theme.mockup_border)
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(theme.space(4.0))
             .when_some(self.error.clone(), |view, error| {
                 view.child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .text_color(theme.rose_fg)
                         .child(error),
                 )
@@ -4888,7 +4888,7 @@ impl ExtensionsModal {
             .when_some(self.status.clone(), |view, status| {
                 view.child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .text_color(theme.accent_blue())
                         .child(status),
                 )
@@ -5141,7 +5141,7 @@ fn floating_hero_tile(
 ) -> Div {
     div()
         .size(px(size))
-        .rounded(px(10.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(theme.mockup_surface)
         .border_1()
         .border_color(theme.mockup_border_strong)
@@ -5164,12 +5164,12 @@ fn verified_seal(theme: &HermesTheme) -> Div {
     div()
         .size(px(14.0))
         .flex_none()
-        .rounded(px(7.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(theme.accent_tint_soft())
         .flex()
         .items_center()
         .justify_center()
-        .child(icon_svg("check", 9.0).text_color(theme.accent_blue()))
+        .child(icon_svg("check", 12.0).text_color(theme.accent_blue()))
 }
 
 fn extension_avatar(theme: &HermesTheme, extension: &ExtensionSummary) -> Div {
@@ -5195,11 +5195,11 @@ fn is_mcp_tool(name: &str) -> bool {
 
 fn mcp_chip(theme: &HermesTheme, label: &str, color: Rgba) -> Div {
     div()
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded(px(6.0))
+        .px(theme.space(7.0))
+        .py(theme.space(2.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(theme.subtle_surface_tint())
-        .text_size(px(9.5))
+        .text_size(theme.font(11.0))
         .text_color(color)
         .child(label.to_string())
 }
@@ -5243,8 +5243,8 @@ where
                 .id(SharedString::from(format!("{id_prefix}_{value}")))
                 .debug_selector(move || format!("{id_prefix}_{value}"))
                 .h(px(30.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
+                .px(theme.space(12.0))
+                .rounded(px(crate::theme::RadiusTokens::ROW))
                 .bg(if active {
                     theme.mockup_seg_active
                 } else {
@@ -5259,7 +5259,7 @@ where
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .text_color(if active {
                     theme.mockup_text_bright
                 } else {
@@ -5279,15 +5279,15 @@ where
     div()
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(theme.space(5.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(theme.font(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text_muted)
                 .child(label),
         )
-        .child(div().flex().flex_row().gap(px(6.0)).children(chips))
+        .child(div().flex().flex_row().gap(theme.space(6.0)).children(chips))
 }
 
 fn status_chip(theme: &HermesTheme, status: &str) -> Div {
@@ -5300,42 +5300,42 @@ fn status_chip(theme: &HermesTheme, status: &str) -> Div {
         _ => (status, theme.mockup_text_dim),
     };
     div()
-        .px(px(7.0))
-        .py(px(3.0))
-        .rounded(px(6.0))
+        .px(theme.space(7.0))
+        .py(theme.space(3.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(theme.subtle_surface_tint())
-        .text_size(px(9.5))
+        .text_size(theme.font(11.0))
         .text_color(color)
         .child(label.to_string())
 }
 
 fn info_section(theme: &HermesTheme, title: &str, items: Vec<String>) -> Div {
     div()
-        .p(px(14.0))
-        .rounded(px(10.0))
+        .p(theme.space(14.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(theme.mockup_body)
         .border_1()
         .border_color(theme.mockup_border)
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(theme.space(8.0))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(theme.font(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.to_string()),
         )
         .when(items.is_empty(), |view| {
             view.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(theme.font(11.5))
                     .text_color(theme.mockup_text_dim)
                     .child("None"),
             )
         })
         .children(items.into_iter().map(|item| {
             div()
-                .text_size(px(11.5))
+                .text_size(theme.font(11.5))
                 .text_color(theme.mockup_text_muted)
                 .child(item)
         }))
@@ -5361,7 +5361,7 @@ fn icon_button(
     let button = div()
         .id(SharedString::from(name))
         .size(px(30.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(theme.mockup_chip)
         .border_1()
         .border_color(theme.mockup_border)
@@ -5391,13 +5391,13 @@ fn primary_button(
         .id(SharedString::from(name))
         .debug_selector(|| name.to_string())
         .h(px(34.0))
-        .px(px(14.0))
-        .rounded(px(8.0))
+        .px(theme.space(14.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(theme.accent_blue())
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.5))
+        .text_size(theme.font(11.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.accent_contrast_fg())
         .when(enabled, |view| {
@@ -5423,15 +5423,15 @@ fn secondary_button(
         .id(SharedString::from(name))
         .debug_selector(|| name.to_string())
         .h(px(34.0))
-        .px(px(12.0))
-        .rounded(px(8.0))
+        .px(theme.space(12.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(theme.mockup_chip)
         .border_1()
         .border_color(theme.mockup_border_strong)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.5))
+        .text_size(theme.font(11.5))
         .text_color(theme.mockup_text)
         .when(enabled, |view| {
             view.cursor_pointer()
@@ -5456,15 +5456,15 @@ fn danger_button(
         .id(SharedString::from(name))
         .debug_selector(|| name.to_string())
         .h(px(34.0))
-        .px(px(12.0))
-        .rounded(px(8.0))
+        .px(theme.space(12.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .bg(theme.rose_bg)
         .border_1()
         .border_color(theme.rose_fg)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.5))
+        .text_size(theme.font(11.5))
         .text_color(theme.rose_fg)
         .when(enabled, |view| {
             view.cursor_pointer()

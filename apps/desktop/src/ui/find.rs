@@ -160,7 +160,7 @@ impl ConversationFind {
                     .opacity(0.35)
                     .tooltip(crate::ui::pill::text_tooltip("No matching results"))
             })
-            .child(icon_svg("chevron-up", 11.0).text_color(theme.mockup_text_dim));
+            .child(icon_svg("chevron-up", 12.0).text_color(theme.mockup_text_dim));
 
         let next_btn = div()
             .id("find_next")
@@ -178,7 +178,7 @@ impl ConversationFind {
                     .opacity(0.35)
                     .tooltip(crate::ui::pill::text_tooltip("No matching results"))
             })
-            .child(icon_svg("chevron-down", 11.0).text_color(theme.mockup_text_dim));
+            .child(icon_svg("chevron-down", 12.0).text_color(theme.mockup_text_dim));
 
         div()
             .debug_selector(|| "conversation_find_bar".to_string())
@@ -220,7 +220,7 @@ impl ConversationFind {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .font_family(theme.font_mono()[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child(self.status()),
@@ -228,7 +228,7 @@ impl ConversationFind {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child("Esc closes"),
             )
@@ -252,7 +252,7 @@ impl ConversationFind {
                     .on_click(move |event, window, cx| {
                         close(FindAction::Close, event, window, cx)
                     })
-                    .child(icon_svg("x", 10.0).text_color(theme.mockup_text_dim)),
+                    .child(icon_svg("x", 12.0).text_color(theme.mockup_text_dim)),
             )
     }
 }

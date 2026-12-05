@@ -128,6 +128,28 @@ impl RadiusTokens {
     pub const COMPOSER: f32 = 18.0;
 }
 
+/// Named spacing tokens in logical pixels scaled via [`HermesTheme::space`].
+pub struct SpaceTokens;
+
+impl SpaceTokens {
+    pub const XS: f32 = 4.0;
+    pub const SM: f32 = 6.0;
+    pub const MD: f32 = 8.0;
+    pub const LG: f32 = 10.0;
+    pub const XL: f32 = 12.0;
+    pub const XXL: f32 = 16.0;
+    pub const SECTION: f32 = 24.0;
+}
+
+/// Standardized square SVG stroke icon sizes (12 / 14 / 16 px).
+pub struct IconSizeTokens;
+
+impl IconSizeTokens {
+    pub const SM: f32 = 12.0;
+    pub const MD: f32 = 14.0;
+    pub const LG: f32 = 16.0;
+}
+
 /// Standardized border thicknesses across HEX Desktop:
 /// `1px` default hairline frames, `2px` emphasis/selected/focus outlines.
 pub struct BorderTokens;
@@ -1322,6 +1344,123 @@ mod tests {
             violations.is_empty(),
             "raw rgb(0x/rgba(0x literals found outside theme.rs:\n{}",
             violations.join("\n")
+        );
+    }
+
+    #[test]
+    fn ui_token_ratchet_and_dense_hierarchy_guards() {
+        fn collect_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read ui dir") {
+                let path = entry.expect("ui entry").path();
+                if path.is_dir() {
+                    collect_rs(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut files = Vec::new();
+        collect_rs(&ui_dir, &mut files);
+
+        let mut raw_text_px = 0usize;
+        let mut raw_space_px = 0usize;
+        let mut raw_rounded_px = 0usize;
+        let mut tiny_labels = Vec::new();
+        let mut non_standard_icons = Vec::new();
+
+        for path in files {
+            let text = std::fs::read_to_string(&path).expect("read ui source");
+            let prod = text.split("#[cfg(test)]").next().unwrap_or("");
+            for (idx, line) in prod.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                if let Some(pos) = trimmed.find(".text_size(px(") {
+                    let after = &trimmed[pos + ".text_size(px(".len()..];
+                    if let Some(end) = after.find(')') {
+                        let inner = &after[..end];
+                        if inner.starts_with(|c: char| c.is_ascii_digit()) {
+                            raw_text_px += 1;
+                        }
+                        if let Ok(val) = inner.parse::<f32>() {
+                            if val < 11.0 {
+                                tiny_labels.push(format!("{}:{}: {}", path.display(), idx + 1, val));
+                            }
+                        }
+                    }
+                }
+                if let Some(pos) = trimmed.find(".text_size(theme.font(") {
+                    let after = &trimmed[pos + ".text_size(theme.font(".len()..];
+                    if let Some(end) = after.find(')') {
+                        if let Ok(val) = after[..end].parse::<f32>() {
+                            if val < 11.0 {
+                                tiny_labels.push(format!("{}:{}: {}", path.display(), idx + 1, val));
+                            }
+                        }
+                    }
+                }
+                for prefix in [
+                    ".px(px(", ".py(px(", ".p(px(", ".pt(px(", ".pb(px(", ".pl(px(",
+                    ".pr(px(", ".gap(px(", ".mt(px(", ".mb(px(", ".ml(px(", ".mr(px(",
+                ] {
+                    if let Some(pos) = trimmed.find(prefix) {
+                        let after = &trimmed[pos + prefix.len()..];
+                        if after.starts_with(|c: char| c.is_ascii_digit()) {
+                            raw_space_px += 1;
+                        }
+                    }
+                }
+                if let Some(pos) = trimmed.find(".rounded(px(") {
+                    let after = &trimmed[pos + ".rounded(px(".len()..];
+                    if after.starts_with(|c: char| c.is_ascii_digit()) {
+                        raw_rounded_px += 1;
+                    }
+                }
+                if let Some(pos) = trimmed.find("icon_svg(") {
+                    let after = &trimmed[pos + "icon_svg(".len()..];
+                    if let Some(comma) = after.find(',') {
+                        let rest = after[comma + 1..].trim_start();
+                        if let Some(close) = rest.find(')') {
+                            if let Ok(sz) = rest[..close].trim().parse::<f32>() {
+                                if !matches!(sz, 12.0 | 14.0 | 16.0) {
+                                    non_standard_icons.push(format!(
+                                        "{}:{}: {}",
+                                        path.display(),
+                                        idx + 1,
+                                        sz
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(
+            tiny_labels.is_empty(),
+            "dense labels below 11px found in src/ui:\n{}",
+            tiny_labels.join("\n")
+        );
+        assert!(
+            non_standard_icons.is_empty(),
+            "non-standard icon_svg sizes (expected 12/14/16px) found:\n{}",
+            non_standard_icons.join("\n")
+        );
+        assert!(
+            raw_text_px <= 220,
+            "raw .text_size(px(N)) ratchet exceeded (expected <= 220, got {raw_text_px})"
+        );
+        assert!(
+            raw_space_px <= 430,
+            "raw spacing (px(N)) ratchet exceeded (expected <= 430, got {raw_space_px})"
+        );
+        assert!(
+            raw_rounded_px <= 135,
+            "raw .rounded(px(N)) ratchet exceeded (expected <= 135, got {raw_rounded_px})"
         );
     }
 }

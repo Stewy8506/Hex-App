@@ -545,14 +545,14 @@ impl ProcessesModal {
                 .child(
                     div()
                         .font_family(theme.font_mono()[0].clone())
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(short_id.clone()),
                 )
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(if entry.state.running() {
                             "Live tail"
@@ -592,7 +592,7 @@ impl ProcessesModal {
                         .when(truncated, |block| {
                             block.child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child("Showing the last 400 lines of this slice."),
                             )
@@ -661,7 +661,7 @@ impl ProcessesModal {
                     .on_click(move |event, window, cx| {
                         refresh(ProcessesInteraction::Refresh, event, window, cx);
                     })
-                    .child(icon_svg("refresh", 13.0).text_color(theme.mockup_text_dim))
+                    .child(icon_svg("refresh", 14.0).text_color(theme.mockup_text_dim))
                     .child("Refresh"),
                 "processes_refresh",
                 motion,
@@ -718,7 +718,7 @@ impl ProcessesModal {
                             }
                         }
                     })
-                    .child(icon_svg("trash", 13.0).text_color(if armed {
+                    .child(icon_svg("trash", 14.0).text_color(if armed {
                         theme.rose_fg()
                     } else if enabled {
                         theme.mockup_text
@@ -841,7 +841,7 @@ fn render_process_row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(entry.meta_line()),
                 ),

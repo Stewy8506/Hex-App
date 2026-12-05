@@ -338,7 +338,7 @@ pub fn render_continue_row(
                     .flex_none()
                     .flex()
                     .items_center()
-                    .child(crate::ui::icon_svg("cloud", 13.5).text_color(theme.mockup_text_dim)),
+                    .child(crate::ui::icon_svg("cloud", 14.0).text_color(theme.mockup_text_dim)),
             )
         })
         .child(

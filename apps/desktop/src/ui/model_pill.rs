@@ -732,7 +732,7 @@ impl ModelSelectorPill {
                     .bg(theme.sage_bg())
                     .border_1()
                     .border_color(theme.mockup_border)
-                    .text_size(px(9.5))
+                    .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.sage_fg())
                     .child("FREE"),
