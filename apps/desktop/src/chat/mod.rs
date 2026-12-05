@@ -8952,6 +8952,9 @@ impl Render for ChatView {
                 self.modal_return_focus = window.focused(cx);
                 self.context_menu = None;
                 self.modal_focus_handle.focus(window);
+            } else if !self.modal_focus_handle.is_focused(window) {
+                // Contain Tab/focus drift within the modal (single-focus-handle architecture).
+                self.modal_focus_handle.focus(window);
             }
         } else if self.last_modal_open {
             if let Some(previous) = self.modal_return_focus.take() {
