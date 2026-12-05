@@ -204,7 +204,7 @@ impl CheckpointsModal {
                         .tooltip(crate::ui::pill::text_tooltip("Close"))
                         .cursor_pointer()
                         .p(px(4.0))
-                        .rounded(px(6.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .hover(|style| style.bg(theme.mockup_row_hover))
                         .on_click(move |event, window, cx| {
                             close(CheckpointsInteraction::Close, event, window, cx);
@@ -405,7 +405,7 @@ fn render_checkpoint_row(
         .items_center()
         .gap(px(10.0))
         .px(px(14.0))
-        .rounded(px(6.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(if selected {
             theme_row.mockup_accent_chip_bg
         } else {

@@ -838,7 +838,7 @@ impl ModelPickerModal {
             .max_h(px(list_height + 64.0))
             .flex()
             .flex_col()
-            .rounded(px(14.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
@@ -875,7 +875,7 @@ impl ModelPickerModal {
                     .cursor_pointer()
                     .px_3()
                     .py_1p5()
-                    .rounded(px(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_hover)
                     .border_1()
                     .border_color(theme.mockup_border_strong)
@@ -906,7 +906,7 @@ impl ModelPickerModal {
                         .cursor_pointer()
                         .px_3()
                         .py_1p5()
-                        .rounded(px(6.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_hover)
                         .border_1()
                         .border_color(theme.mockup_border_strong)
@@ -999,7 +999,7 @@ impl ModelPickerModal {
                 .right(px(12.0))
                 .cursor_pointer()
                 .size(px(24.0))
-                .rounded(px(6.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1026,7 +1026,7 @@ impl ModelPickerModal {
             .gap(px(5.0))
             .px(px(8.0))
             .py(px(3.0))
-            .rounded(px(6.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .hover(|s| s.bg(theme.mockup_hover))
             .child(render_model_brand_icon(
                 &self.selected_provider,
@@ -1443,7 +1443,7 @@ fn render_model_row(
         .items_center()
         .justify_between()
         .px_2()
-        .rounded(px(6.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(if is_highlighted {
             theme.mockup_hover
         } else {

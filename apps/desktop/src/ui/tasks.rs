@@ -514,7 +514,7 @@ impl CloudTasksView {
                 content = content.child(
                     div()
                         .p(px(12.0))
-                        .rounded(px(10.0))
+                        .rounded(px(crate::theme::RadiusTokens::ROW))
                         .border_1()
                         .border_color(theme.rose_fg())
                         .text_color(theme.rose_fg())
@@ -597,7 +597,7 @@ impl CloudTasksView {
         let on_action = on_action.clone();
         div()
             .p(px(20.0))
-            .rounded(px(14.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)
@@ -655,7 +655,7 @@ impl CloudTasksView {
         );
         div()
             .p(px(16.0))
-            .rounded(px(14.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)
@@ -785,7 +785,7 @@ impl CloudTasksView {
     fn render_queue(&self, theme: &HermesTheme, on_action: &TaskActionHandler) -> Div {
         div()
             .p(px(16.0))
-            .rounded(px(14.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)
@@ -984,7 +984,7 @@ impl CloudTasksView {
             .flex_none()
             .px(px(8.0))
             .py(px(4.0))
-            .rounded(px(6.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_chip)
             .text_size(px(11.0))
             .text_color(color)
@@ -1029,7 +1029,7 @@ fn mini_button(
         .items_center()
         .justify_center()
         .px(px(10.0))
-        .rounded(px(6.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(background)
         .text_color(foreground)
         .border_1()

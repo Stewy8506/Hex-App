@@ -1014,7 +1014,7 @@ impl ToolCallCard {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(px(6.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .border_1()
             .border_color(theme.spine_border())
             .bg(theme.mockup_surface)

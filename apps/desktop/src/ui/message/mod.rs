@@ -1694,7 +1694,7 @@ impl UserMessageCard {
                         .text_size(px(MockupTypeScale::HINT_SIZE))
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(6.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_chip)
                         .text_color(theme.mockup_text_muted)
                         .child(file_display_name(name)),
@@ -2556,7 +2556,7 @@ impl AssistantMessageView {
                     .relative()
                     .w_full()
                     .min_w_0()
-                    .rounded(px(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_surface)
                     .overflow_hidden()
                     .child(

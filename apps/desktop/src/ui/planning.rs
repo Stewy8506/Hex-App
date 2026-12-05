@@ -82,7 +82,7 @@ impl ClarificationState {
             .flex_col()
             .gap(px(10.0))
             .p(px(14.0))
-            .rounded(px(14.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
             .border_1()
             .border_color(if self.submitting {
                 theme.mockup_border
@@ -487,7 +487,7 @@ pub fn render_todo_stack_collapsible(
             .id("todo_stack_header")
             .debug_selector(|| "todo_stack_header".into())
             .cursor_pointer()
-            .rounded(px(6.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .on_click(move |event, window, cx| handler(event, window, cx))
             .into_any_element(),
         None => header.into_any_element(),
@@ -570,7 +570,7 @@ fn planning_card(theme: &HermesTheme, border: Rgba) -> Div {
         .flex_col()
         .gap(px(10.0))
         .p(px(14.0))
-        .rounded(px(14.0))
+        .rounded(px(crate::theme::RadiusTokens::PANEL))
         .border_1()
         .border_color(border)
         .bg(theme.mockup_surface)

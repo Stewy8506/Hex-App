@@ -547,7 +547,11 @@ pub fn render_about_with_context(
                         .items_center()
                         .justify_center()
                         .overflow_hidden()
-                        .child(img("branding/AppIcon.png").size(px(44.0)).rounded(px(10.0))),
+                        .child(
+                            img("branding/AppIcon.png")
+                                .size(px(44.0))
+                                .rounded(px(crate::theme::RadiusTokens::ROW)),
+                        ),
                 )
                 .child(
                     div()
@@ -573,7 +577,7 @@ pub fn render_about_with_context(
             div()
                 .mt(px(4.0))
                 .p(px(12.0))
-                .rounded(px(10.0))
+                .rounded(px(crate::theme::RadiusTokens::ROW))
                 .bg(theme.mockup_body)
                 .border_1()
                 .border_color(theme.mockup_border)
@@ -804,7 +808,7 @@ pub fn render_shortcuts_modal(
                             .flex_none()
                             .px(px(8.0))
                             .py(px(2.0))
-                            .rounded(px(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .bg(theme.mockup_pill)
                             .border_1()
                             .border_color(theme.mockup_border_strong)
@@ -846,7 +850,7 @@ pub fn render_shortcuts_modal(
                         .tooltip(crate::ui::pill::text_tooltip("Close"))
                         .cursor_pointer()
                         .p(px(4.0))
-                        .rounded(px(6.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .hover(|style| style.bg(theme.mockup_row_hover))
                         .on_click(move |event, window, cx| close_cb(event, window, cx))
                         .child(crate::ui::icon_svg("x", 14.0).text_color(theme.mockup_text_dim)),

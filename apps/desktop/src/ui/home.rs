@@ -318,7 +318,7 @@ pub fn render_continue_row(
         .gap(theme.space(CONTINUE_ROW_GAP))
         .px(theme.space(CONTINUE_ROW_PADDING_X))
         .py(theme.space(CONTINUE_ROW_PADDING_Y))
-        .rounded(px(10.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .hover(|s| s.bg(theme.mockup_row_hover))
         .on_click(move |event, window, cx| on_open(event, window, cx))
         .child(dot_slot)
@@ -358,7 +358,7 @@ pub fn render_continue_row(
                     .flex_none()
                     .text_size(px(MockupTypeScale::CHIP_SIZE))
                     .line_height(px(MockupTypeScale::CHIP_LINE_HEIGHT))
-                    .rounded(px(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .px_2()
                     .when(chip_accent, |c| {
                         c.text_color(theme.accent_blue)
@@ -410,7 +410,7 @@ pub fn render_continue_toggle(
         .gap(theme.space(CONTINUE_ROW_GAP))
         .px(theme.space(CONTINUE_ROW_PADDING_X))
         .py(px(6.0))
-        .rounded(px(10.0))
+        .rounded(px(crate::theme::RadiusTokens::ROW))
         .text_size(px(MockupTypeScale::CONTINUE_HEADER_SIZE))
         .text_color(theme.mockup_text_dim)
         .hover(|s| {

@@ -743,7 +743,7 @@ impl MessageFeed {
                         .debug_selector(|| "feed_reconnect_retry".to_string())
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(6.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_pill)
                         .border_1()
                         .border_color(theme.mockup_border_strong)
@@ -840,21 +840,21 @@ impl MessageFeed {
                                     .ml_auto()
                                     .w(px(180.0))
                                     .h(px(28.0))
-                                    .rounded(px(14.0))
+                                    .rounded(px(crate::theme::RadiusTokens::PANEL))
                                     .bg(theme.mockup_surface),
                             )
                             .child(
                                 div()
                                     .w(px(340.0))
                                     .h(px(14.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                     .bg(theme.mockup_surface),
                             )
                             .child(
                                 div()
                                     .w(px(260.0))
                                     .h(px(14.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                     .bg(theme.mockup_surface),
                             ),
                     )
@@ -996,7 +996,7 @@ impl MessageFeed {
                         div()
                             .debug_selector(move || format!("feed_find_match_{ix}"))
                             .w_full()
-                            .rounded(px(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
                             .border_l_2()
                             .border_color(gpui::Hsla::from(theme.accent_blue()).opacity(0.45))
                             .pl(px(10.0))
@@ -1247,7 +1247,7 @@ pub fn render_empty_state(
             .id(("empty_action_chip", idx))
             .px(px(12.0))
             .py(px(7.0))
-            .rounded(px(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)

@@ -353,7 +353,7 @@ impl ChangesModal {
                     .tooltip(crate::ui::pill::text_tooltip("Close"))
                     .cursor_pointer()
                     .p(px(4.0))
-                    .rounded(px(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .hover(|style| style.bg(theme.mockup_row_hover))
                     .on_click(move |event, window, cx| {
                         close(ChangesInteraction::Close, event, window, cx);

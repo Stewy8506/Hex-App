@@ -22,7 +22,7 @@ impl Render for TextTooltip {
         div()
             .px(px(8.0))
             .py(px(4.0))
-            .rounded(px(6.0))
+            .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
