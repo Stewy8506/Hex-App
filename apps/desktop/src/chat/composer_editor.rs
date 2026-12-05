@@ -523,7 +523,7 @@ impl ChatView {
     pub(super) fn on_find_in_conversation(
         &mut self,
         _: &shortcuts::FindInConversation,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.show_home
@@ -535,6 +535,7 @@ impl ChatView {
             return;
         }
         self.find.open();
+        self.focus_handle.focus(window);
         self.refresh_find(cx);
     }
 
