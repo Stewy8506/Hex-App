@@ -13,17 +13,6 @@ jobs:
     steps:
       - name: Check out Hex-App
         uses: actions/checkout@v7
-        with:
-          path: Hex-App
-
-      # Set HEX_HARNESS_CHECKOUT_TOKEN if the engine repository is private.
-      - name: Check out Harness (pinned)
-        uses: actions/checkout@v7
-        with:
-          repository: Stewy8506/Hex-Agent
-          ref: 04482f54b8956356f01320d43643eebef64c3e48
-          path: Harness
-          token: ${{ secrets.HEX_HARNESS_CHECKOUT_TOKEN || github.token }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -33,25 +22,22 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "Hex-App -> target"
 
       - name: Verify formatting
-        run: cargo fmt --manifest-path Hex-App/Cargo.toml -p acp-client -p claude-client -p codex-client -p hex-harness -p hex-desktop -- --check
+        run: cargo fmt -p acp-client -p claude-client -p codex-client -p hex-harness -p hex-desktop -- --check
 
       - name: Clippy full workspace (-D warnings)
-        run: cargo clippy --manifest-path Hex-App/Cargo.toml --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Check workspace rustdoc
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --manifest-path Hex-App/Cargo.toml --workspace --no-deps --locked
+        run: cargo doc --workspace --no-deps --locked
 
       - name: Test full workspace
-        run: cargo test --manifest-path Hex-App/Cargo.toml --workspace --locked
+        run: cargo test --workspace --locked
 
       - name: Docs & secret hygiene check
-        working-directory: Hex-App
         run: |
           test -f rust-toolchain.toml
           test -f deny.toml
@@ -61,7 +47,6 @@ jobs:
       - name: Cargo deny check
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          manifest-path: Hex-App/Cargo.toml
           command: check advisories licenses sources
 
   check-linux:
@@ -69,14 +54,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: Hex-App
-      - uses: actions/checkout@v7
-        with:
-          repository: Stewy8506/Hex-Agent
-          ref: 04482f54b8956356f01320d43643eebef64c3e48
-          path: Harness
-          token: ${{ secrets.HEX_HARNESS_CHECKOUT_TOKEN || github.token }}
       - name: Install Linux UI & audio build dependencies
         run: |
           sudo apt-get update
@@ -85,27 +62,15 @@ jobs:
         with:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "Hex-App -> target"
-      - run: cargo check --manifest-path Hex-App/Cargo.toml --workspace --locked
+      - run: cargo check --workspace --locked
 
   check-windows:
     name: Cross-platform check (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: Hex-App
-      - uses: actions/checkout@v7
-        with:
-          repository: Stewy8506/Hex-Agent
-          ref: 04482f54b8956356f01320d43643eebef64c3e48
-          path: Harness
-          token: ${{ secrets.HEX_HARNESS_CHECKOUT_TOKEN || github.token }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "Hex-App -> target"
-      - run: cargo check --manifest-path Hex-App/Cargo.toml --workspace --locked
+      - run: cargo check --workspace --locked

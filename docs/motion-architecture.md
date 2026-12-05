@@ -98,7 +98,7 @@ $$\omega_n = \frac{2\pi}{\text{duration}}, \quad k = \omega_n^2, \quad \zeta = 1
 | Approval card color transition | Tier B `SNAPPY` | `apps/desktop/src/chat.rs`, `apps/desktop/src/ui/feed.rs` |
 | `<think>` disclosure + SVG caret (π/2 rotation) | Tier B `SMOOTH` | `apps/desktop/src/ui/reasoning.rs` |
 | Tool card Parameters/Output folds | Tier B `SMOOTH` | `apps/desktop/src/ui/tool_card.rs` |
-| Changes fold & attachment chips | Tier B `SMOOTH` | `apps/desktop/src/ui/message.rs`, `apps/desktop/src/chat.rs` |
+| Changes fold & attachment chips | Tier B `SMOOTH` | `apps/desktop/src/ui/message/`, `apps/desktop/src/chat/mod.rs` |
 | Composer press & hover feedback | Tier B `SNAPPY` | `apps/desktop/src/chat.rs` |
 
 ### Phase AN4 — Layout & Transitions

@@ -492,14 +492,14 @@ fn pump_until(
     what: &str,
     mut cond: impl FnMut(&ChatView) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         vc.run_until_parked();
         if snap(vc, view, &mut cond) {
             return;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 

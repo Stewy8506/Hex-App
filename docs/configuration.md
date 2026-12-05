@@ -166,4 +166,4 @@ Shortcut capture enforces `validate_keybinding` so the following cannot be rebou
 | `HEX_REPO_ROOT` | Explicit path to sibling `Harness` checkout | `hex-protocol` |
 | `HEX_PYTHON_BIN` | Explicit Python interpreter for ACP server | `hex-protocol` |
 | `VIRTUAL_ENV` | Active virtualenv directory | `hex-protocol` |
-| `DEVELOPER_DIR` | Xcode developer directory for Metal shaders | Cargo / `.cargo/config.toml` |
+| `DEVELOPER_DIR` | Xcode developer directory for Metal shaders when `xcode-select` points at CommandLineTools | Cargo / `scripts/bundle-macos.sh` |

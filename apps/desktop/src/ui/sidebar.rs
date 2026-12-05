@@ -2236,7 +2236,7 @@ mod tests {
         assert!(is_cloud_project_location("https://github.com/org/repo", "rust"));
         assert!(is_cloud_project_location("cloud://workspace/demo", "generic"));
         assert!(is_cloud_project_location("/tmp/local", "cloud"));
-        assert!(!is_cloud_project_location("/Users/anv./Development/Hex-App", "rust"));
+        assert!(!is_cloud_project_location("/Users/dev/Hex-App", "rust"));
 
         assert_eq!(project_icon_name(false), "folder");
         assert_eq!(project_icon_name(true), "cloud");

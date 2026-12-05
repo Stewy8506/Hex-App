@@ -15,7 +15,7 @@ Thanks for your interest in contributing to **Hex Desktop** — the native GPU-a
 | **Python 3.10+** | For the HEX Agent runtime (optional for build, required for `cargo run`) |
 
 > [!NOTE]
-> `.cargo/config.toml` sets `DEVELOPER_DIR` to Xcode-beta. If you use standard Xcode:
+> `.cargo/config.toml` stays portable across standard and beta Xcode setups. If `xcode-select -p` points to CommandLineTools without a Metal toolchain, export `DEVELOPER_DIR`:
 > ```bash
 > export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 > ```
@@ -47,9 +47,8 @@ Run everything from the `Hex-App` root:
 # Type-check
 cargo check --workspace --locked
 
-# Lint (library crates fail on warnings; desktop warnings should not grow)
-cargo clippy -p acp-client -p claude-client -p codex-client -p hex-harness --all-targets --locked -- -D warnings
-cargo clippy -p hex-desktop --all-targets --locked
+# Lint (strict zero-warning gate across all crates and tests)
+cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build docs (zero warnings required)
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked

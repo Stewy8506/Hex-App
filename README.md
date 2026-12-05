@@ -23,24 +23,20 @@ Hex Desktop is a native cockpit for the Python agent runtime. The two communicat
 
 ### Setup
 
-Clone both repositories as siblings:
+```bash
+git clone https://github.com/Stewy8506/Hex-App.git Hex-App
+cd Hex-App
+cargo run -p hex-desktop
+```
+
+Building `hex-desktop` is self-contained (via `vendor/hex-protocol`). To run an agent session against a local HEX runtime checkout, clone sibling [Hex-Agent](https://github.com/Stewy8506/Hex-Agent) at `../Harness` (or set `HEX_REPO_ROOT=/path/to/Harness` / `HEX_PYTHON_BIN=/path/to/python`):
 
 ```bash
 git clone https://github.com/Stewy8506/Hex-Agent.git Harness
-git clone https://github.com/Stewy8506/Hex-App.git Hex-App
-
-cd Harness
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[full]"
-
-cd ../Hex-App
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cargo run -p hex-desktop
+cd Harness && python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[full]"
 ```
 
-Set `HEX_REPO_ROOT=/path/to/Harness` when the runtime checkout is not at `../Harness`. Set `HEX_PYTHON_BIN=/path/to/python` to select a specific interpreter.
-
-The application is currently distributed as a source build. Prebuilt release binaries are not yet part of the delivery.
+Release macOS `.app` and `.dmg` bundles can be created locally with `./scripts/bundle-macos.sh` or via the tagged `Release macOS Bundle` GitHub workflow.
 
 ## Features
 
@@ -195,10 +191,10 @@ Delivered:
 
 Remaining or deferred:
 
-- Prebuilt signed release packages and broader platform packaging.
-- Windows and Linux CI coverage and native verification.
+- Dedicated native verification on Windows and Linux hosts beyond CI cross-compilation checks.
 - Manual native visual QA and assistive-technology validation.
 - Screen-reader support across custom GPUI elements.
+- Multilingual / i18n resource bundles (all shipped copy is currently English-only).
 - Future Files, Terminal, and Browser panes (Notebooks, Extensions, and Cloud Tasks ship today).
 
 ## Repository Layout

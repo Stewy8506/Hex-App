@@ -7,7 +7,7 @@
 //! - Model Picker (`model_picker.rs`): Provider-grouped live model catalog.
 //! - Account (`account.rs`): Cloud sign-in, registration, and device revocation.
 //! - Session Actions & Search (`session_actions.rs`): Rename, pin, archive, delete, and search.
-//! - Settings (`settings.rs`): 16-section runtime, tool/skill/provider, and local preference editor.
+//! - Settings (`settings/`): 16-section runtime, tool/skill/provider, and local preference editor.
 //! - Shared Input & Buttons (`text_input.rs`): Grapheme-aware modal input and button helpers.
 //! - About (`render_about`): Application identity and version dialog.
 

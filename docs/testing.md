@@ -7,24 +7,18 @@ Hex Desktop combines module-level Rust tests with headless GPUI acceptance tests
 Run from the `Hex-App` repository root:
 
 ```bash
-# Build and run all unit and integration tests
-cargo test -p hex-desktop
+# Build and run all unit and integration tests across the workspace
+cargo test --workspace --locked
 
-# Unit tests colocated with apps/desktop/src/ modules
-cargo test -p hex-desktop --lib
-
-# Integration/acceptance suites under apps/desktop/tests/
-cargo test -p hex-desktop --tests
+# Lint and API documentation (zero warnings enforced in CI)
+cargo clippy --workspace --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 # One acceptance suite
-cargo test -p hex-desktop --test test_chat_flow
-
-# Lint and API documentation
-cargo clippy -p hex-desktop --all-targets
-cargo doc -p hex-desktop --no-deps
+cargo test -p hex-desktop --test test_chat_flow --locked
 ```
 
-When using standard Xcode instead of Xcode-beta, select the Metal toolchain explicitly:
+If `xcode-select -p` points at CommandLineTools without a Metal compiler, point `DEVELOPER_DIR` at your installed Xcode bundle before invoking Cargo (or run `./scripts/bundle-macos.sh`, which detects Xcode automatically):
 
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer

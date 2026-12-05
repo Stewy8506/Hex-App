@@ -34,7 +34,7 @@ When Reduced is active:
 - Ambient loops (background drift, breathing indicators) are disabled.
 - Opacity fades are capped so state changes remain readable without motion.
 
-Concrete timing constants live in [`docs/motion-architecture.md`](file:///Users/anv./Development/Hex-App/docs/motion-architecture.md).
+Concrete timing constants live in [`docs/motion-architecture.md`](docs/motion-architecture.md).
 
 ## Labeled controls and selectable content
 
@@ -44,7 +44,9 @@ Math and Mermaid diagrams render as ordinary text: math is converted to Unicode 
 
 ## Contrast and typography
 
-The shipped palettes (`Hermes`, `Midnight`, and `Mono`) pair color with icons and text labels — no state is conveyed by hue alone. Interactive states (`hover`, `press`, `focus`, `disabled`, `loading`, `success`, `error`, `selected`) and standardized corner radii (`6px` controls, `10px` rows, `14px` panels, `18px` composer) live in `src/ui/interaction.rs` and `RadiusTokens` (`src/theme.rs`). Focus-ring tokens (`focus_ring` in `src/theme.rs`) are defined across all three themes and applied to interactive pill and planning controls in `src/ui/interaction.rs`.
+The shipped palettes (`Hermes`, `Midnight`, and `Mono`) pair color with icons and text labels — no state is conveyed by hue alone. Interactive states (`hover`, `press`, `focus`, `disabled`, `loading`, `success`, `error`, `selected`), corner radii (`RadiusTokens`), border widths (`BorderTokens`), and layered popover/modal shadows (`ElevationTokens`) live in `src/ui/interaction.rs` and `src/theme.rs`. Modal dialogs trap `Tab`/`Shift+Tab` inside the active modal and restore focus to the invoking control on close; focus-ring tokens (`focus_ring` in `src/theme.rs`) apply to interactive pill, planning, and control surfaces in `src/ui/interaction.rs`.
+
+All UI copy currently ships in English (`en`) only; localized UI resource bundles are deferred.
 
 Comfortable (1.0×) and Compact (0.82×) density scale spacing independently from text size. Interface text scaling (`Standard` 1.0×, `Large` 1.125×, `Extra large` 1.25×) is configurable via **Settings → Appearance → Text size** (`InterfaceTextSize`) and flows through `HermesTheme::font(...)` and `HermesTheme::line_height(...)`. Automated contrast assertions verify text, semantic status colors, focus rings, and button label legibility across **all three themes** in `tests/test_theme_and_window.rs`.
 
@@ -56,7 +58,7 @@ Users who rely on a screen reader or braille display should use the `hex` CLI or
 
 ## Security boundary
 
-Accessibility surfaces — labels, live regions, focus descriptions, shortcut help — may expose local navigation and status metadata only. They must never render provider API keys, vault plaintext, refresh tokens, or approval payloads. Provider keys live in the OS keychain and in the E2EE vault; see [`SECURITY.md`](file:///Users/anv./Development/Hex-App/SECURITY.md) for the full boundary.
+Accessibility surfaces — labels, live regions, focus descriptions, shortcut help — may expose local navigation and status metadata only. They must never render provider API keys, vault plaintext, refresh tokens, or approval payloads. Provider keys live in the OS keychain and in the E2EE vault; see [`SECURITY.md`](SECURITY.md) for the full boundary.
 
 ## Testing and reporting
 

@@ -1,2 +1,4 @@
-[env]
-DEVELOPER_DIR = "/Applications/Xcode-beta.app/Contents/Developer"
+# Intentionally free of machine-specific DEVELOPER_DIR overrides.
+# Standard macOS setups with Xcode selected via `xcode-select` build out of the box.
+# Packaging (`scripts/bundle-macos.sh`) auto-detects an installed Xcode bundle when
+# `xcode-select -p` points at CommandLineTools without a Metal toolchain.

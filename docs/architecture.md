@@ -23,7 +23,7 @@ Development/
     └── .github/workflows/
 ```
 
-`apps/desktop/Cargo.toml` declares `hex-protocol` as a path dependency on `../../../Harness/crates/hex-protocol` (the sibling `Harness` checkout). At runtime, `AcpBridge::connect_auto()` starts `<python> -m harness_core.client.cli acp` over stdio. Repository and interpreter discovery are documented in [ACP Integration](acp-integration.md).
+`apps/desktop/Cargo.toml` and `crates/hex-harness/Cargo.toml` use the vendored `vendor/hex-protocol` crate so clean clones build hermetically without a sibling checkout. At runtime, `AcpBridge::connect_auto()` starts `<python> -m harness_core.client.cli acp` over stdio. Repository and interpreter discovery are documented in [ACP Integration](acp-integration.md).
 
 The desktop does not execute agent tools, own the Teams replication protocol, or persist provider-key values. Those responsibilities remain in Harness and on enrolled peer devices.
 
@@ -87,7 +87,7 @@ Inbound events enter an unbounded lossless bus. The UI pump coalesces adjacent t
 | `ui/composer.rs` | Prompt editing, attachments, model controls, context presentation |
 | `ui/model_pill.rs` | Model selector and send/stop control |
 | `ui/feed.rs` | Bottom-anchored conversation feed and entrance choreography |
-| `ui/message.rs` | User/assistant messages, Markdown, actions, changes disclosure |
+| `ui/message/` | User/assistant messages, Markdown, actions, changes disclosure |
 | `ui/markdown.rs` | Block and inline Markdown parsing with safe link handling |
 | `ui/diff_view.rs` | Inline unified diff presentation |
 | `ui/tool_card.rs` | Tool status, duration, parameters, output, and disclosure state |
@@ -126,7 +126,7 @@ The scheduler runs only while at least one spring in a window is unsettled. Reta
 | `modals/approval.rs` | Risk-gated decision UI and optional lease selection |
 | `modals/palette.rs` | Fuzzy command/settings/session search |
 | `modals/model_picker.rs` | Provider-grouped live model catalog |
-| `modals/settings.rs` | Runtime and local preference editors |
+| `modals/settings/` | Runtime and local preference editors + descriptors |
 | `modals/account.rs` | Cloud authentication and device revocation |
 | `modals/session_actions.rs` | Rename, pin, archive, delete, and search |
 | `modals/text_input.rs` | Shared grapheme-aware input and button helpers |

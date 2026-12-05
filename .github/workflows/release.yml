@@ -1,0 +1,54 @@
+name: Release macOS Bundle
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "macOS target architecture (host, aarch64, x86_64, universal)"
+        required: false
+        default: "aarch64"
+
+jobs:
+  release-macos:
+    name: Package HEX Desktop (macOS)
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out Hex-App
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build, bundle, and package DMG
+        env:
+          MACOS_ARCH: ${{ github.event.inputs.arch || 'universal' }}
+          CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          NOTARY_KEYCHAIN_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
+        run: ./scripts/bundle-macos.sh release
+
+      - name: Attach release artifacts
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/release/HEX-Desktop-*.dmg
+            target/release/HEX-Desktop-*.dmg.sha256
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hex-desktop-macos
+          path: |
+            target/release/HEX-Desktop-*.dmg
+            target/release/HEX-Desktop-*.dmg.sha256
