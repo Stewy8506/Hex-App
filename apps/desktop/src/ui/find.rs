@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, ClickEvent, CursorStyle, Div, InteractiveElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window,
+    div, px, App, ClickEvent, CursorStyle, FocusHandle, InteractiveElement, ParentElement,
+    Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::theme::HermesTheme;
@@ -126,7 +126,12 @@ impl ConversationFind {
         }
     }
 
-    pub fn render_bar(&self, theme: &HermesTheme, on_action: FindHandler) -> Div {
+    pub fn render_bar(
+        &self,
+        theme: &HermesTheme,
+        focus_handle: &FocusHandle,
+        on_action: FindHandler,
+    ) -> Stateful<gpui::Div> {
         let placeholder = self.query.trim().is_empty();
         let prev = on_action.clone();
         let next = on_action.clone();
@@ -183,6 +188,8 @@ impl ConversationFind {
             .child(icon_svg("chevron-down", 12.0).text_color(theme.mockup_text_dim));
 
         div()
+            .id("conversation_find_bar")
+            .track_focus(focus_handle)
             .debug_selector(|| "conversation_find_bar".to_string())
             .absolute()
             .top(px(10.0))

@@ -1348,7 +1348,11 @@ impl ChatView {
                 weak.update(cx, |this, cx| this.handle_find_action(action, cx))
                     .ok();
             });
-            frame = frame.child(self.find.render_bar(theme, on_find_action));
+            frame = frame.child(self.find.render_bar(
+                theme,
+                &self.find_focus_handle,
+                on_find_action,
+            ));
         }
         if let Some(minimap) = self.render_turn_minimap(theme, window, cx) {
             frame = frame.child(minimap);

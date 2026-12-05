@@ -535,7 +535,7 @@ impl ChatView {
             return;
         }
         self.find.open();
-        self.focus_handle.focus(window);
+        self.find_focus_handle.focus(window);
         self.refresh_find(cx);
     }
 
