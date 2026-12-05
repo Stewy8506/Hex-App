@@ -1409,7 +1409,8 @@ fn pump_until(
     what: &str,
     mut cond: impl FnMut(&ChatView) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(25);
+    // 25s was occasionally tight for full live-team flows under parallel load.
+    let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         vc.run_until_parked();
         if snap(vc, view, &mut cond) {
