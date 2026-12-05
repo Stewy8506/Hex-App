@@ -2081,6 +2081,18 @@ mod tests {
     use core::prelude::v1::test;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+    #[test]
+    fn connected_flag_tracks_connection_state_transitions() {
+        let bridge = AcpBridge::new();
+        assert!(!bridge.is_connected());
+        bridge.set_connection_state(ConnectionState::Connected);
+        assert!(bridge.is_connected());
+        bridge.set_connection_state(ConnectionState::Reconnecting);
+        assert!(!bridge.is_connected());
+        bridge.set_connection_state(ConnectionState::Disconnected);
+        assert!(!bridge.is_connected());
+    }
+
     #[tokio::test]
     async fn test_acp_bridge_handshake_and_session() {
         let (client_read, mut server_write) = tokio::io::duplex(4096);
