@@ -691,7 +691,7 @@ fn render_palette_row(
         .flex()
         .items_center()
         .justify_between()
-        .px(px(12.0))
+        .px(theme.space(12.0))
         .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {

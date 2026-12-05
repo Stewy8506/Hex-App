@@ -752,7 +752,7 @@ impl ModelPickerModal {
             .flex()
             .items_center()
             .px_3()
-            .py(px(9.0))
+            .py(theme.space(9.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .gap_2();
@@ -983,13 +983,13 @@ impl ModelPickerModal {
             .border_1()
             .border_color(theme.mockup_border_strong)
             .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
-            .px(px(16.0))
-            .pt(px(14.0))
-            .pb(px(14.0))
+            .px(theme.space(16.0))
+            .pt(theme.space(14.0))
+            .pb(theme.space(14.0))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(12.0));
+            .gap(theme.space(12.0));
 
         if let Some(on_refresh) = actions.on_refresh.clone() {
             let mut refresh_btn = div()
@@ -1023,9 +1023,9 @@ impl ModelPickerModal {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
-            .px(px(8.0))
-            .py(px(3.0))
+            .gap(theme.space(5.0))
+            .px(theme.space(8.0))
+            .py(theme.space(3.0))
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .hover(|s| s.bg(theme.mockup_hover))
             .child(render_model_brand_icon(
@@ -1166,7 +1166,7 @@ impl ModelPickerModal {
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(2.0))
+                .gap(theme.space(2.0))
                 .child(
                     div()
                         .text_size(theme.font(17.0))
@@ -1391,7 +1391,7 @@ fn render_model_row(
             div()
                 .flex_none()
                 .px_1p5()
-                .py(px(1.0))
+                .py(theme.space(1.0))
                 .rounded(px(4.0))
                 .bg(theme.sage_bg())
                 .border_1()
@@ -1407,7 +1407,7 @@ fn render_model_row(
             div()
                 .flex_none()
                 .px_1p5()
-                .py(px(1.0))
+                .py(theme.space(1.0))
                 .rounded(px(4.0))
                 .bg(theme.mockup_hover)
                 .border_1()
@@ -1424,7 +1424,7 @@ fn render_model_row(
         right = right.child(
             div()
                 .px_1p5()
-                .py(px(1.0))
+                .py(theme.space(1.0))
                 .rounded(px(4.0))
                 .bg(theme.sage_bg())
                 .text_size(theme.font(11.0))

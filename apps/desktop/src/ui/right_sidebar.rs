@@ -705,8 +705,8 @@ impl RightSidebarView {
                 .w_full()
                 .flex_none()
                 .px(px(SECTION_PAD_X + 2.0))
-                .pt(px(15.0))
-                .pb(px(9.0))
+                .pt(theme.space(15.0))
+                .pb(theme.space(9.0))
                 .text_size(theme.font(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.mockup_text_muted)
@@ -723,7 +723,7 @@ impl RightSidebarView {
             .py(px(SECTION_PAD_Y))
             .flex()
             .flex_col()
-            .gap(px(18.0));
+            .gap(theme.space(18.0));
 
         // 1. Context usage (window consumption; hidden until the runtime reports it)
         if let Some(context) = &data.context {
@@ -821,7 +821,7 @@ impl RightSidebarView {
 fn section_header(theme: &HermesTheme, title: &str) -> Div {
     div()
         .px(px(ROW_PAD_X))
-        .pb(px(4.0))
+        .pb(theme.space(4.0))
         .text_size(theme.font(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.mockup_text_muted)
@@ -834,7 +834,7 @@ fn compact_row(theme: &HermesTheme) -> Div {
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(9.0))
+        .gap(theme.space(9.0))
         .px(px(ROW_PAD_X))
         .py(px(ROW_PAD_Y))
         .rounded(px(ROW_RADIUS))
@@ -900,7 +900,7 @@ fn show_more_row(
             .id(("right_sidebar_fold", section as usize))
             .cursor_pointer()
             .px(px(ROW_PAD_X))
-            .py(px(4.0))
+            .py(theme.space(4.0))
             .rounded(px(ROW_RADIUS))
             .hover(|s| s.bg(theme.mockup_row_hover))
             .text_size(theme.font(12.0))
@@ -932,7 +932,7 @@ fn render_context_usage_section(theme: &HermesTheme, info: &RightContextInfo) ->
         .py(px(ROW_PAD_Y))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(theme.space(6.0))
         .child(
             div()
                 .w_full()
@@ -985,7 +985,7 @@ fn render_context_usage_section(theme: &HermesTheme, info: &RightContextInfo) ->
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Context usage"))
         .child(detail)
 }
@@ -1000,7 +1000,7 @@ fn render_environment_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Environment"));
 
     if let Some((additions, deletions)) = env.diff_stats {
@@ -1026,7 +1026,7 @@ fn render_environment_section(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .font_family(theme.font_mono()[0].clone())
                     .text_size(theme.font(12.0))
                     .child(
@@ -1148,7 +1148,7 @@ fn render_processes_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Background processes"));
 
     let visible_count = if expanded {
@@ -1207,7 +1207,7 @@ fn render_subagents_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Subagents"));
 
     let visible_count = if expanded {
@@ -1321,7 +1321,7 @@ fn render_skills_tools_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Skills & Tools"));
 
     let visible_count = if expanded {
@@ -1392,7 +1392,7 @@ fn render_websites_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Websites"));
 
     let visible_count = if expanded {
@@ -1458,7 +1458,7 @@ fn render_artifacts_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Artifacts"));
 
     let visible_count = if expanded {
@@ -1515,7 +1515,7 @@ fn render_sources_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(theme.space(2.0))
         .child(section_header(theme, "Sources"));
 
     let visible_count = if expanded {

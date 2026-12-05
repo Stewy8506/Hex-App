@@ -497,10 +497,10 @@ impl CloudTasksView {
             .size_full()
             .overflow_y_scroll()
             .bg(theme.mockup_canvas)
-            .p(px(28.0))
+            .p(theme.space(28.0))
             .flex()
             .flex_col()
-            .gap(px(20.0))
+            .gap(theme.space(20.0))
             .child(self.render_header(theme))
             .child(self.render_actions(theme, &on_action));
 
@@ -513,7 +513,7 @@ impl CloudTasksView {
             if let Some(error) = &self.error {
                 content = content.child(
                     div()
-                        .p(px(12.0))
+                        .p(theme.space(12.0))
                         .rounded(px(crate::theme::RadiusTokens::ROW))
                         .border_1()
                         .border_color(theme.rose_fg())
@@ -540,12 +540,12 @@ impl CloudTasksView {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(theme.space(6.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(theme.space(10.0))
                     .child(div().text_color(theme.accent_blue).child(icon_svg("bolt", 16.0)))
                     .child(
                         div()
@@ -572,7 +572,7 @@ impl CloudTasksView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(theme.space(8.0))
             .child(button(
                 "Refresh",
                 ButtonTone::Neutral,
@@ -596,14 +596,14 @@ impl CloudTasksView {
     fn render_signed_out(&self, theme: &HermesTheme, on_action: &TaskActionHandler) -> Div {
         let on_action = on_action.clone();
         div()
-            .p(px(20.0))
+            .p(theme.space(20.0))
             .rounded(px(crate::theme::RadiusTokens::PANEL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(theme.space(10.0))
             .child(
                 div()
                     .text_size(theme.font(14.0))
@@ -654,14 +654,14 @@ impl CloudTasksView {
             })),
         );
         div()
-            .p(px(16.0))
+            .p(theme.space(16.0))
             .rounded(px(crate::theme::RadiusTokens::PANEL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(theme.space(12.0))
             .child(
                 div()
                     .text_size(theme.font(14.0))
@@ -682,9 +682,9 @@ impl CloudTasksView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(self.preset_label(theme, "Priority"))
-                    .child(div().flex().flex_row().gap(px(6.0)).children(
+                    .child(div().flex().flex_row().gap(theme.space(6.0)).children(
                         PRIORITIES.iter().map(|(slug, label)| {
                             preset_chip(
                                 theme,
@@ -701,9 +701,9 @@ impl CloudTasksView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(self.preset_label(theme, "Wall clock budget"))
-                    .child(div().flex().flex_row().gap(px(6.0)).children(
+                    .child(div().flex().flex_row().gap(theme.space(6.0)).children(
                         WALL_PRESETS.iter().map(|(seconds, label)| {
                             preset_chip(
                                 theme,
@@ -720,9 +720,9 @@ impl CloudTasksView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(self.preset_label(theme, "Token budget"))
-                    .child(div().flex().flex_row().gap(px(6.0)).children(
+                    .child(div().flex().flex_row().gap(theme.space(6.0)).children(
                         TOKEN_PRESETS.iter().map(|(tokens, label)| {
                             preset_chip(
                                 theme,
@@ -739,9 +739,9 @@ impl CloudTasksView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(self.preset_label(theme, "Network"))
-                    .child(div().flex().flex_row().gap(px(6.0)).child(preset_chip(
+                    .child(div().flex().flex_row().gap(theme.space(6.0)).child(preset_chip(
                         theme,
                         "tasks_network_toggle".to_string(),
                         if draft.allow_network { "Network allowed" } else { "Network blocked" },
@@ -754,7 +754,7 @@ impl CloudTasksView {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(button(
                         "Discard",
                         ButtonTone::Neutral,
@@ -784,14 +784,14 @@ impl CloudTasksView {
 
     fn render_queue(&self, theme: &HermesTheme, on_action: &TaskActionHandler) -> Div {
         div()
-            .p(px(16.0))
+            .p(theme.space(16.0))
             .rounded(px(crate::theme::RadiusTokens::PANEL))
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border)
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(theme.space(10.0))
             .child(
                 div()
                     .flex()
@@ -843,7 +843,7 @@ impl CloudTasksView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(theme.space(10.0))
             .min_w_0()
             .child(self.chip(&task.status, status_color(&task.status, theme), theme))
             .child(
@@ -853,7 +853,7 @@ impl CloudTasksView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
                             .min_w_0()
@@ -909,8 +909,8 @@ impl CloudTasksView {
             .debug_selector(move || row_id.clone())
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .py(px(8.0))
+            .gap(theme.space(4.0))
+            .py(theme.space(8.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .child(line);
@@ -934,8 +934,8 @@ impl CloudTasksView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .py(px(4.0))
+                    .gap(theme.space(8.0))
+                    .py(theme.space(4.0))
                     .child(
                         div()
                             .flex_1()
@@ -982,8 +982,8 @@ impl CloudTasksView {
     fn chip(&self, label: &str, color: Rgba, theme: &HermesTheme) -> Div {
         div()
             .flex_none()
-            .px(px(8.0))
-            .py(px(4.0))
+            .px(theme.space(8.0))
+            .py(theme.space(4.0))
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_chip)
             .text_size(theme.font(11.0))
@@ -1028,7 +1028,7 @@ fn mini_button(
         .flex()
         .items_center()
         .justify_center()
-        .px(px(10.0))
+        .px(theme.space(10.0))
         .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(background)
         .text_color(foreground)
@@ -1062,8 +1062,8 @@ fn preset_chip(
         .id(SharedString::from(id))
         .debug_selector(move || debug_id.clone())
         .flex_none()
-        .px(px(9.0))
-        .py(px(5.0))
+        .px(theme.space(9.0))
+        .py(theme.space(5.0))
         .rounded(px(crate::theme::RadiusTokens::CONTROL))
         .bg(if active {
             theme.mockup_accent_chip_bg

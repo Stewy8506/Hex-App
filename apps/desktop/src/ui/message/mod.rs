@@ -523,8 +523,8 @@ fn style_inline_node(
         .text_color(default_color);
     if token.code {
         view = view
-            .px(px(3.0))
-            .py(px(1.0))
+            .px(theme.space(3.0))
+            .py(theme.space(1.0))
             .rounded(px(4.0))
             .bg(theme.mockup_inline_code_bg)
             .font_family(theme.font_mono()[0].clone())
@@ -596,8 +596,8 @@ fn render_inline_tokens_styled(
                         .cursor_pointer();
                     if is_citation {
                         link = link
-                            .px(px(5.0))
-                            .mx(px(2.0))
+                            .px(theme.space(5.0))
+                            .mx(theme.space(2.0))
                             .rounded(px(5.0))
                             .bg(theme.mockup_accent_chip_bg)
                             .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
@@ -762,8 +762,8 @@ fn render_markdown_table(
         let mut cell = style_table_cell(
             div()
                 .debug_selector(move || cell_id)
-                .px(px(10.0))
-                .py(px(8.0))
+                .px(theme.space(10.0))
+                .py(theme.space(8.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.mockup_text)
                 .child(render_inline_markdown_styled(
@@ -792,8 +792,8 @@ fn render_markdown_table(
             let mut cell = style_table_cell(
                 div()
                     .debug_selector(move || cell_id)
-                    .px(px(10.0))
-                    .py(px(7.0))
+                    .px(theme.space(10.0))
+                    .py(theme.space(7.0))
                     .border_t_1()
                     .border_color(theme.mockup_border)
                     .text_color(theme.mockup_text_base)
@@ -915,7 +915,7 @@ fn render_markdown_block(
             .gap_3()
             .border_l_2()
             .border_color(theme.mockup_border_strong)
-            .pl(px(12.0))
+            .pl(theme.space(12.0))
             .text_color(theme.mockup_text_muted)
             .child(render_markdown_blocks(
                 blocks.iter(),
@@ -957,7 +957,7 @@ fn render_markdown_block(
         MarkdownBlock::Rule => div()
             .w_full()
             .h(px(1.0))
-            .my(px(4.0))
+            .my(theme.space(4.0))
             .bg(theme.mockup_border),
     }
 }
@@ -1092,7 +1092,7 @@ fn render_code_block(
         sanitize_snippet_id(id),
         snippet_extension(language)
     );
-    let mut actions = div().flex().flex_row().items_center().gap(px(6.0));
+    let mut actions = div().flex().flex_row().items_center().gap(theme.space(6.0));
     if !code.trim().is_empty() {
         let on_open_err = on_error.cloned();
         actions = actions.child(
@@ -1103,9 +1103,9 @@ fn render_code_block(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.0))
-                .px(px(6.0))
-                .py(px(3.0))
+                .gap(theme.space(4.0))
+                .px(theme.space(6.0))
+                .py(theme.space(3.0))
                 .rounded(px(5.0))
                 .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
@@ -1144,8 +1144,8 @@ fn render_code_block(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px(px(10.0))
-                .py(px(5.0))
+                .px(theme.space(10.0))
+                .py(theme.space(5.0))
                 .border_b_1()
                 .border_color(theme.mockup_border)
                 .text_size(theme.font(MockupTypeScale::HINT_SIZE))
@@ -1159,8 +1159,8 @@ fn render_code_block(
             let scroll_id = format!("code_{id}_scroll");
             let body = div().w_full().min_w_0();
             let body = body
-                .px(px(12.0))
-                .py(px(10.0))
+                .px(theme.space(12.0))
+                .py(theme.space(10.0))
                 .font_family(theme.font_mono()[0].clone())
                 .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
@@ -1208,8 +1208,8 @@ fn render_math_block(
         .flex_row()
         .items_center()
         .justify_center()
-        .px(px(28.0))
-        .py(px(10.0))
+        .px(theme.space(28.0))
+        .py(theme.space(10.0))
         .text_size(theme.font(MockupTypeScale::BASE_SIZE + 8.0))
         .line_height(px(MockupTypeScale::BASE_LINE_HEIGHT + 8.0))
         .text_color(theme.mockup_text_bright)
@@ -1247,8 +1247,8 @@ fn render_mermaid_block(
         .scroll_y(&format!("mermaid_body_{id}"))
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .py(px(10.0));
+        .gap(theme.space(8.0))
+        .py(theme.space(10.0));
 
     for row in &rows {
         let node = &chart.nodes[row.node];
@@ -1258,7 +1258,7 @@ fn render_mermaid_block(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(theme.space(6.0))
             .pl(px((row.depth.min(8) as f32) * 18.0));
         if let Some(edge_index) = row.via {
             tree_edges.insert(edge_index);
@@ -1273,8 +1273,8 @@ fn render_mermaid_block(
                 line = line.child(
                     div()
                         .flex_none()
-                        .px(px(5.0))
-                        .py(px(1.0))
+                        .px(theme.space(5.0))
+                        .py(theme.space(1.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_inline_code_bg)
                         .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
@@ -1296,8 +1296,8 @@ fn render_mermaid_block(
         line = line.child(
             div()
                 .flex_none()
-                .px(px(12.0))
-                .py(px(6.0))
+                .px(theme.space(12.0))
+                .py(theme.space(6.0))
                 .rounded(px(radius))
                 .border_1()
                 .border_color(border)
@@ -1331,9 +1331,9 @@ fn render_mermaid_block(
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .mt(px(4.0))
-            .pt(px(6.0))
+            .gap(theme.space(2.0))
+            .mt(theme.space(4.0))
+            .pt(theme.space(6.0))
             .border_t_1()
             .border_color(theme.mockup_border)
             .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
@@ -1352,7 +1352,7 @@ fn render_mermaid_block(
         .relative()
         .flex()
         .flex_col()
-        .py(px(4.0))
+        .py(theme.space(4.0))
         .child(body)
         .child(
             div()
@@ -1577,7 +1577,12 @@ impl UserMessageCard {
             .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
             .text_color(theme.mockup_text);
         if !self.attachments.is_empty() {
-            let mut previews = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
+            let mut previews = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(theme.space(6.0))
+                .pb(theme.space(6.0));
             let mut has_preview = false;
             for (index, name) in self.attachments.iter().enumerate() {
                 if !is_image_attachment(name) || !std::path::Path::new(name).is_file() {
@@ -1614,7 +1619,12 @@ impl UserMessageCard {
             if has_preview {
                 bubble = bubble.child(previews);
             }
-            let mut documents = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
+            let mut documents = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(theme.space(6.0))
+                .pb(theme.space(6.0));
             let mut has_document = false;
             for (index, name) in self.attachments.iter().enumerate() {
                 if !is_pdf_attachment(name) || !std::path::Path::new(name).is_file() {
@@ -1631,9 +1641,9 @@ impl UserMessageCard {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(10.0))
-                        .py(px(7.0))
+                        .gap(theme.space(8.0))
+                        .px(theme.space(10.0))
+                        .py(theme.space(7.0))
                         .rounded(px(crate::theme::RadiusTokens::CHIP))
                         .border_1()
                         .border_color(theme.mockup_border)
@@ -1686,14 +1696,19 @@ impl UserMessageCard {
             if has_document {
                 bubble = bubble.child(documents);
             }
-            let mut chips = div().w_full().flex().flex_wrap().gap(px(6.0)).pb(px(6.0));
+            let mut chips = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(theme.space(6.0))
+                .pb(theme.space(6.0));
             for name in &self.attachments {
                 chips = chips.child(
                     div()
                         .font_family(theme.font_mono()[0].clone())
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .px(px(8.0))
-                        .py(px(2.0))
+                        .px(theme.space(8.0))
+                        .py(theme.space(2.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_chip)
                         .text_color(theme.mockup_text_muted)
@@ -1716,7 +1731,7 @@ impl UserMessageCard {
             .flex_row()
             .items_center()
             .justify_end()
-            .gap(px(8.0));
+            .gap(theme.space(8.0));
         if on_edit.is_some() {
             let handler = on_edit.cloned().unwrap();
             let row_group = group_name.clone();
@@ -1729,9 +1744,9 @@ impl UserMessageCard {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
-                    .px(px(6.0))
-                    .py(px(3.0))
+                    .gap(theme.space(4.0))
+                    .px(theme.space(6.0))
+                    .py(theme.space(3.0))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
@@ -2250,9 +2265,9 @@ impl AssistantMessageView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
-            .px(px(4.0))
-            .py(px(2.0))
+            .gap(theme.space(5.0))
+            .px(theme.space(4.0))
+            .py(theme.space(2.0))
             .rounded(px(5.0))
             .child(chevron)
             .child(
@@ -2286,7 +2301,7 @@ impl AssistantMessageView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(theme.space(4.0))
             .child(header);
 
         let body_visible = group_values.map_or(self.work_expanded, RevealValues::is_visible);
@@ -2296,13 +2311,13 @@ impl AssistantMessageView {
             let mut spine = div()
                 .w_full()
                 .min_w_0()
-                .pl(px(12.0))
-                .py(px(2.0))
+                .pl(theme.space(12.0))
+                .py(theme.space(2.0))
                 .border_l_1()
                 .border_color(theme.spine_border())
                 .flex()
                 .flex_col()
-                .gap(px(2.0));
+                .gap(theme.space(2.0));
 
             for (idx, step) in steps.iter().enumerate() {
                 spine = spine.child(self.render_work_step_row(
@@ -2315,18 +2330,19 @@ impl AssistantMessageView {
                 ));
             }
 
-            let mut outer = div()
-                .w_full()
-                .min_w_0()
-                .pl(px(8.5))
-                .child(if any_step_expanded {
-                    spine.into_any_element()
-                } else {
-                    spine
-                        .max_h(px(210.0))
-                        .scroll_y(&format!("work_spine_{}", self.id))
-                        .into_any_element()
-                });
+            let mut outer =
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pl(theme.space(8.5))
+                    .child(if any_step_expanded {
+                        spine.into_any_element()
+                    } else {
+                        spine
+                            .max_h(px(210.0))
+                            .scroll_y(&format!("work_spine_{}", self.id))
+                            .into_any_element()
+                    });
             if let (Some(reveal), Some(values)) = (group_reveal, group_values) {
                 outer = reveal.collapsible(outer, values);
             }
@@ -2473,9 +2489,9 @@ impl AssistantMessageView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
-            .px(px(4.0))
-            .py(px(1.5))
+            .gap(theme.space(5.0))
+            .px(theme.space(4.0))
+            .py(theme.space(1.5))
             .rounded(px(5.0))
             .child(status_badge)
             .child(
@@ -2548,9 +2564,9 @@ impl AssistantMessageView {
             let mut drawer = div()
                 .w_full()
                 .min_w_0()
-                .pl(px(17.0))
-                .pt(px(2.0))
-                .pb(px(4.0));
+                .pl(theme.space(17.0))
+                .pt(theme.space(2.0))
+                .pb(theme.space(4.0));
             if let Some(disc) = thought_ref {
                 let thought_box = div()
                     .relative()
@@ -2565,9 +2581,9 @@ impl AssistantMessageView {
                             .min_w_0()
                             .max_h(px(PAYLOAD_MAX_HEIGHT))
                             .scroll_y(&format!("work_thought_{}_{}_scroll", self.id, idx))
-                            .pl(px(10.0))
-                            .pr(px(30.0))
-                            .py(px(7.0))
+                            .pl(theme.space(10.0))
+                            .pr(theme.space(30.0))
+                            .py(theme.space(7.0))
                             .child(render_markdown(
                                 &disc.thought_text,
                                 theme,
@@ -2651,16 +2667,20 @@ impl AssistantMessageView {
         }
 
         if !self.content.trim().is_empty() {
-            card = card.child(div().w_full().pt(px(2.0)).pb(px(4.0)).child(
-                render_markdown_with_code_menu(
-                    &self.content,
-                    theme,
-                    &self.id,
-                    handlers.and_then(|h| h.copy_payload.as_ref()),
-                    handlers.and_then(|h| h.code_context_menu.as_ref()),
-                    handlers.and_then(|h| h.on_error.as_ref()),
-                ),
-            ));
+            card = card.child(
+                div()
+                    .w_full()
+                    .pt(theme.space(2.0))
+                    .pb(theme.space(4.0))
+                    .child(render_markdown_with_code_menu(
+                        &self.content,
+                        theme,
+                        &self.id,
+                        handlers.and_then(|h| h.copy_payload.as_ref()),
+                        handlers.and_then(|h| h.code_context_menu.as_ref()),
+                        handlers.and_then(|h| h.on_error.as_ref()),
+                    )),
+            );
         }
 
         // 4. Streaming braille spinner at the tail (mockup `.sp`).
@@ -2844,9 +2864,14 @@ impl AssistantMessageView {
             None => button.into_any_element(),
         };
 
-        let mut column = div().w_full().flex().flex_col().gap(px(8.0)).child(button);
+        let mut column = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space(8.0))
+            .child(button);
         if values.map_or(self.changes_expanded, RevealValues::is_visible) {
-            let mut body = div().w_full().flex().flex_col().gap(px(8.0));
+            let mut body = div().w_full().flex().flex_col().gap(theme.space(8.0));
             for (index, tool) in self.tool_calls.iter().enumerate() {
                 if let Some(view) = tool.diff_view() {
                     body = body.child(view.render_with_copy(

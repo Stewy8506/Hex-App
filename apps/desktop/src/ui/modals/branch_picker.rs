@@ -278,7 +278,7 @@ impl BranchPickerModal {
             .items_center()
             .gap_2p5()
             .px_4()
-            .py(px(13.0))
+            .py(theme.space(13.0))
             .border_b_1()
             .border_color(theme.mockup_border)
             .child(
@@ -328,9 +328,9 @@ impl BranchPickerModal {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(8.0))
+                .gap(theme.space(8.0))
+                .px(theme.space(12.0))
+                .py(theme.space(8.0))
                 .rounded(px(crate::theme::RadiusTokens::CHIP))
                 .bg(if self.create_mode {
                     theme.mockup_accent_chip_bg
@@ -371,7 +371,7 @@ impl BranchPickerModal {
             div()
                 .w_full()
                 .px_4()
-                .py(px(8.0))
+                .py(theme.space(8.0))
                 .border_b_1()
                 .border_color(theme.mockup_border)
                 .bg(theme.rose_bg)
@@ -399,7 +399,7 @@ impl BranchPickerModal {
                 .p_2()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(theme.space(6.0))
                 .child(render_section_header("CREATE BRANCH", theme));
             if let Some(name) = creatable {
                 panel = panel.child(render_create_row(
@@ -413,7 +413,7 @@ impl BranchPickerModal {
                 panel = panel.child(
                     div()
                         .px_3()
-                        .py(px(18.0))
+                        .py(theme.space(18.0))
                         .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_dim)
                         .child("Type a valid branch name without spaces and press Enter."),
@@ -555,7 +555,7 @@ fn render_branch_row(
         .flex()
         .items_center()
         .justify_between()
-        .px(px(12.0))
+        .px(theme.space(12.0))
         .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {
@@ -626,7 +626,7 @@ fn render_create_row(
         .flex()
         .items_center()
         .justify_between()
-        .px(px(12.0))
+        .px(theme.space(12.0))
         .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {

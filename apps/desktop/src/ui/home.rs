@@ -106,7 +106,7 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(16.0))
+        .gap(theme.space(16.0))
         .child(crate::ui::render_agent_brand_icon(
             agent_id,
             agent_name,
@@ -409,7 +409,7 @@ pub fn render_continue_toggle(
         .items_center()
         .gap(theme.space(CONTINUE_ROW_GAP))
         .px(theme.space(CONTINUE_ROW_PADDING_X))
-        .py(px(6.0))
+        .py(theme.space(6.0))
         .rounded(px(crate::theme::RadiusTokens::ROW))
         .text_size(theme.font(MockupTypeScale::CONTINUE_HEADER_SIZE))
         .text_color(theme.mockup_text_dim)

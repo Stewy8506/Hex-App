@@ -80,8 +80,8 @@ impl ClarificationState {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .p(px(14.0))
+            .gap(theme.space(10.0))
+            .p(theme.space(14.0))
             .rounded(px(crate::theme::RadiusTokens::PANEL))
             .border_1()
             .border_color(if self.submitting {
@@ -99,7 +99,7 @@ impl ClarificationState {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(theme.space(7.0))
                     .text_size(theme.font(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if self.submitting {
@@ -139,7 +139,7 @@ impl ClarificationState {
         }
 
         if !request.options.is_empty() {
-            let mut options = div().w_full().flex().flex_wrap().gap(px(7.0));
+            let mut options = div().w_full().flex().flex_wrap().gap(theme.space(7.0));
             for (index, option) in request.options.iter().enumerate() {
                 let option = option.clone();
                 let choose = handlers.choose.clone();
@@ -159,7 +159,12 @@ impl ClarificationState {
             card = card.child(options);
         }
 
-        let mut footer = div().w_full().flex().flex_row().items_center().gap(px(8.0));
+        let mut footer = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(theme.space(8.0));
         footer = footer.child(
             div()
                 .flex_1()
@@ -220,7 +225,7 @@ impl ClarifyCard {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(7.0))
+                .gap(theme.space(7.0))
                 .child(icon_svg("design", 14.0).text_color(color))
                 .child(
                     div()
@@ -328,7 +333,7 @@ impl PlanArtifactCard {
                 .text_color(theme.mockup_text_dim)
                 .child("Plan content was not included in this notification."),
         };
-        let mut actions = div().w_full().flex().flex_wrap().gap(px(7.0));
+        let mut actions = div().w_full().flex().flex_wrap().gap(theme.space(7.0));
         for action in [
             PlanAction::Copy,
             PlanAction::Open,
@@ -363,7 +368,7 @@ impl PlanArtifactCard {
                     .flex()
                     .flex_row()
                     .items_start()
-                    .gap(px(9.0))
+                    .gap(theme.space(9.0))
                     .child(icon_svg("files", 14.0).text_color(theme.accent_blue()))
                     .child(
                         div()
@@ -371,7 +376,7 @@ impl PlanArtifactCard {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
+                            .gap(theme.space(3.0))
                             .child(
                                 div()
                                     .text_size(theme.font(13.5))
@@ -464,7 +469,7 @@ pub fn render_todo_stack_collapsible(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(7.0))
+        .gap(theme.space(7.0))
         .child(chevron)
         .child(
             div()
@@ -497,8 +502,8 @@ pub fn render_todo_stack_collapsible(
         .w_full()
         .flex()
         .flex_col()
-        .px(px(14.0))
-        .py(px(10.0))
+        .px(theme.space(14.0))
+        .py(theme.space(10.0))
         .rounded(px(12.0))
         .bg(theme.mockup_surface)
         .child(header);
@@ -506,10 +511,10 @@ pub fn render_todo_stack_collapsible(
     if body_visible {
         let mut rows = div()
             .w_full()
-            .pt(px(10.0))
+            .pt(theme.space(10.0))
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(theme.space(5.0))
             .max_h(px(186.0))
             .scroll_y("todo_stack_scroll")
             .debug_selector(|| "todo_stack_rows".into());
@@ -529,7 +534,7 @@ pub fn render_todo_stack_collapsible(
                     .flex()
                     .flex_row()
                     .items_start()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
                             .font_family(theme.font_mono()[0].clone())
@@ -568,8 +573,8 @@ fn planning_card(theme: &HermesTheme, border: Rgba) -> Div {
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .p(px(14.0))
+        .gap(theme.space(10.0))
+        .p(theme.space(14.0))
         .rounded(px(crate::theme::RadiusTokens::PANEL))
         .border_1()
         .border_color(border)
@@ -602,8 +607,8 @@ fn planning_button(
         .items_center()
         .justify_center()
         .min_h(px(30.0))
-        .px(px(10.0))
-        .py(px(5.0))
+        .px(theme.space(10.0))
+        .py(theme.space(5.0))
         .rounded(px(resolved.radius))
         .border_1()
         .border_color(if primary && enabled {

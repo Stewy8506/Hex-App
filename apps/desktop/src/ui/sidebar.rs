@@ -545,8 +545,8 @@ impl SidebarView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(7.0))
-            .px(px(8.0))
+            .gap(theme.space(7.0))
+            .px(theme.space(8.0))
             .rounded(px(9.0))
             .when(self.agent_picker_open, |s| s.bg(theme.mockup_row_hover))
             .hover(|s| s.bg(theme.mockup_row_hover))
@@ -695,7 +695,7 @@ impl SidebarView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(theme.space(6.0))
             .mb(theme.space(SEARCH_MARGIN_BOTTOM))
             .child(
                 div()
@@ -704,7 +704,7 @@ impl SidebarView {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(4.0))
+                    .gap(theme.space(4.0))
                     .child(agent_trigger_wrap)
                     .child(
                         div()
@@ -712,7 +712,7 @@ impl SidebarView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(2.0))
+                            .gap(theme.space(2.0))
                             .child(bell_btn)
                             .child(search_btn),
                     ),
@@ -1117,9 +1117,9 @@ impl SidebarView {
             .relative()
             .overflow_hidden()
             .h(px(SESSION_ROW_HEIGHT))
-            .py(px(0.0))
+            .py(theme.space(0.0))
             .cursor_pointer()
-            .when(indented, |s| s.pl(px(16.0)))
+            .when(indented, |s| s.pl(theme.space(16.0)))
             .when(is_active, |s| s.bg(theme.mockup_seg_active))
             .child(
                 div()
@@ -1178,8 +1178,8 @@ impl SidebarView {
                     .child(
                         div()
                             .h_full()
-                            .pl(px(2.0))
-                            .pr(px(8.0))
+                            .pl(theme.space(2.0))
+                            .pr(theme.space(8.0))
                             .rounded_r(px(ROW_RADIUS))
                             .bg(hover_bg)
                             .flex()
@@ -1365,7 +1365,7 @@ impl SidebarView {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.0))
+            .gap(theme.space(4.0))
             .child(needs_you_btn);
         if !self.is_chats_mode() {
             let settings_btn = self.rail_icon_button(
@@ -1405,7 +1405,7 @@ impl SidebarView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(theme.space(4.0))
                     .child(chats_btn)
                     .child(notebooks_btn)
                     .child(teams_btn)
@@ -1488,7 +1488,7 @@ impl SidebarView {
             .debug_selector(|| "sidebar_settings_gear".to_string())
             .tooltip(crate::ui::pill::text_tooltip("Settings"))
             .flex_none()
-            .p(px(6.0))
+            .p(theme.space(6.0))
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .cursor_pointer()
             .hover(|s| s.bg(theme.mockup_row_hover))
@@ -1638,7 +1638,7 @@ impl SidebarView {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(4.0))
+            .pt(theme.space(4.0))
             .px(theme.space(SIDEBAR_PADDING_X))
             .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
             .child(self.render_top_header(theme, handlers))
@@ -1672,9 +1672,9 @@ impl SidebarView {
             .id("sidebar_connection_status")
             .debug_selector(|| "sidebar_connection_status".to_string())
             .w_full()
-            .mt(px(4.0))
-            .px(px(8.0))
-            .py(px(5.0))
+            .mt(theme.space(4.0))
+            .px(theme.space(8.0))
+            .py(theme.space(5.0))
             .rounded(px(7.0))
             .bg(theme.mockup_surface)
             .border_1()
@@ -1683,13 +1683,13 @@ impl SidebarView {
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
+            .gap(theme.space(6.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(theme.space(6.0))
                     .min_w_0()
                     .child(
                         div()
@@ -1713,8 +1713,8 @@ impl SidebarView {
                     div()
                         .id("sidebar_retry_connect")
                         .debug_selector(|| "sidebar_retry_connect".to_string())
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .px(theme.space(6.0))
+                        .py(theme.space(2.0))
                         .rounded(px(5.0))
                         .bg(theme.mockup_pill)
                         .text_size(theme.font(11.0))
@@ -1744,7 +1744,7 @@ impl SidebarView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(1.0))
+            .gap(theme.space(1.0))
             .overflow_y_scroll()
             .child(self.render_projects_header(theme, handlers));
 
@@ -1754,7 +1754,7 @@ impl SidebarView {
                 .debug_selector(|| "sidebar_sessions_retry".to_string())
                 .w_full()
                 .px(px(ROW_PADDING_X))
-                .py(px(6.0))
+                .py(theme.space(6.0))
                 .rounded(px(ROW_RADIUS))
                 .bg(theme.mockup_diff_del_bg)
                 .border_1()
@@ -1763,7 +1763,7 @@ impl SidebarView {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(theme.space(6.0))
                 .tooltip(crate::ui::pill::text_tooltip(error.clone()))
                 .child(
                     div()
@@ -1800,7 +1800,7 @@ impl SidebarView {
                     .debug_selector(|| "sidebar_no_search_results".to_string())
                     .w_full()
                     .px(px(ROW_PADDING_X))
-                    .py(px(8.0))
+                    .py(theme.space(8.0))
                     .rounded(px(ROW_RADIUS))
                     .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_dim)
@@ -1887,7 +1887,7 @@ impl SidebarView {
                         .overflow_hidden()
                         .flex()
                         .flex_col()
-                        .gap(px(1.0));
+                        .gap(theme.space(1.0));
                     if open_progress < 0.999 {
                         children_box = children_box
                             .max_h(px(full_height * open_progress))
@@ -2010,7 +2010,7 @@ impl SidebarView {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(1.0));
+                    .gap(theme.space(1.0));
                 if open_progress < 0.999 {
                     children_box = children_box
                         .max_h(px(full_height * open_progress))
@@ -2057,7 +2057,7 @@ impl SidebarView {
                     .debug_selector(|| "sidebar_search_empty".to_string())
                     .w_full()
                     .px(px(ROW_PADDING_X))
-                    .py(px(10.0))
+                    .py(theme.space(10.0))
                     .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_dim)
                     .child("No matching chats"),

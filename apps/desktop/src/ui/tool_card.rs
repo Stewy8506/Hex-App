@@ -664,7 +664,7 @@ impl ToolCallCard {
             .items_center()
             .justify_between()
             .px(px(TOOL_BLOCK_PADDING_X))
-            .py(px(8.0))
+            .py(theme.space(8.0))
             .child(
                 div()
                     .flex()
@@ -691,7 +691,7 @@ impl ToolCallCard {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(theme.space(8.0))
                     .child(
                         div()
                             .text_size(theme.font(TOOL_META_SIZE))
@@ -709,17 +709,17 @@ impl ToolCallCard {
         let mut rows = div()
             .w_full()
             .px(px(TOOL_BLOCK_PADDING_X))
-            .py(px(10.0))
+            .py(theme.space(10.0))
             .flex()
             .flex_col()
-            .gap(px(7.0));
+            .gap(theme.space(7.0));
         for (label, text) in &self.structured_rows {
             rows = rows.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_start()
-                    .gap(px(12.0))
+                    .gap(theme.space(12.0))
                     .child(
                         div()
                             .w(px(120.0))
@@ -768,7 +768,7 @@ impl ToolCallCard {
             .items_center()
             .gap_1()
             .px(px(TOOL_BLOCK_PADDING_X))
-            .py(px(4.0))
+            .py(theme.space(4.0))
             .child(caret)
             .child(
                 div()

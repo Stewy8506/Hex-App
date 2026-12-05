@@ -57,12 +57,15 @@ fn p2_spacing_literal_calls_do_not_increase() {
     // P2.1 ratchet: migrate raw spacing calls to theme.space(...)/tokens over time.
     // Current baseline after P2.2/P2.3 pass; this must only go down.
     let count = count_matches(|line| {
-        [".px(px(", ".py(px(", ".p(px(", ".pt(px(", ".pb(px(", ".pl(px(", ".pr(px(", ".gap(px(", ".mt(px(", ".mb(px(", ".ml(px(", ".mr(px(", ".mx(px(", ".my(px("]
-            .iter()
-            .any(|needle| line.contains(needle))
+        [
+            ".px(px(", ".py(px(", ".p(px(", ".pt(px(", ".pb(px(", ".pl(px(", ".pr(px(", ".gap(px(",
+            ".mt(px(", ".mb(px(", ".ml(px(", ".mr(px(", ".mx(px(", ".my(px(",
+        ]
+        .iter()
+        .any(|needle| line.contains(needle))
     });
     assert!(
-        count <= 492,
-        "P2.1 ratchet: raw spacing literal calls increased ({count} > 492). Use theme.space(...) or spacing tokens."
+        count <= 82,
+        "P2.1 ratchet: raw spacing literal calls increased ({count} > 82). Use theme.space(...) or spacing tokens."
     );
 }

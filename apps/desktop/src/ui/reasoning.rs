@@ -178,15 +178,15 @@ impl ThinkingDisclosure {
             )));
         let label = self.header_label();
 
-        let mut container = div().w_full().flex().flex_col().gap(px(6.0));
+        let mut container = div().w_full().flex().flex_col().gap(theme.space(6.0));
 
         let header = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .py(px(4.0))
-            .px(px(8.0))
+            .gap(theme.space(8.0))
+            .py(theme.space(4.0))
+            .px(theme.space(8.0))
             .rounded(px(crate::theme::RadiusTokens::CHIP))
             .child(caret)
             .child(
@@ -236,8 +236,8 @@ impl ThinkingDisclosure {
                 .bg(theme.mockup_sidebar)
                 .border_l_2()
                 .border_color(theme.mockup_border_strong)
-                .px(px(12.0))
-                .py(px(10.0))
+                .px(theme.space(12.0))
+                .py(theme.space(10.0))
                 .font_family(theme.font_mono()[0].clone())
                 .text_size(theme.font(MockupTypeScale::INLINE_CODE_SIZE))
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))

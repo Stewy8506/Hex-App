@@ -152,10 +152,10 @@ impl AgentPickerModal {
             .id("agent_picker_list")
             .max_h(px(340.0))
             .overflow_y_scroll()
-            .p(px(6.0))
+            .p(theme.space(6.0))
             .flex()
             .flex_col()
-            .gap(px(2.0));
+            .gap(theme.space(2.0));
 
         for (index, row) in self.rows.iter().enumerate() {
             let selected = index == self.selected_index;
@@ -169,14 +169,14 @@ impl AgentPickerModal {
                     move || format!("agent_row_{id}")
                 })
                 .w_full()
-                .px(px(10.0))
-                .py(px(8.0))
+                .px(theme.space(10.0))
+                .py(theme.space(8.0))
                 .rounded(px(11.0))
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(theme.space(10.0))
                 .when(selected, |d| d.bg(theme.mockup_row_hover))
                 .when(!selected, |d| d.hover(|s| s.bg(theme.mockup_row_hover)))
                 .on_click(move |event, window, cx| {
@@ -193,7 +193,7 @@ impl AgentPickerModal {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(theme.space(10.0))
                         .child(
                             div()
                                 .flex_none()
@@ -215,7 +215,7 @@ impl AgentPickerModal {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(1.0))
+                                .gap(theme.space(1.0))
                                 .child({
                                     let label = row.display_name().to_string();
                                     let is_claude = row.id.to_ascii_lowercase().contains("claude")
@@ -249,7 +249,7 @@ impl AgentPickerModal {
                     d.child(
                         div()
                             .flex_none()
-                            .pr(px(2.0))
+                            .pr(theme.space(2.0))
                             .child(icon_svg("check", 14.0).text_color(theme.mockup_text_bright)),
                     )
                 });
@@ -263,23 +263,23 @@ impl AgentPickerModal {
             let copy_handler = on_action.clone();
             card = card.child(
                 div()
-                    .mx(px(8.0))
-                    .mb(px(8.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
+                    .mx(theme.space(8.0))
+                    .mb(theme.space(8.0))
+                    .px(theme.space(10.0))
+                    .py(theme.space(8.0))
                     .rounded(px(crate::theme::RadiusTokens::ROW))
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.mockup_accent_border)
                     .flex()
                     .flex_col()
-                    .gap(px(5.0))
+                    .gap(theme.space(5.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(theme.space(6.0))
                             .child(
                                 div()
                                     .text_size(theme.font(11.5))
@@ -291,8 +291,8 @@ impl AgentPickerModal {
                                 div()
                                     .id("agent_picker_copy_hint")
                                     .cursor_pointer()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
+                                    .px(theme.space(7.0))
+                                    .py(theme.space(2.0))
                                     .rounded(px(5.0))
                                     .bg(theme.mockup_pill)
                                     .hover(|s| s.bg(theme.mockup_pill_hover))
@@ -324,10 +324,10 @@ impl AgentPickerModal {
         if let Some(status) = &self.status_banner {
             card = card.child(
                 div()
-                    .mx(px(8.0))
-                    .mb(px(8.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
+                    .mx(theme.space(8.0))
+                    .mb(theme.space(8.0))
+                    .px(theme.space(10.0))
+                    .py(theme.space(6.0))
                     .rounded(px(crate::theme::RadiusTokens::CHIP))
                     .bg(theme.mockup_dock)
                     .border_1()
@@ -340,8 +340,8 @@ impl AgentPickerModal {
 
         card.child(
             div()
-                .px(px(12.0))
-                .py(px(8.0))
+                .px(theme.space(12.0))
+                .py(theme.space(8.0))
                 .border_t_1()
                 .border_color(theme.mockup_border)
                 .flex()
@@ -351,14 +351,14 @@ impl AgentPickerModal {
                     div()
                         .id("agent_picker_rescan")
                         .debug_selector(|| "agent_picker_rescan".to_string())
-                        .px(px(6.0))
-                        .py(px(3.0))
+                        .px(theme.space(6.0))
+                        .py(theme.space(3.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .hover(|s| s.bg(theme.mockup_row_hover))
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(theme.space(5.0))
                         .text_size(theme.font(11.5))
                         .text_color(theme.mockup_text_muted)
                         .on_click(move |event, window, cx| {
@@ -373,8 +373,8 @@ impl AgentPickerModal {
                     div()
                         .id("agent_picker_settings")
                         .debug_selector(|| "agent_picker_settings".to_string())
-                        .px(px(6.0))
-                        .py(px(3.0))
+                        .px(theme.space(6.0))
+                        .py(theme.space(3.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .hover(|s| s.bg(theme.mockup_row_hover))
                         .cursor_pointer()
