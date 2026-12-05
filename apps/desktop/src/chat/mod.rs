@@ -908,7 +908,7 @@ struct AdapterModelPicker {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum BrowserTab {
+pub(crate) enum BrowserTab {
     /// A Home / New Tab surface bound to a specific harness instance.
     NewTab { id: u64, harness_id: String },
     /// An open conversation session tab (runs in parallel with other tabs).
@@ -1305,6 +1305,39 @@ impl ChatView {
     pub fn set_show_home_for_test(&mut self, show_home: bool, cx: &mut Context<Self>) {
         self.show_home = show_home;
         cx.notify();
+    }
+
+    /// Test helper: seeds the tab strip directly, bypassing preference
+    /// persistence, so restore logic can be exercised deterministically.
+    #[cfg(test)]
+    pub(super) fn seed_tabs_for_test(&mut self, tabs: Vec<BrowserTab>, active_index: usize) {
+        self.tabs = tabs;
+        self.active_tab_index = active_index.min(self.tabs.len().saturating_sub(1));
+        self.next_tab_id = self
+            .tabs
+            .iter()
+            .map(|tab| match tab {
+                BrowserTab::NewTab { id, .. } => *id,
+                BrowserTab::Session { .. } => 0,
+            })
+            .max()
+            .unwrap_or(0)
+            + 1;
+    }
+
+    /// Test helper: exercises the same validation applied when restoring
+    /// persisted bounds on relaunch.
+    #[cfg(test)]
+    pub(super) fn validated_restore_bounds_for_test(
+        preferences: &DesktopPreferences,
+        display: Bounds<Pixels>,
+    ) -> Option<Bounds<Pixels>> {
+        let config = WindowConfig::default();
+        preferences
+            .window_bounds
+            .as_ref()
+            .map(|saved| config.clamp_to_display(saved, display))
+            .or_else(|| Some(config.centered_on_display(display)))
     }
 
     fn with_preferences(

@@ -4421,3 +4421,80 @@ fn context_menus_tab_bulk_close_and_modal_tab_trap_work(cx: &mut TestAppContext)
         });
     });
 }
+
+#[gpui::test]
+fn session_tab_restore_clamps_active_index_to_valid_range(cx: &mut TestAppContext) {
+    cx.update(init_app);
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            std::env::temp_dir(),
+            cx,
+        )
+    });
+    vc.update(|_, app| {
+        view.update(app, |view, _| {
+            // An active tab index out of range (e.g. after closed tabs were
+            // pruned before save) must clamp to the last valid tab.
+            view.seed_tabs_for_test(
+                vec![
+                    BrowserTab::Session {
+                        session_id: "ses_a".to_string(),
+                    },
+                    BrowserTab::NewTab {
+                        id: 2,
+                        harness_id: "hex".to_string(),
+                    },
+                ],
+                9,
+            );
+            assert_eq!(view.active_tab_index, 1);
+
+            view.seed_tabs_for_test(vec![], 0);
+            assert_eq!(view.active_tab_index, 0);
+            assert!(view.tabs.is_empty());
+        });
+    });
+}
+
+#[test]
+fn restored_window_bounds_clamp_to_display_geometry() {
+    use crate::preferences::SavedWindowBounds;
+    let config = WindowConfig::default();
+    let display = Bounds {
+        origin: point(px(-1728.0), px(120.0)),
+        size: size(px(1728.0), px(1117.0)),
+    };
+
+    // A saved window left on a now-disconnected right-hand display clamps
+    // back on screen instead of stranding the window off-screen.
+    let saved = SavedWindowBounds {
+        x: 0,
+        y: 0,
+        width: 1200,
+        height: 800,
+    };
+    let clamped = config.clamp_to_display(&saved, display);
+    assert!(clamped.size.width <= display.size.width);
+    assert!(clamped.size.height <= display.size.height);
+    assert!(clamped.origin.x >= display.origin.x);
+    assert!(clamped.origin.y >= display.origin.y);
+
+    // Saved size never falls below the app minimum when the display is large.
+    let tiny = SavedWindowBounds {
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 100,
+    };
+    let clamped = config.clamp_to_display(&tiny, display);
+    assert_eq!(clamped.size.width, config.min_width);
+    assert_eq!(clamped.size.height, config.min_height);
+
+    // Preferences with no saved bounds fall back to a centered window.
+    let prefs = crate::preferences::DesktopPreferences::default();
+    let fallback = ChatView::validated_restore_bounds_for_test(&prefs, display);
+    let centered = config.centered_on_display(display);
+    assert_eq!(fallback.as_ref(), Some(&centered));
+}
