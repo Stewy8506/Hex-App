@@ -4242,3 +4242,46 @@
             });
         });
     }
+
+    #[gpui::test]
+    fn context_menus_tab_bulk_close_and_modal_tab_trap_work(cx: &mut TestAppContext) {
+        let (view, vc) = modal_test_view(cx, true);
+        vc.update(|_window, app| {
+            view.update(app, |view, cx| {
+                view.open_new_tab(cx);
+                view.open_new_tab(cx);
+                view.open_new_tab(cx);
+                assert_eq!(view.tabs.len(), 4);
+
+                // Tab context menu populates actions cleanly.
+                view.open_tab_context_menu(1, point(px(120.0), px(20.0)), cx);
+                assert_eq!(
+                    view.context_menu.as_ref().map(|m| m.items.len()),
+                    Some(4)
+                );
+                view.close_tabs_to_right(1, cx);
+                assert_eq!(view.tabs.len(), 2);
+                assert_eq!(view.closed_tabs.len(), 2);
+
+                view.close_other_tabs(0, cx);
+                assert_eq!(view.tabs.len(), 1);
+
+                // Attachment context menu exposes Open, Reveal, Remove.
+                view.open_attachment_context_menu(
+                    "/tmp/demo.txt".to_string(),
+                    point(px(40.0), px(40.0)),
+                    cx,
+                );
+                assert_eq!(
+                    view.context_menu.as_ref().map(|m| m.items.len()),
+                    Some(3)
+                );
+
+                // Modal Tab trap absorbs tab/shift-tab for modals like Shortcuts/About.
+                view.shell.open_about();
+                assert!(view.handle_modal_key("tab", cx));
+                assert!(view.handle_modal_key("shift-tab", cx));
+                assert_eq!(view.shell.active_modal, ActiveModal::About);
+            });
+        });
+    }

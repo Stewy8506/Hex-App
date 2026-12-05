@@ -10,9 +10,9 @@
 use gpui::*;
 
 use crate::shortcuts::{
-    About, CheckForUpdates, CloseWindow, Copy, Cut, Hide, NewChat, NewWindow, OpenProcesses,
-    OpenSettings, Paste, Quit, QuickAsk, Redo, RevealLogs, SelectAll, ShowShortcuts,
-    ToggleCommandPalette, ToggleRightSidebar, ToggleSidebar, Undo,
+    About, CheckForUpdates, CloseWindow, Copy, Cut, Hide, NewChat, NewWindow, OpenDocumentation,
+    OpenProcesses, OpenSettings, Paste, Quit, QuickAsk, Redo, ReportIssue, RevealLogs, SelectAll,
+    ShowShortcuts, ToggleCommandPalette, ToggleRightSidebar, ToggleSidebar, Undo,
 };
 
 /// Constructs the full macOS application menu hierarchy.
@@ -66,6 +66,8 @@ pub fn application_menus() -> Vec<Menu> {
             name: "Help".into(),
             items: vec![
                 MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
+                MenuItem::action("Documentation", OpenDocumentation),
+                MenuItem::action("Report an Issue...", ReportIssue),
                 MenuItem::action("Reveal Logs", RevealLogs),
                 MenuItem::separator(),
                 MenuItem::action("Check for Updates...", CheckForUpdates),

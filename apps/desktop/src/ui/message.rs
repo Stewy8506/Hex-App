@@ -43,6 +43,10 @@ pub type LinkClickHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// Optional handler invoked when a user bubble's Edit affordance is clicked.
 pub type EditPromptHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Right-click context menu handler anchored at pointer coordinates.
+pub type ContextMenuClickHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+/// Right-click context menu handler for a fenced code block `(code, filename, position)`.
+pub type CodeContextMenuHandler = Rc<dyn Fn(String, String, Point<Pixels>, &mut Window, &mut App)>;
 
 /// Per-assistant action handlers wired by `ChatView`. A `None` field renders
 /// the corresponding button without a click action (legacy static path).
@@ -58,6 +62,8 @@ pub struct ActionBarHandlers {
     pub tool_output: Option<ToolFoldClickHandler>,
     pub copy_payload: Option<TextCopyHandler>,
     pub edit_prompt: Option<EditPromptHandler>,
+    pub context_menu: Option<ContextMenuClickHandler>,
+    pub code_context_menu: Option<CodeContextMenuHandler>,
 }
 
 /// Gap between action-bar buttons (mockup `gap:18px`).
@@ -843,6 +849,7 @@ fn render_markdown_block(
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
     on_link: Option<&LinkClickHandler>,
+    on_code_menu: Option<&CodeContextMenuHandler>,
 ) -> Div {
     match block {
         MarkdownBlock::Paragraph(text) => {
@@ -924,6 +931,7 @@ fn render_markdown_block(
                 &format!("{id_prefix}_quote"),
                 on_copy,
                 on_link,
+                on_code_menu,
             )),
         MarkdownBlock::Code { language, code } => {
             if language.trim().eq_ignore_ascii_case("mermaid") {
@@ -937,7 +945,14 @@ fn render_markdown_block(
                     );
                 }
             }
-            render_code_block(code, language, &format!("code_{id_prefix}"), theme, on_copy)
+            render_code_block_with_menu(
+                code,
+                language,
+                &format!("code_{id_prefix}"),
+                theme,
+                on_copy,
+                on_code_menu,
+            )
         }
         MarkdownBlock::Math(text) => {
             render_math_block(text, &format!("math_{id_prefix}"), theme, on_copy)
@@ -959,6 +974,7 @@ fn render_markdown_blocks<'a>(
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
     on_link: Option<&LinkClickHandler>,
+    on_code_menu: Option<&CodeContextMenuHandler>,
 ) -> Div {
     let mut container = div().w_full().min_w_0().flex().flex_col().gap_3();
     for (index, block) in blocks.enumerate() {
@@ -968,6 +984,7 @@ fn render_markdown_blocks<'a>(
             &format!("{id_prefix}_{index}"),
             on_copy,
             on_link,
+            on_code_menu,
         ));
     }
     container
@@ -980,7 +997,7 @@ pub fn render_markdown(
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None)
+    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None, None)
 }
 
 /// Render Markdown with an explicit link/citation click callback (e.g. `hex-cite://n`).
@@ -992,7 +1009,44 @@ pub fn render_markdown_with_links(
     on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, on_link)
+    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, on_link, None)
+}
+
+/// Render Markdown with a right-click context menu handler on code blocks.
+pub fn render_markdown_with_code_menu(
+    content: &str,
+    theme: &HermesTheme,
+    id_prefix: &str,
+    on_copy: Option<&TextCopyHandler>,
+    on_code_menu: Option<&CodeContextMenuHandler>,
+) -> Div {
+    let blocks = cached_markdown_blocks(content);
+    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None, on_code_menu)
+}
+
+fn render_code_block_with_menu(
+    code: &str,
+    language: &str,
+    id: &str,
+    theme: &HermesTheme,
+    on_copy: Option<&TextCopyHandler>,
+    on_code_menu: Option<&CodeContextMenuHandler>,
+) -> Div {
+    let block = render_code_block(code, language, id, theme, on_copy);
+    if let Some(menu) = on_code_menu.cloned() {
+        let snippet = code.to_string();
+        let filename = format!(
+            "hex-snippet-{}.{}",
+            sanitize_snippet_id(id),
+            snippet_extension(language)
+        );
+        block.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            cx.stop_propagation();
+            menu(snippet.clone(), filename.clone(), event.position, window, cx);
+        })
+    } else {
+        block
+    }
 }
 
 fn render_code_block(
@@ -1086,12 +1140,15 @@ fn render_code_block(
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
                 .text_color(theme.mockup_text_base)
                 .whitespace_nowrap()
-                .child(crate::ui::SelectableText::new(
-                    format!("sel_code_{id}"),
-                    preview,
-                    None,
-                    theme.selection_tint().into(),
-                ));
+                .child(
+                    crate::ui::SelectableText::new(
+                        format!("sel_code_{id}"),
+                        preview,
+                        None,
+                        theme.selection_tint().into(),
+                    )
+                    .code_block(true),
+                );
             if estimated_height > PAYLOAD_MAX_HEIGHT {
                 body.max_h(px(PAYLOAD_MAX_HEIGHT))
                     .scroll_both(&scroll_id)
@@ -1739,7 +1796,7 @@ fn sanitize_snippet_id(id: &str) -> String {
 /// nanosecond timestamp): predictable shared temp paths are a symlink/clobber
 /// risk in a multi-user `/tmp`, and unix files are created 0600 inside a 0700
 /// directory.
-fn open_code_snippet(code: &str, filename: &str) {
+pub fn open_code_snippet(code: &str, filename: &str) {
     let unique = format!(
         "{}-{}",
         std::process::id(),
@@ -2545,12 +2602,15 @@ impl AssistantMessageView {
 
         if !self.content.trim().is_empty() {
             card = card.child(
-                div().w_full().pt(px(2.0)).pb(px(4.0)).child(render_markdown(
-                    &self.content,
-                    theme,
-                    &self.id,
-                    handlers.and_then(|h| h.copy_payload.as_ref()),
-                )),
+                div().w_full().pt(px(2.0)).pb(px(4.0)).child(
+                    render_markdown_with_code_menu(
+                        &self.content,
+                        theme,
+                        &self.id,
+                        handlers.and_then(|h| h.copy_payload.as_ref()),
+                        handlers.and_then(|h| h.code_context_menu.as_ref()),
+                    ),
+                ),
             );
         }
 

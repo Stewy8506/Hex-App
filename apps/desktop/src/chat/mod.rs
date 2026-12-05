@@ -496,6 +496,19 @@ struct PendingEditResend {
     title: String,
 }
 
+#[derive(Clone)]
+pub(super) struct ContextMenuAction {
+    pub(super) label: String,
+    pub(super) enabled: bool,
+    pub(super) handler: Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>,
+}
+
+#[derive(Clone)]
+pub(super) struct ContextMenuState {
+    pub(super) position: Point<Pixels>,
+    pub(super) items: Vec<ContextMenuAction>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToastSeverity {
     Info,
@@ -898,6 +911,7 @@ pub struct ChatView {
     pub shell: AppShell,
     focus_handle: FocusHandle,
     modal_focus_handle: FocusHandle,
+    modal_return_focus: Option<FocusHandle>,
     last_modal_open: bool,
     rendered_modal: Option<(u64, ActiveModal)>,
     outgoing_modals: Vec<(u64, ActiveModal)>,
@@ -1212,6 +1226,10 @@ pub struct ChatView {
     toast_active: Option<ToastItem>,
     toast_queue: std::collections::VecDeque<ToastItem>,
     toast_paused: bool,
+    /// Active floating right-click context menu.
+    context_menu: Option<ContextMenuState>,
+    /// Latest painted feed viewport bounds used for selection edge auto-scroll.
+    feed_viewport_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Monotonic sequence & serialization mutex for non-blocking background prefs saves.
     prefs_save_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     prefs_save_lock: std::sync::Arc<std::sync::Mutex<()>>,
@@ -1526,6 +1544,15 @@ impl ChatView {
                             .ok();
                     }))
                 },
+                on_session_context_menu: {
+                    let weak = weak.clone();
+                    Some(Rc::new(move |id, pos, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.open_session_context_menu(id.clone(), pos, cx)
+                        })
+                        .ok();
+                    }))
+                },
                 on_retry_connect: Some({
                     let weak = weak.clone();
                     Rc::new(move |_, _, cx| {
@@ -1596,6 +1623,7 @@ impl ChatView {
             shell,
             focus_handle: cx.focus_handle(),
             modal_focus_handle: cx.focus_handle(),
+            modal_return_focus: None,
             last_modal_open: false,
             rendered_modal: None,
             outgoing_modals: Vec::new(),
@@ -1790,6 +1818,8 @@ impl ChatView {
             toast_active: None,
             toast_queue: std::collections::VecDeque::new(),
             toast_paused: false,
+            context_menu: None,
+            feed_viewport_bounds: Rc::new(std::cell::Cell::new(None)),
             prefs_save_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             prefs_save_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             last_window_title: None,
@@ -8513,6 +8543,8 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_show_shortcuts))
             .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_reveal_logs))
+            .on_action(cx.listener(Self::on_open_documentation))
+            .on_action(cx.listener(Self::on_report_issue))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_toggle_palette))
@@ -8546,6 +8578,21 @@ impl Render for ChatView {
                         f32::from(window.viewport_size().width),
                     );
                     this.right_sidebar_width_override = Some(next);
+                    cx.notify();
+                } else if cx
+                    .try_global::<crate::ui::TextSelectionGlobal>()
+                    .is_some_and(|g| g.is_dragging())
+                {
+                    if let Some(vp) = this.feed_viewport_bounds.get() {
+                        let edge = px(28.0);
+                        if event.position.y < vp.top() + edge {
+                            this.feed_list.scroll_by(px(-18.0));
+                        } else if event.position.y > vp.bottom() - edge {
+                            this.feed_list.scroll_by(px(18.0));
+                        }
+                    }
+                    cx.global_mut::<crate::ui::TextSelectionGlobal>()
+                        .drag_at(event.position);
                     cx.notify();
                 }
             }))
@@ -8661,9 +8708,17 @@ impl Render for ChatView {
         }
         if modal_open {
             if !self.last_modal_open {
+                self.modal_return_focus = window.focused(cx);
+                self.context_menu = None;
                 self.modal_focus_handle.focus(window);
             }
-        } else if self.last_modal_open || !self.focus_handle.is_focused(window) {
+        } else if self.last_modal_open {
+            if let Some(previous) = self.modal_return_focus.take() {
+                previous.focus(window);
+            } else {
+                self.focus_handle.focus(window);
+            }
+        } else if !self.focus_handle.is_focused(window) {
             self.focus_handle.focus(window);
         }
         self.last_modal_open = modal_open;
@@ -8856,6 +8911,77 @@ impl Render for ChatView {
                         ),
                 ),
         );
+        if let Some(menu) = self.context_menu.clone() {
+            let vp = window.viewport_size();
+            let menu_w = px(188.0);
+            let menu_h = px(menu.items.len() as f32 * 30.0 + 10.0);
+            let left = menu.position.x.min((vp.width - menu_w - px(8.0)).max(px(8.0)));
+            let top = menu.position.y.min((vp.height - menu_h - px(8.0)).max(px(8.0)));
+            let mut panel = div()
+                .id("context_menu_panel")
+                .debug_selector(|| "context_menu_panel".to_string())
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(menu_w)
+                .p(px(5.0))
+                .rounded(px(10.0))
+                .bg(theme.mockup_surface)
+                .border_1()
+                .border_color(theme.mockup_border_strong)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+            for (ix, item) in menu.items.into_iter().enumerate() {
+                let row_id = SharedString::from(format!("context_menu_item_{ix}"));
+                let mut btn = div()
+                    .id(row_id)
+                    .w_full()
+                    .h(px(28.0))
+                    .px(px(9.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .text_size(theme.font(12.5))
+                    .text_color(if item.enabled {
+                        theme.mockup_text
+                    } else {
+                        theme.mockup_text_dim
+                    })
+                    .child(item.label);
+                if item.enabled {
+                    let handler = item.handler;
+                    btn = btn
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.mockup_row_hover).text_color(theme.mockup_text_bright))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            handler(this, window, cx);
+                        }));
+                }
+                panel = panel.child(btn);
+            }
+            root = root.child(
+                div()
+                    .id("context_menu_backdrop")
+                    .debug_selector(|| "context_menu_backdrop".to_string())
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    }))
+                    .child(panel),
+            );
+        }
         if let Some(toast) = self.toast_message.clone() {
             let severity = self
                 .toast_active
@@ -8949,6 +9075,351 @@ impl Render for ChatView {
 }
 
 impl ChatView {
+    pub(super) fn open_tab_context_menu(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let has_others = self.tabs.len() > 1;
+        let has_right = index + 1 < self.tabs.len();
+        let has_closed = !self.closed_tabs.is_empty();
+        self.context_menu = Some(ContextMenuState {
+            position,
+            items: vec![
+                ContextMenuAction {
+                    label: "Close tab".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| view.request_close_tab(index, cx)),
+                },
+                ContextMenuAction {
+                    label: "Close other tabs".to_string(),
+                    enabled: has_others,
+                    handler: Rc::new(move |view, _, cx| view.close_other_tabs(index, cx)),
+                },
+                ContextMenuAction {
+                    label: "Close tabs to the right".to_string(),
+                    enabled: has_right,
+                    handler: Rc::new(move |view, _, cx| view.close_tabs_to_right(index, cx)),
+                },
+                ContextMenuAction {
+                    label: "Reopen closed tab".to_string(),
+                    enabled: has_closed,
+                    handler: Rc::new(|view, _, cx| view.reopen_closed_tab(cx)),
+                },
+            ],
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_session_context_menu(
+        &mut self,
+        session_id: String,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self
+            .shell
+            .sidebar
+            .session_list
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+        else {
+            return;
+        };
+        let sid_open = session.id.clone();
+        let sid_rename = session.id.clone();
+        let sid_pin = session.id.clone();
+        let sid_archive = session.id.clone();
+        let sid_delete = session.id.clone();
+        let next_pin = !session.is_pinned;
+        let next_archive = !session.is_archived;
+        let title_rename = session.title.clone();
+        let title_delete = session.title.clone();
+        let is_pinned = session.is_pinned;
+        let is_archived = session.is_archived;
+        self.context_menu = Some(ContextMenuState {
+            position,
+            items: vec![
+                ContextMenuAction {
+                    label: "Open in new tab".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.switch_session_tab(sid_open.clone(), true, cx);
+                    }),
+                },
+                ContextMenuAction {
+                    label: "Rename…".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.shell.active_modal = ActiveModal::SessionAction(
+                            crate::ui::modals::SessionActionModal::open_rename(
+                                &sid_rename,
+                                &title_rename,
+                                is_pinned,
+                                is_archived,
+                            ),
+                        );
+                        cx.notify();
+                    }),
+                },
+                ContextMenuAction {
+                    label: if is_pinned { "Unpin" } else { "Pin" }.to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.apply_session_pin(&sid_pin, next_pin, cx);
+                    }),
+                },
+                ContextMenuAction {
+                    label: if is_archived { "Unarchive" } else { "Archive" }.to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.apply_session_archive(&sid_archive, next_archive, cx);
+                    }),
+                },
+                ContextMenuAction {
+                    label: "Delete…".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.shell.active_modal = ActiveModal::SessionAction(
+                            crate::ui::modals::SessionActionModal::open_delete_confirm(
+                                &sid_delete,
+                                &title_delete,
+                                is_pinned,
+                                is_archived,
+                            ),
+                        );
+                        cx.notify();
+                    }),
+                },
+            ],
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_message_context_menu(
+        &mut self,
+        message_id: &str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        enum MsgKind {
+            User(String),
+            Assistant(String),
+        }
+        let target = self.shell.feed.iter_items().rev().find_map(|item| match item {
+            MessageItem::User(card) if card.id == message_id => {
+                Some(MsgKind::User(card.content.clone()))
+            }
+            MessageItem::Assistant(view) if view.id == message_id => {
+                Some(MsgKind::Assistant(view.content.clone()))
+            }
+            _ => None,
+        });
+        let Some(target) = target else {
+            return;
+        };
+        let mut items = Vec::new();
+        match target {
+            MsgKind::User(content) => {
+                let copy_text = content.clone();
+                let quote_text = content;
+                let edit_id = message_id.to_string();
+                items.push(ContextMenuAction {
+                    label: "Copy message".to_string(),
+                    enabled: !copy_text.trim().is_empty(),
+                    handler: Rc::new(move |view, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        view.show_toast("Copied message", cx);
+                    }),
+                });
+                items.push(ContextMenuAction {
+                    label: "Quote in composer".to_string(),
+                    enabled: !quote_text.trim().is_empty(),
+                    handler: Rc::new(move |view, window, cx| {
+                        let quoted: String = quote_text
+                            .lines()
+                            .map(|line| format!("> {line}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        view.insert_quote_into_composer(&quoted, window, cx);
+                    }),
+                });
+                items.push(ContextMenuAction {
+                    label: "Edit & resend".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.begin_edit_resend(&edit_id, cx);
+                    }),
+                });
+            }
+            MsgKind::Assistant(content) => {
+                let copy_text = content.clone();
+                let quote_text = content;
+                let retry_id = message_id.to_string();
+                items.push(ContextMenuAction {
+                    label: "Copy response".to_string(),
+                    enabled: !copy_text.trim().is_empty(),
+                    handler: Rc::new(move |view, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        view.show_toast("Copied response", cx);
+                    }),
+                });
+                items.push(ContextMenuAction {
+                    label: "Quote in composer".to_string(),
+                    enabled: !quote_text.trim().is_empty(),
+                    handler: Rc::new(move |view, window, cx| {
+                        let quoted: String = quote_text
+                            .lines()
+                            .map(|line| format!("> {line}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        view.insert_quote_into_composer(&quoted, window, cx);
+                    }),
+                });
+                items.push(ContextMenuAction {
+                    label: "Retry".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.regenerate(&retry_id, cx);
+                    }),
+                });
+            }
+        }
+        self.context_menu = Some(ContextMenuState { position, items });
+        cx.notify();
+    }
+
+    pub(super) fn open_code_context_menu(
+        &mut self,
+        code: String,
+        filename: String,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let copy_code = code.clone();
+        let open_code = code.clone();
+        let open_name = filename.clone();
+        let save_code = code;
+        let save_name = filename;
+        self.context_menu = Some(ContextMenuState {
+            position,
+            items: vec![
+                ContextMenuAction {
+                    label: "Copy code".to_string(),
+                    enabled: !copy_code.is_empty(),
+                    handler: Rc::new(move |view, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()));
+                        view.show_toast("Copied code to clipboard", cx);
+                    }),
+                },
+                ContextMenuAction {
+                    label: "Open in external app".to_string(),
+                    enabled: !open_code.trim().is_empty(),
+                    handler: Rc::new(move |_, _, _| {
+                        crate::ui::message::open_code_snippet(&open_code, &open_name);
+                    }),
+                },
+                ContextMenuAction {
+                    label: "Save snippet…".to_string(),
+                    enabled: !save_code.is_empty(),
+                    handler: Rc::new(move |_, window, cx| {
+                        let dialog = rfd::AsyncFileDialog::new()
+                            .set_file_name(&save_name)
+                            .set_parent(window)
+                            .save_file();
+                        let bytes = save_code.clone();
+                        cx.spawn(async move |this, cx| {
+                            if let Some(handle) = dialog.await {
+                                let dest = handle.path().to_path_buf();
+                                let write_res = std::fs::write(&dest, bytes.as_bytes());
+                                let _ = this.update(cx, |view, cx| match write_res {
+                                    Ok(()) => view.show_toast(
+                                        format!("Saved {}", dest.display()),
+                                        cx,
+                                    ),
+                                    Err(err) => view.show_toast_error(
+                                        format!("Could not save snippet: {err}"),
+                                        cx,
+                                    ),
+                                });
+                            }
+                        })
+                        .detach();
+                    }),
+                },
+            ],
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_attachment_context_menu(
+        &mut self,
+        path: String,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let open_path = path.clone();
+        let reveal_path = path.clone();
+        let remove_path = path;
+        self.context_menu = Some(ContextMenuState {
+            position,
+            items: vec![
+                ContextMenuAction {
+                    label: "Open".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        if let Err(err) = crate::platform::open_path(std::path::Path::new(&open_path))
+                        {
+                            view.show_toast_error(format!("Could not open file: {err}"), cx);
+                        }
+                    }),
+                },
+                ContextMenuAction {
+                    label: "Reveal in Finder".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        if let Err(err) =
+                            crate::platform::reveal_path(std::path::Path::new(&reveal_path))
+                        {
+                            view.show_toast_error(format!("Could not reveal file: {err}"), cx);
+                        }
+                    }),
+                },
+                ContextMenuAction {
+                    label: "Remove attachment".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, window, cx| {
+                        view.remove_attachment(&remove_path, window, cx);
+                    }),
+                },
+            ],
+        });
+        cx.notify();
+    }
+
+    fn insert_quote_into_composer(
+        &mut self,
+        quoted: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content.trim().is_empty() {
+            self.set_editor_content(format!("{quoted}\n\n"), cx);
+        } else {
+            let sep = if self.content.ends_with('\n') { "\n" } else { "\n\n" };
+            self.set_editor_content(format!("{}{}{quoted}\n\n", self.content, sep), cx);
+        }
+        self.sync_draft(false, cx);
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
     fn render_team_session_header(
         &self,
         theme: &HermesTheme,

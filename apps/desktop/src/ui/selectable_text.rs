@@ -6,12 +6,11 @@ use std::time::{Duration, Instant};
 
 use gpui::*;
 
-/// Registrations that have not repainted within this window are dropped, so
-/// blocks from closed sessions or scrolled-away content never re-enter a
-/// cross-block selection.
-const STALE_BLOCK_CUTOFF: Duration = Duration::from_secs(60);
+/// Long retention window so scrolled-away messages in an active conversation
+/// remain selectable when dragging across tall feeds.
+const STALE_BLOCK_CUTOFF: Duration = Duration::from_secs(86_400);
 /// Hard cap keeping the registry bounded even while a long feed streams.
-const MAX_PAINTED_BLOCKS: usize = 4096;
+const MAX_PAINTED_BLOCKS: usize = 16_384;
 
 #[derive(Clone)]
 struct PaintedTextBlock {
@@ -19,6 +18,7 @@ struct PaintedTextBlock {
     text: String,
     bounds: Bounds<Pixels>,
     layout: TextLayout,
+    is_code: bool,
     painted_at: Instant,
 }
 
@@ -54,11 +54,13 @@ impl TextSelectionGlobal {
         text: String,
         bounds: Bounds<Pixels>,
         layout: TextLayout,
+        is_code: bool,
     ) {
         if let Some(existing) = self.blocks.iter_mut().find(|b| b.id == id) {
             existing.text = text;
             existing.bounds = bounds;
             existing.layout = layout;
+            existing.is_code = is_code;
             existing.painted_at = Instant::now();
         } else {
             self.blocks.push(PaintedTextBlock {
@@ -66,6 +68,7 @@ impl TextSelectionGlobal {
                 text,
                 bounds,
                 layout,
+                is_code,
                 painted_at: Instant::now(),
             });
             if self.blocks.len() > MAX_PAINTED_BLOCKS {
@@ -89,12 +92,23 @@ impl TextSelectionGlobal {
         });
     }
 
-    /// Removes registrations that have not repainted recently. Blocks that
-    /// carry the live selection always survive.
+    /// Removes registrations that have not repainted recently. Any block inside
+    /// an active cross-block selection range always survives so long copies do
+    /// not lose intermediate scrolled-away paragraphs.
     pub fn prune_stale_blocks(&mut self, max_age: Duration) {
         let cutoff = Instant::now().checked_sub(max_age).unwrap_or(Instant::now());
+        let active_span = self
+            .ordered_endpoints()
+            .map(|((start_ix, _), (end_ix, _))| start_ix..=end_ix);
+        let mut idx = 0usize;
         self.blocks.retain(|block| {
+            let cur = idx;
+            idx += 1;
+            let in_active_span = active_span
+                .as_ref()
+                .is_some_and(|range| range.contains(&cur));
             block.painted_at >= cutoff
+                || in_active_span
                 || self.active_id.as_deref() == Some(block.id.as_str())
                 || self.cursor_id.as_deref() == Some(block.id.as_str())
         });
@@ -168,18 +182,95 @@ impl TextSelectionGlobal {
         }
 
         let ((start_ix, start_byte), (end_ix, end_byte)) = self.ordered_endpoints()?;
-        let mut parts = Vec::new();
+        let mut out = String::new();
+        let mut prev_is_code = false;
+        let mut has_prev = false;
         for ix in start_ix..=end_ix {
             let block = &self.blocks[ix];
             let s = if ix == start_ix { start_byte } else { 0 };
             let e = if ix == end_ix { end_byte } else { block.text.len() };
             if s < e {
                 if let Some(slice) = block.text.get(s..e) {
-                    parts.push(slice);
+                    if has_prev {
+                        let sep = if prev_is_code || block.is_code {
+                            "\n"
+                        } else {
+                            "\n\n"
+                        };
+                        out.push_str(sep);
+                    }
+                    out.push_str(slice);
+                    prev_is_code = block.is_code;
+                    has_prev = true;
                 }
             }
         }
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
+        has_prev.then_some(out)
+    }
+
+    /// Extends the active selection by one character forward (`forward == true`)
+    /// or backward (`forward == false`), crossing block boundaries in reading order.
+    pub fn extend_horizontal(&mut self, forward: bool) -> bool {
+        let Some(anchor_id) = self.active_id.clone() else {
+            return false;
+        };
+        let cur_id = self.cursor_id.clone().unwrap_or_else(|| anchor_id.clone());
+        let cur_text = if self.cursor_id.is_some() {
+            self.cursor_text.clone()
+        } else {
+            self.text.clone()
+        };
+        let cursor = clamp_char_boundary(&cur_text, self.cursor);
+        if forward {
+            if cursor < cur_text.len() {
+                let next = cur_text[cursor..]
+                    .char_indices()
+                    .nth(1)
+                    .map_or(cur_text.len(), |(idx, _)| cursor + idx);
+                self.cursor = next;
+                self.cursor_id = Some(cur_id);
+                self.cursor_text = cur_text;
+                return true;
+            }
+            if let Some(ix) = self.block_index(&cur_id) {
+                if let Some(next_block) = self.blocks.get(ix + 1) {
+                    self.cursor_id = Some(next_block.id.clone());
+                    self.cursor_text = next_block.text.clone();
+                    self.cursor = 0;
+                    return true;
+                }
+            }
+            false
+        } else {
+            if cursor > 0 {
+                let prev = cur_text[..cursor]
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(idx, _)| idx);
+                self.cursor = prev;
+                self.cursor_id = Some(cur_id);
+                self.cursor_text = cur_text;
+                return true;
+            }
+            if let Some(ix) = self.block_index(&cur_id) {
+                if ix > 0 {
+                    let prev_block = &self.blocks[ix - 1];
+                    self.cursor_id = Some(prev_block.id.clone());
+                    self.cursor_text = prev_block.text.clone();
+                    self.cursor = prev_block.text.len();
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub fn drag_at(&mut self, pos: Point<Pixels>) {
+        self.update_drag_at_position(pos);
     }
 
     pub fn begin_drag(&mut self, id: String, text: String, byte_index: usize) {
@@ -377,6 +468,7 @@ pub struct SelectableText {
     text: SharedString,
     runs: Option<Vec<TextRun>>,
     selection_bg: Hsla,
+    is_code: bool,
     inner: Option<StyledText>,
 }
 
@@ -392,8 +484,14 @@ impl SelectableText {
             text: text.into(),
             runs,
             selection_bg,
+            is_code: false,
             inner: None,
         }
+    }
+
+    pub fn code_block(mut self, is_code: bool) -> Self {
+        self.is_code = is_code;
+        self
     }
 }
 
@@ -473,6 +571,7 @@ impl Element for SelectableText {
             self.text.to_string(),
             bounds,
             layout.clone(),
+            self.is_code,
         );
 
         styled.paint(id_opt, inspector_id, bounds, state, &mut (), window, cx);
@@ -604,18 +703,21 @@ mod tests {
             "First paragraph".into(),
             Bounds::new(point(px(0.0), px(10.0)), size(px(300.0), px(20.0))),
             TextLayout::default(),
+            false,
         );
         sel.register_painted_block(
             "p2".into(),
             "Middle heading".into(),
             Bounds::new(point(px(0.0), px(40.0)), size(px(300.0), px(20.0))),
             TextLayout::default(),
+            false,
         );
         sel.register_painted_block(
             "p3".into(),
             "Last paragraph".into(),
             Bounds::new(point(px(0.0), px(70.0)), size(px(300.0), px(20.0))),
             TextLayout::default(),
+            false,
         );
 
         sel.begin_drag("p1".into(), "First paragraph".into(), 6);
@@ -630,6 +732,33 @@ mod tests {
             sel.selected_text().as_deref(),
             Some("paragraph\n\nMiddle heading\n\nLast")
         );
+    }
+
+    #[test]
+    fn code_blocks_join_with_single_newline_and_extend_horizontal_works() {
+        let mut sel = TextSelectionGlobal::default();
+        sel.register_painted_block(
+            "c1".into(),
+            "let a = 1;".into(),
+            Bounds::new(point(px(0.0), px(10.0)), size(px(300.0), px(20.0))),
+            TextLayout::default(),
+            true,
+        );
+        sel.register_painted_block(
+            "c2".into(),
+            "let b = 2;".into(),
+            Bounds::new(point(px(0.0), px(35.0)), size(px(300.0), px(20.0))),
+            TextLayout::default(),
+            true,
+        );
+        sel.begin_drag("c1".into(), "let a = 1;".into(), 0);
+        sel.cursor = 10;
+        assert!(sel.extend_horizontal(true));
+        assert_eq!(sel.cursor_id.as_deref(), Some("c2"));
+        assert!(sel.extend_horizontal(true));
+        assert!(sel.extend_horizontal(true));
+        assert!(sel.extend_horizontal(true));
+        assert_eq!(sel.selected_text().as_deref(), Some("let a = 1;\nlet"));
     }
 
     #[test]

@@ -1490,7 +1490,7 @@ impl ChatView {
             }
             _ => None,
         };
-        match &mut self.shell.active_modal {
+        let handled = match &mut self.shell.active_modal {
             ActiveModal::Approval(modal) => {
                 if modal.is_submitting {
                     return true;
@@ -2080,6 +2080,14 @@ impl ChatView {
                 }
             }
             ActiveModal::None => false,
+        };
+        if handled {
+            true
+        } else if self.shell.active_modal.is_open() && matches!(key, "tab" | "shift-tab") {
+            // Trap Tab inside the active modal so focus cannot escape behind the scrim.
+            true
+        } else {
+            false
         }
     }
 

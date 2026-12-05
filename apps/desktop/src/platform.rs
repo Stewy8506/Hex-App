@@ -103,6 +103,36 @@ pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+/// Reveals a local file or directory in the OS file manager (Finder / Explorer).
+pub fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg("-R").arg(path);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("explorer");
+        command.arg(format!("/select,{}", path.display()));
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(path.parent().unwrap_or(path));
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
 /// Install the embedded HEX Desktop icon onto `NSApplication` so `cargo run`
 /// shows the proper brand icon in the macOS Dock and Cmd+Tab switcher even
 /// without an `.app` bundle wrapper.

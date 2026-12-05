@@ -267,6 +267,8 @@ pub struct SidebarHandlers {
     pub on_retry_connect: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Retry trigger shown when loading the session list fails.
     pub on_retry_sessions: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Right-click context menu trigger on a session row `(session_id, cursor_pos)`.
+    pub on_session_context_menu: Option<Rc<dyn Fn(String, Point<Pixels>, &mut Window, &mut App)>>,
 }
 
 /// State and rendering container for the mockup project navigator.
@@ -1219,6 +1221,14 @@ impl SidebarView {
             let on_select_session = on_select_session.clone();
             let id = session.id.clone();
             row = row.on_click(move |event, window, cx| on_select_session(id.clone(), event, window, cx));
+        }
+        if let Some(on_ctx) = &handlers.on_session_context_menu {
+            let on_ctx = on_ctx.clone();
+            let id = session.id.clone();
+            row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                on_ctx(id.clone(), event.position, window, cx);
+            });
         }
         row
     }

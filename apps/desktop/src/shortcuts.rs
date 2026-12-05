@@ -105,6 +105,10 @@ declare_actions!(
     CheckForUpdates,
     /// Open the rolling desktop log directory in the OS file manager.
     RevealLogs,
+    /// Open online HEX Desktop documentation.
+    OpenDocumentation,
+    /// Open the HEX issue tracker.
+    ReportIssue,
     /// Open the searchable keyboard shortcuts cheat sheet (Cmd+/).
     ShowShortcuts,
     /// Reopen the most recently closed browser tab (Shift+Cmd+T).

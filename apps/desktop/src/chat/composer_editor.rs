@@ -149,6 +149,24 @@ impl ChatView {
         }
     }
 
+    pub(super) fn on_open_documentation(
+        &mut self,
+        _: &shortcuts::OpenDocumentation,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.open_url("https://github.com/Stewy8506/Hex-App#readme");
+    }
+
+    pub(super) fn on_report_issue(
+        &mut self,
+        _: &shortcuts::ReportIssue,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.open_url("https://github.com/Stewy8506/Hex-App/issues/new");
+    }
+
     pub(super) fn on_check_for_updates(
         &mut self,
         _: &shortcuts::CheckForUpdates,
@@ -232,6 +250,10 @@ impl ChatView {
     }
 
     pub(super) fn on_submit(&mut self, _: &shortcuts::SubmitPrompt, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.show_teams {
             self.run_team_action("start", cx);
             return;
@@ -593,6 +615,10 @@ impl ChatView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.show_teams {
             self.close_teams(cx);
             return;
@@ -918,6 +944,18 @@ impl ChatView {
             cx.notify();
             return;
         }
+        if self.selected_range.is_empty()
+            && self.content.is_empty()
+            && cx
+                .try_global::<crate::ui::TextSelectionGlobal>()
+                .is_some_and(|g| g.active_id.is_some())
+            && cx
+                .global_mut::<crate::ui::TextSelectionGlobal>()
+                .extend_horizontal(false)
+        {
+            cx.notify();
+            return;
+        }
         self.select_to(self.previous_boundary(self.cursor_offset()), cx);
     }
 
@@ -927,6 +965,18 @@ impl ChatView {
         }
         if self.show_notebooks {
             self.notebooks_workspace.move_cursor(1, true);
+            cx.notify();
+            return;
+        }
+        if self.selected_range.is_empty()
+            && self.content.is_empty()
+            && cx
+                .try_global::<crate::ui::TextSelectionGlobal>()
+                .is_some_and(|g| g.active_id.is_some())
+            && cx
+                .global_mut::<crate::ui::TextSelectionGlobal>()
+                .extend_horizontal(true)
+        {
             cx.notify();
             return;
         }

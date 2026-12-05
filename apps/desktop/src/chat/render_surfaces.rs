@@ -296,6 +296,8 @@ impl ChatView {
         let weak_reasoning = weak.clone();
         let weak_tool_input = weak.clone();
         let weak_edit = weak.clone();
+        let weak_menu = weak.clone();
+        let weak_code_menu = weak.clone();
         let weak_tool_output = weak;
         let copy_id = assistant_id.to_string();
         let retry_id = assistant_id.to_string();
@@ -306,6 +308,7 @@ impl ChatView {
         let tool_input_id = assistant_id.to_string();
         let tool_output_id = assistant_id.to_string();
         let edit_id = assistant_id.to_string();
+        let menu_id = assistant_id.to_string();
         ActionBarHandlers {
             copy: Some(Rc::new(move |_, _, cx| {
                 let _ = weak_copy.update(cx, |this, cx| {
@@ -371,6 +374,18 @@ impl ChatView {
             edit_prompt: Some(Rc::new(move |_, _, cx| {
                 weak_edit
                     .update(cx, |this, cx| this.begin_edit_resend(&edit_id, cx))
+                    .ok();
+            })),
+            context_menu: Some(Rc::new(move |pos, _, cx| {
+                weak_menu
+                    .update(cx, |this, cx| this.open_message_context_menu(&menu_id, pos, cx))
+                    .ok();
+            })),
+            code_context_menu: Some(Rc::new(move |code, filename, pos, _, cx| {
+                weak_code_menu
+                    .update(cx, |this, cx| {
+                        this.open_code_context_menu(code.clone(), filename.clone(), pos, cx)
+                    })
                     .ok();
             })),
         }
@@ -461,11 +476,16 @@ impl ChatView {
                 .border_color(theme.mockup_border)
                 .opacity(values.opacity.clamp(0.0, 1.0));
             if !outgoing {
+                let menu_path = path.clone();
                 chip = chip
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.mockup_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.remove_attachment(&path, window, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_attachment_context_menu(menu_path.clone(), event.position, cx);
                     }));
             }
             chips_row = chips_row.child(
@@ -1669,6 +1689,7 @@ impl ChatView {
                 opacity: 1.0,
                 measured_height: None,
             });
+        let viewport_cell = self.feed_viewport_bounds.clone();
         let mut layer = div()
             .relative()
             .flex_1()
@@ -1676,7 +1697,12 @@ impl ChatView {
             .w_full()
             .flex()
             .flex_col()
-            .overflow_hidden();
+            .overflow_hidden()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(&bounds) = children.first() {
+                    viewport_cell.set(Some(bounds));
+                }
+            });
         layer = layer.child(
             incoming_values.apply(feed.debug_selector(|| "session_feed_incoming".to_string())),
         );

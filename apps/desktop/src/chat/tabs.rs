@@ -135,6 +135,76 @@ impl ChatView {
         self.sync_tab_preferences();
     }
 
+    pub(super) fn close_other_tabs(&mut self, keep_index: usize, cx: &mut Context<Self>) {
+        if keep_index >= self.tabs.len() || self.creating_session || self.tabs.len() <= 1 {
+            return;
+        }
+        let kept = self.tabs[keep_index].clone();
+        let active_was_kept = keep_index == self.active_tab_index;
+        let old_active_index = self.active_tab_index;
+        if !active_was_kept {
+            self.save_active_session();
+        }
+        let previous = std::mem::take(&mut self.tabs);
+        for (idx, tab) in previous.into_iter().enumerate() {
+            if idx != keep_index {
+                self.closed_tabs.push(tab.clone());
+                if let BrowserTab::Session { session_id } = tab {
+                    self.unread_tabs.remove(&session_id);
+                    if idx != old_active_index {
+                        if let Some(state) = self.tab_sessions.remove(&session_id) {
+                            self.sessions.put(session_id, state);
+                        }
+                    }
+                }
+            }
+        }
+        if self.closed_tabs.len() > 20 {
+            let overflow = self.closed_tabs.len() - 20;
+            self.closed_tabs.drain(..overflow);
+        }
+        self.tabs = vec![kept];
+        self.active_tab_index = 0;
+        self.sync_tab_preferences();
+        if !active_was_kept {
+            self.select_tab(0, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn close_tabs_to_right(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index + 1 >= self.tabs.len() || self.creating_session {
+            return;
+        }
+        let active_closed = self.active_tab_index > index;
+        if active_closed {
+            self.save_active_session();
+        }
+        let drained: Vec<BrowserTab> = self.tabs.drain((index + 1)..).collect();
+        for tab in drained {
+            self.closed_tabs.push(tab.clone());
+            if let BrowserTab::Session { ref session_id } = tab {
+                self.unread_tabs.remove(session_id);
+                if let Some(state) = self.tab_sessions.remove(session_id) {
+                    self.sessions.put(session_id.clone(), state);
+                }
+            }
+        }
+        if self.closed_tabs.len() > 20 {
+            let overflow = self.closed_tabs.len() - 20;
+            self.closed_tabs.drain(..overflow);
+        }
+        if active_closed {
+            self.active_tab_index = index;
+            self.sync_tab_preferences();
+            self.select_tab(index, cx);
+        } else {
+            self.sync_tab_preferences();
+            cx.notify();
+        }
+    }
+
     pub(super) fn request_close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(BrowserTab::Session { session_id }) = self.tabs.get(index) {
             let running_count = usize::from(self.running_turns.contains(session_id));
@@ -598,6 +668,10 @@ impl ChatView {
                     cx.stop_propagation();
                     this.request_close_tab(idx, cx);
                 }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_tab_context_menu(idx, event.position, cx);
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_tab(idx, cx);
                 }))
@@ -974,6 +1048,10 @@ impl ChatView {
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.request_close_tab(idx, cx);
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_tab_context_menu(idx, event.position, cx);
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_tab(idx, cx);

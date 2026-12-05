@@ -890,22 +890,36 @@ impl MessageFeed {
                 let item: Div = match current {
                     Some(MessageItem::User(card)) => {
                         let handlers = handlers_for(&card.id, cx);
-                        card.render_with_actions(
+                        let mut row = card.render_with_actions(
                             &theme,
                             handlers.copy_payload.as_ref(),
                             handlers.edit_prompt.as_ref(),
-                        )
+                        );
+                        if let Some(on_ctx) = handlers.context_menu.clone() {
+                            row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                cx.stop_propagation();
+                                on_ctx(event.position, window, cx);
+                            });
+                        }
+                        row
                     }
                     Some(MessageItem::Assistant(view)) => {
                         let handlers = handlers_for(&view.id, cx);
-                        view.render_with_action_bar_motion(
+                        let mut row = view.render_with_action_bar_motion(
                             &theme,
                             Some(&handlers),
                             token_count.clone(),
                             window,
                             cx,
                             motion_owner,
-                        )
+                        );
+                        if let Some(on_ctx) = handlers.context_menu.clone() {
+                            row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                cx.stop_propagation();
+                                on_ctx(event.position, window, cx);
+                            });
+                        }
+                        row
                     }
                     Some(MessageItem::SystemNotice(notice)) => div()
                         .w_full()

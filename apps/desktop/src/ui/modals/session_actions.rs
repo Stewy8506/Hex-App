@@ -113,6 +113,50 @@ impl SessionActionModal {
         }
     }
 
+    pub fn open_rename(
+        session_id: impl Into<String>,
+        session_title: impl Into<String>,
+        is_pinned: bool,
+        is_archived: bool,
+    ) -> Self {
+        let title: String = session_title.into();
+        let len = title.len();
+        Self {
+            session_id: session_id.into(),
+            session_title: title.clone(),
+            is_pinned,
+            is_archived,
+            mode: SessionActionMode::Rename,
+            draft: title,
+            draft_cursor: len,
+            draft_anchor: len,
+            confirm_focused: true,
+            busy: false,
+            error: None,
+        }
+    }
+
+    pub fn open_delete_confirm(
+        session_id: impl Into<String>,
+        session_title: impl Into<String>,
+        is_pinned: bool,
+        is_archived: bool,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            session_title: session_title.into(),
+            is_pinned,
+            is_archived,
+            mode: SessionActionMode::DeleteConfirm,
+            draft: String::new(),
+            draft_cursor: 0,
+            draft_anchor: 0,
+            confirm_focused: true,
+            busy: false,
+            error: None,
+        }
+    }
+
     pub fn push_char(&mut self, text: &str) {
         if self.busy || !matches!(self.mode, SessionActionMode::Rename) {
             return;
