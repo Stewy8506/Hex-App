@@ -585,32 +585,101 @@ impl ChatView {
 
     pub(super) fn handle_find_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.platform || keystroke.modifiers.control {
-            return false;
+        let cmd = keystroke.modifiers.platform || keystroke.modifiers.control;
+        let shift = keystroke.modifiers.shift;
+        let key = keystroke.key.as_str();
+
+        if cmd {
+            match key {
+                "a" => {
+                    self.find.select_all();
+                    cx.notify();
+                    return true;
+                }
+                "c" => {
+                    let text = self.find.selected_text();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    }
+                    return true;
+                }
+                "x" => {
+                    let text = self.find.selected_text();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        if self.find.pop_char() {
+                            self.refresh_find(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    return true;
+                }
+                "v" => {
+                    if let Some(item) = cx.read_from_clipboard() {
+                        if let Some(text) = item.text() {
+                            if self.find.insert_text(&text) {
+                                self.refresh_find(cx);
+                            }
+                        }
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
         }
-        match keystroke.key.as_str() {
+
+        match key {
             "escape" => {
                 self.find.reset();
                 cx.notify();
                 true
             }
             "up" | "arrowup" | "down" | "arrowdown" | "enter" => {
-                let forward = keystroke.key == "enter" && !keystroke.modifiers.shift
-                    || keystroke.key == "down"
-                    || keystroke.key == "arrowdown";
+                let forward = (key == "enter" && !shift) || key == "down" || key == "arrowdown";
                 if let Some(index) = self.find.step(if forward { 1 } else { -1 }) {
                     self.feed_list.scroll_to_reveal_item(index);
                 }
                 cx.notify();
                 true
             }
+            "left" | "arrowleft" => {
+                self.find.move_left(shift);
+                cx.notify();
+                true
+            }
+            "right" | "arrowright" => {
+                self.find.move_right(shift);
+                cx.notify();
+                true
+            }
+            "home" => {
+                self.find.move_home(shift);
+                cx.notify();
+                true
+            }
+            "end" => {
+                self.find.move_end(shift);
+                cx.notify();
+                true
+            }
             "backspace" => {
                 if self.find.pop_char() {
                     self.refresh_find(cx);
+                } else {
+                    cx.notify();
                 }
                 true
             }
-            "delete" => true,
+            "delete" => {
+                if self.find.delete_forward() {
+                    self.refresh_find(cx);
+                } else {
+                    cx.notify();
+                }
+                true
+            }
+            "tab" => false,
             _ => {
                 let Some(text) = keystroke.key_char.as_deref() else {
                     return false;
@@ -1325,6 +1394,11 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.shell.active_modal.is_open() && event.keystroke.key.as_str() == "tab" {
+            self.cycle_modal_focus(window, event.keystroke.modifiers.shift);
+            cx.stop_propagation();
+            return;
+        }
         if self.find.is_open()
             && !self.show_home
             && !self.show_teams

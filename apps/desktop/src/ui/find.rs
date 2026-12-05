@@ -33,6 +33,8 @@ pub type FindKeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 pub struct ConversationFind {
     open: bool,
     query: String,
+    cursor: usize,
+    anchor: usize,
     matches: Vec<usize>,
     active: usize,
 }
@@ -44,6 +46,9 @@ impl ConversationFind {
 
     pub fn open(&mut self) {
         self.open = true;
+        // Select all on open so typing replaces the previous query.
+        self.cursor = self.query.len();
+        self.anchor = 0;
     }
 
     pub fn close(&mut self) {
@@ -63,12 +68,97 @@ impl ConversationFind {
         if ch.is_control() {
             return false;
         }
-        self.query.push(ch);
+        crate::ui::modals::text_input::insert_text(
+            &mut self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            &ch.to_string(),
+        );
+        true
+    }
+
+    pub fn insert_text(&mut self, text: &str) -> bool {
+        let text = text.replace(['\n', '\r', '\t'], " ");
+        if text.is_empty() {
+            return false;
+        }
+        crate::ui::modals::text_input::insert_text(
+            &mut self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            &text,
+        );
         true
     }
 
     pub fn pop_char(&mut self) -> bool {
-        self.query.pop().is_some()
+        crate::ui::modals::text_input::backspace(
+            &mut self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+        )
+    }
+
+    pub fn delete_forward(&mut self) -> bool {
+        crate::ui::modals::text_input::delete(&mut self.query, &mut self.cursor, &mut self.anchor)
+    }
+
+    pub fn move_left(&mut self, selecting: bool) {
+        crate::ui::modals::text_input::move_horizontal(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            -1,
+            selecting,
+        );
+    }
+
+    pub fn move_right(&mut self, selecting: bool) {
+        crate::ui::modals::text_input::move_horizontal(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            1,
+            selecting,
+        );
+    }
+
+    pub fn move_home(&mut self, selecting: bool) {
+        crate::ui::modals::text_input::move_to(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            0,
+            selecting,
+        );
+    }
+
+    pub fn move_end(&mut self, selecting: bool) {
+        let end = self.query.len();
+        crate::ui::modals::text_input::move_to(
+            &self.query,
+            &mut self.cursor,
+            &mut self.anchor,
+            end,
+            selecting,
+        );
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.cursor = self.query.len();
+    }
+
+    pub fn selected_text(&self) -> String {
+        crate::ui::modals::text_input::selected_text(&self.query, self.cursor, self.anchor)
+    }
+
+    pub fn cursor(&self) -> usize {
+        crate::ui::modals::text_input::boundary(&self.query, self.cursor)
+    }
+
+    pub fn anchor(&self) -> usize {
+        crate::ui::modals::text_input::boundary(&self.query, self.anchor)
     }
 
     pub fn recompute(&mut self, messages: &[Rc<MessageItem>]) {
@@ -141,7 +231,7 @@ impl ConversationFind {
         let has_matches = !self.matches.is_empty();
 
         let accent = theme.accent_blue();
-        let caret = move || {
+        let caret = || {
             div()
                 .debug_selector(|| "find_input_caret".to_string())
                 .w(px(1.5))
@@ -149,6 +239,17 @@ impl ConversationFind {
                 .flex_none()
                 .rounded(px(crate::theme::RadiusTokens::HAIRLINE))
                 .bg(accent)
+        };
+        let range =
+            crate::ui::modals::text_input::selected_range(&self.query, self.cursor, self.anchor);
+        let (before, selected, after) = if self.query.is_empty() {
+            (String::new(), String::new(), String::new())
+        } else {
+            (
+                self.query[..range.start].to_string(),
+                self.query[range.clone()].to_string(),
+                self.query[range.end..].to_string(),
+            )
         };
 
         let prev_btn = div()
@@ -189,9 +290,13 @@ impl ConversationFind {
             })
             .child(icon_svg("chevron-down", 12.0).text_color(theme.mockup_text_dim));
 
+        let focus_for_click = focus_handle.clone();
         div()
             .id("conversation_find_bar")
             .track_focus(focus_handle)
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+                window.focus(&focus_for_click);
+            })
             .on_key_down(move |event, window, cx| on_key_down(event, window, cx))
             .debug_selector(|| "conversation_find_bar".to_string())
             .absolute()
@@ -217,7 +322,6 @@ impl ConversationFind {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(theme.space(1.0))
                     .text_size(theme.font(12.5))
                     .text_color(if placeholder {
                         theme.mockup_text_dim
@@ -227,8 +331,19 @@ impl ConversationFind {
                     .when(placeholder, |el| {
                         el.child(caret()).child("Find in conversation")
                     })
-                    .when(!placeholder, |el| {
-                        el.child(self.query.clone()).child(caret())
+                    .when(!placeholder && selected.is_empty(), |el| {
+                        el.child(before.clone()).child(caret()).child(after.clone())
+                    })
+                    .when(!placeholder && !selected.is_empty(), |el| {
+                        el.child(before.clone())
+                            .child(
+                                div()
+                                    .bg(theme.selection_tint())
+                                    .text_color(theme.mockup_text_bright)
+                                    .child(selected.clone()),
+                            )
+                            .child(caret())
+                            .child(after.clone())
                     }),
             )
             .child(

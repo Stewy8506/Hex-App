@@ -923,6 +923,9 @@ pub struct ChatView {
     focus_handle: FocusHandle,
     modal_focus_handle: FocusHandle,
     find_focus_handle: FocusHandle,
+    modal_focus_ring: Vec<FocusHandle>,
+    modal_close_focus_handle: FocusHandle,
+    modal_primary_focus_handle: FocusHandle,
     modal_return_focus: Option<FocusHandle>,
     last_modal_open: bool,
     rendered_modal: Option<(u64, ActiveModal)>,
@@ -1683,6 +1686,9 @@ impl ChatView {
             focus_handle: cx.focus_handle(),
             modal_focus_handle: cx.focus_handle(),
             find_focus_handle: cx.focus_handle(),
+            modal_focus_ring: Vec::new(),
+            modal_close_focus_handle: cx.focus_handle(),
+            modal_primary_focus_handle: cx.focus_handle(),
             modal_return_focus: None,
             last_modal_open: false,
             rendered_modal: None,
@@ -8955,12 +8961,18 @@ impl Render for ChatView {
             if !self.last_modal_open {
                 self.modal_return_focus = window.focused(cx);
                 self.context_menu = None;
+                self.modal_focus_ring = vec![
+                    self.modal_focus_handle.clone(),
+                    self.modal_close_focus_handle.clone(),
+                    self.modal_primary_focus_handle.clone(),
+                ];
                 self.modal_focus_handle.focus(window);
             } else if !self.modal_focus_handle.is_focused(window) {
-                // Contain Tab/focus drift within the modal (single-focus-handle architecture).
+                // Contain Tab/focus drift within the modal focus ring.
                 self.modal_focus_handle.focus(window);
             }
         } else if self.last_modal_open {
+            self.modal_focus_ring.clear();
             if let Some(previous) = self.modal_return_focus.take() {
                 previous.focus(window);
             } else {
@@ -10594,6 +10606,36 @@ impl ChatView {
             }
         }
         Some(self.modal_overlay(stack, cx))
+    }
+
+    fn cycle_modal_focus(&mut self, window: &mut Window, reverse: bool) {
+        let ring: Vec<FocusHandle> = if self.modal_focus_ring.is_empty() {
+            vec![self.modal_focus_handle.clone()]
+        } else {
+            self.modal_focus_ring.clone()
+        };
+        if ring.is_empty() {
+            return;
+        }
+        let current = ring.iter().position(|h| h.is_focused(window));
+        let next = match current {
+            Some(i) if reverse => {
+                if i == 0 {
+                    ring.len() - 1
+                } else {
+                    i - 1
+                }
+            }
+            Some(i) => (i + 1) % ring.len(),
+            None => {
+                if reverse {
+                    ring.len() - 1
+                } else {
+                    0
+                }
+            }
+        };
+        ring[next].focus(window);
     }
 
     /// Focus-tracked overlay wrapper shared by every modal surface.
