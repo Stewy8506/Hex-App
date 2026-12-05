@@ -131,6 +131,7 @@ impl AgentPickerModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: &AgentPickerHandler,
+        focus_handle: Option<&gpui::FocusHandle>,
     ) -> Stateful<Div> {
         let rescan_handler = on_action.clone();
         let settings_handler = on_action.clone();
@@ -147,6 +148,9 @@ impl AgentPickerModal {
             .overflow_hidden()
             .flex()
             .flex_col();
+        if let Some(handle) = focus_handle {
+            card = card.track_focus(handle);
+        }
 
         let mut list = div()
             .id("agent_picker_list")

@@ -265,6 +265,7 @@ impl BranchPickerModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: BranchActionHandler,
+        input_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
         let placeholder = if self.create_mode {
             "Enter new branch name..."
@@ -272,7 +273,7 @@ impl BranchPickerModal {
             "Search branches..."
         };
 
-        let search = div()
+        let mut search = div()
             .w_full()
             .flex()
             .items_center()
@@ -280,7 +281,11 @@ impl BranchPickerModal {
             .px_4()
             .py(theme.space(13.0))
             .border_b_1()
-            .border_color(theme.mockup_border)
+            .border_color(theme.mockup_border);
+        if let Some(handle) = input_focus_handle {
+            search = search.track_focus(handle);
+        }
+        let search = search
             .child(
                 icon_svg(
                     if self.create_mode {

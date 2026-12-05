@@ -236,8 +236,9 @@ impl ProjectPickerModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: &ProjectActionHandler,
+        input_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
-        let search = div()
+        let mut search = div()
             .w_full()
             .flex()
             .items_center()
@@ -245,7 +246,11 @@ impl ProjectPickerModal {
             .px(theme.space(12.0))
             .py(theme.space(10.0))
             .border_b_1()
-            .border_color(theme.mockup_border)
+            .border_color(theme.mockup_border);
+        if let Some(handle) = input_focus_handle {
+            search = search.track_focus(handle);
+        }
+        let search = search
             .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
             .child(
                 div()

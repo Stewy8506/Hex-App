@@ -9994,7 +9994,7 @@ impl ChatView {
                         })
                         .ok();
                     });
-                picker.render(theme, motion, on_action)
+                picker.render(theme, motion, on_action, Some(&self.modal_focus_handle))
             }
             ActiveModal::Palette(palette) => {
                 let view = cx.entity().downgrade();
@@ -10460,7 +10460,7 @@ impl ChatView {
                         })
                         .ok();
                     });
-                div().child(modal.render(theme, motion, &on_action))
+                div().child(modal.render(theme, motion, &on_action, Some(&self.modal_focus_handle)))
             }
             ActiveModal::ProjectPicker(picker) => {
                 let view = cx.entity().downgrade();
@@ -10473,7 +10473,7 @@ impl ChatView {
                         })
                         .ok();
                     });
-                picker.render(theme, motion, &on_action)
+                picker.render(theme, motion, &on_action, Some(&self.modal_focus_handle))
             }
             ActiveModal::CreateProject(modal) => {
                 let view = cx.entity().downgrade();
@@ -10486,7 +10486,7 @@ impl ChatView {
                         })
                         .ok();
                     });
-                div().child(modal.render(theme, motion, &on_action))
+                div().child(modal.render(theme, motion, &on_action, Some(&self.modal_focus_handle)))
             }
             ActiveModal::SessionSearch(_) => unreachable!("handled above"),
         }

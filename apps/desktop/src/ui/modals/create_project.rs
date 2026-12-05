@@ -144,6 +144,7 @@ impl CreateProjectModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: &CreateProjectActionHandler,
+        focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
         let title = div()
             .flex()
@@ -358,7 +359,7 @@ impl CreateProjectModal {
             .child(folder_field)
             .children(error_banner);
 
-        div()
+        let mut root = div()
             .w(px(480.0))
             .flex()
             .flex_col()
@@ -372,7 +373,11 @@ impl CreateProjectModal {
                     .child(title),
             )
             .child(body)
-            .child(footer)
+            .child(footer);
+        if let Some(handle) = focus_handle {
+            root = root.track_focus(handle);
+        }
+        root
     }
 }
 
