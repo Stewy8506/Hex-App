@@ -343,7 +343,7 @@ pub fn render_modal_container(
                                 .border_1()
                                 .border_color(theme.mockup_border_strong)
                                 .rounded(px(MODAL_CARD_RADIUS))
-                                .shadow_lg()
+                                .shadow(crate::theme::ElevationTokens::modal_shadow(theme))
                                 .child(content),
                         ),
                 ),

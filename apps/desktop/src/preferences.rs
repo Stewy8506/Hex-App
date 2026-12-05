@@ -24,6 +24,10 @@ fn default_preferences_version() -> u32 {
     PREFERENCES_SCHEMA_VERSION
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Default share of the context window where the gauge turns amber.
 pub const DEFAULT_CONTEXT_WARNING_PERCENT: u8 = 70;
 /// Default share of the context window where the gauge turns rose.
@@ -86,6 +90,10 @@ pub struct DesktopPreferences {
     pub motion: MotionPreference,
     /// Selected color palette preset (`hermes`, `midnight`, or `mono`).
     pub theme: ThemePreset,
+    /// Allow the active coding agent harness (e.g. Claude, Codex, Gemini) to
+    /// override or accent the workspace palette (`true` by default).
+    #[serde(default = "default_true")]
+    pub follow_agent_palette: bool,
     /// Selected spacing scale (`comfortable` or `compact`).
     pub density: InterfaceDensity,
     /// Selected interface text size (`standard`, `large`, or `extra_large`).
@@ -143,6 +151,7 @@ impl Default for DesktopPreferences {
             right_sidebar_width: None,
             motion: MotionPreference::default(),
             theme: ThemePreset::default(),
+            follow_agent_palette: true,
             density: InterfaceDensity::default(),
             text_size: InterfaceTextSize::default(),
             keybindings: BTreeMap::new(),

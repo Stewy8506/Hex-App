@@ -63,8 +63,8 @@ pub const ICON_BUTTON_RADIUS: f32 = RadiusTokens::CONTROL;
 
 /// Mockup pill text tone (`#cfcfcf`).
 pub const PILL_TEXT_HEX: u32 = 0xcfcfcf;
-/// Chevron tone inside pills (`#858585`).
-pub const PILL_CHEVRON_HEX: u32 = 0x858585;
+/// Chevron tone inside pills (`#888888`, >= 4.5:1 AA on `#1f1f1f`).
+pub const PILL_CHEVRON_HEX: u32 = 0x888888;
 
 /// Mockup `.pill` base: bg `#1f1f1f`, radius 99, padding 5px 14px, 14/20
 /// `#cfcfcf`, hover `#272727`.
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn test_pill_tones_match_mockup() {
         assert_eq!(PILL_TEXT_HEX, 0xcfcfcf);
-        assert_eq!(PILL_CHEVRON_HEX, 0x858585);
+        assert_eq!(PILL_CHEVRON_HEX, 0x888888);
 
         let theme = HermesTheme::default();
         // The pill backgrounds come from the shared mockup tokens.

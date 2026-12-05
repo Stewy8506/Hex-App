@@ -356,7 +356,7 @@ impl ProjectPickerModal {
             .border_1()
             .border_color(theme.mockup_border_strong)
             .rounded(px(16.0))
-            .shadow_lg()
+            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
             .overflow_hidden()
             .child(search)
             .child(body)

@@ -315,7 +315,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 73] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -432,7 +432,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 73] = [
         section: SettingsSection::Appearance,
         key: "desktop.theme",
         label: "Theme",
-        description: "Color palette applied to this desktop app.",
+        description: "Base color palette applied to this desktop app (overridden while Follow agent palette is active).",
         kind: SettingKind::Choice {
             fallback: &["hermes", "midnight", "mono"],
         },
@@ -453,6 +453,15 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 73] = [
         description: "Interface text scaling across navigation, chat, and controls.",
         kind: SettingKind::Choice {
             fallback: &["standard", "large", "extra_large"],
+        },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Appearance,
+        key: "desktop.follow_agent_palette",
+        label: "Follow agent palette",
+        description: "Apply the active coding agent's signature palette (Claude warm obsidian, Codex emerald accent). Turn off to enforce the Theme preset everywhere.",
+        kind: SettingKind::Choice {
+            fallback: &["enabled", "disabled"],
         },
     },
     SettingDescriptor {
@@ -971,6 +980,7 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
                 "desktop.context.limit" => context_limit_options.clone(),
                 "desktop.updates.channel" => update_channel_options.clone(),
                 "desktop.notifications.approval_badges"
+                | "desktop.follow_agent_palette"
                 | "desktop.notifications.update_badges"
                 | "desktop.notifications.update_banners"
                 | "desktop.privacy.telemetry" => notification_options.clone(),
@@ -978,6 +988,13 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
             },
             value: Some(match descriptor.key {
                 "desktop.theme" => preferences.theme.id().to_string(),
+                "desktop.follow_agent_palette" => {
+                    if preferences.follow_agent_palette {
+                        "enabled".to_string()
+                    } else {
+                        "disabled".to_string()
+                    }
+                }
                 "desktop.density" => preferences.density.id().to_string(),
                 "desktop.text_size" => preferences.text_size.id().to_string(),
                 "desktop.motion" => preferences.motion.id().to_string(),
@@ -3903,6 +3920,12 @@ impl SettingsModal {
                         preferences.theme = ThemePreset::Midnight
                     }
                     ("desktop.theme", Some("mono")) => preferences.theme = ThemePreset::Mono,
+                    ("desktop.follow_agent_palette", Some("enabled")) => {
+                        preferences.follow_agent_palette = true
+                    }
+                    ("desktop.follow_agent_palette", Some("disabled")) => {
+                        preferences.follow_agent_palette = false
+                    }
                     ("desktop.density", Some("comfortable")) => {
                         preferences.density = InterfaceDensity::Comfortable
                     }
@@ -5900,7 +5923,7 @@ mod tests {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 61 + keyboard_count);
+        assert_eq!(modal.fields.len(), 62 + keyboard_count);
         assert_eq!(SettingsSection::ALL.len(), 16);
         assert_eq!(modal.fields[2].key(), "model.localModelId");
         assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -5909,11 +5932,12 @@ mod tests {
         assert_eq!(modal.fields[14].key(), "notifications.approvals");
         assert_eq!(modal.fields[15].key(), "notifications.alerts");
         assert_eq!(modal.fields[18].key(), "desktop.text_size");
-        assert_eq!(modal.fields[19].key(), "desktop.motion");
-        assert_eq!(modal.fields[20].key(), "desktop.sidebar");
-        assert_eq!(modal.fields[21].key(), "desktop.context.warning");
-        assert_eq!(modal.fields[22].key(), "desktop.context.critical");
-        assert_eq!(modal.fields[23].key(), "desktop.context.limit");
+        assert_eq!(modal.fields[19].key(), "desktop.follow_agent_palette");
+        assert_eq!(modal.fields[20].key(), "desktop.motion");
+        assert_eq!(modal.fields[21].key(), "desktop.sidebar");
+        assert_eq!(modal.fields[22].key(), "desktop.context.warning");
+        assert_eq!(modal.fields[23].key(), "desktop.context.critical");
+        assert_eq!(modal.fields[24].key(), "desktop.context.limit");
         let channel = modal
             .fields
             .iter()
@@ -5925,7 +5949,7 @@ mod tests {
             .position(|field| field.key() == "desktop.privacy.telemetry")
             .unwrap();
         assert_eq!(telemetry, channel + 1);
-        assert_eq!(modal.fields[24].key(), "desktop.keybind.command_palette");
+        assert_eq!(modal.fields[25].key(), "desktop.keybind.command_palette");
         assert_eq!(modal.dirty_count(), 0);
 
         // Choice cycling from the set value; dirty count follows.
@@ -7101,14 +7125,14 @@ mod tests {
 
         assert_eq!(modal.active_section, SettingsSection::Appearance);
         assert_eq!(modal.active_group(), SettingsNavGroup::General);
-        assert_eq!(modal.section_indices(), vec![16, 17, 18]);
+        assert_eq!(modal.section_indices(), vec![16, 17, 18, 19]);
         modal.handle_key("down");
         assert_eq!(modal.selected, 17);
 
         modal.handle_key("pageup");
         assert_eq!(modal.active_group(), SettingsNavGroup::Shortcuts);
         assert_eq!(modal.active_section, SettingsSection::Keyboard);
-        assert_eq!(modal.section_indices().first(), Some(&24));
+        assert_eq!(modal.section_indices().first(), Some(&25));
 
         modal.handle_key("pageup");
         assert_eq!(modal.active_group(), SettingsNavGroup::Cloud);
@@ -7116,7 +7140,7 @@ mod tests {
 
         modal.select_group(SettingsNavGroup::Models);
         assert_eq!(modal.active_section, SettingsSection::Model);
-        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 38]);
+        assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 39]);
         modal.handle_key("down");
         assert_eq!(modal.selected, 1);
 
@@ -7405,8 +7429,9 @@ mod tests {
         assert_eq!(modal.fields[16].display(), "mono");
         assert_eq!(modal.fields[17].display(), "comfortable");
         assert_eq!(modal.fields[18].display(), "standard");
-        assert_eq!(modal.fields[19].display(), "full");
-        assert_eq!(modal.fields[20].display(), "expanded");
+        assert_eq!(modal.fields[19].display(), "enabled");
+        assert_eq!(modal.fields[20].display(), "full");
+        assert_eq!(modal.fields[21].display(), "expanded");
         assert_eq!(modal.desktop_dirty_count(), 4);
 
         modal.desktop_preferences = changed;

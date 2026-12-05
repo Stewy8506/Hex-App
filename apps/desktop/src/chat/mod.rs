@@ -1914,7 +1914,10 @@ impl ChatView {
         );
         match selected {
             Some(ext) => base.with_extension_colors(&ext.colors),
-            None => base.with_harness_branding(self.harness.active_id().as_str()),
+            None if self.preferences.follow_agent_palette => {
+                base.with_harness_branding(self.harness.active_id().as_str())
+            }
+            None => base,
         }
     }
 
@@ -8929,7 +8932,7 @@ impl Render for ChatView {
                 .bg(theme.mockup_surface)
                 .border_1()
                 .border_color(theme.mockup_border_strong)
-                .shadow_lg()
+                .shadow(crate::theme::ElevationTokens::popover_shadow(&theme))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))

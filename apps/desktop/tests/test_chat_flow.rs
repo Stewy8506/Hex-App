@@ -2764,7 +2764,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 45 + keyboard_count);
+        assert_eq!(modal.fields.len(), 46 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -2830,8 +2830,8 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
 
     click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_section_motion_display");
-    click_debug_element(vc, "settings_row_3");
     click_debug_element(vc, "settings_row_4");
+    click_debug_element(vc, "settings_row_5");
     click_debug_element(vc, "settings_save_row");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2847,7 +2847,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     assert!(vc.read(MotionSystem::is_reduced));
 
     click_debug_element(vc, "settings_group_shortcuts");
-    click_debug_element(vc, "settings_row_8");
+    click_debug_element(vc, "settings_row_9");
     vc.simulate_keystrokes("cmd-k");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2856,7 +2856,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert!(modal.capturing_keybind().is_none());
         assert_eq!(modal.desktop_dirty_count(), 0);
     });
-    click_debug_element(vc, "settings_row_8");
+    click_debug_element(vc, "settings_row_9");
     vc.simulate_keystrokes("cmd-alt-p");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2866,7 +2866,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert_eq!(modal.desktop_dirty_count(), 1);
         assert!(modal.validation_error().is_none());
         assert!(matches!(
-            &modal.fields[8],
+            &modal.fields[9],
             SettingField::Keybind { value: Some(value), .. }
                 if value == &hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
         ));

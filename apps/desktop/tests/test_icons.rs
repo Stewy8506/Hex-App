@@ -67,8 +67,9 @@ fn test_palette_icon_references_resolve() {
 #[test]
 fn test_settings_icon_is_a_gear() {
     let settings = fs::read_to_string(icons_dir().join("settings.svg")).unwrap();
-    assert!(settings.contains(r#"<circle cx="12" cy="12" r="3"/>"#));
-    assert!(settings.contains(r#"d="M19.4 15"#));
+    assert!(settings.contains(r#"<circle cx="8" cy="8" r="2"/>"#));
+    assert!(!settings.contains("transform="));
+    assert!(!settings.contains(r#"stroke-width="1.95""#));
 }
 
 #[test]
@@ -102,10 +103,16 @@ fn test_brand_logos_exist_and_parse() {
         "meta",
         "mistral",
         "xai",
+        "qoder",
     ] {
         let path = brands_dir.join(format!("{name}.svg"));
         let text = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("missing/unreadable brand svg {name}.svg: {e}"));
+        assert!(
+            text.len() <= 8192,
+            "{name}.svg should stay lightweight (<= 8 KB), got {} bytes",
+            text.len()
+        );
         let trimmed = text.trim();
         assert!(
             trimmed.starts_with(r#"<svg width="16" height="16" viewBox="0 0 24 24""#),
@@ -123,5 +130,56 @@ fn test_brand_logos_exist_and_parse() {
             trimmed.ends_with("</svg>"),
             "{name}.svg missing closing </svg>"
         );
+    }
+}
+
+#[test]
+fn test_no_ds_store_or_unreferenced_icon_assets() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut stack = vec![manifest_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("read dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                if path.file_name().and_then(|s| s.to_str()) != Some("target") {
+                    stack.push(path);
+                }
+                continue;
+            }
+            assert_ne!(
+                path.file_name().and_then(|s| s.to_str()),
+                Some(".DS_Store"),
+                "unexpected .DS_Store file at {}",
+                path.display()
+            );
+        }
+    }
+
+    let mut combined_rust = String::new();
+    let mut rust_dirs = vec![manifest_dir.join("src"), manifest_dir.join("tests")];
+    while let Some(dir) = rust_dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read rust dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                rust_dirs.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                combined_rust.push_str(&fs::read_to_string(&path).expect("read rust"));
+                combined_rust.push('\n');
+            }
+        }
+    }
+
+    for folder in ["icons", "brands"] {
+        for entry in fs::read_dir(manifest_dir.join("assets").join(folder)).expect("assets dir") {
+            let path = entry.expect("asset entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("svg") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            assert!(
+                combined_rust.contains(stem),
+                "unreferenced asset {folder}/{stem}.svg"
+            );
+        }
     }
 }

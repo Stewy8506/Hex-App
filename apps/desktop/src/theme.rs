@@ -5,7 +5,7 @@
 //! - Canvas: `#141414`, Body: `#141414`, Sidebar: `#1c1c1c`, Surface: `#171717`
 //! - Raised surface: `#1f1f1f`
 //! - Hover: `#1e1e1e`, Chip: `#1d1d1d`, Borders: `#222222` / `#262626`
-//! - Text: `#e6e6e6` / bright `#f2f2f2` / muted `#9a9a9a` / dim `#858585`
+//! - Text: `#e6e6e6` / bright `#f2f2f2` / muted `#9a9a9a` / dim `#888888`
 //! - Electric Blue Accent: `#7aa7ff`
 //! - Sage Green / Addition FG: `#8fbf93`
 //! - Sage Tint / Addition BG: `rgba(0x8fbf93, 0.12)` (#171f18)
@@ -126,6 +126,73 @@ impl RadiusTokens {
     pub const ROW: f32 = 10.0;
     pub const PANEL: f32 = 14.0;
     pub const COMPOSER: f32 = 18.0;
+}
+
+/// Standardized border thicknesses across HEX Desktop:
+/// `1px` default hairline frames, `2px` emphasis/selected/focus outlines.
+pub struct BorderTokens;
+
+impl BorderTokens {
+    pub const DEFAULT: f32 = 1.0;
+    pub const EMPHASIS: f32 = 2.0;
+    pub const FOCUS_RING: f32 = 2.0;
+}
+
+/// Elevation shadow stacks across floating popovers and modal dialogs.
+pub struct ElevationTokens;
+
+impl ElevationTokens {
+    /// Layered elevation shadow for floating menus, dropdowns, and pickers.
+    pub fn popover_shadow(theme: &HermesTheme) -> Vec<BoxShadow> {
+        let primary = Rgba {
+            a: theme.scrim_shadow().a.max(0.45),
+            ..theme.scrim_shadow()
+        };
+        let edge = Rgba {
+            a: 0.22,
+            ..theme.scrim_shadow()
+        };
+        vec![
+            BoxShadow {
+                color: primary.into(),
+                offset: point(px(0.0), px(10.0)),
+                blur_radius: px(28.0),
+                spread_radius: px(0.0),
+            },
+            BoxShadow {
+                color: edge.into(),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+            },
+        ]
+    }
+
+    /// Deeper elevation shadow for full-viewport modal dialogs.
+    pub fn modal_shadow(theme: &HermesTheme) -> Vec<BoxShadow> {
+        let umbra = Rgba {
+            a: 0.58,
+            ..theme.scrim_shadow()
+        };
+        let penumbra = Rgba {
+            a: 0.30,
+            ..theme.scrim_shadow()
+        };
+        vec![
+            BoxShadow {
+                color: umbra.into(),
+                offset: point(px(0.0), px(18.0)),
+                blur_radius: px(48.0),
+                spread_radius: px(-4.0),
+            },
+            BoxShadow {
+                color: penumbra.into(),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(14.0),
+                spread_radius: px(0.0),
+            },
+        ]
+    }
 }
 
 /// Optional interface text scaling for accessibility & larger-type preference.
@@ -263,7 +330,8 @@ impl Default for TypographyTokens {
                 "serif".into(),
             ]),
             title_size: px(16.0),
-            title_weight: FontWeight::SEMIBOLD,
+            // Embedded sans (`Apfel Grotezk`) ships Regular + Bold; avoid synthesized Semibold.
+            title_weight: FontWeight::BOLD,
             body_size: px(14.0),
             body_weight: FontWeight::NORMAL,
             code_size: px(12.0),
@@ -323,7 +391,7 @@ pub struct HermesTheme {
     pub mockup_text_bright: Rgba,
     /// Muted mockup text (#9a9a9a).
     pub mockup_text_muted: Rgba,
-    /// Dim mockup text (#858585).
+    /// Dim mockup text (#888888, AA >= 4.5:1 across raised/pill surfaces).
     pub mockup_text_dim: Rgba,
     /// Row hover / search box background (#1a1a1a).
     pub mockup_row_hover: Rgba,
@@ -383,8 +451,8 @@ impl Default for HermesTheme {
             mockup_border_strong: rgb(0x262626),
             mockup_text: rgb(0xe6e6e6),
             mockup_text_bright: rgb(0xf2f2f2),
-            mockup_text_muted: rgb(0x9a9a9a),
-            mockup_text_dim: rgb(0x858585),
+            mockup_text_muted: DEFAULT_ICON_TINT,
+            mockup_text_dim: rgb(0x888888),
             mockup_row_hover: rgb(0x1a1a1a),
             mockup_pill: rgb(0x1f1f1f),
             mockup_pill_hover: rgb(0x272727),
@@ -520,7 +588,7 @@ impl HermesTheme {
             self.mockup_text = rgb(0xece8df);
             self.mockup_text_bright = rgb(0xf5f2eb);
             self.mockup_text_muted = rgb(0xa49e93);
-            self.mockup_text_dim = rgb(0x908a7f);
+            self.mockup_text_dim = rgb(0x958f84);
             self.mockup_row_hover = rgb(0x24221f);
             self.mockup_pill = rgb(0x292723);
             self.mockup_pill_hover = rgb(0x32302b);
@@ -538,11 +606,11 @@ impl HermesTheme {
             self.mockup_accent_border = rgba(0x10b9814d);
             self.mockup_accent_chip_bg = rgba(0x10b98124);
         } else if lower.contains("gemini") {
-            let gemini_blue = rgb(0x4285f4);
+            let gemini_blue = rgb(0x5c9aff);
             self.accent_blue = gemini_blue;
-            self.focus_ring = rgba(0x4285f48c);
-            self.mockup_accent_border = rgba(0x4285f44d);
-            self.mockup_accent_chip_bg = rgba(0x4285f424);
+            self.focus_ring = rgba(0x5c9aff8c);
+            self.mockup_accent_border = rgba(0x5c9aff4d);
+            self.mockup_accent_chip_bg = rgba(0x5c9aff24);
         }
         self
     }
@@ -615,6 +683,18 @@ impl HermesTheme {
     #[inline]
     pub fn line_height(&self, base: f32) -> Pixels {
         px(base * self.text_size.scale())
+    }
+
+    /// Scaled line-height for markdown prose (`level == 0`) or headings (`level > 0`).
+    #[inline]
+    pub fn prose_line_height(&self, level: u8) -> Pixels {
+        self.line_height(MockupTypeScale::prose_line_height(level))
+    }
+
+    /// Scaled line-height for dense markdown tables and code/diff grids.
+    #[inline]
+    pub fn table_line_height(&self) -> Pixels {
+        self.line_height(MockupTypeScale::TABLE_LINE_HEIGHT)
     }
 
     #[inline]
@@ -780,7 +860,7 @@ impl HermesTheme {
             "nvidia" => rgb(0x76b900),
             "openai" | "gpt" => rgb(0x10b981),
             "google" => rgb(0x3b82f6),
-            "gemini" => rgb(0x4285f4),
+            "gemini" => rgb(0x5c9aff),
             "anthropic" | "claude-brand" => rgb(0xd97706),
             "claude" => rgb(0xd97757),
             "glm" => rgb(0x5b6cff),
@@ -852,15 +932,37 @@ impl HermesTheme {
     }
 }
 
-/// Mockup type scale (docs/design mockups-desktop §2.2). Sizes in px, paired
-/// with the matching line-height where the mockup defines one. The legacy
-/// `TypographyTokens` stays untouched until the P6 retirement.
+/// Unified HEX Desktop type scale (`docs/design/mockups-desktop §2.2`), paired
+/// with semantic role accessors on [`TypographyTokens`]. Sizes in px are scaled
+/// via [`HermesTheme::font`] and [`HermesTheme::line_height`].
 pub struct MockupTypeScale;
 
 impl MockupTypeScale {
     /// Base prose / bold lead-ins / user bubble / Continue + project titles.
     pub const BASE_SIZE: f32 = 15.0;
     pub const BASE_LINE_HEIGHT: f32 = 26.0;
+    pub const PROSE_LINE_HEIGHT_RATIO: f32 = Self::BASE_LINE_HEIGHT / Self::BASE_SIZE;
+    pub const HEADING_LINE_HEIGHT_RATIO: f32 = 1.45;
+    /// Markdown table size & line-height, sharing monospace/diff metrics.
+    pub const TABLE_SIZE: f32 = Self::DIFF_SIZE;
+    pub const TABLE_LINE_HEIGHT: f32 = Self::DIFF_LINE_HEIGHT;
+    /// Markdown heading point size derived from the unified scale.
+    pub const fn heading_size(level: u8) -> f32 {
+        match level {
+            1 => 24.0,
+            2 => 20.0,
+            3 => 17.0,
+            _ => Self::BASE_SIZE,
+        }
+    }
+    /// Unscaled line-height for body prose (`level == 0`) and markdown headings (`level > 0`).
+    pub fn prose_line_height(level: u8) -> f32 {
+        if level == 0 {
+            Self::BASE_LINE_HEIGHT
+        } else {
+            (Self::heading_size(level) * Self::HEADING_LINE_HEIGHT_RATIO).round()
+        }
+    }
     /// ASCII logo (Geist Mono w500).
     pub const LOGO_SIZE: f32 = 56.0;
     pub const LOGO_LINE_HEIGHT: f32 = 56.0;
@@ -1046,7 +1148,7 @@ mod tests {
     fn test_typography_hierarchy() {
         let theme = HermesTheme::default();
         assert_eq!(theme.title_size(), px(16.0));
-        assert_eq!(theme.title_weight(), FontWeight::SEMIBOLD);
+        assert_eq!(theme.title_weight(), FontWeight::BOLD);
         assert_eq!(theme.body_size(), px(14.0));
         assert_eq!(theme.body_weight(), FontWeight::NORMAL);
         assert_eq!(theme.code_size(), px(12.0));
@@ -1078,16 +1180,19 @@ mod tests {
         // WCAG legibility checks across Claude warm obsidian surfaces.
         for bg in [
             claude.mockup_canvas,
+            claude.mockup_body,
             claude.mockup_sidebar,
             claude.mockup_surface,
             claude.mockup_surface_raised,
+            claude.mockup_pill,
+            claude.mockup_dock,
         ] {
             assert!(contrast_ratio(claude.mockup_text_bright, bg) >= 9.0);
             assert!(contrast_ratio(claude.mockup_text_base, bg) >= 7.0);
             assert!(contrast_ratio(claude.mockup_text_muted, bg) >= 4.5);
-            assert!(contrast_ratio(claude.mockup_text_dim, bg) >= 4.2);
+            assert!(contrast_ratio(claude.mockup_text_dim, bg) >= 4.5);
+            assert!(contrast_ratio(claude.accent_blue(), bg) >= 4.5);
         }
-        assert!(contrast_ratio(claude.accent_blue(), claude.mockup_surface) >= 4.5);
 
         let acp_claude = HermesTheme::default().with_harness_branding("claude-acp");
         assert_eq!(acp_claude, claude);
@@ -1105,6 +1210,46 @@ mod tests {
         assert_ne!(mid.accent_blue, claude.accent_blue);
         assert_ne!(mid.mockup_canvas, hex.mockup_canvas);
         assert_ne!(mid.mockup_canvas, claude.mockup_canvas);
+    }
+
+    #[test]
+    fn border_and_elevation_tokens_define_hierarchy() {
+        let theme = HermesTheme::default();
+        assert_eq!(BorderTokens::DEFAULT, 1.0);
+        assert_eq!(BorderTokens::EMPHASIS, 2.0);
+        assert_eq!(BorderTokens::FOCUS_RING, 2.0);
+
+        let popover = ElevationTokens::popover_shadow(&theme);
+        let modal = ElevationTokens::modal_shadow(&theme);
+        assert_eq!(popover.len(), 2);
+        assert_eq!(modal.len(), 2);
+        assert!(modal[0].blur_radius > popover[0].blur_radius);
+        assert!(modal[0].offset.y > popover[0].offset.y);
+    }
+
+    #[test]
+    fn unified_type_scale_derives_prose_and_table_line_heights() {
+        let standard = HermesTheme::configured_with_text_scale(
+            ThemePreset::Hermes,
+            InterfaceDensity::Comfortable,
+            InterfaceTextSize::Standard,
+        );
+        let large = HermesTheme::configured_with_text_scale(
+            ThemePreset::Hermes,
+            InterfaceDensity::Comfortable,
+            InterfaceTextSize::ExtraLarge,
+        );
+        assert_eq!(
+            standard.prose_line_height(0),
+            px(MockupTypeScale::BASE_LINE_HEIGHT)
+        );
+        assert_eq!(
+            standard.table_line_height(),
+            px(MockupTypeScale::DIFF_LINE_HEIGHT)
+        );
+        assert!(large.prose_line_height(0) > standard.prose_line_height(0));
+        assert!(large.prose_line_height(1) > large.prose_line_height(2));
+        assert!(large.table_line_height() > standard.table_line_height());
     }
 
     #[test]

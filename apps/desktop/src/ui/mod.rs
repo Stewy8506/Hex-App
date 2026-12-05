@@ -73,19 +73,29 @@ pub use token_gauge::{
 };
 pub use tool_card::{tool_icon, ToolCallCard, ToolStatus};
 
-/// Renders a bundled stroke SVG icon at the given pixel size, tinted via
-/// `text_color` on the parent (SVGs use `stroke="currentColor"`).
+/// Renders a bundled stroke SVG icon at the given pixel size, defaulting to the
+/// canonical muted token (`DEFAULT_ICON_TINT`, matching `mockup_text_muted`).
+/// Callers may override via `.text_color(...)` or use [`icon_svg_themed`].
 pub fn icon_svg(name: &str, size: f32) -> gpui::Svg {
     use gpui::{px, svg, Styled};
     // GPUI only paints an SVG when the style has a text color (it maps to
-    // `stroke="currentColor"` in the mockups). Callers may override via
-    // `.text_color(...)`; the mockup's default muted icon tone is #9a9a9a.
+    // `stroke="currentColor"` in the mockups).
     svg()
         .path(format!("icons/{name}.svg"))
         .w(px(size))
         .h(px(size))
         .flex_none()
         .text_color(crate::theme::DEFAULT_ICON_TINT)
+}
+
+/// Renders a bundled stroke SVG icon tinted with the active theme's `mockup_text_muted`.
+pub fn icon_svg_themed(
+    name: &str,
+    size: f32,
+    theme: &crate::theme::HermesTheme,
+) -> gpui::Svg {
+    use gpui::Styled;
+    icon_svg(name, size).text_color(theme.mockup_text_muted)
 }
 
 /// Renders a bundled monochrome brand SVG from `assets/brands/{name}.svg`,
@@ -98,4 +108,14 @@ pub fn brand_icon_svg(name: &str, size: f32) -> gpui::Svg {
         .h(px(size))
         .flex_none()
         .text_color(crate::theme::DEFAULT_ICON_TINT)
+}
+
+/// Renders a bundled monochrome brand SVG tinted with the active theme's `mockup_text_muted`.
+pub fn brand_icon_svg_themed(
+    name: &str,
+    size: f32,
+    theme: &crate::theme::HermesTheme,
+) -> gpui::Svg {
+    use gpui::Styled;
+    brand_icon_svg(name, size).text_color(theme.mockup_text_muted)
 }

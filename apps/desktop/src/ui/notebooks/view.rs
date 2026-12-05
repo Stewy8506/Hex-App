@@ -672,7 +672,7 @@ impl NotebookWorkspace {
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
-            .shadow_lg()
+            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
             .p(px(6.0))
             .flex()
             .flex_col()

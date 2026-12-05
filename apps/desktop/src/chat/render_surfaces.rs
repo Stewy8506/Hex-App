@@ -1496,7 +1496,7 @@ impl ChatView {
                         .bg(theme.mockup_surface_raised)
                         .border_1()
                         .border_color(theme.mockup_border_strong)
-                        .shadow_lg()
+                        .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
                         .flex()
                         .flex_col()
                         .gap(px(8.0))

@@ -519,8 +519,8 @@ mod tests {
         assert_eq!(runs.len(), 2, "gutter run + code run");
 
         let gutter_rgb = gpui::Rgba::from(runs[0].color);
-        assert_eq!((gutter_rgb.r * 255.0).round() as u8, 0x85);
-        assert_eq!((gutter_rgb.g * 255.0).round() as u8, 0x85);
+        assert_eq!((gutter_rgb.r * 255.0).round() as u8, 0x88);
+        assert_eq!((gutter_rgb.g * 255.0).round() as u8, 0x88);
         let code_rgb = gpui::Rgba::from(runs[1].color);
         assert_eq!((code_rgb.r * 255.0).round() as u8, 0xc4);
         // Mono font on both runs.

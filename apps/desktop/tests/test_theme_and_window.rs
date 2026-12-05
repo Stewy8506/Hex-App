@@ -134,10 +134,10 @@ fn test_theme_color_tokens_and_hex_accuracy() {
     assert_eq!((theme.mockup_text_muted.g * 255.0).round() as u8, 0x9a);
     assert_eq!((theme.mockup_text_muted.b * 255.0).round() as u8, 0x9a);
 
-    // Dim text #858585
-    assert_eq!((theme.mockup_text_dim.r * 255.0).round() as u8, 0x85);
-    assert_eq!((theme.mockup_text_dim.g * 255.0).round() as u8, 0x85);
-    assert_eq!((theme.mockup_text_dim.b * 255.0).round() as u8, 0x85);
+    // Dim text #888888 (calibrated >= 4.5:1 AA on raised/pill surfaces)
+    assert_eq!((theme.mockup_text_dim.r * 255.0).round() as u8, 0x88);
+    assert_eq!((theme.mockup_text_dim.g * 255.0).round() as u8, 0x88);
+    assert_eq!((theme.mockup_text_dim.b * 255.0).round() as u8, 0x88);
 
     // Accent Electric Blue #7aa7ff
     assert_eq!((theme.accent_blue.r * 255.0).round() as u8, 0x7a);
@@ -222,9 +222,12 @@ fn test_all_theme_presets_wcag_contrast_and_focus() {
 
         for (surface_name, bg) in [
             ("canvas", theme.mockup_canvas),
+            ("body", theme.mockup_body),
             ("sidebar", theme.mockup_sidebar),
             ("surface", theme.mockup_surface),
             ("surface_raised", theme.mockup_surface_raised),
+            ("pill", theme.mockup_pill),
+            ("dock", theme.mockup_dock),
         ] {
             let bright = contrast_ratio(theme.mockup_text_bright, bg);
             assert!(
@@ -243,23 +246,45 @@ fn test_all_theme_presets_wcag_contrast_and_focus() {
             );
             let dim = contrast_ratio(theme.mockup_text_dim, bg);
             assert!(
-                dim >= 4.2,
-                "{preset:?} dim text on {surface_name} too low contrast: {dim:.2}:1"
+                dim >= 4.5,
+                "{preset:?} dim text on {surface_name} failed AA contrast: {dim:.2}:1"
+            );
+            let primary_text = contrast_ratio(theme.mockup_text, bg);
+            assert!(
+                primary_text >= 9.0,
+                "{preset:?} primary text on {surface_name} failed contrast: {primary_text:.2}:1"
+            );
+            let inactive = contrast_ratio(theme.mockup_session_inactive, bg);
+            assert!(
+                inactive >= 6.0,
+                "{preset:?} inactive session text on {surface_name} failed contrast: {inactive:.2}:1"
             );
         }
 
-        // Semantic status & primary action colors stay AA-legible on canvas & surface.
-        for (fg_name, fg) in [
-            ("accent", theme.accent_blue()),
-            ("sage", theme.sage_fg()),
-            ("rose", theme.rose_fg()),
-            ("warning", theme.warning_amber()),
-        ] {
-            let cr = contrast_ratio(fg, theme.mockup_surface);
-            assert!(
-                cr >= 4.5,
-                "{preset:?} {fg_name} on surface failed 4.5:1 AA: {cr:.2}:1"
-            );
+        // Semantic status & primary action colors stay AA-legible across surfaces and harnesses.
+        for harness in ["hex", "claude-native", "codex-native", "gemini-native"] {
+            let branded = theme.clone().with_harness_branding(harness);
+            for (surface_name, bg) in [
+                ("canvas", branded.mockup_canvas),
+                ("sidebar", branded.mockup_sidebar),
+                ("surface", branded.mockup_surface),
+                ("pill", branded.mockup_pill),
+                ("dock", branded.mockup_dock),
+            ] {
+                for (fg_name, fg) in [
+                    ("accent", branded.accent_blue()),
+                    ("sage", branded.sage_fg()),
+                    ("rose", branded.rose_fg()),
+                    ("warning", branded.warning_amber()),
+                    ("dim", branded.mockup_text_dim),
+                ] {
+                    let cr = contrast_ratio(fg, bg);
+                    assert!(
+                        cr >= 4.5,
+                        "{preset:?}/{harness} {fg_name} on {surface_name} failed 4.5:1 AA: {cr:.2}:1"
+                    );
+                }
+            }
         }
 
         // Light accent fills (primary buttons) paired with theme.mockup_body text.

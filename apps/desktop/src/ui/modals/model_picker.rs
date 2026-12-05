@@ -843,7 +843,7 @@ impl ModelPickerModal {
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
-            .shadow_lg()
+            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
             .overflow_hidden()
             .child(header);
 
@@ -980,7 +980,7 @@ impl ModelPickerModal {
             .bg(theme.mockup_surface)
             .border_1()
             .border_color(theme.mockup_border_strong)
-            .shadow_lg()
+            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
             .px(px(16.0))
             .pt(px(14.0))
             .pb(px(14.0))

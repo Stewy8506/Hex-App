@@ -101,15 +101,10 @@ pub const ACTION_BAR_LABELS: [&str; 2] = ["Copy", "Retry"];
 // --------------------------------------------------------------------------
 
 fn prose_base(theme: &HermesTheme, level: u8) -> Div {
-    let size = match level {
-        1 => 24.0,
-        2 => 20.0,
-        3 => 17.0,
-        _ => MockupTypeScale::BASE_SIZE,
-    };
+    let size = MockupTypeScale::heading_size(level);
     let mut prose = div()
         .text_size(theme.font(size))
-        .line_height(theme.line_height(size * 1.45))
+        .line_height(theme.prose_line_height(level))
         .text_color(if level > 0 {
             theme.mockup_text
         } else {
@@ -736,8 +731,8 @@ fn render_markdown_table(
         .min_w_0()
         .flex()
         .flex_col()
-        .text_size(px(MockupTypeScale::DIFF_SIZE))
-        .line_height(px(20.0));
+        .text_size(theme.font(MockupTypeScale::TABLE_SIZE))
+        .line_height(theme.table_line_height());
     if wide_horizontal {
         inner = inner.min_w(px((columns as f32 * 115.0).max(320.0)));
     }

@@ -4282,6 +4282,35 @@
                 assert!(view.handle_modal_key("tab", cx));
                 assert!(view.handle_modal_key("shift-tab", cx));
                 assert_eq!(view.shell.active_modal, ActiveModal::About);
+
+                // P2.6: Follow agent palette controls harness branding vs user preset.
+                let claude_id = hex_harness::HarnessInstanceId::new("claude-native");
+                let claude_instance = hex_harness::HarnessInstance::new(
+                    claude_id.clone(),
+                    hex_harness::HarnessKind::Claude,
+                    "Claude Code",
+                    hex_harness::LaunchSpec::binary("claude", vec![]),
+                );
+                view.harness
+                    .install(std::sync::Arc::new(crate::harness::claude::ClaudeAdapter::new(
+                        claude_instance,
+                    )));
+                assert!(view.harness.set_active(&claude_id));
+                view.preferences.theme = crate::theme::ThemePreset::Midnight;
+                view.preferences.follow_agent_palette = true;
+                let branded = view.configured_extension_theme();
+                assert_eq!(branded.accent_blue, gpui::rgb(0xd97757));
+
+                view.preferences.follow_agent_palette = false;
+                let unbranded = view.configured_extension_theme();
+                assert_eq!(
+                    unbranded.accent_blue,
+                    crate::theme::HermesTheme::configured(
+                        crate::theme::ThemePreset::Midnight,
+                        view.preferences.density,
+                    )
+                    .accent_blue
+                );
             });
         });
     }

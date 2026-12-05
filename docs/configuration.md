@@ -98,7 +98,7 @@ OS detection: `NSWorkspace.accessibilityDisplayShouldReduceMotion` on macOS, `SP
 
 ## 5. Settings Modal (⌘,)
 
-The Settings modal organizes **16 sections** with **73 setting descriptors**, all searchable via the Command Palette (⌘K):
+The Settings modal organizes **16 sections** with **74 setting descriptors**, all searchable via the Command Palette (⌘K):
 
 | # | Section | Backend | Key Settings |
 |---:|:---|:---|:---|
@@ -114,7 +114,7 @@ The Settings modal organizes **16 sections** with **73 setting descriptors**, al
 | 10 | **Web Search** | ACP config | Provider selection (auto, DuckDuckGo, Tavily, Brave) |
 | 11 | **Learning** | ACP config | Auto-reflect mode (cloud_only, idle, off) |
 | 12 | **Retention** | ACP config + maintenance | TTL settings, auto-vacuum, cleanup preview |
-| 13 | **Appearance** | Local prefs | Theme, density, and text size |
+| 13 | **Appearance** | Local prefs | Theme, follow agent palette, density, and text size |
 | 14 | **Motion & Display** | Local prefs | Motion preference, sidebar state |
 | 15 | **Keyboard** | Local prefs | Shortcut capture with conflict detection |
 | 16 | **Notifications** | Local + ACP | Badge/banner toggles, update channel, telemetry opt-in, webhooks |
