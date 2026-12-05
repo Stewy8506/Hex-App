@@ -620,6 +620,8 @@ pub fn render_close_confirm(
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
     on_action: &CloseConfirmHandler,
+    cancel_focus: &gpui::FocusHandle,
+    proceed_focus: &gpui::FocusHandle,
 ) -> Div {
     let mut details = Vec::new();
     if modal.running_count > 0 {
@@ -654,6 +656,7 @@ pub fn render_close_confirm(
     let cancel_btn = modal_press(
         div()
             .id("close_confirm_cancel")
+            .track_focus(cancel_focus)
             .debug_selector(|| "close_confirm_cancel".into())
             .px(theme.space(14.0))
             .py(theme.space(7.0))
@@ -679,6 +682,7 @@ pub fn render_close_confirm(
     let proceed_btn = modal_press(
         div()
             .id("close_confirm_proceed")
+            .track_focus(proceed_focus)
             .debug_selector(|| "close_confirm_proceed".into())
             .px(theme.space(14.0))
             .py(theme.space(7.0))

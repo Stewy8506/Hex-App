@@ -3391,6 +3391,7 @@ impl SettingsModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: SettingsHandler,
+        close_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
         let filtering = !self.search_query.trim().is_empty();
         let active_group = self.active_group();
@@ -3456,8 +3457,8 @@ impl SettingsModal {
                                 .child(header_subtitle),
                         ),
                 )
-                .child(
-                    div()
+                .child({
+                    let mut close_btn = div()
                         .id("settings_close_button")
                         .debug_selector(|| "settings_close_button".to_string())
                         .w(px(28.0))
@@ -3473,9 +3474,12 @@ impl SettingsModal {
                                 .text_color(theme.mockup_text_bright)
                         })
                         .cursor_pointer()
-                        .on_click(move |event, window, cx| close_handler(event, window, cx))
-                        .child("×"),
-                ),
+                        .on_click(move |event, window, cx| close_handler(event, window, cx));
+                    if let Some(handle) = close_focus_handle {
+                        close_btn = close_btn.track_focus(handle);
+                    }
+                    close_btn.child("×")
+                }),
         );
 
         if !filtering && active_group.sections().len() > 1 {

@@ -8961,11 +8961,17 @@ impl Render for ChatView {
             if !self.last_modal_open {
                 self.modal_return_focus = window.focused(cx);
                 self.context_menu = None;
-                self.modal_focus_ring = vec![
-                    self.modal_focus_handle.clone(),
-                    self.modal_close_focus_handle.clone(),
-                    self.modal_primary_focus_handle.clone(),
-                ];
+                self.modal_focus_ring = match &self.shell.active_modal {
+                    ActiveModal::ConfirmClose(_) => vec![
+                        self.modal_close_focus_handle.clone(),
+                        self.modal_primary_focus_handle.clone(),
+                    ],
+                    ActiveModal::Settings(_) => vec![
+                        self.modal_focus_handle.clone(),
+                        self.modal_close_focus_handle.clone(),
+                    ],
+                    _ => vec![self.modal_focus_handle.clone()],
+                };
                 self.modal_focus_handle.focus(window);
             } else if !self.modal_focus_handle.is_focused(window) {
                 // Contain Tab/focus drift within the modal focus ring.
@@ -10304,7 +10310,12 @@ impl ChatView {
                         })
                         .ok();
                     });
-                modal.render(theme, motion, on_action)
+                modal.render(
+                    theme,
+                    motion,
+                    on_action,
+                    Some(&self.modal_close_focus_handle),
+                )
             }
             ActiveModal::Changes(modal) => {
                 let view = cx.entity().downgrade();
@@ -10400,7 +10411,14 @@ impl ChatView {
                         })
                         .ok();
                     });
-                render_close_confirm(modal, theme, motion, &on_action)
+                render_close_confirm(
+                    modal,
+                    theme,
+                    motion,
+                    &on_action,
+                    &self.modal_close_focus_handle,
+                    &self.modal_primary_focus_handle,
+                )
             }
             ActiveModal::AgentPicker(modal) => {
                 let view = cx.entity().downgrade();
