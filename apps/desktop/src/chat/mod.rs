@@ -10411,7 +10411,12 @@ impl ChatView {
             ActiveModal::About => {
                 let ws = (!self.workspace.as_os_str().is_empty())
                     .then(|| self.workspace.to_string_lossy().to_string());
-                render_about_with_context(theme, ws.as_deref(), self.server_version.as_deref())
+                render_about_with_context(
+                    theme,
+                    ws.as_deref(),
+                    self.server_version.as_deref(),
+                    Some(&self.modal_focus_handle),
+                )
             }
             ActiveModal::Shortcuts(modal) => {
                 let view = cx.entity().downgrade();

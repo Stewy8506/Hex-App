@@ -513,7 +513,7 @@ pub fn modal_hover<T: Styled + StatefulInteractiveElement>(
 
 /// Renders the `ActiveModal::About` application version and identity card.
 pub fn render_about(theme: &HermesTheme) -> Div {
-    render_about_with_context(theme, None, None)
+    render_about_with_context(theme, None, None, None)
 }
 
 /// Renders the `ActiveModal::About` card with active project and runtime metadata.
@@ -521,8 +521,9 @@ pub fn render_about_with_context(
     theme: &HermesTheme,
     workspace: Option<&str>,
     runtime_version: Option<&str>,
+    focus_handle: Option<&gpui::FocusHandle>,
 ) -> Div {
-    div()
+    let mut root = div()
         .w(px(440.0))
         .max_w_full()
         .flex()
@@ -608,7 +609,11 @@ pub fn render_about_with_context(
                 .text_size(theme.font(11.5))
                 .text_color(theme.mockup_text_dim)
                 .child("Press Enter or Esc to close"),
-        )
+        );
+    if let Some(handle) = focus_handle {
+        root = root.track_focus(handle);
+    }
+    root
 }
 
 /// Callback for [`render_close_confirm`]: `true` to stop active work and proceed, `false` to cancel.
