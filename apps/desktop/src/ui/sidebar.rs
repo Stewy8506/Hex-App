@@ -1486,6 +1486,7 @@ impl SidebarView {
         let mut gear = div()
             .id("sidebar_settings_gear")
             .debug_selector(|| "sidebar_settings_gear".to_string())
+            .tooltip(crate::ui::pill::text_tooltip("Settings"))
             .flex_none()
             .p(px(6.0))
             .rounded(px(6.0))
@@ -1516,6 +1517,7 @@ impl SidebarView {
             .pt(theme.space(ACCOUNT_PADDING_TOP))
             .id("sidebar_account_gear")
             .debug_selector(|| "sidebar_account_gear".to_string())
+            .tooltip(crate::ui::pill::text_tooltip("Account & settings"))
             .cursor_pointer()
             .child(
                 div()
