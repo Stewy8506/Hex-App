@@ -10356,7 +10356,12 @@ impl ChatView {
                         })
                         .ok();
                     });
-                modal.render(theme, motion, on_action)
+                modal.render(
+                    theme,
+                    motion,
+                    on_action,
+                    Some(&self.modal_close_focus_handle),
+                )
             }
             ActiveModal::Checkpoints(modal) => {
                 let view = cx.entity().downgrade();
@@ -10369,7 +10374,12 @@ impl ChatView {
                         })
                         .ok();
                     });
-                modal.render(theme, motion, on_action)
+                modal.render(
+                    theme,
+                    motion,
+                    on_action,
+                    Some(&self.modal_close_focus_handle),
+                )
             }
             ActiveModal::QuickAsk(modal) => {
                 let view = cx.entity().downgrade();
@@ -10406,7 +10416,12 @@ impl ChatView {
                         })
                         .ok();
                     });
-                modal.render(theme, motion, on_action)
+                modal.render(
+                    theme,
+                    motion,
+                    on_action,
+                    Some(&self.modal_close_focus_handle),
+                )
             }
             ActiveModal::About => {
                 let ws = (!self.workspace.as_os_str().is_empty())

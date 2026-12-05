@@ -312,6 +312,7 @@ impl ChangesModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: ChangesHandler,
+        close_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
         let header = div()
             .w_full()
@@ -347,7 +348,7 @@ impl ChangesModal {
             .child(div().flex_1())
             .child({
                 let close = on_action.clone();
-                let button = div()
+                let mut button = div()
                     .id("changes_close")
                     .debug_selector(|| "changes_close".to_string())
                     .tooltip(crate::ui::pill::text_tooltip("Close"))
@@ -357,8 +358,11 @@ impl ChangesModal {
                     .hover(|style| style.bg(theme.mockup_row_hover))
                     .on_click(move |event, window, cx| {
                         close(ChangesInteraction::Close, event, window, cx);
-                    })
-                    .child(icon_svg("x", 14.0).text_color(theme.mockup_text_dim));
+                    });
+                if let Some(handle) = close_focus_handle {
+                    button = button.track_focus(handle);
+                }
+                let button = button.child(icon_svg("x", 14.0).text_color(theme.mockup_text_dim));
                 modal_press(button, "changes_close", motion)
             });
 

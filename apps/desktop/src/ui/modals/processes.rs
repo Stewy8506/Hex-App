@@ -410,6 +410,7 @@ impl ProcessesModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: ProcessesHandler,
+        close_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Div {
         let header = div()
             .w_full()
@@ -437,19 +438,22 @@ impl ProcessesModal {
             .child(div().flex_1())
             .child({
                 let close = on_action.clone();
+                let mut close_btn = div()
+                    .id("processes_close")
+                    .debug_selector(|| "processes_close".to_string())
+                    .tooltip(crate::ui::pill::text_tooltip("Close"))
+                    .cursor_pointer()
+                    .p(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .hover(|style| style.bg(theme.mockup_row_hover))
+                    .on_click(move |event, window, cx| {
+                        close(ProcessesInteraction::Close, event, window, cx);
+                    });
+                if let Some(handle) = close_focus_handle {
+                    close_btn = close_btn.track_focus(handle);
+                }
                 modal_press(
-                    div()
-                        .id("processes_close")
-                        .debug_selector(|| "processes_close".to_string())
-                        .tooltip(crate::ui::pill::text_tooltip("Close"))
-                        .cursor_pointer()
-                        .p(theme.space(4.0))
-                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                        .hover(|style| style.bg(theme.mockup_row_hover))
-                        .on_click(move |event, window, cx| {
-                            close(ProcessesInteraction::Close, event, window, cx);
-                        })
-                        .child(icon_svg("x", 14.0).text_color(theme.mockup_text_dim)),
+                    close_btn.child(icon_svg("x", 14.0).text_color(theme.mockup_text_dim)),
                     "processes_close",
                     motion,
                 )
