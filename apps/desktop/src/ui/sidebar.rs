@@ -262,6 +262,8 @@ pub struct SidebarHandlers {
     pub on_select_project: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     /// Remove a project entry from the registry (`~/.hex/projects.json`).
     pub on_remove_project: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
+    /// Right-click context menu trigger on a project row `(project_path, cursor_pos)`.
+    pub on_project_context_menu: Option<Rc<dyn Fn(String, Point<Pixels>, &mut Window, &mut App)>>,
     /// Account footer click: opens the cloud account modal.
     pub on_account: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Per-session row "more" affordance: opens the session action modal.
@@ -824,16 +826,26 @@ impl SidebarView {
             .id(SharedString::from(format!("sidebar_proj_{}", project.id)))
             .group("sidebar_project_group")
             .cursor_pointer()
-            .child(folder_visual)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme.font(SIDEBAR_TITLE_SIZE))
-                    .text_color(text_color)
-                    .child(project.name.clone()),
-            );
+            .child(folder_visual);
+
+        if let Some(on_ctx) = &handlers.on_project_context_menu {
+            let on_ctx = on_ctx.clone();
+            let path = project.path.clone();
+            row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                on_ctx(path.clone(), event.position, window, cx);
+            });
+        }
+
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(theme.font(SIDEBAR_TITLE_SIZE))
+                .text_color(text_color)
+                .child(project.name.clone()),
+        );
 
         if !is_active {
             row = row.child(

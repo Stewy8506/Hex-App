@@ -1579,6 +1579,15 @@ impl ChatView {
                             .ok();
                     })
                 }),
+                on_project_context_menu: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |path, pos, _, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.open_project_context_menu(path.clone(), pos, cx)
+                        })
+                        .ok();
+                    })
+                }),
                 on_account: Some({
                     let weak = weak.clone();
                     Rc::new(move |_, _, cx| {
@@ -9351,6 +9360,37 @@ impl ChatView {
                     label: "Reopen closed tab".to_string(),
                     enabled: has_closed,
                     handler: Rc::new(|view, _, cx| view.reopen_closed_tab(cx)),
+                },
+            ],
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_project_context_menu(
+        &mut self,
+        project_path: String,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let path = project_path.clone();
+        let path_remove = project_path.clone();
+        self.context_menu = Some(ContextMenuState {
+            position,
+            items: vec![
+                ContextMenuAction {
+                    label: "New chat in project".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, window, cx| {
+                        view.switch_project(path.clone(), cx);
+                        view.on_new_chat(&crate::shortcuts::NewChat, window, cx);
+                    }),
+                },
+                ContextMenuAction {
+                    label: "Remove project…".to_string(),
+                    enabled: true,
+                    handler: Rc::new(move |view, _, cx| {
+                        view.request_remove_project(path_remove.clone(), cx);
+                    }),
                 },
             ],
         });
