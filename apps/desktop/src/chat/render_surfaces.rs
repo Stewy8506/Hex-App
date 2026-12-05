@@ -1586,7 +1586,16 @@ impl ChatView {
         }
         let same_session = self.feed_synced_session_id == self.shell.active_session_id;
         if !same_session {
+            // A per-session scroll row restored during the session swap (P1.6)
+            // lands after `reset` because reset clears the stored offset.
+            let restored_row = self.feed_scroll_target.take();
             self.feed_list.reset(item_count);
+            if let Some(row) = restored_row {
+                self.feed_list.scroll_to(gpui::ListOffset {
+                    item_ix: row.min(item_count.saturating_sub(1)),
+                    offset_in_item: px(0.0),
+                });
+            }
             self.feed_synced_session_id = self.shell.active_session_id.clone();
             self.feed_synced_count = item_count;
             self.feed_synced_revision = feed_revision;

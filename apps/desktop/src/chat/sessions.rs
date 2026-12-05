@@ -271,8 +271,16 @@ impl ChatView {
 
     pub(super) fn force_feed_resync(&mut self) {
         self.feed_synced_count = usize::MAX;
+        self.feed_scroll_target = None;
         self.feed_scrolled_up
             .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Restores the feed scroll row captured for the incoming session (P1.6).
+    /// Applied after the next feed sync, because a `reset` clears the offset.
+    pub(super) fn restore_feed_scroll_row(&mut self, row: Option<usize>) {
+        self.force_feed_resync();
+        self.feed_scroll_target = row;
     }
 
     pub(super) fn session_is_tab_open(&self, session_id: &str) -> bool {
@@ -369,6 +377,10 @@ impl ChatView {
             let feed = std::mem::take(&mut self.shell.feed);
             let draft = self.content.clone();
             let attachments = self.attachments.clone();
+            let scroll_row = self
+                .feed_scroll_target
+                .take()
+                .unwrap_or_else(|| self.feed_list.logical_scroll_top().item_ix);
             let state = SessionState {
                 feed,
                 draft,
@@ -378,6 +390,7 @@ impl ChatView {
                 current_provider: self.current_provider.clone(),
                 mode: self.session_mode,
                 planning: std::mem::take(&mut self.planning),
+                scroll_row: Some(scroll_row),
             };
             if self.session_is_tab_open(&current) {
                 self.sessions.pop(&current);
@@ -675,6 +688,7 @@ impl ChatView {
             current_provider,
             mode,
             planning,
+            scroll_row,
         }) = self.pop_cached_session(&id)
         {
             if was_home {
@@ -684,7 +698,7 @@ impl ChatView {
             self.save_active_session();
             self.clear_attachment_motion(cx);
             self.shell.feed = feed;
-            self.force_feed_resync();
+            self.restore_feed_scroll_row(scroll_row);
             self.set_editor_content(draft, cx);
             self.attachments = attachments;
             self.current_model = current_model;

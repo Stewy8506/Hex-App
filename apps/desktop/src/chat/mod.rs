@@ -550,6 +550,9 @@ struct SessionState {
     current_provider: String,
     mode: SessionMode,
     planning: PlanningState,
+    /// Feed scroll row captured when the session was set aside, so switching
+    /// back to a chat resumes reading where the operator left off (P1.6).
+    scroll_row: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1136,6 +1139,8 @@ pub struct ChatView {
     feed_synced_session_id: Option<String>,
     /// Streaming row index synced into `feed_list`, preserved across turn completion so `finish_streaming` can splice instead of resetting all row heights.
     feed_synced_streaming_row: Option<usize>,
+    /// Row to restore when the next feed render syncs a new session (P1.6).
+    feed_scroll_target: Option<usize>,
     /// Row index whose disclosure just toggled so only that row remeasures without resetting scroll.
     feed_pending_splice_row: Option<usize>,
     /// Durable per-session composer drafts persisted beside preferences.
@@ -1834,6 +1839,7 @@ impl ChatView {
             feed_synced_revision: 0,
             feed_synced_session_id: None,
             feed_synced_streaming_row: None,
+            feed_scroll_target: None,
             feed_pending_splice_row: None,
             pending_session_transition: None,
             deferred_session_transition: None,
@@ -4021,6 +4027,7 @@ impl ChatView {
                         current_provider: provider,
                         mode: session_mode,
                         planning: PlanningState::default(),
+                        scroll_row: None,
                     },
                 );
                 view.turn_assistants

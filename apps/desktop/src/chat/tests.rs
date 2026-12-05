@@ -1096,6 +1096,7 @@ fn rapid_session_swaps_reuse_the_two_crossfade_layers(cx: &mut TestAppContext) {
                     current_provider: String::new(),
                     mode: SessionMode::Agent,
                     planning: PlanningState::default(),
+                    scroll_row: None,
                 },
             );
             view.sessions.put(
@@ -1109,6 +1110,7 @@ fn rapid_session_swaps_reuse_the_two_crossfade_layers(cx: &mut TestAppContext) {
                     current_provider: String::new(),
                     mode: SessionMode::Agent,
                     planning: PlanningState::default(),
+                    scroll_row: None,
                 },
             );
             view.sync_session_transition(window, cx);
@@ -2047,6 +2049,7 @@ fn cached_session_switch_preserves_draft_attachments_model_and_mode(cx: &mut Tes
                 .sidebar
                 .add_session(SessionItem::new("b", "Chat B"));
             view.shell.select_session("a".to_string());
+            cx.notify();
             view.content = "Draft A".to_string();
             view.attachments = vec!["a.txt".to_string()];
             view.model_id = Some("model-a".to_string());
@@ -2056,6 +2059,10 @@ fn cached_session_switch_preserves_draft_attachments_model_and_mode(cx: &mut Tes
             view.planning.todos = vec![todo_item("todo_a", "Draft A task")];
             view.planning
                 .request_clarification(clarify_request("a", "clarify_a"));
+            view.shell.feed.add_user_message("A1");
+            view.shell.feed.add_assistant_message("A2");
+            view.shell.feed.add_user_message("A3");
+            view.shell.feed.add_assistant_message("A4");
             let planning_a = view.planning.clone();
             let mut planning_b = PlanningState {
                 todos: vec![todo_item("todo_b", "Draft B task")],
@@ -2073,10 +2080,27 @@ fn cached_session_switch_preserves_draft_attachments_model_and_mode(cx: &mut Tes
                     current_provider: "Provider B".to_string(),
                     mode: SessionMode::Plan,
                     planning: planning_b.clone(),
+                    scroll_row: None,
                 },
             );
 
+            // The row the operator scrolled to in chat A is captured when the
+            // session is set aside and re-applied on return (P1.6). Chat A
+            // stays open as a session tab so the save goes to `tab_sessions`.
+            view.seed_tabs_for_test(
+                vec![BrowserTab::Session {
+                    session_id: "a".to_string(),
+                }],
+                0,
+            );
+            view.feed_scroll_target = Some(3);
             view.switch_session("b".to_string(), cx);
+            assert_eq!(
+                view.cached_session_peek("a")
+                    .and_then(|state| state.scroll_row),
+                Some(3),
+                "switching away must capture the scrolled row"
+            );
             assert_eq!(view.content, "Draft B");
             assert_eq!(view.attachments, vec!["b.txt".to_string()]);
             assert_eq!(view.shell.composer.model_pill.model_name, "model-b");
@@ -2091,6 +2115,11 @@ fn cached_session_switch_preserves_draft_attachments_model_and_mode(cx: &mut Tes
             assert_eq!(view.shell.composer.model_pill.provider_name, "Provider A");
             assert_eq!(view.session_mode, SessionMode::Code);
             assert_eq!(view.planning, planning_a);
+            assert_eq!(
+                view.feed_scroll_target,
+                Some(3),
+                "returning must schedule the saved row for restore"
+            );
         });
     });
 }
@@ -2113,6 +2142,7 @@ fn inactive_session_cache_evicts_only_the_least_recently_used_feed(cx: &mut Test
                 current_provider: String::new(),
                 mode: SessionMode::Agent,
                 planning: PlanningState::default(),
+                scroll_row: None,
             };
 
             for index in 0..SESSION_CACHE_CAPACITY {
@@ -3001,6 +3031,7 @@ fn chat_mode_retracts_home_dock_and_opening_chat_collapses_projects(cx: &mut Tes
                     current_provider: String::new(),
                     mode: SessionMode::Chat,
                     planning: PlanningState::default(),
+                    scroll_row: None,
                 },
             );
             view.switch_session("ses_recent".to_string(), cx);
@@ -3185,6 +3216,7 @@ fn chrome_tabs_run_parallel_agents_track_unread_and_close_cleanly(cx: &mut TestA
                     current_provider: "openai".to_string(),
                     mode: SessionMode::Agent,
                     planning: PlanningState::default(),
+                    scroll_row: None,
                 },
             );
 
@@ -3204,6 +3236,7 @@ fn chrome_tabs_run_parallel_agents_track_unread_and_close_cleanly(cx: &mut TestA
                     current_provider: "agent".to_string(),
                     mode: SessionMode::Agent,
                     planning: PlanningState::default(),
+                    scroll_row: None,
                 },
             );
 
@@ -3282,6 +3315,7 @@ fn plain_session_switch_reuses_active_tab_and_platform_click_opens_new(cx: &mut 
                         current_provider: String::new(),
                         mode: SessionMode::Agent,
                         planning: PlanningState::default(),
+                        scroll_row: None,
                     },
                 );
             }
@@ -3326,6 +3360,7 @@ fn new_chat_reuses_active_session_tab(cx: &mut TestAppContext) {
                     current_provider: String::new(),
                     mode: SessionMode::Agent,
                     planning: PlanningState::default(),
+                    scroll_row: None,
                 },
             );
             view.switch_session("ses_new_chat".to_string(), cx);
@@ -3823,6 +3858,7 @@ fn tab_overview_toggles_and_selecting_tab_opens_it_and_closes_overview(cx: &mut 
                         current_provider: String::new(),
                         mode: SessionMode::Agent,
                         planning: PlanningState::default(),
+                        scroll_row: None,
                     },
                 );
             }

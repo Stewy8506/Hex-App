@@ -464,6 +464,7 @@ impl SessionActionModal {
                         .py(px(8.0))
                         .rounded(px(8.0))
                         .cursor_pointer()
+                        .when(is_selected, |c| c.border_1().border_color(theme.focus_ring))
                         .on_click({
                             let on_action = on_action.clone();
                             move |event, window, cx| {

@@ -12,6 +12,7 @@
 use std::rc::Rc;
 
 use chrono::{DateTime, Duration, Utc};
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::theme::HermesTheme;
@@ -516,18 +517,35 @@ impl SessionListView {
                 .overflow_hidden()
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(if is_selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if is_selected {
-                            theme.mockup_text_bright
-                        } else {
-                            theme.mockup_session_inactive
-                        })
-                        .child(session.title.clone()),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(if is_selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if is_selected {
+                                    theme.mockup_text_bright
+                                } else {
+                                    theme.mockup_session_inactive
+                                })
+                                .child(session.title.clone()),
+                        )
+                        .when(session.has_draft, |el| {
+                            el.child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(theme.accent_blue())
+                                    .flex_none(),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -552,6 +570,7 @@ impl SessionListView {
         on_select: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     ) -> Div {
         let mut list_container = div().w_full().flex().flex_col().gap_2().overflow_y_hidden();
+        let mut visible_count = 0usize;
 
         // 1. Pinned Sessions (if any)
         let pinned = self.pinned_sessions();
@@ -568,6 +587,7 @@ impl SessionListView {
             );
 
             for session in pinned {
+                visible_count += 1;
                 let is_selected = self.selected_session_id.as_deref() == Some(&session.id);
                 pin_section = pin_section.child(self.render_session_row(
                     session,
@@ -595,6 +615,7 @@ impl SessionListView {
             );
 
             for session in sessions {
+                visible_count += 1;
                 let is_selected = self.selected_session_id.as_deref() == Some(&session.id);
                 group_section = group_section.child(self.render_session_row(
                     session,
@@ -605,6 +626,23 @@ impl SessionListView {
                 ));
             }
             list_container = list_container.child(group_section);
+        }
+
+        if visible_count == 0 {
+            let query = self.search_query.trim();
+            let message = if query.is_empty() {
+                "No chats yet"
+            } else {
+                "No matching chats"
+            };
+            list_container = list_container.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(12.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(message),
+            );
         }
 
         list_container
