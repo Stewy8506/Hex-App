@@ -23,6 +23,9 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
       - name: Clippy full workspace (-D warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 

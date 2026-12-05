@@ -1,6 +1,10 @@
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    # chrono is unmaintained (RUSTSEC-2026-0543) but has no safe upgrade and
+    # is limited to local timestamp formatting. Track migration to `time`.
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 version = 2
