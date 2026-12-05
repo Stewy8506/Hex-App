@@ -1793,6 +1793,20 @@ impl SidebarView {
         }
 
         let ordered_empty = ordered.is_empty();
+        if ordered_empty && !self.session_list.search_query.trim().is_empty() {
+            project_list = project_list.child(
+                div()
+                    .id("sidebar_no_search_results")
+                    .debug_selector(|| "sidebar_no_search_results".to_string())
+                    .w_full()
+                    .px(px(ROW_PADDING_X))
+                    .py(px(8.0))
+                    .rounded(px(ROW_RADIUS))
+                    .text_size(theme.font(12.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child("No matching chats"),
+            );
+        }
         let mut recents: Vec<&SessionItem> = Vec::new();
         if !self.projects.is_empty() {
             let active_path = self.active_project_path.as_deref();
