@@ -31,7 +31,7 @@ async-trait = "0.1"
 futures = "0.3"
 unicode-segmentation = "1.10"
 log = "0.4"
-rfd = "0.15"
+rfd = "0.18"
 lru = "0.18"
 zeroize = "1.9"
 uuid = { version = "1", features = ["v4"] }
