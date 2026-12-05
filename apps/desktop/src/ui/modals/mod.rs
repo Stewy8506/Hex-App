@@ -539,7 +539,7 @@ pub fn render_about_with_context(
                 .child(
                     div()
                         .size(px(44.0))
-                        .rounded(px(11.0))
+                        .rounded(px(crate::theme::RadiusTokens::CARD))
                         .bg(theme.mockup_body)
                         .border_1()
                         .border_color(theme.mockup_accent_border)

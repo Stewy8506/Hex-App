@@ -171,7 +171,7 @@ impl AgentPickerModal {
                 .w_full()
                 .px(theme.space(10.0))
                 .py(theme.space(8.0))
-                .rounded(px(11.0))
+                .rounded(px(crate::theme::RadiusTokens::CARD))
                 .cursor_pointer()
                 .flex()
                 .items_center()
