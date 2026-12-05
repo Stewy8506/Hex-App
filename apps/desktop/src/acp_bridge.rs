@@ -190,7 +190,7 @@ impl AcpBridge {
 
     /// Check whether the bridge is actively connected.
     pub fn is_connected(&self) -> bool {
-        self.is_connected.load(Ordering::SeqCst)
+        matches!(self.connection_state(), ConnectionState::Connected)
     }
 
     /// Current connection lifecycle state.
@@ -202,6 +202,8 @@ impl AcpBridge {
     }
 
     fn set_connection_state(&self, next: ConnectionState) {
+        self.is_connected
+            .store(next == ConnectionState::Connected, Ordering::SeqCst);
         if let Ok(mut guard) = self.state.lock() {
             *guard = next;
         }
