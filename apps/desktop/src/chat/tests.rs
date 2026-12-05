@@ -98,6 +98,22 @@ fn modal_test_view(
     })
 }
 
+fn tab_restore_test_view(
+    cx: &mut TestAppContext,
+    preferences: DesktopPreferences,
+) -> (Entity<ChatView>, &mut VisualTestContext) {
+    cx.update(init_app);
+    cx.add_window_view(|_, cx| {
+        ChatView::new_with_preferences_for_test(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            std::env::temp_dir(),
+            preferences,
+            cx,
+        )
+    })
+}
+
 fn extension_summary(
     id: &str,
     name: &str,
@@ -4425,14 +4441,7 @@ fn context_menus_tab_bulk_close_and_modal_tab_trap_work(cx: &mut TestAppContext)
 #[gpui::test]
 fn session_tab_restore_clamps_active_index_to_valid_range(cx: &mut TestAppContext) {
     cx.update(init_app);
-    let (view, vc) = cx.add_window_view(|_, cx| {
-        ChatView::new(
-            AcpBridge::new(),
-            app_runtime().handle().clone(),
-            std::env::temp_dir(),
-            cx,
-        )
-    });
+    let (view, vc) = tab_restore_test_view(cx, DesktopPreferences::default());
     vc.update(|_, app| {
         view.update(app, |view, _| {
             // An active tab index out of range (e.g. after closed tabs were
