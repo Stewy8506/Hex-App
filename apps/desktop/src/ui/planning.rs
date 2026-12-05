@@ -504,7 +504,7 @@ pub fn render_todo_stack_collapsible(
         .flex_col()
         .px(theme.space(14.0))
         .py(theme.space(10.0))
-        .rounded(px(12.0))
+        .rounded(px(crate::theme::RadiusTokens::CARD))
         .bg(theme.mockup_surface)
         .child(header);
 

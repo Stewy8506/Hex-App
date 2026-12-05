@@ -473,7 +473,7 @@ impl AccountModal {
                         div()
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(3.0))
+                            .rounded(px(crate::theme::RadiusTokens::MICRO))
                             .bg(theme.mockup_hover)
                             .border_1()
                             .border_color(theme.mockup_border)
@@ -852,7 +852,7 @@ fn render_device_row(
             div()
                 .px_1p5()
                 .py_0p5()
-                .rounded(px(3.0))
+                .rounded(px(crate::theme::RadiusTokens::MICRO))
                 .bg(if revoked {
                     theme.rose_bg
                 } else {

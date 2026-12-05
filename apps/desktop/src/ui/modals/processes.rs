@@ -823,7 +823,13 @@ fn render_process_row(
         })
         .hover(|style| style.bg(theme_row.mockup_row_hover))
         .when(!busy, |row| row.cursor_pointer())
-        .child(div().flex_none().size(px(7.0)).rounded(px(4.0)).bg(dot))
+        .child(
+            div()
+                .flex_none()
+                .size(px(7.0))
+                .rounded(px(crate::theme::RadiusTokens::XS))
+                .bg(dot),
+        )
         .child(
             div()
                 .flex_1()

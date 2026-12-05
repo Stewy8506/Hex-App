@@ -880,7 +880,7 @@ fn render_search_row(
                             .flex_none()
                             .px(theme.space(6.0))
                             .py(theme.space(1.5))
-                            .rounded(px(99.0))
+                            .rounded_full()
                             .bg(gpui::Hsla::from(theme.accent_blue()).opacity(0.16))
                             .text_size(theme.font(11.0))
                             .font_weight(FontWeight::MEDIUM)

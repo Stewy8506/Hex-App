@@ -234,7 +234,7 @@ impl CreateProjectModal {
                             .tooltip(crate::ui::pill::text_tooltip("Clear folder"))
                             .flex_none()
                             .cursor_pointer()
-                            .rounded(px(4.0))
+                            .rounded(px(crate::theme::RadiusTokens::XS))
                             .p(theme.space(2.0))
                             .hover(|this| this.bg(theme.mockup_row_hover))
                             .on_click(move |event, window, cx| {

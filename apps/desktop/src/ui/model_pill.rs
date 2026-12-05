@@ -740,7 +740,7 @@ impl ModelSelectorPill {
                 div()
                     .px_1p5()
                     .py(theme.space(1.0))
-                    .rounded(px(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::XS))
                     .bg(theme.sage_bg())
                     .border_1()
                     .border_color(theme.mockup_border)

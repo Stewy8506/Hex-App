@@ -937,13 +937,13 @@ fn render_context_usage_section(theme: &HermesTheme, info: &RightContextInfo) ->
             div()
                 .w_full()
                 .h(px(4.0))
-                .rounded(px(2.0))
+                .rounded(px(crate::theme::RadiusTokens::INDICATOR))
                 .bg(theme.mockup_track)
                 .child(
                     div()
                         .h_full()
                         .w(relative(fraction))
-                        .rounded(px(2.0))
+                        .rounded(px(crate::theme::RadiusTokens::INDICATOR))
                         .bg(fill),
                 ),
         )

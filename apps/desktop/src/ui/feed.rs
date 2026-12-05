@@ -263,7 +263,7 @@ impl ApprovalCard {
                             .flex_none()
                             .px(theme.space(6.0))
                             .py(theme.space(2.0))
-                            .rounded(px(5.0))
+                            .rounded(px(crate::theme::RadiusTokens::SM))
                             .border_1()
                             .border_color(risk_color)
                             .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))

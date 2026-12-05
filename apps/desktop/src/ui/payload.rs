@@ -318,7 +318,7 @@ pub fn copy_button(
         .gap(theme.space(4.0))
         .px(theme.space(6.0))
         .py(theme.space(3.0))
-        .rounded(px(5.0))
+        .rounded(px(crate::theme::RadiusTokens::SM))
         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
         .text_color(theme.mockup_text_dim)
         .cursor_pointer()

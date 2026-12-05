@@ -525,7 +525,7 @@ fn style_inline_node(
         view = view
             .px(theme.space(3.0))
             .py(theme.space(1.0))
-            .rounded(px(4.0))
+            .rounded(px(crate::theme::RadiusTokens::XS))
             .bg(theme.mockup_inline_code_bg)
             .font_family(theme.font_mono()[0].clone())
             .text_size(theme.font(MockupTypeScale::INLINE_CODE_SIZE))
@@ -598,7 +598,7 @@ fn render_inline_tokens_styled(
                         link = link
                             .px(theme.space(5.0))
                             .mx(theme.space(2.0))
-                            .rounded(px(5.0))
+                            .rounded(px(crate::theme::RadiusTokens::SM))
                             .bg(theme.mockup_accent_chip_bg)
                             .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1106,7 +1106,7 @@ fn render_code_block(
                 .gap(theme.space(4.0))
                 .px(theme.space(6.0))
                 .py(theme.space(3.0))
-                .rounded(px(5.0))
+                .rounded(px(crate::theme::RadiusTokens::SM))
                 .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .cursor_pointer()
@@ -2268,7 +2268,7 @@ impl AssistantMessageView {
             .gap(theme.space(5.0))
             .px(theme.space(4.0))
             .py(theme.space(2.0))
-            .rounded(px(5.0))
+            .rounded(px(crate::theme::RadiusTokens::SM))
             .child(chevron)
             .child(
                 div()
@@ -2492,7 +2492,7 @@ impl AssistantMessageView {
             .gap(theme.space(5.0))
             .px(theme.space(4.0))
             .py(theme.space(1.5))
-            .rounded(px(5.0))
+            .rounded(px(crate::theme::RadiusTokens::SM))
             .child(status_badge)
             .child(
                 div()

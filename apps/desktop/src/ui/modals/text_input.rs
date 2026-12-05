@@ -334,7 +334,7 @@ pub fn input_content(
         .child(
             div()
                 .bg(theme.selection_tint())
-                .rounded(px(2.0))
+                .rounded(px(crate::theme::RadiusTokens::INDICATOR))
                 .child(value[range.clone()].to_string()),
         )
         .child(value[range.end..].to_string())

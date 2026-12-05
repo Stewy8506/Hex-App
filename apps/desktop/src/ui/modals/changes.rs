@@ -682,7 +682,7 @@ fn render_file_row(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(px(crate::theme::RadiusTokens::XS))
         .border_1()
         .border_color(if included {
             theme.accent_blue()

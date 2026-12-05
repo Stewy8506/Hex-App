@@ -129,7 +129,7 @@ pub const SIDEBAR_HEADER_SIZE: f32 = 12.0;
 pub const ROW_GAP: f32 = 8.0;
 pub const ROW_PADDING_X: f32 = 8.0;
 pub const ROW_PADDING_Y: f32 = 5.5;
-pub const ROW_RADIUS: f32 = 8.0;
+pub const ROW_RADIUS: f32 = crate::theme::RadiusTokens::CHIP;
 /// New chat row bottom margin.
 pub const NEW_CHAT_MARGIN_BOTTOM: f32 = 6.0;
 /// New chat row icon in px.
@@ -848,7 +848,7 @@ impl SidebarView {
                                 project.id
                             )))
                             .size(px(18.0))
-                            .rounded(px(4.0))
+                            .rounded(px(crate::theme::RadiusTokens::XS))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1715,7 +1715,7 @@ impl SidebarView {
                         .debug_selector(|| "sidebar_retry_connect".to_string())
                         .px(theme.space(6.0))
                         .py(theme.space(2.0))
-                        .rounded(px(5.0))
+                        .rounded(px(crate::theme::RadiusTokens::SM))
                         .bg(theme.mockup_pill)
                         .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text)
@@ -2189,7 +2189,7 @@ mod tests {
         assert_eq!(ROW_GAP, 8.0);
         assert_eq!(ROW_PADDING_X, 8.0);
         assert_eq!(ROW_PADDING_Y, 5.5);
-        assert_eq!(ROW_RADIUS, 8.0);
+        assert_eq!(ROW_RADIUS, crate::theme::RadiusTokens::CHIP);
         assert_eq!(NEW_CHAT_MARGIN_BOTTOM, 6.0);
         assert_eq!(NEW_CHAT_ICON, 14.5);
         assert_eq!(SEARCH_PADDING_X, 12.0);

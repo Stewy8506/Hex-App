@@ -122,11 +122,23 @@ impl ThemePreset {
 pub struct RadiusTokens;
 
 impl RadiusTokens {
+    /// Hairline/indicator bars.
+    pub const INDICATOR: f32 = 2.0;
+    /// Tiny badges/progress fragments.
+    pub const MICRO: f32 = 3.0;
+    /// Small controls/icons.
+    pub const XS: f32 = 4.0;
+    /// Small chips/tags.
+    pub const SM: f32 = 5.0;
     pub const CONTROL: f32 = 6.0;
     /// Small chips/badges/inline notices (between control and row).
     pub const CHIP: f32 = 8.0;
     pub const ROW: f32 = 10.0;
+    /// Medium cards/popovers.
+    pub const CARD: f32 = 12.0;
     pub const PANEL: f32 = 14.0;
+    /// Large shells/modals.
+    pub const SHELL: f32 = 16.0;
     pub const COMPOSER: f32 = 18.0;
 }
 

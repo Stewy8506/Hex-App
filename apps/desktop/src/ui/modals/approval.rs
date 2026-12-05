@@ -231,7 +231,7 @@ impl ToolApprovalModal {
                         div()
                             .px_2()
                             .py_0p5()
-                            .rounded(px(4.0))
+                            .rounded(px(crate::theme::RadiusTokens::XS))
                             .bg(theme.mockup_hover)
                             .border_1()
                             .border_color(theme.mockup_border)
@@ -244,7 +244,7 @@ impl ToolApprovalModal {
                         div()
                             .px_2()
                             .py_0p5()
-                            .rounded(px(4.0))
+                            .rounded(px(crate::theme::RadiusTokens::XS))
                             .bg(badge_bg)
                             .text_size(theme.font(11.0))
                             .font_weight(FontWeight::MEDIUM)
@@ -344,7 +344,7 @@ impl ToolApprovalModal {
                         div()
                             .w(px(16.0))
                             .h(px(16.0))
-                            .rounded(px(4.0))
+                            .rounded(px(crate::theme::RadiusTokens::XS))
                             .border_1()
                             .border_color(if lease_active {
                                 theme.accent_blue()
@@ -390,7 +390,7 @@ impl ToolApprovalModal {
                 div()
                     .px_1p5()
                     .py_0p5()
-                    .rounded(px(3.0))
+                    .rounded(px(crate::theme::RadiusTokens::MICRO))
                     .bg(theme.mockup_border)
                     .text_size(theme.font(11.0))
                     .font_family(theme.typography.font_mono[0].clone())
@@ -547,7 +547,7 @@ impl ToolApprovalModal {
             .justify_between()
             .px_2()
             .py_1()
-            .rounded(px(4.0))
+            .rounded(px(crate::theme::RadiusTokens::XS))
             .bg(if is_selected {
                 theme.mockup_body
             } else {
@@ -618,7 +618,7 @@ impl ToolApprovalModal {
             .child(
                 div()
                     .px_1p5()
-                    .rounded(px(3.0))
+                    .rounded(px(crate::theme::RadiusTokens::MICRO))
                     .bg(theme.mockup_border)
                     .font_family(theme.typography.font_mono[0].clone())
                     .text_size(theme.font(11.0))
