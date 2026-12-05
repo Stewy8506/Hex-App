@@ -131,7 +131,7 @@ pub fn render_agent_hero(
     let hero = div()
         .w_full()
         .min_h(px(HERO_STAGE_HEIGHT))
-        .mb(px(HERO_STAGE_MB))
+        .mb(theme.space(HERO_STAGE_MB))
         .flex()
         .items_center()
         .justify_center()
@@ -139,12 +139,13 @@ pub fn render_agent_hero(
     if reduced || !animate_entrance {
         hero.into_any_element()
     } else {
+        let rise_base = f32::from(theme.space(RISE_OFFSET));
         hero.with_animation(
             "home_logo_rise",
             Animation::new(std::time::Duration::from_secs_f32(motion::SMOOTH.duration)),
-            |el, phase| {
+            move |el, phase| {
                 let progress = motion::spring_easing(motion::SMOOTH, phase);
-                el.opacity(progress).mt(px(RISE_OFFSET * (1.0 - progress)))
+                el.opacity(progress).mt(px(rise_base * (1.0 - progress)))
             },
         )
         .into_any_element()
@@ -180,7 +181,7 @@ pub fn render_agent_hero_transition(
             .relative()
             .w_full()
             .min_h(px(HERO_STAGE_HEIGHT))
-            .mb(px(HERO_STAGE_MB))
+            .mb(to_theme.space(HERO_STAGE_MB))
             .flex()
             .items_center()
             .justify_center()
@@ -217,7 +218,7 @@ pub fn render_agent_hero_transition(
         .relative()
         .w_full()
         .min_h(px(HERO_STAGE_HEIGHT))
-        .mb(px(HERO_STAGE_MB))
+        .mb(to_theme.space(HERO_STAGE_MB))
         .flex()
         .items_center()
         .justify_center()
@@ -229,7 +230,7 @@ pub fn render_agent_hero_transition(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .mt(px(-4.0 * out_t))
+                    .mt(from_theme.space(-4.0 * out_t))
                     .opacity(out_alpha)
                     .child(render_agent_hero_lockup(from_id, from_name, from_theme)),
             )
@@ -241,7 +242,7 @@ pub fn render_agent_hero_transition(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .mt(px(5.0 * (1.0 - in_t)))
+                    .mt(to_theme.space(5.0 * (1.0 - in_t)))
                     .opacity(in_alpha)
                     .child(render_agent_hero_lockup(to_id, to_name, to_theme)),
             )

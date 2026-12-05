@@ -148,7 +148,7 @@ impl ConversationFind {
             .id("find_prev")
             .debug_selector(|| "find_prev".to_string())
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
-            .p(px(4.0))
+            .p(theme.space(4.0))
             .when(has_matches, move |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(theme.mockup_hover))
@@ -168,7 +168,7 @@ impl ConversationFind {
             .id("find_next")
             .debug_selector(|| "find_next".to_string())
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
-            .p(px(4.0))
+            .p(theme.space(4.0))
             .when(has_matches, move |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(theme.mockup_hover))
@@ -189,9 +189,9 @@ impl ConversationFind {
             .right(px(14.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(6.0))
+            .gap(theme.space(6.0))
+            .px(theme.space(10.0))
+            .py(theme.space(6.0))
             .rounded(px(crate::theme::RadiusTokens::ROW))
             .bg(theme.mockup_surface)
             .border_1()
@@ -207,7 +207,7 @@ impl ConversationFind {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(1.0))
+                    .gap(theme.space(1.0))
                     .text_size(theme.font(12.5))
                     .text_color(if placeholder {
                         theme.mockup_text_dim
@@ -250,7 +250,7 @@ impl ConversationFind {
                     .id("find_close")
                     .cursor_pointer()
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .p(px(4.0))
+                    .p(theme.space(4.0))
                     .tooltip(crate::ui::pill::text_tooltip("Close find (Esc)"))
                     .hover(|s| s.bg(theme.mockup_hover))
                     .on_click(move |event, window, cx| close(FindAction::Close, event, window, cx))

@@ -881,7 +881,7 @@ fn render_markdown_block(
                         .flex_row()
                         .items_start()
                         .gap_2()
-                        .pl(px((item.indent.min(8) as f32) * 16.0))
+                        .pl(theme.space((item.indent.min(8) as f32) * 16.0))
                         .child(
                             div()
                                 .w(px(24.0))
@@ -1259,7 +1259,7 @@ fn render_mermaid_block(
             .flex_row()
             .items_center()
             .gap(theme.space(6.0))
-            .pl(px((row.depth.min(8) as f32) * 18.0));
+            .pl(theme.space((row.depth.min(8) as f32) * 18.0));
         if let Some(edge_index) = row.via {
             tree_edges.insert(edge_index);
             line = line.child(
@@ -1401,7 +1401,7 @@ fn action_button(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(ACTION_BUTTON_GAP))
+        .gap(theme.space(ACTION_BUTTON_GAP))
         .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
         .text_color(theme.mockup_text_dim)
         .hover(|s| s.text_color(theme.mockup_text))
@@ -1450,7 +1450,7 @@ pub fn mockup_action_bar(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(ACTION_BAR_GAP));
+        .gap(theme.space(ACTION_BAR_GAP));
 
     row = row.child(action_button(
         theme,
@@ -1571,8 +1571,8 @@ impl UserMessageCard {
             .max_w(px(USER_BUBBLE_MAX_WIDTH))
             .rounded(px(USER_BUBBLE_RADIUS))
             .bg(theme.mockup_hover)
-            .px(px(USER_BUBBLE_PADDING_X))
-            .py(px(USER_BUBBLE_PADDING_Y))
+            .px(theme.space(USER_BUBBLE_PADDING_X))
+            .py(theme.space(USER_BUBBLE_PADDING_Y))
             .text_size(theme.font(MockupTypeScale::BASE_SIZE))
             .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
             .text_color(theme.mockup_text);
@@ -2642,7 +2642,7 @@ impl AssistantMessageView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(FEED_GAP));
+            .gap(theme.space(FEED_GAP));
 
         if let Some(timeline) = self.render_work_timeline(
             theme,
@@ -2829,9 +2829,9 @@ impl AssistantMessageView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(CHANGES_GAP))
-            .px(px(CHANGES_PADDING_X))
-            .py(px(CHANGES_PADDING_Y))
+            .gap(theme.space(CHANGES_GAP))
+            .px(theme.space(CHANGES_PADDING_X))
+            .py(theme.space(CHANGES_PADDING_Y))
             .rounded(px(CHANGES_RADIUS))
             .border_1()
             .border_color(theme.mockup_border)

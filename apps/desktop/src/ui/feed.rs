@@ -770,8 +770,8 @@ impl MessageFeed {
             .flex()
             .flex_col()
             .items_center()
-            .px(px(FEED_GUTTER))
-            .pt(px(FEED_PAD_TOP))
+            .px(theme.space(FEED_GUTTER))
+            .pt(theme.space(FEED_PAD_TOP))
             .on_children_prepainted(|children, _window, cx| {
                 if let Some(probe) = cx.try_global::<FeedPaintProbe>() {
                     if let Some(fade) = children.last() {
@@ -961,6 +961,7 @@ impl MessageFeed {
                         motion::MotionKind::Opacity,
                         std::time::Duration::from_secs_f32(motion::SMOOTH.duration),
                     );
+                    let anim_theme = theme.clone();
                     item.with_animation(
                         ElementId::Name(SharedString::from(format!("feed_entrance_{entrance_id}"))),
                         Animation::new(duration),
@@ -971,7 +972,7 @@ impl MessageFeed {
                             } else {
                                 element
                                     .opacity(progress)
-                                    .mt(px(motion::REVEAL_RISE * (1.0 - progress)))
+                                    .mt(anim_theme.space(motion::REVEAL_RISE * (1.0 - progress)))
                             }
                         },
                     )
@@ -1010,11 +1011,14 @@ impl MessageFeed {
                 };
                 if ix + 1 >= count {
                     div()
-                        .pb(px(FEED_FADE_HEIGHT + 8.0))
+                        .pb(theme.space(FEED_FADE_HEIGHT + 8.0))
                         .child(item)
                         .into_any_element()
                 } else {
-                    div().pb(px(FEED_GAP)).child(item).into_any_element()
+                    div()
+                        .pb(theme.space(FEED_GAP))
+                        .child(item)
+                        .into_any_element()
                 }
             });
             column = column.child(list.flex_1());
@@ -1041,7 +1045,7 @@ impl MessageFeed {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(FEED_GAP))
+            .gap(theme.space(FEED_GAP))
             .p_4()
             .overflow_y_hidden();
 

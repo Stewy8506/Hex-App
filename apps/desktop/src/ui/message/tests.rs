@@ -146,7 +146,7 @@ impl Render for MarkdownLayoutHarness {
         div()
             .debug_selector(|| "markdown_layout_harness".to_string())
             .w(px(self.width))
-            .p(px(24.0))
+            .p(theme.space(24.0))
             .bg(theme.mockup_body)
             .child(AssistantMessageView::new("msg_layout", &self.content).render(&theme))
     }

@@ -4356,7 +4356,7 @@ fn render_setting_row(
                     .debug_selector(move || trigger_debug.clone())
                     .h(px(28.0))
                     .max_w(px(240.0))
-                    .px(px(10.0))
+                    .px(theme.space(10.0))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
                     .border_1()

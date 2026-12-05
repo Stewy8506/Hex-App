@@ -174,7 +174,7 @@ impl DiffView {
             .font_family(theme.font_mono()[0].clone())
             .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
             .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
-            .px(px(DIFF_LINE_PADDING_X))
+            .px(theme.space(DIFF_LINE_PADDING_X))
             .whitespace_nowrap()
             .text_color(fg);
 
@@ -199,7 +199,7 @@ impl DiffView {
             .min_w_0()
             .flex()
             .flex_col()
-            .py(px(DIFF_BODY_PADDING_Y));
+            .py(theme.space(DIFF_BODY_PADDING_Y));
         for hunk in &file.hunks {
             if rendered_lines >= visible_lines {
                 break;
@@ -208,7 +208,7 @@ impl DiffView {
                 body = body.child(
                     div()
                         .w_full()
-                        .px(px(DIFF_LINE_PADDING_X))
+                        .px(theme.space(DIFF_LINE_PADDING_X))
                         .font_family(theme.font_mono()[0].clone())
                         .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
                         .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
@@ -262,8 +262,8 @@ impl DiffView {
             .flex_row()
             .items_center()
             .gap_2()
-            .px(px(DIFF_HEADER_PADDING_X))
-            .py(px(DIFF_HEADER_PADDING_Y))
+            .px(theme.space(DIFF_HEADER_PADDING_X))
+            .py(theme.space(DIFF_HEADER_PADDING_Y))
             .border_b_1()
             .border_color(theme.mockup_border)
             .font_family(theme.font_mono()[0].clone())
@@ -276,7 +276,7 @@ impl DiffView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(DIFF_HEADER_STATS_GAP))
+                    .gap(theme.space(DIFF_HEADER_STATS_GAP))
                     .child(div().text_color(theme.sage_fg()).child(format!("+{adds}")))
                     .child(
                         div()

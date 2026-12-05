@@ -513,14 +513,14 @@ impl SessionListView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(theme.space(2.0))
                 .overflow_hidden()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(theme.space(6.0))
                         .child(
                             div()
                                 .text_xs()
@@ -579,7 +579,7 @@ impl SessionListView {
             pin_section = pin_section.child(
                 div()
                     .px_2()
-                    .py(px(2.0))
+                    .py(theme.space(2.0))
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_dim)
@@ -607,7 +607,7 @@ impl SessionListView {
             group_section = group_section.child(
                 div()
                     .px_2()
-                    .py(px(2.0))
+                    .py(theme.space(2.0))
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.mockup_text_dim)
@@ -637,8 +637,8 @@ impl SessionListView {
             };
             list_container = list_container.child(
                 div()
-                    .px(px(10.0))
-                    .py(px(12.0))
+                    .px(theme.space(10.0))
+                    .py(theme.space(12.0))
                     .text_size(theme.font(12.0))
                     .text_color(theme.mockup_text_dim)
                     .child(message),

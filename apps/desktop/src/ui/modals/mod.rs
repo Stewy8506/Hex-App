@@ -323,7 +323,7 @@ pub fn render_modal_container(
                 .child(
                     div()
                         .w_full()
-                        .mt(px(MODAL_CARD_RISE * (1.0 - card_progress)))
+                        .mt(theme.space(MODAL_CARD_RISE * (1.0 - card_progress)))
                         .opacity(scrim_progress)
                         .max_h(max_height)
                         .max_w_full()

@@ -200,7 +200,7 @@ impl NotebookWorkspace {
         if let Some(err) = &self.error_message {
             root = root.child(
                 div()
-                    .mx(px(16.0))
+                    .mx(theme.space(16.0))
                     .mt(theme.space(8.0))
                     .px(theme.space(12.0))
                     .py(theme.space(7.0))
@@ -215,7 +215,7 @@ impl NotebookWorkspace {
         } else if let Some(status) = &self.status_message {
             root = root.child(
                 div()
-                    .mx(px(16.0))
+                    .mx(theme.space(16.0))
                     .mt(theme.space(8.0))
                     .px(theme.space(12.0))
                     .py(theme.space(6.0))

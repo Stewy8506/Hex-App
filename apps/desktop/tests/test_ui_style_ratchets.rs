@@ -22,6 +22,10 @@ fn count_matches(predicate: impl Fn(&str) -> bool) -> usize {
     collect_rs_files(&ui_dir(), &mut files);
     let mut count = 0usize;
     for path in files {
+        // Motion springs use fixed pixel offsets (not layout spacing).
+        if path.components().any(|c| c.as_os_str() == "motion") {
+            continue;
+        }
         let text = fs::read_to_string(&path).expect("read rs");
         for line in text.lines() {
             if predicate(line) {
@@ -65,7 +69,7 @@ fn p2_spacing_literal_calls_do_not_increase() {
         .any(|needle| line.contains(needle))
     });
     assert!(
-        count <= 82,
-        "P2.1 ratchet: raw spacing literal calls increased ({count} > 82). Use theme.space(...) or spacing tokens."
+        count <= 2,
+        "P2.1 ratchet: raw spacing literal calls increased ({count} > 2). Exclude motion offsets only when truly non-layout; prefer theme.space(...). Use theme.space(...) or spacing tokens."
     );
 }

@@ -663,7 +663,7 @@ impl ToolCallCard {
             .flex_row()
             .items_center()
             .justify_between()
-            .px(px(TOOL_BLOCK_PADDING_X))
+            .px(theme.space(TOOL_BLOCK_PADDING_X))
             .py(theme.space(8.0))
             .child(
                 div()
@@ -708,7 +708,7 @@ impl ToolCallCard {
         }
         let mut rows = div()
             .w_full()
-            .px(px(TOOL_BLOCK_PADDING_X))
+            .px(theme.space(TOOL_BLOCK_PADDING_X))
             .py(theme.space(10.0))
             .flex()
             .flex_col()
@@ -767,7 +767,7 @@ impl ToolCallCard {
             .flex_row()
             .items_center()
             .gap_1()
-            .px(px(TOOL_BLOCK_PADDING_X))
+            .px(theme.space(TOOL_BLOCK_PADDING_X))
             .py(theme.space(4.0))
             .child(caret)
             .child(
@@ -889,8 +889,8 @@ impl ToolCallCard {
             .font_family(theme.font_mono()[0].clone())
             .text_size(theme.font(TOOL_BODY_SIZE))
             .line_height(px(TOOL_BODY_LINE_HEIGHT))
-            .px(px(TOOL_BLOCK_PADDING_X))
-            .py(px(TOOL_BLOCK_PADDING_Y))
+            .px(theme.space(TOOL_BLOCK_PADDING_X))
+            .py(theme.space(TOOL_BLOCK_PADDING_Y))
             .bg(theme.mockup_body)
             .text_color(if is_output && self.status == ToolStatus::Failed {
                 theme.rose_fg()
