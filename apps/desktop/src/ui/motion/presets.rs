@@ -139,7 +139,7 @@ mod tests {
             assert!(value >= previous - 1e-6);
             previous = value;
         }
-        assert!(SNAPPY.duration <= 0.25);
+        const { assert!(SNAPPY.duration <= 0.25) };
     }
 
     #[test]

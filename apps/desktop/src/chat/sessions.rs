@@ -363,7 +363,7 @@ impl ChatView {
 
     pub(super) fn save_active_session(&mut self) {
         if let Some(current) = self.shell.active_session_id.clone() {
-            let feed = std::mem::replace(&mut self.shell.feed, MessageFeed::new());
+            let feed = std::mem::take(&mut self.shell.feed);
             let draft = self.content.clone();
             let attachments = self.attachments.clone();
             let state = SessionState {

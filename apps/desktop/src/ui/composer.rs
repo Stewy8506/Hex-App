@@ -581,7 +581,7 @@ mod glow_tests {
 
     #[test]
     fn test_glow_entrance_is_finite_and_monotonic() {
-        assert!(GLOW_ENTRANCE_DURATION_MS <= 1_000);
+        const { assert!(GLOW_ENTRANCE_DURATION_MS <= 1_000) };
         assert!((glow_entrance_opacity(0.0) - GLOW_MIN_ALPHA).abs() < 1e-4);
         assert!((glow_entrance_opacity(1.0) - HALO_STATIC_OPACITY).abs() < 1e-4);
         for i in 0..=100 {

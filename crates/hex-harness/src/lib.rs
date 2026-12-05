@@ -22,6 +22,7 @@ pub mod capabilities;
 pub mod catalog;
 pub mod error;
 pub mod event;
+pub mod fs_util;
 pub mod instance;
 
 pub use adapter::{
@@ -34,6 +35,7 @@ pub use event::{
     AuthState, HarnessEvent, HarnessEventBus, HarnessEventReceiver, ModeOption, PermissionOption,
     PlanEntry, PlanEntryStatus, DEFAULT_EVENT_HIGH_WATERMARK,
 };
+pub use fs_util::atomic_write;
 pub use instance::{
     HarnessInstance, HarnessInstanceId, HarnessKind, InstanceDefaults, LaunchDistribution,
     LaunchSpec, ModelEntry,

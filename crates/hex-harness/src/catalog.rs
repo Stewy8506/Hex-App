@@ -111,19 +111,10 @@ impl SessionCatalog {
 
     /// Atomically persist the catalog (write-and-rename), creating parents.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("could not create catalog directory: {err}"))?;
-        }
         let text = serde_json::to_string_pretty(self)
             .map_err(|err| format!("could not encode session catalog: {err}"))?;
-        let tmp = tmp_path(path);
-        fs::write(&tmp, text)
-            .map_err(|err| format!("could not write session catalog: {err}"))?;
-        fs::rename(&tmp, path).map_err(|err| {
-            let _ = fs::remove_file(&tmp);
-            format!("could not replace session catalog: {err}")
-        })
+        crate::atomic_write(path, text.as_bytes())
+            .map_err(|err| format!("could not write session catalog: {err}"))
     }
 
     /// Record (or replace) the routing entry for a UI session.
@@ -199,15 +190,6 @@ impl SessionCatalog {
 /// `session_catalog.json` next to a directory that already holds preferences.
 pub fn default_path(config_dir: &Path) -> PathBuf {
     config_dir.join("session_catalog.json")
-}
-
-fn tmp_path(path: &Path) -> PathBuf {
-    let mut name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "session_catalog.json".to_string());
-    name.push_str(".tmp");
-    path.with_file_name(name)
 }
 
 fn now_ms() -> i64 {

@@ -47,6 +47,8 @@ pub type EditPromptHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type ContextMenuClickHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 /// Right-click context menu handler for a fenced code block `(code, filename, position)`.
 pub type CodeContextMenuHandler = Rc<dyn Fn(String, String, Point<Pixels>, &mut Window, &mut App)>;
+/// UI error surface callback for failed attachment/snippet file operations.
+pub type ActionErrorHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Per-assistant action handlers wired by `ChatView`. A `None` field renders
 /// the corresponding button without a click action (legacy static path).
@@ -64,6 +66,7 @@ pub struct ActionBarHandlers {
     pub edit_prompt: Option<EditPromptHandler>,
     pub context_menu: Option<ContextMenuClickHandler>,
     pub code_context_menu: Option<CodeContextMenuHandler>,
+    pub on_error: Option<ActionErrorHandler>,
 }
 
 /// Gap between action-bar buttons (mockup `gap:18px`).
@@ -845,6 +848,7 @@ fn render_markdown_block(
     on_copy: Option<&TextCopyHandler>,
     on_link: Option<&LinkClickHandler>,
     on_code_menu: Option<&CodeContextMenuHandler>,
+    on_error: Option<&ActionErrorHandler>,
 ) -> Div {
     match block {
         MarkdownBlock::Paragraph(text) => {
@@ -927,6 +931,7 @@ fn render_markdown_block(
                 on_copy,
                 on_link,
                 on_code_menu,
+                on_error,
             )),
         MarkdownBlock::Code { language, code } => {
             if language.trim().eq_ignore_ascii_case("mermaid") {
@@ -947,6 +952,7 @@ fn render_markdown_block(
                 theme,
                 on_copy,
                 on_code_menu,
+                on_error,
             )
         }
         MarkdownBlock::Math(text) => {
@@ -970,6 +976,7 @@ fn render_markdown_blocks<'a>(
     on_copy: Option<&TextCopyHandler>,
     on_link: Option<&LinkClickHandler>,
     on_code_menu: Option<&CodeContextMenuHandler>,
+    on_error: Option<&ActionErrorHandler>,
 ) -> Div {
     let mut container = div().w_full().min_w_0().flex().flex_col().gap_3();
     for (index, block) in blocks.enumerate() {
@@ -980,6 +987,7 @@ fn render_markdown_blocks<'a>(
             on_copy,
             on_link,
             on_code_menu,
+            on_error,
         ));
     }
     container
@@ -992,7 +1000,7 @@ pub fn render_markdown(
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None, None)
+    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None, None, None)
 }
 
 /// Render Markdown with an explicit link/citation click callback (e.g. `hex-cite://n`).
@@ -1004,7 +1012,7 @@ pub fn render_markdown_with_links(
     on_link: Option<&LinkClickHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, on_link, None)
+    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, on_link, None, None)
 }
 
 /// Render Markdown with a right-click context menu handler on code blocks.
@@ -1014,9 +1022,18 @@ pub fn render_markdown_with_code_menu(
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
     on_code_menu: Option<&CodeContextMenuHandler>,
+    on_error: Option<&ActionErrorHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None, on_code_menu)
+    render_markdown_blocks(
+        blocks.iter(),
+        theme,
+        id_prefix,
+        on_copy,
+        None,
+        on_code_menu,
+        on_error,
+    )
 }
 
 fn render_code_block_with_menu(
@@ -1026,8 +1043,9 @@ fn render_code_block_with_menu(
     theme: &HermesTheme,
     on_copy: Option<&TextCopyHandler>,
     on_code_menu: Option<&CodeContextMenuHandler>,
+    on_error: Option<&ActionErrorHandler>,
 ) -> Div {
-    let block = render_code_block(code, language, id, theme, on_copy);
+    let block = render_code_block(code, language, id, theme, on_copy, on_error);
     if let Some(menu) = on_code_menu.cloned() {
         let snippet = code.to_string();
         let filename = format!(
@@ -1050,6 +1068,7 @@ fn render_code_block(
     id: &str,
     theme: &HermesTheme,
     on_copy: Option<&TextCopyHandler>,
+    on_error: Option<&ActionErrorHandler>,
 ) -> Div {
     let (preview, truncated) = on_copy
         .map(|_| preview_text_shared(code, 400))
@@ -1068,6 +1087,7 @@ fn render_code_block(
     );
     let mut actions = div().flex().flex_row().items_center().gap(px(6.0));
     if !code.trim().is_empty() {
+        let on_open_err = on_error.cloned();
         actions = actions.child(
             div()
                 .id(SharedString::from(open_selector.clone()))
@@ -1084,10 +1104,15 @@ fn render_code_block(
                 .text_color(theme.mockup_text_dim)
                 .cursor_pointer()
                 .hover(|this| this.bg(theme.mockup_hover).text_color(theme.mockup_text))
-                .on_click(move |event, _, cx| {
+                .on_click(move |event, window, cx| {
                     cx.stop_propagation();
                     let _ = event;
-                    open_code_snippet(&open_snippet, &open_filename);
+                    if let Err(err) = open_code_snippet(&open_snippet, &open_filename) {
+                        log::warn!("{err}");
+                        if let Some(cb) = on_open_err.as_ref() {
+                            cb(err, window, cx);
+                        }
+                    }
                 })
                 .child(crate::ui::icon_svg("file", 12.0).text_color(theme.mockup_text_dim))
                 .child("Open"),
@@ -1524,6 +1549,17 @@ impl UserMessageCard {
         on_copy: Option<&TextCopyHandler>,
         on_edit: Option<&EditPromptHandler>,
     ) -> Div {
+        self.render_with_handlers(theme, on_copy, on_edit, None)
+    }
+
+    /// Renders the user bubble with optional copy, edit, and UI error handlers.
+    pub fn render_with_handlers(
+        &self,
+        theme: &HermesTheme,
+        on_copy: Option<&TextCopyHandler>,
+        on_edit: Option<&EditPromptHandler>,
+        on_error: Option<&ActionErrorHandler>,
+    ) -> Div {
         let group_name = SharedString::from(format!("user_turn_{}", self.id));
         let mut bubble = div()
             .max_w(px(USER_BUBBLE_MAX_WIDTH))
@@ -1553,11 +1589,18 @@ impl UserMessageCard {
                         .cursor_pointer()
                         .hover(|this| this.opacity(0.85))
                         .id(selector)
-                        .on_click(move |_, _, _| {
-                            if let Err(error) =
-                                crate::platform::open_path(std::path::Path::new(&path))
-                            {
-                                log::warn!("failed to open attachment: {error}");
+                        .on_click({
+                            let on_err = on_error.cloned();
+                            move |_, window, cx| {
+                                if let Err(error) =
+                                    crate::platform::open_path(std::path::Path::new(&path))
+                                {
+                                    let msg = format!("Could not open attachment: {error}");
+                                    log::warn!("{msg}");
+                                    if let Some(cb) = on_err.as_ref() {
+                                        cb(msg, window, cx);
+                                    }
+                                }
                             }
                         }),
                 );
@@ -1591,11 +1634,18 @@ impl UserMessageCard {
                         .bg(theme.mockup_sidebar)
                         .cursor_pointer()
                         .hover(|this| this.bg(theme.mockup_hover))
-                        .on_click(move |_, _, _| {
-                            if let Err(error) =
-                                crate::platform::open_path(std::path::Path::new(&path))
-                            {
-                                log::warn!("failed to open attachment: {error}");
+                        .on_click({
+                            let on_err = on_error.cloned();
+                            move |_, window, cx| {
+                                if let Err(error) =
+                                    crate::platform::open_path(std::path::Path::new(&path))
+                                {
+                                    let msg = format!("Could not open attachment: {error}");
+                                    log::warn!("{msg}");
+                                    if let Some(cb) = on_err.as_ref() {
+                                        cb(msg, window, cx);
+                                    }
+                                }
                             }
                         })
                         .child(crate::ui::icon_svg("file", 14.0).text_color(theme.rose_fg()))
@@ -1791,7 +1841,7 @@ fn sanitize_snippet_id(id: &str) -> String {
 /// nanosecond timestamp): predictable shared temp paths are a symlink/clobber
 /// risk in a multi-user `/tmp`, and unix files are created 0600 inside a 0700
 /// directory.
-pub fn open_code_snippet(code: &str, filename: &str) {
+pub fn open_code_snippet(code: &str, filename: &str) -> Result<(), String> {
     let unique = format!(
         "{}-{}",
         std::process::id(),
@@ -1811,19 +1861,12 @@ pub fn open_code_snippet(code: &str, filename: &str) {
     };
     #[cfg(not(unix))]
     let created = std::fs::create_dir_all(&dir);
-    if let Err(error) = created {
-        log::warn!("failed to create snippet directory: {error}");
-        return;
-    }
+    created.map_err(|error| format!("Could not create snippet directory: {error}"))?;
     let path = dir.join(filename);
-    let written = write_snippet_file(&path, code);
-    if let Err(error) = written {
-        log::warn!("failed to write snippet: {error}");
-        return;
-    }
-    if let Err(error) = crate::platform::open_path(&path) {
-        log::warn!("failed to open snippet: {error}");
-    }
+    write_snippet_file(&path, code)
+        .map_err(|error| format!("Could not write snippet: {error}"))?;
+    crate::platform::open_path(&path)
+        .map_err(|error| format!("Could not open snippet: {error}"))
 }
 
 #[cfg(unix)]
@@ -2604,6 +2647,7 @@ impl AssistantMessageView {
                         &self.id,
                         handlers.and_then(|h| h.copy_payload.as_ref()),
                         handlers.and_then(|h| h.code_context_menu.as_ref()),
+                        handlers.and_then(|h| h.on_error.as_ref()),
                     ),
                 ),
             );

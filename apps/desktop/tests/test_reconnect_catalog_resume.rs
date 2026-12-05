@@ -147,7 +147,7 @@ async fn handle_request(
                 .and_then(|value| value.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| state.active_model.lock().unwrap().clone());
-            let provider = provider_for_model(&state, &requested_model);
+            let provider = provider_for_model(state, &requested_model);
             state
                 .active_by_session
                 .lock()
@@ -385,7 +385,7 @@ async fn handle_request(
                     result["provider"] = json!(p);
                 }
                 if let Some(model) = model {
-                    let provider = provider.unwrap_or_else(|| provider_for_model(&state, &model));
+                    let provider = provider.unwrap_or_else(|| provider_for_model(state, &model));
                     *state.active_model.lock().unwrap() = model.clone();
                     *state.active_provider.lock().unwrap() = provider.clone();
                     state

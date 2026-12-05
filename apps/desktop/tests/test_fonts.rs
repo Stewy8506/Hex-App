@@ -90,7 +90,7 @@ fn parse_sfnt(data: &[u8]) -> (String, u16) {
 async fn test_embedded_brand_fonts_match_mockup_families(cx: &mut TestAppContext) {
     // Exercising init_app keeps the runtime registration path covered (it must
     // not panic or log-error even under the Noop text system).
-    cx.update(|cx| hex_desktop::chat::init_app(cx));
+    cx.update(hex_desktop::chat::init_app);
 
     for (file, family, weight) in [
         ("ApfelGrotezk-Regular.ttf", "Apfel Grotezk", 400),

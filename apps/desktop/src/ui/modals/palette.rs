@@ -183,26 +183,41 @@ impl Default for CommandPaletteModal {
 impl CommandPaletteModal {
     /// Create a new command palette with standard built-in actions and navigation items.
     pub fn new() -> Self {
-        let mut items = Vec::new();
-
-        // Standard Actions
-        items.push(
-            PaletteItem::new("act_new_chat", "New Chat", PaletteCategory::Actions, "chat", PaletteAction::NewChat)
-                .with_subtitle("Start a fresh agent conversation")
-                .with_shortcut("\u{2318}N"),
-        );
-        items.push(
-            PaletteItem::new("act_clear", "Clear History", PaletteCategory::Actions, "trash", PaletteAction::ClearHistory)
-                .with_subtitle("Reset the active conversation stream"),
-        );
-        items.push(
-            PaletteItem::new("act_export", "Export Transcript", PaletteCategory::Actions, "notebooks", PaletteAction::ExportTranscript)
-                .with_subtitle("Save session dialogue to Markdown file"),
-        );
-        items.push(
-            PaletteItem::new("act_model", "Switch Model", PaletteCategory::Actions, "search", PaletteAction::SwitchModel)
-                .with_subtitle("Pick the active model from the live backend catalog"),
-        );
+        let mut items = vec![
+            PaletteItem::new(
+                "act_new_chat",
+                "New Chat",
+                PaletteCategory::Actions,
+                "chat",
+                PaletteAction::NewChat,
+            )
+            .with_subtitle("Start a fresh agent conversation")
+            .with_shortcut("\u{2318}N"),
+            PaletteItem::new(
+                "act_clear",
+                "Clear History",
+                PaletteCategory::Actions,
+                "trash",
+                PaletteAction::ClearHistory,
+            )
+            .with_subtitle("Reset the active conversation stream"),
+            PaletteItem::new(
+                "act_export",
+                "Export Transcript",
+                PaletteCategory::Actions,
+                "notebooks",
+                PaletteAction::ExportTranscript,
+            )
+            .with_subtitle("Save session dialogue to Markdown file"),
+            PaletteItem::new(
+                "act_model",
+                "Switch Model",
+                PaletteCategory::Actions,
+                "search",
+                PaletteAction::SwitchModel,
+            )
+            .with_subtitle("Pick the active model from the live backend catalog"),
+        ];
         for (mode, summary) in [
             (SessionMode::Plan, "Inspect and specify without changing the workspace"),
             (SessionMode::Agent, "Allow autonomous implementation and tool execution"),

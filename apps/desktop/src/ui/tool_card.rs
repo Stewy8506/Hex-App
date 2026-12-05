@@ -120,9 +120,7 @@ fn format_list_entries(items: &[serde_json::Value]) -> Option<String> {
     }
     let mut lines = Vec::with_capacity(items.len());
     for item in items {
-        let Some(obj) = item.as_object() else {
-            return None;
-        };
+        let obj = item.as_object()?;
         let path = non_empty_str(obj, "path")
             .or_else(|| non_empty_str(obj, "file"))
             .or_else(|| non_empty_str(obj, "name"));

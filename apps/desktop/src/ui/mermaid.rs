@@ -98,9 +98,7 @@ pub fn parse_flowchart(source: &str) -> Option<Flowchart> {
         if statement.starts_with("subgraph") {
             return None;
         }
-        if parse_statement(statement, &mut chart).is_none() {
-            return None;
-        }
+        parse_statement(statement, &mut chart)?;
         if chart.nodes.len() > MERMAID_NODE_CAP || chart.edges.len() > MERMAID_EDGE_CAP {
             return None;
         }
@@ -262,9 +260,9 @@ fn parse_node(chars: &[char], start: usize) -> Option<(NodeSpec, usize)> {
         return None;
     }
     let mut body_end = end;
-    if stadium && body_end > body_start && chars[body_end - 1] == ']' {
-        body_end -= 1;
-    } else if doubled && body_end > body_start && chars[body_end - 1] == close {
+    if body_end > body_start
+        && ((stadium && chars[body_end - 1] == ']') || (doubled && chars[body_end - 1] == close))
+    {
         body_end -= 1;
     }
     let mut label: String = chars[body_start..body_end].iter().collect();

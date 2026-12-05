@@ -390,7 +390,7 @@ impl MotionSystem {
                 last_tick: Instant::now(),
             },
         );
-        window.on_next_frame(move |window, cx| Self::on_frame(window, cx));
+        window.on_next_frame(Self::on_frame);
         window.refresh();
     }
 

@@ -1063,6 +1063,38 @@ pub fn contrast_ratio(c1: Rgba, c2: Rgba) -> f32 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
+/// Shared transparent RGBA value (`#00000000`).
+pub const TRANSPARENT: Rgba = Rgba {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 0.0,
+};
+
+/// Default muted tint (`#9a9a9a`) for standalone SVG icons without an explicit override.
+pub const DEFAULT_ICON_TINT: Rgba = Rgba {
+    r: 0x9a as f32 / 255.0,
+    g: 0x9a as f32 / 255.0,
+    b: 0x9a as f32 / 255.0,
+    a: 1.0,
+};
+
+/// Default pill foreground / primary send icon tint (`#cfcfcf`).
+pub const PILL_TEXT_COLOR: Rgba = Rgba {
+    r: 0xcf as f32 / 255.0,
+    g: 0xcf as f32 / 255.0,
+    b: 0xcf as f32 / 255.0,
+    a: 1.0,
+};
+
+/// Pill chevron tint (`#888888`) calibrated above 4.5:1 AA on `#1f1f1f`.
+pub const PILL_CHEVRON_COLOR: Rgba = Rgba {
+    r: 0x88 as f32 / 255.0,
+    g: 0x88 as f32 / 255.0,
+    b: 0x88 as f32 / 255.0,
+    a: 1.0,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1464,35 +1496,3 @@ mod tests {
         );
     }
 }
-
-/// Shared transparent RGBA value (`#00000000`).
-pub const TRANSPARENT: Rgba = Rgba {
-    r: 0.0,
-    g: 0.0,
-    b: 0.0,
-    a: 0.0,
-};
-
-/// Default muted tint (`#9a9a9a`) for standalone SVG icons without an explicit override.
-pub const DEFAULT_ICON_TINT: Rgba = Rgba {
-    r: 0x9a as f32 / 255.0,
-    g: 0x9a as f32 / 255.0,
-    b: 0x9a as f32 / 255.0,
-    a: 1.0,
-};
-
-/// Default pill foreground / primary send icon tint (`#cfcfcf`).
-pub const PILL_TEXT_COLOR: Rgba = Rgba {
-    r: 0xcf as f32 / 255.0,
-    g: 0xcf as f32 / 255.0,
-    b: 0xcf as f32 / 255.0,
-    a: 1.0,
-};
-
-/// Pill chevron tint (`#888888`) calibrated above 4.5:1 AA on `#1f1f1f`.
-pub const PILL_CHEVRON_COLOR: Rgba = Rgba {
-    r: 0x88 as f32 / 255.0,
-    g: 0x88 as f32 / 255.0,
-    b: 0x88 as f32 / 255.0,
-    a: 1.0,
-};

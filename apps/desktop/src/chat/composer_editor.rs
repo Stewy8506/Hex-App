@@ -1174,12 +1174,10 @@ impl ChatView {
             && !self.show_tasks
             && !self.shell.active_modal.is_open()
             && self.mention_popover_open()
-        {
-            if self.handle_mention_key(event, window, cx) {
+            && self.handle_mention_key(event, window, cx) {
                 cx.stop_propagation();
                 return;
             }
-        }
         if self.show_teams && !self.shell.active_modal.is_open() {
             let key = event.keystroke.key.as_str();
             let text = event.keystroke.key_char.clone();
@@ -1594,7 +1592,7 @@ impl ChatView {
                         ApprovalVisual {
                             from_state: card.state,
                             state: card.state,
-                            from_color: card.state.color(&HermesTheme::get(cx)),
+                            from_color: card.state.color(HermesTheme::get(cx)),
                         },
                     );
                     motion::MotionSystem::snap(window, cx, key, 1.0, motion::SNAPPY);
@@ -2032,9 +2030,7 @@ impl ChatView {
             return;
         }
         let replacing = self.modal_selected_text().is_some_and(|text| !text.is_empty());
-        let kind = if replacing {
-            TextEditKind::Replace
-        } else if text.chars().count() > 1 {
+        let kind = if replacing || text.chars().count() > 1 {
             TextEditKind::Replace
         } else {
             TextEditKind::Insert
@@ -2771,7 +2767,7 @@ impl EntityInputHandler for ChatView {
                 .unwrap_or_else(|| {
                     self.modal_marked_range
                         .clone()
-                        .unwrap_or_else(|| range.start..range.start)
+                        .unwrap_or(range.start..range.start)
                 });
             self.modal_select_range(selected);
             cx.notify();
@@ -3017,7 +3013,7 @@ impl Element for ComposerElement {
                 );
                 let avail_w = known_dimensions
                     .width
-                    .or_else(|| match available_space.width {
+                    .or(match available_space.width {
                         AvailableSpace::Definite(w) => Some(w),
                         _ => None,
                     })

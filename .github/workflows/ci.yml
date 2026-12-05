@@ -7,8 +7,8 @@ on:
     branches: ["master"]
 
 jobs:
-  desktop:
-    name: Build and test hex-desktop (macOS)
+  desktop-macos:
+    name: Format, clippy, docs & tests (macOS)
     runs-on: macos-latest
     steps:
       - name: Check out Hex-App
@@ -17,29 +17,30 @@ jobs:
           path: Hex-App
 
       # Set HEX_HARNESS_CHECKOUT_TOKEN if the engine repository is private.
-      - name: Check out Harness
+      - name: Check out Harness (pinned)
         uses: actions/checkout@v4
         with:
           repository: Stewy8506/Hex-Agent
-          ref: main
+          ref: 04482f54b8956356f01320d43643eebef64c3e48
           path: Harness
           token: ${{ secrets.HEX_HARNESS_CHECKOUT_TOKEN || github.token }}
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
-          components: clippy
+          toolchain: "1.95.0"
+          components: clippy, rustfmt
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "Hex-App -> target"
 
-      - name: Clippy library crates
-        run: cargo clippy --manifest-path Hex-App/Cargo.toml -p acp-client -p claude-client -p codex-client -p hex-harness --all-targets --locked -- -D warnings
+      - name: Verify formatting
+        run: cargo fmt --manifest-path Hex-App/Cargo.toml -p acp-client -p claude-client -p codex-client -p hex-harness -p hex-desktop -- --check
 
-      - name: Clippy desktop crate
-        run: cargo clippy --manifest-path Hex-App/Cargo.toml -p hex-desktop --all-targets --locked
+      - name: Clippy full workspace (-D warnings)
+        run: cargo clippy --manifest-path Hex-App/Cargo.toml --workspace --all-targets --locked -- -D warnings
 
       - name: Check workspace rustdoc
         env:
@@ -48,3 +49,63 @@ jobs:
 
       - name: Test full workspace
         run: cargo test --manifest-path Hex-App/Cargo.toml --workspace --locked
+
+      - name: Docs & secret hygiene check
+        working-directory: Hex-App
+        run: |
+          test -f rust-toolchain.toml
+          test -f deny.toml
+          test ! -f apps/desktop/assets/.DS_Store
+          ! git grep -nE '(ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)'
+
+      - name: Cargo deny check
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: Hex-App/Cargo.toml
+          command: check advisories licenses sources
+
+  check-linux:
+    name: Cross-platform check (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Hex-App
+      - uses: actions/checkout@v4
+        with:
+          repository: Stewy8506/Hex-Agent
+          ref: 04482f54b8956356f01320d43643eebef64c3e48
+          path: Harness
+          token: ${{ secrets.HEX_HARNESS_CHECKOUT_TOKEN || github.token }}
+      - name: Install Linux UI & audio build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libwayland-dev libasound2-dev pkg-config cmake
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "Hex-App -> target"
+      - run: cargo check --manifest-path Hex-App/Cargo.toml --workspace --locked
+
+  check-windows:
+    name: Cross-platform check (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Hex-App
+      - uses: actions/checkout@v4
+        with:
+          repository: Stewy8506/Hex-Agent
+          ref: 04482f54b8956356f01320d43643eebef64c3e48
+          path: Harness
+          token: ${{ secrets.HEX_HARNESS_CHECKOUT_TOKEN || github.token }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "Hex-App -> target"
+      - run: cargo check --manifest-path Hex-App/Cargo.toml --workspace --locked

@@ -78,10 +78,10 @@
         );
     }
 
-    fn modal_test_view<'a>(
-        cx: &'a mut TestAppContext,
+    fn modal_test_view(
+        cx: &mut TestAppContext,
         reduced_motion: bool,
-    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+    ) -> (Entity<ChatView>, &mut VisualTestContext) {
         cx.update(init_app);
         cx.set_global(motion::MotionSystem::with_policy(
             motion::MotionPolicy::new(reduced_motion),
@@ -1181,7 +1181,7 @@
                 ));
                 assert_eq!(view.pending_approval_count(), 1);
                 assert_eq!(view.notification_count(), 2);
-                assert_eq!(view.update_banner_line().unwrap().1, false);
+                assert!(!view.update_banner_line().unwrap().1);
 
                 view.preferences.approval_badges = false;
                 assert_eq!(view.pending_approval_count(), 1);
@@ -1202,10 +1202,10 @@
                 assert!(view.update_banner_line().is_none());
 
                 view.cloud_update.as_mut().unwrap().mandatory_upgrade_required = Some(true);
-                assert_eq!(view.update_banner_line().unwrap().1, true);
+                assert!(view.update_banner_line().unwrap().1);
 
                 view.cloud_update.as_mut().unwrap().apply_allowed = Some(false);
-                assert_eq!(view.update_banner_line().unwrap().1, true);
+                assert!(view.update_banner_line().unwrap().1);
 
                 view.preferences.approval_badges = true;
                 view.sync_dock_badge();
@@ -1558,7 +1558,7 @@
 
     #[gpui::test]
     fn mode_text_blur_sideswipe_animates_across_mode_cycles(cx: &mut TestAppContext) {
-        let (view, mut vc) = modal_test_view(cx, false);
+        let (view, vc) = modal_test_view(cx, false);
         vc.update(|_, app| {
             view.update(app, |view, cx| {
                 assert!(view.mode_text_transition(cx).is_none());
@@ -1581,7 +1581,7 @@
             });
         });
 
-        advance_visual_motion(&mut vc, &view, 4);
+        advance_visual_motion(vc, &view, 4);
         assert!(vc.debug_bounds("composer_mode_transition").is_some());
         vc.update(|_, app| {
             view.update(app, |view, cx| {
@@ -1596,7 +1596,7 @@
         });
 
         // Once settled, the spring clears and returns to the static label path.
-        advance_visual_motion(&mut vc, &view, 60);
+        advance_visual_motion(vc, &view, 60);
         vc.update(|window, app| {
             view.update(app, |view, cx| {
                 view.sync_mode_text_motion(window, cx);
@@ -2651,7 +2651,7 @@
 
     #[gpui::test]
     fn todo_stack_defaults_collapsed_when_all_tasks_complete(cx: &mut TestAppContext) {
-        let (view, mut vc) = modal_test_view(cx, false);
+        let (view, vc) = modal_test_view(cx, false);
         vc.update(|_, app| {
             view.update(app, |chat, cx| {
                 chat.show_home = false;
@@ -2700,7 +2700,7 @@
                 cx.notify();
             });
         });
-        advance_visual_motion(&mut vc, &view, 60);
+        advance_visual_motion(vc, &view, 60);
         assert!(vc.debug_bounds("todo_stack_header").is_some());
         assert!(vc.debug_bounds("todo_stack_rows").is_none());
 
@@ -2708,7 +2708,7 @@
         let header = vc.debug_bounds("todo_stack_header").unwrap().center();
         vc.simulate_click(header, Modifiers::none());
         vc.run_until_parked();
-        advance_visual_motion(&mut vc, &view, 60);
+        advance_visual_motion(vc, &view, 60);
         assert!(vc.debug_bounds("todo_stack_rows").is_some());
 
         vc.update(|_, app| {
@@ -3686,17 +3686,17 @@
 
                 // Created with the default HEX agent selected: legacy chats
                 // without an owner count as HEX.
-                assert_eq!(visible(&view), vec!["ses_legacy", "ses_hex_chat"]);
+                assert_eq!(visible(view), vec!["ses_legacy", "ses_hex_chat"]);
 
                 view.set_active_harness("claude-native", cx);
                 assert_eq!(
                     view.shell.sidebar.session_list.harness_filter.as_deref(),
                     Some("claude")
                 );
-                assert_eq!(visible(&view), vec!["ses_claude_chat"]);
+                assert_eq!(visible(view), vec!["ses_claude_chat"]);
 
                 view.set_active_harness("hex", cx);
-                assert_eq!(visible(&view), vec!["ses_legacy", "ses_hex_chat"]);
+                assert_eq!(visible(view), vec!["ses_legacy", "ses_hex_chat"]);
             });
         });
     }

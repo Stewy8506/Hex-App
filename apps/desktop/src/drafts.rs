@@ -22,7 +22,7 @@ const DRAFT_PERSIST_LIMIT: usize = 256 * 1024;
 
 /// Human-facing size of [`persist_limit`] for UI notices.
 pub fn persist_limit_display() -> String {
-    if DRAFT_PERSIST_LIMIT % 1024 == 0 {
+    if DRAFT_PERSIST_LIMIT.is_multiple_of(1024) {
         format!("{} KB", DRAFT_PERSIST_LIMIT / 1024)
     } else {
         format!("{} bytes", DRAFT_PERSIST_LIMIT)

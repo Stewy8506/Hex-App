@@ -1024,6 +1024,6 @@ mod tests {
         assert_eq!(modal.selected, 1);
         modal.set_processes(vec![parse_process_list(&list_payload()).unwrap()[0].clone()]);
         assert_eq!(modal.selected, 0);
-        assert!(modal.loading == false);
+        assert!(!modal.loading);
     }
 }

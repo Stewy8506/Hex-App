@@ -47,13 +47,14 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::runtime::Runtime;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 #[derive(Default)]
 struct MockState {
     session_counter: AtomicUsize,
     list_requests: AtomicUsize,
     cancel_flag: AtomicBool,
+    cancel_notify: Notify,
     cancel_requests: AtomicUsize,
     prompts: StdMutex<Vec<(String, String)>>,
     prompt_requests: StdMutex<Vec<Value>>,
@@ -1208,11 +1209,9 @@ async fn handle_request(
                 .await;
                 // Hold the turn open until the client cancels (30s ceiling so a
                 // broken cancel path fails the test deadline instead of passing).
-                for _ in 0..1500 {
-                    if state.cancel_flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                let notified = state.cancel_notify.notified();
+                if !state.cancel_flag.load(Ordering::SeqCst) {
+                    let _ = tokio::time::timeout(Duration::from_secs(30), notified).await;
                 }
                 send_update(
                     &writer,
@@ -1364,6 +1363,7 @@ async fn handle_request(
         "session/cancel" => {
             state.cancel_requests.fetch_add(1, Ordering::SeqCst);
             state.cancel_flag.store(true, Ordering::SeqCst);
+            state.cancel_notify.notify_waiters();
             send_line(
                 &writer,
                 json!({
@@ -2017,24 +2017,24 @@ async fn test_single_worker_runtime_keeps_long_conversation_responsive(
     );
 }
 
-fn launch_connected_chat_with_state<'a>(
-    cx: &'a mut TestAppContext,
+fn launch_connected_chat_with_state(
+    cx: &mut TestAppContext,
 ) -> (
     Runtime,
     Entity<ChatView>,
-    &'a mut VisualTestContext,
+    &mut VisualTestContext,
     Arc<MockState>,
 ) {
     launch_connected_chat_with_configured_state(cx, |_| {})
 }
 
-fn launch_connected_chat_with_configured_state<'a>(
-    cx: &'a mut TestAppContext,
+fn launch_connected_chat_with_configured_state(
+    cx: &mut TestAppContext,
     configure: impl FnOnce(&MockState),
 ) -> (
     Runtime,
     Entity<ChatView>,
-    &'a mut VisualTestContext,
+    &mut VisualTestContext,
     Arc<MockState>,
 ) {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -2062,9 +2062,9 @@ fn launch_connected_chat_with_configured_state<'a>(
     (rt, view, vc, state)
 }
 
-fn launch_connected_chat<'a>(
-    cx: &'a mut TestAppContext,
-) -> (Runtime, Entity<ChatView>, &'a mut VisualTestContext) {
+fn launch_connected_chat(
+    cx: &mut TestAppContext,
+) -> (Runtime, Entity<ChatView>, &mut VisualTestContext) {
     let (rt, view, vc, _state) = launch_connected_chat_with_state(cx);
     (rt, view, vc)
 }
@@ -4462,9 +4462,9 @@ async fn test_model_picker_virtualizes_catalog_and_scrolls_keyboard_selection(
         .enable_all()
         .build()
         .unwrap();
-    cx.update(|cx| init_app(cx));
+    cx.update(init_app);
     let workspace = std::env::temp_dir();
-    let (view, mut vc) = cx.add_window_view(|_window, cx| {
+    let (view, vc) = cx.add_window_view(|_window, cx| {
         ChatView::new(AcpBridge::new(), rt.handle().clone(), workspace.clone(), cx)
     });
     let models = (0..200)
@@ -4487,7 +4487,7 @@ async fn test_model_picker_virtualizes_catalog_and_scrolls_keyboard_selection(
             cx.notify();
         });
     });
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
 
     let list_bounds = vc
         .debug_bounds("model_picker_list")
@@ -4499,8 +4499,8 @@ async fn test_model_picker_virtualizes_catalog_and_scrolls_keyboard_selection(
     );
 
     vc.simulate_keystrokes("end");
-    finish_motion(&mut vc, &view);
-    snap(&vc, &view, |view| {
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
         let ActiveModal::ModelPicker(picker) = &view.shell.active_modal else {
             panic!("picker should remain open");
         };
@@ -4519,15 +4519,15 @@ async fn test_model_picker_disconnected_error_is_inline(cx: &mut TestAppContext)
         .enable_all()
         .build()
         .unwrap();
-    cx.update(|cx| init_app(cx));
+    cx.update(init_app);
     let workspace = std::env::temp_dir();
-    let (view, mut vc) = cx.add_window_view(|_window, cx| {
+    let (view, vc) = cx.add_window_view(|_window, cx| {
         ChatView::new(AcpBridge::new(), rt.handle().clone(), workspace.clone(), cx)
     });
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
 
-    click_debug_element(&mut vc, "model_pill_button");
-    let failed_request_id = snap(&vc, &view, |view| {
+    click_debug_element(vc, "model_pill_button");
+    let failed_request_id = snap(vc, &view, |view| {
         let ActiveModal::ModelPicker(picker) = &view.shell.active_modal else {
             panic!("picker should stay open with the connection error");
         };
@@ -4538,8 +4538,8 @@ async fn test_model_picker_disconnected_error_is_inline(cx: &mut TestAppContext)
             .is_some_and(|notice| notice.contains("Could not load the model catalog")));
         picker.request_id
     });
-    click_debug_element(&mut vc, "model_picker_retry");
-    snap(&vc, &view, |view| {
+    click_debug_element(vc, "model_picker_retry");
+    snap(vc, &view, |view| {
         let ActiveModal::ModelPicker(picker) = &view.shell.active_modal else {
             panic!("retry should keep the inline error open");
         };
@@ -4973,11 +4973,16 @@ async fn test_streaming_disclosures_toggle_by_click(cx: &mut TestAppContext) {
             && !v.shell.composer.is_streaming
             && last_assistant(v).is_some()
     });
-    // Let the frame-coalesced notification pump drain before replacing the feed.
-    rt.block_on(async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    pump_until(vc, &view, "settled streaming response", |v| {
+        !v.shell.composer.is_streaming
+            && last_assistant(v).is_some_and(|a| {
+                !a.is_streaming
+                    && a.content.contains("Hello world")
+                    && !a.tool_calls.is_empty()
+            })
     });
-    vc.run_until_parked();
+    let _ = rt;
+    finish_motion(vc, &view);
     vc.update(|_window, app| {
         view.update(app, |view, cx| {
             view.shell.feed.messages.clear();
@@ -5220,7 +5225,7 @@ async fn test_modal_enter_is_single_step_and_isolated(cx: &mut TestAppContext) {
     vc.run_until_parked();
 
     vc.simulate_keystrokes("enter");
-    snap(&vc, &view, |view| {
+    snap(vc, &view, |view| {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
             panic!("session action modal should still be open");
         };
@@ -5251,7 +5256,7 @@ async fn test_modal_enter_is_single_step_and_isolated(cx: &mut TestAppContext) {
     vc.run_until_parked();
 
     vc.simulate_keystrokes("enter");
-    snap(&vc, &view, |view| {
+    snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings modal should still be open");
         };
@@ -5342,22 +5347,22 @@ async fn test_header_empty_space_acts_as_a_native_titlebar(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
-    let (_rt, view, mut vc) = launch_connected_chat(cx);
+    let (_rt, view, vc) = launch_connected_chat(cx);
 
     // 1. Navigate Home -> Session, then Back/Forward in the unified titlebar row.
     vc.simulate_input("First session prompt");
     vc.simulate_keystrokes("enter");
-    pump_until(&mut vc, &view, "session opened", |v| {
+    pump_until(vc, &view, "session opened", |v| {
         v.shell.active_session_id.is_some()
     });
-    let first_sid = snap(&vc, &view, |v| v.shell.active_session_id.clone().unwrap());
+    let first_sid = snap(vc, &view, |v| v.shell.active_session_id.clone().unwrap());
 
-    click_debug_element(&mut vc, "nav_back");
-    finish_motion(&mut vc, &view);
-    assert!(snap(&vc, &view, |v| v.shell.active_session_id.is_none()));
+    click_debug_element(vc, "nav_back");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| v.shell.active_session_id.is_none()));
 
-    click_debug_element(&mut vc, "nav_forward");
-    pump_until(&mut vc, &view, "session restored via forward nav", |v| {
+    click_debug_element(vc, "nav_forward");
+    pump_until(vc, &view, "session restored via forward nav", |v| {
         v.shell.active_session_id.as_deref() == Some(first_sid.as_str())
     });
 
@@ -5383,7 +5388,7 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
             cx.notify();
         });
     });
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
 
     // Model picker must open cleanly above `model_pill_button` (continuity without covering the pill).
     let pill_bounds = vc.debug_bounds("model_pill_button").unwrap();
@@ -5395,9 +5400,9 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
         pill_bounds
     );
 
-    click_debug_element(&mut vc, "model_star_0");
-    finish_motion(&mut vc, &view);
-    assert!(snap(&vc, &view, |v| {
+    click_debug_element(vc, "model_star_0");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| {
         let ActiveModal::ModelPicker(picker) = &v.shell.active_modal else {
             return false;
         };
@@ -5408,19 +5413,19 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
     // clicking an effort updates reasoning_effort cleanly while keeping Effort open;
     // clicking the model name inside Effort returns to the Models list.
     assert!(vc.debug_bounds("model_effort_0").is_none());
-    click_debug_element(&mut vc, "model_picker_back_effort");
-    finish_motion(&mut vc, &view);
-    assert!(snap(&vc, &view, |v| matches!(
+    click_debug_element(vc, "model_picker_back_effort");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| matches!(
         &v.shell.active_modal,
         ActiveModal::ModelPicker(picker) if picker.stage == ModelPickerStage::Effort
     )));
     assert!(vc.debug_bounds("model_effort_submenu").is_some());
     assert!(vc.debug_bounds("effort_opt_high").is_some());
 
-    click_debug_element(&mut vc, "effort_opt_high");
-    finish_motion(&mut vc, &view);
+    click_debug_element(vc, "effort_opt_high");
+    finish_motion(vc, &view);
     assert_eq!(
-        snap(&vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
+        snap(vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
         "high"
     );
 
@@ -5432,15 +5437,15 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
     vc.simulate_mouse_move(low_center, Some(MouseButton::Left), Modifiers::none());
     vc.run_until_parked();
     vc.simulate_mouse_up(low_center, MouseButton::Left, Modifiers::none());
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
     assert_eq!(
-        snap(&vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
+        snap(vc, &view, |v| v.shell.composer.model_pill.reasoning_effort.clone()),
         "low"
     );
 
-    click_debug_element(&mut vc, "model_picker_switch_model");
-    finish_motion(&mut vc, &view);
-    assert!(snap(&vc, &view, |v| matches!(
+    click_debug_element(vc, "model_picker_switch_model");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| matches!(
         &v.shell.active_modal,
         ActiveModal::ModelPicker(picker) if picker.stage == ModelPickerStage::Models
     )));
@@ -5472,7 +5477,7 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_home_centered_composer_and_continue_limit(cx: &mut TestAppContext) {
-    let (_rt, view, mut vc) = launch_connected_chat(cx);
+    let (_rt, view, vc) = launch_connected_chat(cx);
     vc.simulate_resize(size(px(1280.0), px(900.0)));
 
     vc.update(|_window, app| {
@@ -5488,7 +5493,7 @@ async fn test_home_centered_composer_and_continue_limit(cx: &mut TestAppContext)
             cx.notify();
         });
     });
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
 
     // 1. Composer card is vertically centered within the Home viewport when Continue is compact.
     let scroll_bounds = vc.debug_bounds("home_center_scroll").unwrap();
@@ -5509,8 +5514,8 @@ async fn test_home_centered_composer_and_continue_limit(cx: &mut TestAppContext)
         .expect("collapsed + x more toggle");
 
     // 3. Clicking `+ 2 more` expands to show the rest; clicking again collapses back to 3.
-    click_debug_element(&mut vc, "continue_more_toggle");
-    finish_motion(&mut vc, &view);
+    click_debug_element(vc, "continue_more_toggle");
+    finish_motion(vc, &view);
     for id in [
         "continue_s5",
         "continue_s4",
@@ -5528,8 +5533,8 @@ async fn test_home_centered_composer_and_continue_limit(cx: &mut TestAppContext)
         "expanding Continue must shift the toggle down past the newly revealed rows"
     );
 
-    click_debug_element(&mut vc, "continue_more_toggle");
-    finish_motion(&mut vc, &view);
+    click_debug_element(vc, "continue_more_toggle");
+    finish_motion(vc, &view);
     let recollapsed_toggle = vc
         .debug_bounds("continue_more_toggle")
         .expect("re-collapsed + x more toggle");
@@ -5538,9 +5543,9 @@ async fn test_home_centered_composer_and_continue_limit(cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut TestAppContext) {
-    let (_rt, view, mut vc) = launch_connected_chat(cx);
+    let (_rt, view, vc) = launch_connected_chat(cx);
     vc.simulate_resize(size(px(1280.0), px(900.0)));
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
 
     // 1. Model selector sits on the right near the send icon (attach <- spacer -> model_pill send).
     let attach = vc.debug_bounds("composer_attach").unwrap();
@@ -5583,7 +5588,7 @@ async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut Te
         MouseButton::Left,
         Modifiers::none(),
     );
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
 
     let resized_top = vc.debug_bounds("sidebar_top_bar").unwrap();
     let resized_sidebar = vc.debug_bounds("animated_sidebar").unwrap();
@@ -5596,7 +5601,7 @@ async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut Te
 
 #[gpui::test]
 async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut TestAppContext) {
-    let (_rt, view, mut vc) = launch_connected_chat(cx);
+    let (_rt, view, vc) = launch_connected_chat(cx);
     vc.simulate_resize(size(px(1280.0), px(900.0)));
     vc.update(|_, cx| {
         view.update(cx, |view, cx| {
@@ -5607,7 +5612,7 @@ async fn test_home_context_dock_below_composer_shows_project_and_branch(cx: &mut
             cx.notify();
         });
     });
-    finish_motion(&mut vc, &view);
+    finish_motion(vc, &view);
 
     // Tucked-behind context dock overlaps cleanly below the composer bottom edge,
     // inset past CARD_RADIUS (24px), spans the composer card, with project left

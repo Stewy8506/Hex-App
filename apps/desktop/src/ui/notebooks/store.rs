@@ -55,21 +55,8 @@ fn sanitize_id(raw: &str) -> String {
 }
 
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("target path has no parent directory")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create directory {}", parent.display()))?;
-    let tmp = parent.join(format!(
-        ".{}.tmp.{}",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
-        std::process::id()
-    ));
-    fs::write(&tmp, bytes)
-        .with_context(|| format!("failed to write temporary file {}", tmp.display()))?;
-    fs::rename(&tmp, path)
-        .with_context(|| format!("failed to rename {} -> {}", tmp.display(), path.display()))?;
-    Ok(())
+    hex_harness::atomic_write(path, bytes)
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {

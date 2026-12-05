@@ -6789,7 +6789,7 @@ impl ChatView {
         {
             self.refresh_cloud_update(cx);
         }
-        if !updates.as_object().is_some_and(|m| !m.is_empty()) {
+        if updates.as_object().is_none_or(|m| m.is_empty()) {
             if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
                 modal.busy = false;
             }
@@ -7520,7 +7520,7 @@ impl ChatView {
 
     fn current_mode_glow_accent(&self, theme: &HermesTheme, cx: &Context<Self>) -> Rgba {
         let key = self.mode_glow_key(cx);
-        if !motion::MotionSystem::has(&*cx, key) {
+        if !motion::MotionSystem::has(cx, key) {
             return Self::mode_glow_accent(theme, self.session_mode);
         }
         let t = motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0);
@@ -7558,7 +7558,7 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> Option<(SessionMode, SessionMode, f32, bool)> {
         let key = self.mode_text_key(cx);
-        if !motion::MotionSystem::has(&*cx, key) {
+        if !motion::MotionSystem::has(cx, key) {
             return None;
         }
         let t = motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0);
@@ -8302,17 +8302,24 @@ impl ChatView {
             on_open_url: Some(Rc::new(|url, _window, cx| {
                 cx.open_url(url);
             })),
-            on_open_path: Some(Rc::new(move |raw_path, _window, _cx| {
-                let p = std::path::Path::new(raw_path);
-                let resolved = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    ws.join(p)
-                };
-                if resolved.exists() {
-                    let _ = crate::platform::open_path(&resolved);
-                }
-            })),
+            on_open_path: {
+                let weak_open = weak.clone();
+                Some(Rc::new(move |raw_path, _window, cx| {
+                    let p = std::path::Path::new(raw_path);
+                    let resolved = if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        ws.join(p)
+                    };
+                    if resolved.exists() {
+                        if let Err(err) = crate::platform::open_path(&resolved) {
+                            let _ = weak_open.update(cx, |this, cx| {
+                                this.show_toast_error(format!("Could not open file: {err}"), cx);
+                            });
+                        }
+                    }
+                }))
+            },
             on_toggle_section: Some(Rc::new(move |section, _window, cx| {
                 weak_section
                     .update(cx, |this, cx| {
@@ -9324,8 +9331,12 @@ impl ChatView {
                 ContextMenuAction {
                     label: "Open in external app".to_string(),
                     enabled: !open_code.trim().is_empty(),
-                    handler: Rc::new(move |_, _, _| {
-                        crate::ui::message::open_code_snippet(&open_code, &open_name);
+                    handler: Rc::new(move |view, _, cx| {
+                        if let Err(err) =
+                            crate::ui::message::open_code_snippet(&open_code, &open_name)
+                        {
+                            view.show_toast_error(err, cx);
+                        }
                     }),
                 },
                 ContextMenuAction {
@@ -9587,7 +9598,7 @@ impl ChatView {
         }
         let motion = ModalMotion {
             owner: cx.entity().entity_id(),
-            cx: &**cx,
+            cx,
         };
 
         if let ActiveModal::SessionSearch(state) = active {
@@ -9921,7 +9932,7 @@ impl ChatView {
                                         current.focus_search();
                                     }
                                     SettingsInteraction::RevealSetting(key) => {
-                                        current.reveal_setting(&key);
+                                        current.reveal_setting(key);
                                     }
                                     SettingsInteraction::Discard => {
                                         current.discard();

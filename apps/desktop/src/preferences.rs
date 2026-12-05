@@ -337,35 +337,12 @@ impl DesktopPreferences {
         }
     }
 
-    /// Serializes preferences as pretty JSON and writes atomically via a temporary sibling file.
+    /// Serializes preferences as pretty JSON and writes atomically via the shared portable helper.
     pub fn write_to(&self, path: &Path) -> Result<(), String> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| format!("preferences path has no parent: {}", path.display()))?;
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|error| format!("could not serialize desktop preferences: {error}"))?;
-        let temporary = path.with_extension("json.tmp");
-        fs::write(&temporary, bytes)
-            .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
-        if let Err(error) = fs::rename(&temporary, path) {
-            #[cfg(windows)]
-            if path.exists() {
-                fs::remove_file(path)
-                    .and_then(|_| fs::rename(&temporary, path))
-                    .map_err(|replace| {
-                        format!(
-                            "could not replace {} after {error}: {replace}",
-                            path.display()
-                        )
-                    })?;
-                return Ok(());
-            }
-            let _ = fs::remove_file(&temporary);
-            return Err(format!("could not replace {}: {error}", path.display()));
-        }
-        Ok(())
+        hex_harness::atomic_write(path, &bytes)
+            .map_err(|error| format!("could not save {}: {error}", path.display()))
     }
 }
 

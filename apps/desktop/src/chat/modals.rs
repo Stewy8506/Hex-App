@@ -125,7 +125,7 @@ impl ChatView {
                 } else {
                     ApprovalCardState::Approved
                 };
-                self.mark_approval_card(&approval_id, approval_session.as_deref(), card_state);
+                self.mark_approval_card(approval_id, approval_session.as_deref(), card_state);
                 self.shell.dismiss_modal();
                 let notice = if outcome == "DENY" {
                     "Approval denied; the runtime blocked the action.".to_string()
@@ -1318,11 +1318,10 @@ impl ChatView {
                 "home" | "end" => modal.move_cursor_to_edge(plain_key == "end", selecting),
                 _ => {}
             },
-            ActiveModal::Shortcuts(modal) => {
-                if plain_key == "backspace" {
+            ActiveModal::Shortcuts(modal)
+                if plain_key == "backspace" => {
                     modal.backspace();
                 }
-            }
             ActiveModal::SessionAction(modal) => match plain_key {
                 "backspace" => modal.backspace(),
                 "delete" => modal.delete(),

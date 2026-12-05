@@ -171,8 +171,10 @@ impl HarnessRegistry {
     /// Register another adapter and forward its events into the shared bus.
     pub fn install(&mut self, adapter: Arc<dyn HarnessAdapter>) {
         let instance_id = adapter.instance().id.clone();
-        if self.instances.contains_key(&instance_id) {
-            self.instances.insert(instance_id, adapter);
+        if let std::collections::btree_map::Entry::Occupied(mut existing) =
+            self.instances.entry(instance_id.clone())
+        {
+            existing.insert(adapter);
             return;
         }
         let mut events = adapter.events().subscribe();
@@ -486,6 +488,12 @@ impl HarnessRegistry {
     }
 }
 
+/// Read the cached ACP registry document, when the operator has one.
+fn cached_registry_document() -> Option<String> {
+    let dir = crate::preferences::default_config_dir()?;
+    std::fs::read_to_string(dir.join("acp_registry.json")).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,10 +696,4 @@ mod tests {
         assert!(visible.iter().any(|c| c.id == "claude-native"));
         assert!(!visible.iter().any(|c| c.id == "claude-acp"));
     }
-}
-
-/// Read the cached ACP registry document, when the operator has one.
-fn cached_registry_document() -> Option<String> {
-    let dir = crate::preferences::default_config_dir()?;
-    std::fs::read_to_string(dir.join("acp_registry.json")).ok()
 }

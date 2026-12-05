@@ -890,10 +890,11 @@ impl MessageFeed {
                 let item: Div = match current {
                     Some(MessageItem::User(card)) => {
                         let handlers = handlers_for(&card.id, cx);
-                        let mut row = card.render_with_actions(
+                        let mut row = card.render_with_handlers(
                             &theme,
                             handlers.copy_payload.as_ref(),
                             handlers.edit_prompt.as_ref(),
+                            handlers.on_error.as_ref(),
                         );
                         if let Some(on_ctx) = handlers.context_menu.clone() {
                             row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {

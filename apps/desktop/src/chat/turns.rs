@@ -1153,19 +1153,16 @@ impl ChatView {
                 cx.notify();
                 true
             }
-            "backspace" if self.mention_scope.is_some() => {
-                if self
+            "backspace" if self.mention_scope.is_some()
+                && self
                     .mention_query()
                     .is_some_and(|(_, query)| query.is_empty())
-                {
+                => {
                     self.mention_scope = None;
                     self.mention_selected = 0;
                     cx.notify();
                     true
-                } else {
-                    false
                 }
-            }
             "up" | "arrowup" => {
                 self.move_mention_selection(-1, cx);
                 true

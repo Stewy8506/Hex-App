@@ -2091,7 +2091,7 @@ impl SettingsModal {
 
     pub fn set_tools(&mut self, mut tools: Vec<ToolDefinition>) {
         self.tool_policy_active = false;
-        tools.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+        tools.sort_by_key(|left| left.name.to_lowercase());
         self.tools = if tools.is_empty() {
             InventoryState::Empty
         } else {
@@ -2132,7 +2132,7 @@ impl SettingsModal {
         self.tool_policy_active = true;
         response
             .tools
-            .sort_by(|left, right| left.definition.name.to_lowercase().cmp(&right.definition.name.to_lowercase()));
+            .sort_by_key(|left| left.definition.name.to_lowercase());
         self.tools = if response.tools.is_empty() {
             InventoryState::Empty
         } else {
@@ -2328,7 +2328,7 @@ impl SettingsModal {
         let selection_anchor = self.selection_anchor;
         response
             .providers
-            .sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+            .sort_by_key(|left| left.name.to_lowercase());
         self.providers = if response.providers.is_empty() {
             ProvidersState::Empty
         } else {
@@ -2713,7 +2713,7 @@ impl SettingsModal {
     }
 
     pub fn request_provider_delete(&mut self, provider_id: &str) -> Option<SettingsAction> {
-        let Some(provider) = self
+        let provider = self
             .fields
             .iter()
             .find_map(|field| match field {
@@ -2722,10 +2722,7 @@ impl SettingsModal {
                 }
                 _ => None,
             })
-            .cloned()
-        else {
-            return None;
-        };
+            .cloned()?;
         if !provider.credential_writable
             || provider.credential_source != ProviderCredentialSource::CredentialsFile
         {
@@ -3580,7 +3577,7 @@ impl SettingsModal {
                     return Some(SettingsAction::Save);
                 }
                 if let Some(SettingField::Action { key, .. }) = self.fields.get(self.selected) {
-                    return Some(SettingsAction::Activate(*key));
+                    return Some(SettingsAction::Activate(key));
                 }
                 if let Some(SettingField::ToolPolicy { name, policy, .. }) =
                     self.fields.get(self.selected).cloned()
@@ -3631,9 +3628,7 @@ impl SettingsModal {
                         self.begin_provider_edit();
                         return None;
                     }
-                    let Some(draft) = self.provider_drafts.get(&provider.id) else {
-                        return None;
-                    };
+                    let draft = self.provider_drafts.get(&provider.id)?;
                     if draft.kind == ProviderDraftKind::Endpoint {
                         if let Err(error) =
                             Self::validate_provider_endpoint(&provider, &draft.value)
@@ -3658,9 +3653,7 @@ impl SettingsModal {
                         draft.value.clone(),
                     ));
                 }
-                let Some(field) = self.fields.get_mut(self.selected) else {
-                    return None;
-                };
+                let field = self.fields.get_mut(self.selected)?;
                 if let Some((value, cursor)) = field.text_state_mut() {
                     if self.editing {
                         self.commit_edit();
@@ -4427,7 +4420,7 @@ impl SettingsModal {
                 || has_visible_runtime_row);
         if can_show_rows {
             if visible_indices.is_empty()
-                && !(active_group == SettingsNavGroup::Storage && !filtering)
+                && (filtering || active_group != SettingsNavGroup::Storage)
             {
                 let message = if filtering {
                     format!("No settings match “{}”", self.search_query.trim())
@@ -5442,7 +5435,7 @@ fn render_setting_row(
                 .unwrap_or(false);
             if selected
                 && editing
-                && ((!editing_endpoint && provider.credential_writable) || editing_endpoint)
+                && (editing_endpoint || provider.credential_writable)
             {
                 row = row.child(
                     div()

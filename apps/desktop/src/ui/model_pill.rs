@@ -5,6 +5,7 @@
 //! - Model name label and chevron-down SVG
 //! - Click toggle for model selection modal
 //! - Dedicated Send/Stop action button
+//!
 //! (`provider_dot_color` stays available for the model-picker rows.)
 
 use gpui::*;

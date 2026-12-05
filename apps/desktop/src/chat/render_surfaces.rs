@@ -298,6 +298,7 @@ impl ChatView {
         let weak_edit = weak.clone();
         let weak_menu = weak.clone();
         let weak_code_menu = weak.clone();
+        let weak_error = weak.clone();
         let weak_tool_output = weak;
         let copy_id = assistant_id.to_string();
         let retry_id = assistant_id.to_string();
@@ -385,6 +386,13 @@ impl ChatView {
                 weak_code_menu
                     .update(cx, |this, cx| {
                         this.open_code_context_menu(code.clone(), filename.clone(), pos, cx)
+                    })
+                    .ok();
+            })),
+            on_error: Some(Rc::new(move |message, _, cx| {
+                weak_error
+                    .update(cx, |this, cx| {
+                        this.show_toast_error(message, cx);
                     })
                     .ok();
             })),
@@ -684,10 +692,9 @@ impl ChatView {
         let mode_values = mode_motion.values(cx);
         let model_values = model.values(cx);
         let send_values = send.values(cx);
+        let _ = can_send;
         let send_background: Hsla = if running {
             theme.rose_fg().into()
-        } else if can_send {
-            theme.mockup_track.into()
         } else {
             theme.mockup_track.into()
         };
@@ -819,7 +826,7 @@ impl ChatView {
                                 .border_color(if picker_open {
                                     theme.mockup_accent_border
                                 } else {
-                                    theme.transparent().into()
+                                    theme.transparent()
                                 })
                                 .text_size(px(13.5))
                                 .line_height(px(18.0))

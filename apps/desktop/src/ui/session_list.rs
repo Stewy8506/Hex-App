@@ -73,7 +73,7 @@ pub fn format_compact_relative_time(target: DateTime<Utc>, now: DateTime<Utc>) -
 /// Orders one project's sessions for the sidebar: pinned sessions first,
 /// then most recently updated. Keeps pin logic while the mockup groups by
 /// project instead of date.
-pub fn sort_project_sessions<'a>(sessions: &'a [SessionItem]) -> Vec<&'a SessionItem> {
+pub fn sort_project_sessions(sessions: &[SessionItem]) -> Vec<&SessionItem> {
     let mut ordered: Vec<&SessionItem> = sessions.iter().collect();
     ordered.sort_by(|a, b| {
         b.is_pinned

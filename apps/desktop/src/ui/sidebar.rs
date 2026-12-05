@@ -776,7 +776,7 @@ impl SidebarView {
             .folder_open_progress
             .get(&project.path)
             .copied()
-            .unwrap_or_else(|| if is_collapsed { 0.0 } else { 1.0 })
+            .unwrap_or(if is_collapsed { 0.0 } else { 1.0 })
             .clamp(0.0, 1.0);
         let folder_visual: AnyElement = if is_cloud {
             Self::tinted_icon("cloud", PROJECT_ICON, icon_color).into_any_element()
@@ -800,7 +800,7 @@ impl SidebarView {
                             .absolute()
                             .inset_0()
                             .opacity(open_progress)
-                            .mt(px(-1.0 * (1.0 - open_progress)))
+                            .mt(px(-(1.0 - open_progress)))
                             .child(Self::tinted_icon("folder-open", PROJECT_ICON, icon_color)),
                     )
                 })
@@ -1814,7 +1814,7 @@ impl SidebarView {
                     .folder_open_progress
                     .get(&project.path)
                     .copied()
-                    .unwrap_or_else(|| if is_collapsed { 0.0 } else { 1.0 });
+                    .unwrap_or(if is_collapsed { 0.0 } else { 1.0 });
 
                 if open_progress > 0.01 && !project_sessions.is_empty() {
                     let visible_limit = if is_expanded {
@@ -1935,7 +1935,7 @@ impl SidebarView {
                 .folder_open_progress
                 .get("__active__")
                 .copied()
-                .unwrap_or_else(|| if self.projects_collapsed { 0.0 } else { 1.0 });
+                .unwrap_or(if self.projects_collapsed { 0.0 } else { 1.0 });
             if open_progress > 0.01 && !project_sessions.is_empty() {
                 let is_expanded = self.expanded_project_chats.contains("__active__");
                 let visible_limit = if is_expanded {

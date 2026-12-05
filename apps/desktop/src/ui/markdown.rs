@@ -514,8 +514,8 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
             }
         }
 
-        if rest.starts_with('<') {
-            if let Some(close) = rest[1..].find('>') {
+        if let Some(after_open) = rest.strip_prefix('<') {
+            if let Some(close) = after_open.find('>') {
                 let candidate = &rest[1..close + 1];
                 if safe_link_url(candidate).is_some() {
                     flush_plain();
@@ -752,11 +752,7 @@ pub fn safe_link_url(url: &str) -> Option<String> {
     let lower = url.to_ascii_lowercase();
     let authority = if let Some(rest) = lower.strip_prefix("https://") {
         rest
-    } else if let Some(rest) = lower.strip_prefix("http://") {
-        rest
-    } else {
-        return None;
-    };
+    } else { lower.strip_prefix("http://")? };
     let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.starts_with('.') || authority.ends_with('.') {
         return None;

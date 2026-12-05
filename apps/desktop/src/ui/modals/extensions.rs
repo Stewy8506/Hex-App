@@ -368,7 +368,7 @@ impl McpDraft {
             };
             let rest = &url[scheme_len..];
             let authority_end = rest
-                .find(|ch| ch == '/' || ch == '?' || ch == '#')
+                .find(['/', '?', '#'])
                 .unwrap_or(rest.len());
             if rest[..authority_end].contains('@') {
                 return Err("URL userinfo is rejected; pass auth through headers.".to_string());
