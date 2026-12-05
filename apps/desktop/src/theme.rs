@@ -122,6 +122,8 @@ impl ThemePreset {
 pub struct RadiusTokens;
 
 impl RadiusTokens {
+    /// Hairline caret/indicator.
+    pub const HAIRLINE: f32 = 1.0;
     /// Hairline/indicator bars.
     pub const INDICATOR: f32 = 2.0;
     /// Tiny badges/progress fragments.

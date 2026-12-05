@@ -140,7 +140,7 @@ impl ConversationFind {
                 .w(px(1.5))
                 .h(px(14.0))
                 .flex_none()
-                .rounded(px(1.0))
+                .rounded(px(crate::theme::RadiusTokens::HAIRLINE))
                 .bg(accent)
         };
 
