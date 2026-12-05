@@ -331,7 +331,7 @@ impl BranchPickerModal {
                 .gap(px(8.0))
                 .px(px(12.0))
                 .py(px(8.0))
-                .rounded(px(8.0))
+                .rounded(px(crate::theme::RadiusTokens::CHIP))
                 .bg(if self.create_mode {
                     theme.mockup_accent_chip_bg
                 } else {
@@ -556,7 +556,7 @@ fn render_branch_row(
         .items_center()
         .justify_between()
         .px(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {
             theme.mockup_accent_border
@@ -627,7 +627,7 @@ fn render_create_row(
         .items_center()
         .justify_between()
         .px(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {
             theme.mockup_accent_border

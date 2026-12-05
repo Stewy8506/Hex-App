@@ -406,7 +406,7 @@ fn row_shell(id: String, selected: bool, theme: &HermesTheme) -> Stateful<Div> {
         .justify_between()
         .gap_2()
         .px(px(10.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {
             theme.mockup_accent_border

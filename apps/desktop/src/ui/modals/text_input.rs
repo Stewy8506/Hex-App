@@ -387,7 +387,7 @@ pub fn text_field(
                 .items_center()
                 .px(px(10.0))
                 .py(px(8.0))
-                .rounded(px(8.0))
+                .rounded(px(crate::theme::RadiusTokens::CHIP))
                 .bg(theme.mockup_sidebar)
                 .border_1()
                 .border_color(if focused {
@@ -471,7 +471,7 @@ pub fn button(
         .items_center()
         .justify_center()
         .px(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .bg(background)
         .text_color(foreground)
         .border_1()

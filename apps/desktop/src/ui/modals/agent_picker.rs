@@ -328,7 +328,7 @@ impl AgentPickerModal {
                     .mb(px(8.0))
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::CHIP))
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.mockup_border)

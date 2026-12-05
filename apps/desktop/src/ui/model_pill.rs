@@ -721,7 +721,7 @@ impl ModelSelectorPill {
             .flex_row()
             .items_center()
             .gap(px(7.0))
-            .rounded(px(8.0))
+            .rounded(px(crate::theme::RadiusTokens::CHIP))
             .px(px(8.0))
             .py(px(5.0))
             .text_size(theme.font(13.5))

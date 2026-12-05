@@ -692,7 +692,7 @@ fn render_palette_row(
         .items_center()
         .justify_between()
         .px(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {
             theme.mockup_accent_border

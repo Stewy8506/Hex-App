@@ -187,7 +187,7 @@ impl ThinkingDisclosure {
             .gap(px(8.0))
             .py(px(4.0))
             .px(px(8.0))
-            .rounded(px(8.0))
+            .rounded(px(crate::theme::RadiusTokens::CHIP))
             .child(caret)
             .child(
                 div()
@@ -232,7 +232,7 @@ impl ThinkingDisclosure {
                 .w_full()
                 .max_h(px(PAYLOAD_MAX_HEIGHT))
                 .scroll_y(&format!("reasoning_{copy_id}_scroll"))
-                .rounded(px(8.0))
+                .rounded(px(crate::theme::RadiusTokens::CHIP))
                 .bg(theme.mockup_sidebar)
                 .border_l_2()
                 .border_color(theme.mockup_border_strong)

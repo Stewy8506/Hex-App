@@ -724,7 +724,7 @@ impl MessageFeed {
         // reconnect with backoff is in progress or failed.
         if let Some(notice) = &self.reconnect_notice {
             let mut banner = div()
-                .rounded(px(8.0))
+                .rounded(px(crate::theme::RadiusTokens::CHIP))
                 .bg(theme.mockup_diff_del_bg)
                 .px_3()
                 .py(px(6.0))
@@ -984,7 +984,7 @@ impl MessageFeed {
                         div()
                             .debug_selector(|| "feed_find_active_match".to_string())
                             .w_full()
-                            .rounded(px(8.0))
+                            .rounded(px(crate::theme::RadiusTokens::CHIP))
                             .border_l_2()
                             .border_color(theme.accent_blue())
                             .bg(gpui::Hsla::from(theme.accent_blue()).opacity(0.08))
@@ -1049,7 +1049,7 @@ impl MessageFeed {
             feed_container = feed_container.child(
                 div().w_full().flex().justify_center().child(
                     div()
-                        .rounded(px(8.0))
+                        .rounded(px(crate::theme::RadiusTokens::CHIP))
                         .bg(theme.mockup_diff_del_bg)
                         .px_3()
                         .py(px(6.0))

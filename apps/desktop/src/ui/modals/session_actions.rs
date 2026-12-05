@@ -462,7 +462,7 @@ impl SessionActionModal {
                         .justify_between()
                         .px(px(12.0))
                         .py(px(8.0))
-                        .rounded(px(8.0))
+                        .rounded(px(crate::theme::RadiusTokens::CHIP))
                         .cursor_pointer()
                         .when(is_selected, |c| c.border_1().border_color(theme.focus_ring))
                         .on_click({
@@ -853,7 +853,7 @@ fn render_search_row(
         .justify_between()
         .gap(px(12.0))
         .px(px(12.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .cursor_pointer()
         .text_size(theme.font(MockupTypeScale::BASE_SIZE))
         .when(selected, |this| this.bg(theme.mockup_hover))

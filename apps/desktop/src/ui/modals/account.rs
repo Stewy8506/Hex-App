@@ -790,7 +790,7 @@ fn render_device_row(
         .items_center()
         .justify_between()
         .px_3()
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {
             theme.mockup_accent_border
@@ -884,7 +884,7 @@ fn render_sign_out_row(
         .items_center()
         .gap_2p5()
         .px_3()
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::RadiusTokens::CHIP))
         .border_1()
         .border_color(if selected {
             theme.mockup_accent_border

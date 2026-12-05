@@ -123,6 +123,8 @@ pub struct RadiusTokens;
 
 impl RadiusTokens {
     pub const CONTROL: f32 = 6.0;
+    /// Small chips/badges/inline notices (between control and row).
+    pub const CHIP: f32 = 8.0;
     pub const ROW: f32 = 10.0;
     pub const PANEL: f32 = 14.0;
     pub const COMPOSER: f32 = 18.0;
