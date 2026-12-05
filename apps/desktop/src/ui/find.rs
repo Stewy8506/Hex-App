@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, ClickEvent, CursorStyle, FocusHandle, InteractiveElement, ParentElement,
-    Stateful, StatefulInteractiveElement, Styled, Window,
+    div, px, App, ClickEvent, CursorStyle, FocusHandle, InteractiveElement, KeyDownEvent,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::theme::HermesTheme;
@@ -25,6 +25,7 @@ pub enum FindAction {
 }
 
 pub type FindHandler = Rc<dyn Fn(FindAction, &ClickEvent, &mut Window, &mut App)>;
+pub type FindKeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
 /// State for the lightweight in-conversation find overlay. Matches are feed
 /// row indices, which line up one-to-one with `MessageFeed::messages`.
@@ -131,6 +132,7 @@ impl ConversationFind {
         theme: &HermesTheme,
         focus_handle: &FocusHandle,
         on_action: FindHandler,
+        on_key_down: FindKeyHandler,
     ) -> Stateful<gpui::Div> {
         let placeholder = self.query.trim().is_empty();
         let prev = on_action.clone();
@@ -190,6 +192,7 @@ impl ConversationFind {
         div()
             .id("conversation_find_bar")
             .track_focus(focus_handle)
+            .on_key_down(move |event, window, cx| on_key_down(event, window, cx))
             .debug_selector(|| "conversation_find_bar".to_string())
             .absolute()
             .top(px(10.0))

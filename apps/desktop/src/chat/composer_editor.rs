@@ -567,6 +567,22 @@ impl ChatView {
 
     /// Routes printable keys into the find query while the bar is open.
     /// Returns false for modifier chords so global shortcuts still dispatch.
+    pub(super) fn handle_find_key_event(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_open = self.find.is_open();
+        let handled = self.handle_find_key(event, cx);
+        if was_open && !self.find.is_open() {
+            self.focus_handle.focus(window);
+        }
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
     pub(super) fn handle_find_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.platform || keystroke.modifiers.control {
@@ -1317,6 +1333,10 @@ impl ChatView {
             && !self.show_tasks
             && !self.shell.active_modal.is_open()
         {
+            // When the find bar itself is focused, its own key handler processes input.
+            if self.find_focus_handle.is_focused(window) {
+                return;
+            }
             if self.handle_find_key(event, cx) {
                 cx.stop_propagation();
             }

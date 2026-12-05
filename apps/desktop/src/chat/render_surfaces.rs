@@ -1344,14 +1344,25 @@ impl ChatView {
             .child(pane);
         if self.find.is_open() {
             let weak = cx.entity().downgrade();
-            let on_find_action: FindHandler = Rc::new(move |action, _, _, cx| {
-                weak.update(cx, |this, cx| this.handle_find_action(action, cx))
-                    .ok();
-            });
+            let on_find_action: FindHandler = {
+                let weak = weak.clone();
+                Rc::new(move |action, _, _, cx| {
+                    weak.update(cx, |this, cx| this.handle_find_action(action, cx))
+                        .ok();
+                })
+            };
+            let on_find_key: crate::ui::find::FindKeyHandler = {
+                let weak = weak.clone();
+                Rc::new(move |event, window, cx| {
+                    weak.update(cx, |this, cx| this.handle_find_key_event(event, window, cx))
+                        .ok();
+                })
+            };
             frame = frame.child(self.find.render_bar(
                 theme,
                 &self.find_focus_handle,
                 on_find_action,
+                on_find_key,
             ));
         }
         if let Some(minimap) = self.render_turn_minimap(theme, window, cx) {
