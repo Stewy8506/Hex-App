@@ -8970,7 +8970,15 @@ impl Render for ChatView {
                         self.modal_focus_handle.clone(),
                         self.modal_close_focus_handle.clone(),
                     ],
-                    _ => vec![self.modal_focus_handle.clone()],
+                    ActiveModal::QuickAsk(_) => vec![
+                        self.modal_focus_handle.clone(),
+                        self.modal_close_focus_handle.clone(),
+                    ],
+                    _ => vec![
+                        self.modal_focus_handle.clone(),
+                        self.modal_close_focus_handle.clone(),
+                        self.modal_primary_focus_handle.clone(),
+                    ],
                 };
                 self.modal_focus_handle.focus(window);
             } else if !self.modal_focus_handle.is_focused(window) {
@@ -10364,6 +10372,7 @@ impl ChatView {
                         notice: notice.as_deref(),
                     },
                     on_action,
+                    Some(&self.modal_close_focus_handle),
                 )
             }
             ActiveModal::Processes(modal) => {
