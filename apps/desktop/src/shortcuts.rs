@@ -575,6 +575,11 @@ pub fn shortcut_catalog(preferences: &DesktopPreferences) -> Vec<ShortcutHelpRow
             "Close tab (or last window)",
             "secondary-w",
         ),
+        (
+            "Tabs & Windows",
+            "Close window",
+            ShortcutId::CloseWindow.default_keystroke(),
+        ),
         ("Tabs & Windows", "Switch to tab 1–8 / last", "secondary-1"),
         ("Tabs & Windows", "Next tab", "ctrl-tab"),
         ("Tabs & Windows", "Previous tab", "ctrl-shift-tab"),
