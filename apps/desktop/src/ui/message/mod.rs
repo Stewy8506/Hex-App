@@ -37,6 +37,8 @@ pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type WorkStepClickHandler = Rc<dyn Fn(usize, &ClickEvent, &mut Window, &mut App)>;
 /// Optional handler invoked when a Markdown link (e.g. `hex-cite://n`) is clicked.
 pub type LinkClickHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+/// Opens a workspace file path in the workbench Files viewer.
+pub type FileClickHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// Optional handler invoked when a user bubble's Edit affordance is clicked.
 pub type EditPromptHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -63,6 +65,7 @@ pub struct ActionBarHandlers {
     pub edit_prompt: Option<EditPromptHandler>,
     pub context_menu: Option<ContextMenuClickHandler>,
     pub code_context_menu: Option<CodeContextMenuHandler>,
+    pub open_file: Option<FileClickHandler>,
     pub on_error: Option<ActionErrorHandler>,
 }
 
@@ -479,6 +482,49 @@ fn build_text_runs(
     (full_text, runs)
 }
 
+/// Recognizes inline-code spans that name a workspace file.
+fn file_path_candidate(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let path = text.split(':').next().unwrap_or(text).trim();
+    let path = path.trim_start_matches("./");
+    let extension = std::path::Path::new(path)
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    let known = extension.as_deref().is_some_and(|extension| {
+        matches!(
+            extension,
+            "rs" | "ts"
+                | "tsx"
+                | "js"
+                | "jsx"
+                | "py"
+                | "md"
+                | "toml"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "sh"
+                | "css"
+                | "html"
+                | "sql"
+                | "go"
+                | "java"
+                | "kt"
+                | "swift"
+                | "c"
+                | "h"
+                | "cpp"
+                | "hpp"
+                | "lock"
+                | "txt"
+        )
+    });
+    (known && !path.is_empty()).then(|| path.to_string())
+}
+
 fn split_inline_segments(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0usize;
@@ -549,9 +595,14 @@ fn render_inline_tokens_styled(
     default_bold: bool,
     default_color: Rgba,
     on_link: Option<&LinkClickHandler>,
+    on_file: Option<&FileClickHandler>,
 ) -> Div {
     let has_links = tokens.iter().any(|t| t.link.is_some());
-    if !has_links {
+    let has_files = on_file.is_some()
+        && tokens
+            .iter()
+            .any(|t| t.code && file_path_candidate(&t.text).is_some());
+    if !has_links && !has_files {
         let (full_text, runs) = build_text_runs(tokens, theme, default_bold, default_color);
         if full_text.is_empty() {
             return div().w_full().min_w_0();
@@ -624,11 +675,34 @@ fn render_inline_tokens_styled(
                     row = row.child(link);
                 } else if token.code {
                     let selector = format!("markdown_code_{id_prefix}_{token_index}");
-                    row = row.child(
-                        style_inline_node(token, theme, default_bold, default_color)
+                    if let (Some(handler), Some(path)) = (on_file, file_path_candidate(&token.text))
+                    {
+                        let handler = handler.clone();
+                        let display = std::path::Path::new(&path)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.clone());
+                        let tooltip_path = path.clone();
+                        let mut chip = style_inline_node(token, theme, default_bold, default_color)
+                            .id(SharedString::from(selector.clone()))
                             .debug_selector(move || selector)
-                            .child(token.text.clone()),
-                    );
+                            .text_color(theme.accent_blue())
+                            .underline()
+                            .cursor_pointer()
+                            .tooltip(crate::ui::pill::text_tooltip(tooltip_path))
+                            .hover(|this| this.text_color(theme.mockup_text))
+                            .child(display);
+                        chip.interactivity().on_click(move |_, window, cx| {
+                            handler(&path, window, cx);
+                        });
+                        row = row.child(chip);
+                    } else {
+                        row = row.child(
+                            style_inline_node(token, theme, default_bold, default_color)
+                                .debug_selector(move || selector)
+                                .child(token.text.clone()),
+                        );
+                    }
                 } else {
                     for (segment_index, seg) in
                         split_inline_segments(&token.text).into_iter().enumerate()
@@ -658,6 +732,7 @@ fn render_inline_markdown_styled(
     default_bold: bool,
     default_color: Rgba,
     on_link: Option<&LinkClickHandler>,
+    on_file: Option<&FileClickHandler>,
 ) -> Div {
     let tokens = cached_inline_tokens(raw);
     let has_links = tokens.iter().any(|t| t.link.is_some());
@@ -683,6 +758,7 @@ fn render_inline_markdown_styled(
         default_bold,
         default_color,
         on_link,
+        on_file,
     )
 }
 
@@ -691,6 +767,7 @@ fn render_inline_markdown(
     theme: &HermesTheme,
     id_prefix: &str,
     on_link: Option<&LinkClickHandler>,
+    on_file: Option<&FileClickHandler>,
 ) -> Div {
     render_inline_markdown_styled(
         raw,
@@ -699,6 +776,7 @@ fn render_inline_markdown(
         false,
         theme.mockup_text_base,
         on_link,
+        on_file,
     )
 }
 
@@ -708,6 +786,7 @@ fn render_markdown_table(
     theme: &HermesTheme,
     id_prefix: &str,
     on_link: Option<&LinkClickHandler>,
+    on_file: Option<&FileClickHandler>,
 ) -> Div {
     let columns = headers
         .len()
@@ -773,6 +852,7 @@ fn render_markdown_table(
                     true,
                     theme.mockup_text,
                     on_link,
+                    on_file,
                 )),
             index,
             wide_horizontal,
@@ -804,6 +884,7 @@ fn render_markdown_table(
                         false,
                         theme.mockup_text_base,
                         on_link,
+                        on_file,
                     )),
                 column,
                 wide_horizontal,
@@ -840,13 +921,14 @@ fn render_markdown_block(
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
     on_link: Option<&LinkClickHandler>,
+    on_file: Option<&FileClickHandler>,
     on_code_menu: Option<&CodeContextMenuHandler>,
     on_error: Option<&ActionErrorHandler>,
 ) -> Div {
     match block {
-        MarkdownBlock::Paragraph(text) => {
-            prose_style(theme, 0).child(render_inline_markdown(text, theme, id_prefix, on_link))
-        }
+        MarkdownBlock::Paragraph(text) => prose_style(theme, 0).child(render_inline_markdown(
+            text, theme, id_prefix, on_link, on_file,
+        )),
         MarkdownBlock::Heading { level, text } => {
             let level = (*level).min(4);
             prose_style(theme, level).child(render_inline_markdown_styled(
@@ -860,6 +942,7 @@ fn render_markdown_block(
                     theme.mockup_text_base
                 },
                 on_link,
+                on_file,
             ))
         }
         MarkdownBlock::List { items } => {
@@ -901,6 +984,7 @@ fn render_markdown_block(
                                     theme,
                                     &format!("{id_prefix}_{index}"),
                                     on_link,
+                                    on_file,
                                 )),
                         ),
                 );
@@ -923,6 +1007,7 @@ fn render_markdown_block(
                 &format!("{id_prefix}_quote"),
                 on_copy,
                 on_link,
+                on_file,
                 on_code_menu,
                 on_error,
             )),
@@ -952,7 +1037,7 @@ fn render_markdown_block(
             render_math_block(text, &format!("math_{id_prefix}"), theme, on_copy)
         }
         MarkdownBlock::Table { headers, rows } => {
-            render_markdown_table(headers, rows, theme, id_prefix, on_link)
+            render_markdown_table(headers, rows, theme, id_prefix, on_link, on_file)
         }
         MarkdownBlock::Rule => div()
             .w_full()
@@ -968,6 +1053,7 @@ fn render_markdown_blocks<'a>(
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
     on_link: Option<&LinkClickHandler>,
+    on_file: Option<&FileClickHandler>,
     on_code_menu: Option<&CodeContextMenuHandler>,
     on_error: Option<&ActionErrorHandler>,
 ) -> Div {
@@ -979,6 +1065,7 @@ fn render_markdown_blocks<'a>(
             &format!("{id_prefix}_{index}"),
             on_copy,
             on_link,
+            on_file,
             on_code_menu,
             on_error,
         ));
@@ -993,7 +1080,16 @@ pub fn render_markdown(
     on_copy: Option<&TextCopyHandler>,
 ) -> Div {
     let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(blocks.iter(), theme, id_prefix, on_copy, None, None, None)
+    render_markdown_blocks(
+        blocks.iter(),
+        theme,
+        id_prefix,
+        on_copy,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
 /// Render Markdown with an explicit link/citation click callback (e.g. `hex-cite://n`).
@@ -1013,6 +1109,7 @@ pub fn render_markdown_with_links(
         on_link,
         None,
         None,
+        None,
     )
 }
 
@@ -1022,6 +1119,7 @@ pub fn render_markdown_with_code_menu(
     theme: &HermesTheme,
     id_prefix: &str,
     on_copy: Option<&TextCopyHandler>,
+    on_file: Option<&FileClickHandler>,
     on_code_menu: Option<&CodeContextMenuHandler>,
     on_error: Option<&ActionErrorHandler>,
 ) -> Div {
@@ -1032,6 +1130,7 @@ pub fn render_markdown_with_code_menu(
         id_prefix,
         on_copy,
         None,
+        on_file,
         on_code_menu,
         on_error,
     )
@@ -2677,6 +2776,7 @@ impl AssistantMessageView {
                         theme,
                         &self.id,
                         handlers.and_then(|h| h.copy_payload.as_ref()),
+                        handlers.and_then(|h| h.open_file.as_ref()),
                         handlers.and_then(|h| h.code_context_menu.as_ref()),
                         handlers.and_then(|h| h.on_error.as_ref()),
                     )),

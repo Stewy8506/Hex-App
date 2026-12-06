@@ -2364,6 +2364,10 @@ fn workbench_loads_files_and_starts_a_terminal(cx: &mut gpui::TestAppContext) {
             chat.persist_preferences = false;
             chat.toggle_workbench(window, cx);
             assert!(chat.workbench.open);
+            assert!(
+                chat.shell.sidebar_collapsed,
+                "opening the workbench folds the left sidebar"
+            );
             assert_eq!(chat.workbench.tab, crate::workbench::WorkbenchTab::Files);
         });
     });
@@ -2567,6 +2571,53 @@ fn workbench_focus_survives_the_composer(cx: &mut gpui::TestAppContext) {
             );
         });
     });
+}
+
+#[gpui::test]
+fn file_path_link_opens_the_files_viewer(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+    std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.open_workbench_path("src/main.rs", window, cx);
+            assert!(chat.workbench.open);
+            assert_eq!(chat.workbench.tab, crate::workbench::WorkbenchTab::Files);
+        });
+    });
+    let mut opened = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        opened = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                chat.workbench
+                    .files
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.path == "src/main.rs")
+            })
+        });
+        if opened {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(opened, "file link should open the viewer");
 }
 
 #[gpui::test]

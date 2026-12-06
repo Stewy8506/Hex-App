@@ -4,6 +4,7 @@
 
 use gpui::*;
 use hex_desktop::acp_bridge::AcpBridge;
+use hex_desktop::assets::resolve_assets_base;
 use hex_desktop::chat::{app_runtime, init_app, open_chat_window_with_notice};
 use hex_desktop::diagnostics::{init_logging, install_panic_hook};
 use hex_desktop::preferences::{resolve_startup_workspace, DesktopPreferences};
@@ -15,9 +16,17 @@ struct FsAssets {
 }
 impl AssetSource for FsAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        std::fs::read(self.base.join(path))
-            .map(|data| Some(std::borrow::Cow::Owned(data)))
-            .map_err(|err| err.into())
+        let full = self.base.join(path);
+        match std::fs::read(&full) {
+            Ok(data) => Ok(Some(std::borrow::Cow::Owned(data))),
+            // Missing assets are reported by the caller, not as an opaque
+            // io error with no path attached.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(anyhow::anyhow!(
+                "could not read asset {}: {err}",
+                full.display()
+            )),
+        }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -35,18 +44,6 @@ impl AssetSource for FsAssets {
         }
         Ok(out)
     }
-}
-
-fn resolve_assets_base() -> std::path::PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(macos_dir) = exe.parent() {
-            let bundled = macos_dir.join("../Resources/assets");
-            if bundled.is_dir() {
-                return bundled;
-            }
-        }
-    }
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
 }
 
 fn main() {

@@ -5138,9 +5138,14 @@ pub(crate) fn render_logo_badge(
     let valid_local_path = icon_path
         .map(str::trim)
         .filter(|p| !p.is_empty() && std::path::Path::new(p).is_file());
-    let source: ImageSource = match valid_local_path {
-        Some(path) => ImageSource::from(PathBuf::from(path)),
-        None => ImageSource::from(asset_path.clone()),
+    // Without a bundled logo, skip the image request so the asset loader does
+    // not log a missing file; the fallback badge renders instead.
+    let source: Option<ImageSource> = match valid_local_path {
+        Some(path) => Some(ImageSource::from(PathBuf::from(path))),
+        None if crate::assets::asset_exists(&asset_path) => {
+            Some(ImageSource::from(asset_path.clone()))
+        }
+        None => None,
     };
     let img_size = if framed && valid_local_path.is_none() {
         (size * 0.58).round()
@@ -5148,25 +5153,30 @@ pub(crate) fn render_logo_badge(
         size
     };
     let fallback_bg = theme.accent_tint_subtle();
-    let image = img(source)
-        .size(px(img_size))
-        .rounded(px(if framed && valid_local_path.is_none() {
-            4.0
-        } else {
-            (size * 0.24).max(3.0)
-        }))
-        .object_fit(ObjectFit::Contain)
-        .with_fallback(move || {
-            div()
-                .size(px(size))
-                .rounded(px((size * 0.24).max(3.0)))
-                .bg(fallback_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon_svg(fallback_icon, size * 0.54).text_color(accent))
-                .into_any_element()
-        });
+    let fallback = move || {
+        div()
+            .size(px(size))
+            .rounded(px((size * 0.24).max(3.0)))
+            .bg(fallback_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon_svg(fallback_icon, size * 0.54).text_color(accent))
+            .into_any_element()
+    };
+    let image: AnyElement = match source {
+        Some(source) => img(source)
+            .size(px(img_size))
+            .rounded(px(if framed && valid_local_path.is_none() {
+                4.0
+            } else {
+                (size * 0.24).max(3.0)
+            }))
+            .object_fit(ObjectFit::Contain)
+            .with_fallback(fallback)
+            .into_any_element(),
+        None => fallback(),
+    };
 
     let copy_path: PathBuf = match valid_local_path {
         Some(path) => PathBuf::from(path),

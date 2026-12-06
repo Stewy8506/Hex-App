@@ -23,6 +23,43 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
+/// Lists files for the in-app file browser, honoring `.gitignore` and the
+/// same hidden/noisy-directory rules as [`scan`].
+pub fn scan_visible(workspace: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let walker = ignore::WalkBuilder::new(workspace)
+        .hidden(true)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .require_git(false)
+        .parents(true)
+        .max_depth(Some(MAX_DEPTH))
+        .filter_entry(|entry| {
+            !entry
+                .file_type()
+                .is_some_and(|file_type| file_type.is_dir())
+                || !SKIP_DIRS.contains(&entry.file_name().to_string_lossy().as_ref())
+        })
+        .build();
+    for entry in walker.flatten() {
+        if files.len() >= MAX_FILES {
+            break;
+        }
+        if !entry
+            .file_type()
+            .is_some_and(|file_type| file_type.is_file())
+        {
+            continue;
+        }
+        if let Ok(relative) = entry.path().strip_prefix(workspace) {
+            files.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    files.sort();
+    files
+}
+
 /// Lists non-hidden files under `workspace` as slash-separated relative paths.
 pub fn scan(workspace: &Path) -> Vec<String> {
     let mut files = Vec::new();
@@ -251,6 +288,26 @@ mod tests {
         assert_eq!(
             files,
             vec!["README.md".to_string(), "src/main.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn scan_visible_honors_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("ignored")).unwrap();
+        std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(root.join("ignored/big.bin"), "x").unwrap();
+        std::fs::write(root.join("README.md"), "# hi").unwrap();
+
+        let files = scan_visible(root);
+        assert!(files.contains(&"src/main.rs".to_string()));
+        assert!(files.contains(&"README.md".to_string()));
+        assert!(
+            !files.iter().any(|file| file.starts_with("ignored/")),
+            "gitignored directories must not be indexed: {files:?}"
         );
     }
 }

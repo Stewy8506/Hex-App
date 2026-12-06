@@ -18,6 +18,8 @@ pub const MIN_CHAT_WIDTH: f32 = 360.0;
 pub const DEFAULT_FRACTION: f32 = 0.5;
 /// File viewer refuses larger files instead of freezing the UI.
 pub const MAX_VIEW_BYTES: usize = 1024 * 1024;
+/// Closed browser tabs offered on the landing page.
+pub const MAX_CLOSED_TABS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkbenchTab {
@@ -293,6 +295,10 @@ pub struct BrowserPane {
     pub host: Rc<RefCell<Box<dyn BrowserHost>>>,
     /// Set by the prepaint listener so render-time code knows the surface is visible.
     pub visible: Rc<Cell<bool>>,
+    /// Recently closed tabs, newest last, offered on the new-tab landing page.
+    pub closed_tabs: Vec<BrowserTabState>,
+    /// Whether the landing page lists every closed tab.
+    pub show_all_recent: bool,
 }
 
 impl BrowserPane {
@@ -304,6 +310,8 @@ impl BrowserPane {
             error: None,
             host: Rc::new(RefCell::new(new_host())),
             visible: Rc::new(Cell::new(false)),
+            closed_tabs: Vec::new(),
+            show_all_recent: false,
         }
     }
 
@@ -323,13 +331,38 @@ impl BrowserPane {
 
     pub fn close_active_tab(&mut self) {
         if self.tabs.len() <= 1 {
+            let closed = std::mem::take(&mut self.tabs[0]);
+            if !closed.url.is_empty() {
+                self.remember_closed(closed);
+            }
             self.tabs[0] = BrowserTabState::default();
             self.active = 0;
         } else {
-            self.tabs.remove(self.active);
+            let closed = self.tabs.remove(self.active);
+            if !closed.url.is_empty() {
+                self.remember_closed(closed);
+            }
             self.active = self.active.min(self.tabs.len() - 1);
         }
         self.address.clear();
+    }
+
+    fn remember_closed(&mut self, tab: BrowserTabState) {
+        self.closed_tabs.push(tab);
+        if self.closed_tabs.len() > MAX_CLOSED_TABS {
+            self.closed_tabs.remove(0);
+        }
+    }
+
+    /// Reopens a tab from the recently-closed list.
+    pub fn restore_closed_tab(&mut self, index: usize) {
+        if index >= self.closed_tabs.len() {
+            return;
+        }
+        let tab = self.closed_tabs.remove(index);
+        self.address = tab.url.clone();
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
     }
 
     /// Normalizes the address box and navigates the shared model + host.
@@ -585,5 +618,20 @@ mod tests {
         tab.navigate_to("https://d".into());
         assert!(!tab.can_forward());
         assert_eq!(tab.history, vec!["https://a", "https://b", "https://d"]);
+    }
+
+    #[test]
+    fn closed_browser_tabs_can_be_restored() {
+        let mut pane = BrowserPane::new();
+        pane.tabs[0].navigate_to("https://a".into());
+        pane.new_tab();
+        pane.tabs[1].navigate_to("https://b".into());
+        pane.close_active_tab();
+        assert_eq!(pane.closed_tabs.len(), 1);
+        assert_eq!(pane.closed_tabs[0].url, "https://b");
+        pane.restore_closed_tab(0);
+        assert!(pane.closed_tabs.is_empty());
+        assert_eq!(pane.active_tab().unwrap().url, "https://b");
+        assert_eq!(pane.address, "https://b");
     }
 }

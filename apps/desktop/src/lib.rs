@@ -10,6 +10,7 @@
 //! - [`ui`]: Modular views, Markdown/diff/tool cards, two-tier spring [`ui::motion`] engine, and [`ui::modals`] overlays.
 
 pub mod acp_bridge;
+pub mod assets;
 pub mod browser_host;
 pub mod chat;
 pub mod diagnostics;

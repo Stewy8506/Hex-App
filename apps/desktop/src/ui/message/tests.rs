@@ -526,3 +526,23 @@ fn attachment_helpers_cover_pdf_sizes_and_snippet_names() {
     assert_eq!(sanitize_snippet_id("code_feed_3/0"), "code_feed_3_0");
     assert_eq!(sanitize_snippet_id(""), "snippet");
 }
+
+#[test]
+fn file_path_candidates_only_match_real_file_shapes() {
+    assert_eq!(
+        file_path_candidate("apps/desktop/src/assets.rs").as_deref(),
+        Some("apps/desktop/src/assets.rs")
+    );
+    assert_eq!(
+        file_path_candidate("main.rs:12").as_deref(),
+        Some("main.rs")
+    );
+    assert_eq!(
+        file_path_candidate("./Cargo.toml").as_deref(),
+        Some("Cargo.toml")
+    );
+    assert_eq!(file_path_candidate("AssetSource"), None);
+    assert_eq!(file_path_candidate("e.g."), None);
+    assert_eq!(file_path_candidate("v1.2"), None);
+    assert_eq!(file_path_candidate("two words.rs"), None);
+}

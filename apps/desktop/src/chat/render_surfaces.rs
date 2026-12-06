@@ -318,6 +318,7 @@ impl ChatView {
         let weak_edit = weak.clone();
         let weak_menu = weak.clone();
         let weak_code_menu = weak.clone();
+        let weak_open_file = weak.clone();
         let weak_error = weak.clone();
         let weak_tool_output = weak;
         let copy_id = assistant_id.to_string();
@@ -419,6 +420,12 @@ impl ChatView {
                         this.show_toast_error(message, cx);
                     })
                     .ok();
+            })),
+            open_file: Some(Rc::new(move |path, window, cx| {
+                let path = path.to_string();
+                let _ = weak_open_file.update(cx, |this, cx| {
+                    this.open_workbench_path(&path, window, cx);
+                });
             })),
         }
     }
