@@ -24,6 +24,7 @@ pub mod prompt_queue;
 pub mod session_fork;
 pub mod shortcuts;
 pub mod theme;
+pub mod turn_recovery;
 pub mod ui;
 pub mod window;
 pub mod workspace_files;

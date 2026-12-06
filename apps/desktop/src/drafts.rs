@@ -21,6 +21,8 @@ const DRAFT_ENTRY_RETAIN: usize = 128;
 /// previously saved draft for the same session is left untouched rather than
 /// deleted.
 const DRAFT_PERSIST_LIMIT: usize = 256 * 1024;
+/// Schema version of persisted drafts.
+const DRAFT_SCHEMA_VERSION: u32 = 1;
 
 /// Human-facing size of [`persist_limit`] for UI notices.
 pub fn persist_limit_display() -> String {
@@ -45,8 +47,14 @@ struct DraftEntry {
     updated_at: i64,
 }
 
+fn default_draft_schema_version() -> u32 {
+    DRAFT_SCHEMA_VERSION
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct DraftFile {
+    #[serde(default = "default_draft_schema_version")]
+    version: u32,
     drafts: BTreeMap<String, DraftEntry>,
 }
 
@@ -68,7 +76,19 @@ impl DraftStore {
             .as_deref()
             .and_then(|path| match fs::read(path) {
                 Ok(bytes) => match serde_json::from_slice::<DraftFile>(&bytes) {
-                    Ok(file) => Some(file.drafts),
+                    Ok(mut file) => {
+                        // Unknown future versions are read leniently so a downgrade
+                        // does not discard recoverable drafts.
+                        if file.version > DRAFT_SCHEMA_VERSION {
+                            log::warn!(
+                                "drafts file version {} is newer than supported {}; loading leniently",
+                                file.version,
+                                DRAFT_SCHEMA_VERSION
+                            );
+                            file.version = DRAFT_SCHEMA_VERSION;
+                        }
+                        Some(file.drafts)
+                    }
                     Err(error) => {
                         if let Some(backup) = backup_corrupt_drafts(path) {
                             log::warn!(
@@ -171,6 +191,7 @@ impl DraftStore {
             return Ok(None);
         };
         let file = DraftFile {
+            version: DRAFT_SCHEMA_VERSION,
             drafts: self.entries.clone(),
         };
         let bytes = serde_json::to_vec(&file)
@@ -352,5 +373,39 @@ mod tests {
             reloaded.get_attachments("session-a"),
             attachments.as_slice()
         );
+    }
+
+    #[test]
+    fn loads_legacy_drafts_without_version_field() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("drafts.json");
+        fs::write(
+            &path,
+            br#"{"drafts":{"session-a":{"content":"legacy","attachments":[],"updated_at":1}}}"#,
+        )
+        .expect("write legacy drafts");
+
+        let store = store_in(&directory);
+        assert_eq!(store.get("session-a"), Some("legacy"));
+    }
+
+    #[test]
+    fn persists_schema_version_and_reads_future_versions_leniently() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let mut store = store_in(&directory);
+        assert!(store.set("session-a", "hello"));
+        store.flush().expect("flush");
+
+        let raw = fs::read_to_string(directory.path().join("drafts.json")).expect("read drafts");
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("parse drafts json");
+        assert_eq!(value["version"], DRAFT_SCHEMA_VERSION);
+
+        fs::write(
+            directory.path().join("drafts.json"),
+            br#"{"version":99,"drafts":{"session-a":{"content":"future","attachments":[],"updated_at":1}}}"#,
+        )
+        .expect("write future drafts");
+        let reloaded = store_in(&directory);
+        assert_eq!(reloaded.get("session-a"), Some("future"));
     }
 }

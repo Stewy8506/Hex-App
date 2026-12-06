@@ -1401,6 +1401,36 @@ impl ChatView {
     }
 
     /// Route a key to the open modal. Returns true when the modal consumed it.
+    pub(super) fn cycle_modal_focus(&mut self, window: &mut Window, reverse: bool) {
+        let ring: Vec<FocusHandle> = if self.modal_focus_ring.is_empty() {
+            vec![self.modal_focus_handle.clone()]
+        } else {
+            self.modal_focus_ring.clone()
+        };
+        if ring.is_empty() {
+            return;
+        }
+        let current = ring.iter().position(|h| h.is_focused(window));
+        let next = match current {
+            Some(i) if reverse => {
+                if i == 0 {
+                    ring.len() - 1
+                } else {
+                    i - 1
+                }
+            }
+            Some(i) => (i + 1) % ring.len(),
+            None => {
+                if reverse {
+                    ring.len() - 1
+                } else {
+                    0
+                }
+            }
+        };
+        ring[next].focus(window);
+    }
+
     pub(super) fn handle_modal_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         if !self.shell.active_modal.is_open() {
             return false;

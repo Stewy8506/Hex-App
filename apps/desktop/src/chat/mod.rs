@@ -10681,36 +10681,6 @@ impl ChatView {
         Some(self.modal_overlay(stack, cx))
     }
 
-    fn cycle_modal_focus(&mut self, window: &mut Window, reverse: bool) {
-        let ring: Vec<FocusHandle> = if self.modal_focus_ring.is_empty() {
-            vec![self.modal_focus_handle.clone()]
-        } else {
-            self.modal_focus_ring.clone()
-        };
-        if ring.is_empty() {
-            return;
-        }
-        let current = ring.iter().position(|h| h.is_focused(window));
-        let next = match current {
-            Some(i) if reverse => {
-                if i == 0 {
-                    ring.len() - 1
-                } else {
-                    i - 1
-                }
-            }
-            Some(i) => (i + 1) % ring.len(),
-            None => {
-                if reverse {
-                    ring.len() - 1
-                } else {
-                    0
-                }
-            }
-        };
-        ring[next].focus(window);
-    }
-
     /// Focus-tracked overlay wrapper shared by every modal surface.
     fn modal_overlay(&mut self, modal: Div, cx: &mut Context<Self>) -> Div {
         let has_active_modal = !matches!(self.shell.active_modal, ActiveModal::None);

@@ -56,6 +56,12 @@ jobs:
           test ! -f apps/desktop/assets/.DS_Store
           ! git grep -nE '(ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)'
 
+      - name: Unwrap/expect ratchet (protocol/bridge/adapters)
+        run: python3 scripts/check_unwrap_ratchet.py
+
+      - name: chat/mod.rs size ratchet
+        run: python3 scripts/check_mod_size_ratchet.py
+
   check-linux:
     name: Cross-platform check (Linux)
     runs-on: ubuntu-latest

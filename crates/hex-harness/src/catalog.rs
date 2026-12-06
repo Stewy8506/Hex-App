@@ -285,4 +285,31 @@ mod tests {
         assert!(catalog.get("keep").is_some());
         assert!(catalog.get("drop").is_none());
     }
+
+    #[test]
+    fn loads_legacy_and_future_versions_leniently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_path(dir.path());
+        fs::write(
+            &path,
+            r#"{"entries":{"ui-1":{"instance_id":"claude-acp","kind":"acp","native_session_id":"native-1","can_resume":true,"updated_at_ms":1}}}"#,
+        )
+        .unwrap();
+        let legacy = SessionCatalog::load(&path).unwrap();
+        // Missing version defaults to current schema (serde default).
+        assert_eq!(legacy.version, CATALOG_VERSION);
+        assert_eq!(
+            legacy.instance_for("ui-1"),
+            HarnessInstanceId::new("claude-acp")
+        );
+
+        fs::write(
+            &path,
+            r#"{"version":99,"entries":{"ui-2":{"instance_id":"hex","kind":"hex","native_session_id":"native-2","can_resume":false,"updated_at_ms":2}}}"#,
+        )
+        .unwrap();
+        let future = SessionCatalog::load(&path).unwrap();
+        assert_eq!(future.version, CATALOG_VERSION);
+        assert_eq!(future.instance_for("ui-2"), HarnessInstanceId::hex());
+    }
 }

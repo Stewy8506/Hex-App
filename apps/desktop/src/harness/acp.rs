@@ -64,31 +64,15 @@ impl AcpAdapter {
 
     /// Latest stderr lines from the agent child, for diagnostics surfaces.
     pub fn stderr_tail(&self) -> Vec<String> {
-        self.client
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|client| client.stderr_tail())
-            .unwrap_or_default()
+        super::util::stderr_tail(&self.client, |client| client.stderr_tail())
     }
 
     fn client(&self) -> Result<AcpClient, HarnessError> {
-        self.client
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or(HarnessError::NotConnected)
+        super::util::clone_client(&self.client)
     }
 
     fn cwd(&self, requested: Option<String>) -> Result<PathBuf, HarnessError> {
-        if let Some(cwd) = requested.filter(|cwd| !cwd.is_empty()) {
-            return Ok(PathBuf::from(cwd));
-        }
-        self.workspace
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| HarnessError::Io("no workspace for ACP session".to_string()))
+        super::util::resolve_cwd(&self.workspace, requested, "no workspace for ACP session")
     }
 
     fn record_session_modes(&self, session_id: &str, modes: Option<acp_client::SessionModeState>) {

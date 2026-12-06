@@ -1228,6 +1228,18 @@ impl ChatView {
 
         self.mark_turn_running(session_id.clone());
         self.turn_started.insert(session_id.clone(), Instant::now());
+        {
+            let preview: String = text.chars().take(240).collect();
+            let mut store = crate::turn_recovery::TurnRecoveryStore::load();
+            let _ = store.mark_started(crate::turn_recovery::InFlightTurnSnapshot {
+                session_id: session_id.clone(),
+                turn_id: None,
+                prompt_preview: preview,
+                model_id: self.current_model.clone(),
+                started_at_ms: crate::turn_recovery::now_ms(),
+                last_status: "running".to_string(),
+            });
+        }
         self.ensure_sidebar_process_poll(cx);
         self.sync_transport_state();
         cx.notify();
@@ -1311,6 +1323,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.mark_turn_finished(session_id);
+        {
+            let mut store = crate::turn_recovery::TurnRecoveryStore::load();
+            let _ = store.clear_session(session_id);
+        }
         self.close_clarification(
             session_id,
             "Turn ended before the clarification was answered.".to_string(),
