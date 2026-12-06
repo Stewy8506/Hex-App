@@ -4693,16 +4693,19 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
             );
         }
         let home_top = vc.debug_bounds("home_top_bar").unwrap();
+        assert_px_close(home_top.size.width, px(width));
+        assert_px_close(home_top.left(), px(0.0));
+        let card = vc.debug_bounds("main_surface_card").unwrap();
         let expected_card_w = width - effective_sidebar_w - card_inset;
         assert!(
-            (home_top.size.width - px(expected_card_w - card_border)).abs() < px(0.5),
-            "Card titlebar width at {width}x{height}, collapsed={collapsed}: expected {}, got {:?}",
-            expected_card_w - card_border,
-            home_top.size.width
+            (card.size.width - px(expected_card_w)).abs() < px(0.5),
+            "Chat card width at {width}x{height}, collapsed={collapsed}: expected {expected_card_w}, got {:?}",
+            card.size.width
         );
+        assert_px_close(card.left(), px(effective_sidebar_w));
         assert_px_close(
-            home_top.left(),
-            px(effective_sidebar_w + if collapsed { 0.0 } else { 1.0 }),
+            card.top(),
+            px(card_inset + hex_desktop::ui::shell::HEADER_HEIGHT),
         );
         let nav_controls = [
             vc.debug_bounds("sidebar_toggle").unwrap(),
@@ -4755,7 +4758,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
     assert!(vc.read(|app| view.read(app).shell.sidebar_collapsed));
     assert_px_close(
         vc.debug_bounds("home_top_bar").unwrap().size.width,
-        px(900.0 - hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH),
+        px(900.0),
     );
     let toggle_collapsed_left = vc.debug_bounds("sidebar_toggle").unwrap().left();
     assert!(toggle_collapsed_left >= px(80.0));
@@ -4764,7 +4767,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
     assert!(!vc.read(|app| view.read(app).shell.sidebar_collapsed));
     assert_px_close(
         vc.debug_bounds("home_top_bar").unwrap().size.width,
-        px(900.0 - hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH - 6.0 - 2.0),
+        px(900.0),
     );
     assert_px_close(
         vc.debug_bounds("sidebar_toggle").unwrap().left(),
@@ -5410,23 +5413,19 @@ async fn test_tall_modal_stays_inside_viewport_and_scrolls(cx: &mut TestAppConte
 async fn test_header_empty_space_acts_as_a_native_titlebar(cx: &mut TestAppContext) {
     let (_rt, view, vc) = launch_connected_chat(cx);
 
-    // Home: the rail traffic-light gutter, sidebar top drag strip, and card
-    // titlebar drag strip are native window drag regions, so clicking them
-    // leaves composer focus and sidebar state untouched.
+    // Home: the titlebar traffic-light gutter and tab drag strip are native
+    // window drag regions, so clicking them leaves composer focus and sidebar
+    // state untouched.
     let top_bar = vc.debug_bounds("home_top_bar").unwrap();
-    let sidebar_top = vc.debug_bounds("sidebar_top_bar").unwrap();
-    let gutter = vc.debug_bounds("rail_traffic_gutter").unwrap();
-    let sidebar_drag = vc.debug_bounds("sidebar_top_drag").unwrap();
+    let gutter = vc.debug_bounds("app_titlebar_gutter").unwrap();
     let card_drag = vc.debug_bounds("card_top_bar_drag").unwrap();
     let new_tab = vc.debug_bounds("home_new_tab_button").unwrap();
-    assert_px_close(gutter.size.height, sidebar_top.size.height);
-    assert_px_close(sidebar_drag.size.height, sidebar_top.size.height);
+    assert_px_close(gutter.size.height, top_bar.size.height);
     assert!(card_drag.left() >= top_bar.left());
     assert!(card_drag.right() <= new_tab.left() + px(0.5));
 
     vc.simulate_input("draft");
     vc.simulate_click(gutter.center(), Modifiers::none());
-    vc.simulate_click(sidebar_drag.center(), Modifiers::none());
     vc.simulate_click(card_drag.center(), Modifiers::none());
     assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "draft");
     assert!(
@@ -5441,9 +5440,10 @@ async fn test_header_empty_space_acts_as_a_native_titlebar(cx: &mut TestAppConte
         last_assistant(v).is_some_and(|assistant| assistant.content == "Hello world")
     });
     let header = vc.debug_bounds("session_header").unwrap();
-    let gutter = vc.debug_bounds("rail_traffic_gutter").unwrap();
+    let gutter = vc.debug_bounds("app_titlebar_gutter").unwrap();
     let card_drag = vc.debug_bounds("card_top_bar_drag").unwrap();
     let new_tab = vc.debug_bounds("header_new_tab").unwrap();
+    assert_px_close(gutter.size.height, header.size.height);
     assert!(card_drag.left() >= header.left());
     assert!(card_drag.right() <= new_tab.left() + px(0.5));
 
@@ -5685,14 +5685,17 @@ async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut Te
         send
     );
 
-    // 2. Sidebar top bar aligns with the drawer beside the persistent icon rail.
-    let sidebar_top = vc.debug_bounds("sidebar_top_bar").unwrap();
+    // 2. The drawer starts below the window titlebar, beside the icon rail.
+    let titlebar = vc
+        .debug_bounds("session_header")
+        .or_else(|| vc.debug_bounds("home_top_bar"))
+        .unwrap();
     let rail = vc.debug_bounds("persistent_icon_rail").unwrap();
     let sidebar = vc.debug_bounds("animated_sidebar").unwrap();
-    assert_px_close(sidebar_top.top(), px(0.0));
     assert_px_close(rail.left(), px(0.0));
+    assert_px_close(rail.top(), titlebar.bottom());
     assert_px_close(sidebar.left(), rail.right());
-    assert_px_close(sidebar_top.size.width, sidebar.size.width);
+    assert_px_close(sidebar.top(), titlebar.bottom());
 
     // 3. Dragging the sidebar divider resizes both the sidebar drawer and its top bar cleanly.
     let handle = vc.debug_bounds("sidebar_resize_handle").unwrap();
@@ -5711,13 +5714,11 @@ async fn test_connected_sidebar_titlebar_resize_and_right_model_pill(cx: &mut Te
     );
     finish_motion(vc, &view);
 
-    let resized_top = vc.debug_bounds("sidebar_top_bar").unwrap();
     let resized_sidebar = vc.debug_bounds("animated_sidebar").unwrap();
     assert_px_close(
         resized_sidebar.size.width,
         px(380.0 - hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH),
     );
-    assert_px_close(resized_top.size.width, resized_sidebar.size.width);
 }
 
 #[gpui::test]
@@ -6354,6 +6355,25 @@ async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppCo
     assert!(vc.debug_bounds("workbench_tab_files").is_some());
     assert!(vc.debug_bounds("workbench_tab_mobile").is_some());
     assert!(vc.debug_bounds("workbench_resize_handle").is_some());
+    let viewport_width = vc.update(|window, _| f32::from(window.viewport_size().width));
+    let panel = vc.debug_bounds("workbench_panel").expect("workbench card");
+    let panel_width = f32::from(panel.size.width);
+    assert!(
+        (panel_width / viewport_width - 0.5).abs() < 0.05,
+        "workbench should open at ~50% of the viewport: panel={panel_width} viewport={viewport_width}"
+    );
+    assert!(
+        f32::from(panel.origin.x) > viewport_width * 0.45,
+        "workbench card should sit on the right: {:?}",
+        panel.origin
+    );
+    let chat_card = vc
+        .debug_bounds("main_surface_card")
+        .expect("chat surface card");
+    assert!(
+        f32::from(chat_card.origin.x) > 0.0 && f32::from(chat_card.origin.y) > 0.0,
+        "chat should regain its card inset while the workbench is open: {chat_card:?}"
+    );
 
     click_debug_element(vc, "workbench_tab_terminal");
     finish_motion(vc, &view);

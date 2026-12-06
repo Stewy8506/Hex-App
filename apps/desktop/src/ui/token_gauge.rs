@@ -178,6 +178,7 @@ impl TokenGaugeWidget {
             .text_xs()
             .child(
                 div()
+                    .font_family(theme.font_symbols()[0].clone())
                     .font_weight(FontWeight::BOLD)
                     .text_color(color)
                     .child(bar_str),

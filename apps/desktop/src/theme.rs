@@ -320,6 +320,9 @@ pub struct TypographyTokens {
     pub font_sans: std::sync::Arc<[SharedString]>,
     /// Editorial serif font family stack.
     pub font_serif: std::sync::Arc<[SharedString]>,
+    /// Monospace stack for glyph art (ASCII logo, gauges, spinners) that needs
+    /// consistent block/box-drawing advances.
+    pub font_symbols: std::sync::Arc<[SharedString]>,
     /// Title size in pixels (default 15px).
     pub title_size: Pixels,
     /// Title font weight (default 600 / Semibold).
@@ -366,6 +369,14 @@ impl Default for TypographyTokens {
                 "Georgia".into(),
                 "Baskerville".into(),
                 "serif".into(),
+            ]),
+            font_symbols: std::sync::Arc::from([
+                "Menlo".into(),
+                "SF Mono".into(),
+                "Consolas".into(),
+                "Segoe UI Symbol".into(),
+                "DejaVu Sans Mono".into(),
+                "monospace".into(),
             ]),
             title_size: px(16.0),
             // Embedded sans (`Apfel Grotezk`) ships Regular + Bold; avoid synthesized Semibold.
@@ -941,6 +952,11 @@ impl HermesTheme {
 
     /// Font stack for code surfaces, honoring the "Monospace code" setting.
     #[inline]
+    pub fn font_symbols(&self) -> &[SharedString] {
+        &self.typography.font_symbols
+    }
+
+    #[inline]
     pub fn font_code(&self) -> &[SharedString] {
         if self.monospace_code {
             &self.typography.font_mono
@@ -1021,7 +1037,7 @@ impl MockupTypeScale {
             (Self::heading_size(level) * Self::HEADING_LINE_HEIGHT_RATIO).round()
         }
     }
-    /// ASCII logo (Geist Mono w500).
+    /// ASCII logo size (glyph-art stack).
     pub const LOGO_SIZE: f32 = 56.0;
     pub const LOGO_LINE_HEIGHT: f32 = 56.0;
     pub const LOGO_WEIGHT: FontWeight = FontWeight::MEDIUM;

@@ -67,7 +67,7 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
     if lower_id.is_empty() || lower_id == "hex" {
         return div().flex().flex_col().items_center().child(
             div()
-                .font_family(theme.font_sans()[0].clone())
+                .font_family(theme.font_symbols()[0].clone())
                 .text_size(theme.font(46.0))
                 .line_height(px(46.0))
                 .font_weight(MockupTypeScale::LOGO_WEIGHT)

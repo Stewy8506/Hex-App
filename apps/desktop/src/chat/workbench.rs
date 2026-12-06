@@ -14,6 +14,8 @@ const FILES_TREE_WIDTH: f32 = 260.0;
 const LANDING_MAX_WIDTH: f32 = 560.0;
 /// Recently closed entries shown before "Show more".
 const CLOSED_TABS_COLLAPSED: usize = 3;
+/// Uniform file-tree row height.
+const WORKBENCH_ROW_HEIGHT: f32 = 28.0;
 
 impl ChatView {
     // ------------------------------------------------------------------
@@ -47,7 +49,7 @@ impl ChatView {
         cx.notify();
     }
 
-    fn workbench_panel_key(&self, cx: &Context<Self>) -> motion::SpringKey {
+    pub(super) fn workbench_panel_key(&self, cx: &Context<Self>) -> motion::SpringKey {
         motion::SpringKey::new(cx.entity().entity_id(), "workbench_panel")
     }
 
@@ -353,10 +355,11 @@ impl ChatView {
             .child(
                 icon_button(theme, "workbench_close", "x", false)
                     .tooltip(crate::ui::pill::text_tooltip("Close workbench"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.workbench.open = false;
                         this.workbench.browser.visible.set(false);
                         this.workbench.browser.host.borrow_mut().set_visible(false);
+                        this.sync_workbench_motion(window, cx);
                         cx.notify();
                     })),
             );
@@ -383,10 +386,10 @@ impl ChatView {
                 .h_full()
                 .min_h_0()
                 .flex_shrink_0()
-                .border_l_1()
-                .border_color(theme.mockup_border)
-                .bg(theme.mockup_surface)
-                .overflow_hidden()
+                // The chat card already contributes the shared gap on the left.
+                .pt(theme.space(SpaceTokens::SM))
+                .pr(theme.space(SpaceTokens::SM))
+                .pb(theme.space(SpaceTokens::SM))
                 .flex()
                 .flex_col()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -450,8 +453,23 @@ impl ChatView {
                                 .hover(move |line| line.bg(divider)),
                         ),
                 )
-                .child(header)
-                .child(content),
+                .child(
+                    div()
+                        .id("workbench_panel")
+                        .debug_selector(|| "workbench_panel".to_string())
+                        .w_full()
+                        .h_full()
+                        .min_h_0()
+                        .rounded(px(RadiusTokens::PANEL))
+                        .border_1()
+                        .border_color(theme.mockup_border)
+                        .bg(theme.mockup_surface)
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(header)
+                        .child(content),
+                ),
         )
     }
 
@@ -569,13 +587,13 @@ impl ChatView {
             .border_color(theme.mockup_border)
             .px(theme.space(SpaceTokens::XS))
             .py(theme.space(SpaceTokens::SM))
+            .bg(theme.mockup_canvas)
             .flex()
-            .flex_col()
-            .gap(theme.space(SpaceTokens::XS));
+            .flex_col();
 
         tree = tree.child(
             div()
-                .px(theme.space(SpaceTokens::SM))
+                .px(theme.space(SpaceTokens::XS))
                 .pb(theme.space(SpaceTokens::XS))
                 .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
                 .font_weight(FontWeight::MEDIUM)
@@ -604,9 +622,9 @@ impl ChatView {
                 .flex()
                 .items_center()
                 .gap(theme.space(SpaceTokens::XS))
+                .h(px(WORKBENCH_ROW_HEIGHT))
                 .pl(theme.space(SpaceTokens::XS + row.depth as f32 * SpaceTokens::MD))
                 .pr(theme.space(SpaceTokens::XS))
-                .py(theme.space(SpaceTokens::XS))
                 .rounded(px(RadiusTokens::XS))
                 .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
                 .text_color(if selected {

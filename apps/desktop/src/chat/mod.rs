@@ -8733,8 +8733,17 @@ impl Render for ChatView {
         };
         let visible_sidebar =
             crate::ui::sidebar::SIDEBAR_RAIL_WIDTH + drawer_width * drawer_visible;
+        // The chat stays a card whenever something sits beside it: the left
+        // navigation drawer or the right workbench panel.
+        let workbench_progress = motion::MotionSystem::value_or(
+            cx,
+            self.workbench_panel_key(cx),
+            f32::from(self.workbench.open),
+        )
+        .clamp(0.0, 1.0);
+        let card_presence = drawer_visible.max(workbench_progress);
         let shell_bg = gpui::Hsla::from(theme.mockup_canvas)
-            .blend(gpui::Hsla::from(theme.mockup_sidebar).opacity(drawer_visible));
+            .blend(gpui::Hsla::from(theme.mockup_sidebar).opacity(card_presence));
 
         let mut workspace_row = div()
             .flex_1()
@@ -8745,7 +8754,7 @@ impl Render for ChatView {
             .overflow_hidden()
             .bg(shell_bg);
 
-        let rail_divider_alpha = (1.0 - drawer_visible) * 0.08;
+        let rail_divider_alpha = (1.0 - card_presence) * 0.08;
         workspace_row = workspace_row.child(
             div()
                 .debug_selector(|| "persistent_icon_rail".to_string())
@@ -8754,12 +8763,6 @@ impl Render for ChatView {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .child(
-                    platform::titlebar_drag_region("rail_traffic_gutter")
-                        .w_full()
-                        .h(px(crate::ui::shell::HEADER_HEIGHT))
-                        .flex_none(),
-                )
                 .child(
                     div()
                         .flex_1()
@@ -8787,7 +8790,6 @@ impl Render for ChatView {
                     .flex_col()
                     .overflow_hidden()
                     .opacity(sidebar_alpha)
-                    .child(self.render_sidebar_top_bar())
                     .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(
                         self.shell.sidebar.render_drawer_with_width(
                             &theme,
@@ -8850,19 +8852,18 @@ impl Render for ChatView {
         }
         self.last_modal_open = modal_open;
 
-        let card_collapsed_progress = 1.0 - drawer_visible;
-        let card_inset = 6.0 * drawer_visible;
-        let card_radius = 12.0 * drawer_visible;
-        let card_border_alpha = 0.055 * drawer_visible;
+        let card_inset = f32::from(theme.space(crate::theme::SpaceTokens::SM)) * card_presence;
+        let card_radius = crate::theme::RadiusTokens::CARD * card_presence;
+        let card_border_alpha = 0.055 * card_presence;
         let mut main_surface = div()
             .debug_selector(|| "main_surface_card".to_string())
             .size_full()
             .rounded(px(card_radius))
-            .when(drawer_visible > 0.01, |card| {
+            .when(card_presence > 0.01, |card| {
                 card.border_1()
                     .border_color(gpui::Hsla::from(theme.mockup_text).opacity(card_border_alpha))
                     .shadow(vec![BoxShadow {
-                        color: gpui::black().opacity(0.28 * drawer_visible),
+                        color: gpui::black().opacity(0.28 * card_presence),
                         offset: point(px(0.0), px(2.0)),
                         blur_radius: px(14.0),
                         spread_radius: px(0.0),
@@ -8871,8 +8872,7 @@ impl Render for ChatView {
             .bg(theme.mockup_canvas)
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .child(self.render_card_titlebar(&theme, card_collapsed_progress, cx));
+            .overflow_hidden();
 
         let mut main_body = div()
             .flex_1()
@@ -8909,7 +8909,6 @@ impl Render for ChatView {
         }
 
         main_body = main_body.children(self.render_docked_changes_panel(&theme, window, cx));
-        main_body = main_body.children(self.render_workbench_panel(&theme, window, cx));
         // The workbench replaces the context rail while it is open.
         let mut right_resize_handle = None;
         if !self.workbench.open {
@@ -8933,19 +8932,10 @@ impl Render for ChatView {
             .child(main_surface);
 
         workspace_row = workspace_row.child(card_frame);
+        workspace_row = workspace_row.children(self.render_workbench_panel(&theme, window, cx));
 
+        root = root.child(self.render_app_titlebar(&theme, drawer_visible, cx));
         root = root.child(workspace_row);
-        root = root.child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER))
-                .h(px(crate::ui::shell::HEADER_HEIGHT))
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(self.render_nav_cluster(&theme, "sidebar_toggle", drawer_visible, cx)),
-        );
         if let Some(handle) = right_resize_handle {
             root = root.child(handle);
         }

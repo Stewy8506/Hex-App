@@ -674,7 +674,12 @@ fn render_inline_tokens_styled(
                             .unwrap_or_else(|| path.clone());
                         let tooltip_path = path.clone();
                         let file_selector = format!("markdown_file_{id_prefix}_{token_index}");
-                        let mut chip = style_inline_node(token, theme, default_bold, default_color)
+                        // A file link is plain text, not a code chip: keep the
+                        // accent color and underline, drop the inline-code tint.
+                        let mut chip = div()
+                            .flex_none()
+                            .max_w_full()
+                            .whitespace_normal()
                             .id(SharedString::from(selector.clone()))
                             .debug_selector(move || file_selector)
                             .text_color(theme.accent_blue())

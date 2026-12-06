@@ -123,32 +123,12 @@ impl ChatView {
             .child(forward_btn)
     }
 
-    pub(super) fn render_sidebar_top_bar(&self) -> Div {
-        div()
-            .debug_selector(|| "sidebar_top_bar".to_string())
-            .w_full()
-            .h(px(crate::ui::shell::HEADER_HEIGHT))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(
-                div()
-                    .w(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER + 104.0))
-                    .h_full()
-                    .flex_none(),
-            )
-            .child(
-                platform::titlebar_drag_region("sidebar_top_drag")
-                    .flex_1()
-                    .h_full(),
-            )
-    }
-
-    pub(super) fn render_card_titlebar(
+    /// Window-level titlebar: navigation, session tabs, and chrome actions.
+    /// It sits above the workspace cards, never inside them.
+    pub(super) fn render_app_titlebar(
         &self,
         theme: &HermesTheme,
-        collapsed_progress: f32,
+        sidebar_progress: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut bar = div()
@@ -162,28 +142,21 @@ impl ChatView {
             })
             .relative()
             .w_full()
-            .h(px(42.0))
-            .pt(px(2.0))
+            .h(px(crate::ui::shell::HEADER_HEIGHT))
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .pl(px(8.0))
+            .bg(theme.mockup_canvas)
             .pr(px(14.0));
 
-        if collapsed_progress > 0.01 {
-            let gutter_w = (crate::ui::shell::TRAFFIC_LIGHT_GUTTER
-                - crate::ui::sidebar::SIDEBAR_RAIL_WIDTH)
-                .max(0.0);
-            let nav_cluster_w = gutter_w + 100.0;
-            bar = bar.child(
-                div()
-                    .h_full()
-                    .w(px(nav_cluster_w * collapsed_progress))
-                    .flex_none(),
-            );
-        }
+        // Native traffic lights occupy this gutter.
+        bar = bar.child(
+            platform::titlebar_drag_region("app_titlebar_gutter")
+                .w(px(crate::ui::shell::TRAFFIC_LIGHT_GUTTER))
+                .flex_none(),
+        );
+        bar = bar.child(self.render_nav_cluster(theme, "sidebar_toggle", sidebar_progress, cx));
 
         const TITLEBAR_ACTION_ICON: f32 = 17.5;
         let new_tab_button = div()
@@ -250,7 +223,6 @@ impl ChatView {
 
         let mut actions = div()
             .h_full()
-            .pt(px(2.0))
             .flex_none()
             .flex()
             .flex_row()
@@ -317,8 +289,6 @@ impl ChatView {
             );
         }
 
-        actions = actions.child(new_tab_button).child(tab_overview_button);
-
         if !self.show_home {
             actions = actions.child(
                 div()
@@ -374,6 +344,8 @@ impl ChatView {
         }
 
         bar.child(self.render_tab_strip(theme, "card_top_bar_drag", cx))
+            .child(new_tab_button)
+            .child(tab_overview_button)
             .child(actions)
     }
 }

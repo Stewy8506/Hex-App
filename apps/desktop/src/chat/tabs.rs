@@ -886,9 +886,10 @@ impl ChatView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(2.0))
             .pl(px(6.0))
             .pr(px(4.0))
+            .overflow_hidden()
             .opacity(progress)
             .mt(px((1.0 - progress) * -6.0))
             .overflow_scroll();
@@ -1047,10 +1048,9 @@ impl ChatView {
                 .flex_1()
                 .min_w(px(72.0))
                 .max_w(px(188.0))
-                .h(px(28.0))
-                .px(px(8.0))
+                .h(px(30.0))
+                .px(px(10.0))
                 .rounded(px(8.0))
-                .border_1()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1080,13 +1080,11 @@ impl ChatView {
                     this.reorder_tab(dragged.index, idx, cx);
                 }))
                 .when(is_active, |el| {
-                    el.bg(theme.mockup_surface)
-                        .border_color(theme.mockup_border_strong)
+                    el.bg(theme.mockup_pill)
                         .text_color(theme.mockup_text_bright)
                 })
                 .when(!is_active, |el| {
-                    el.border_color(gpui::transparent_black())
-                        .text_color(theme.mockup_text_muted)
+                    el.text_color(theme.mockup_text_muted)
                         .hover(|s| s.bg(theme.mockup_row_hover).text_color(theme.mockup_text))
                 })
                 .on_mouse_down(
