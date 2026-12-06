@@ -2788,7 +2788,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         )
     });
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2964,7 +2964,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
         )
     });
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_row_0");
@@ -2983,7 +2983,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_action_models");
@@ -2996,7 +2996,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_storage");
     click_debug_element(vc, "settings_section_sessions");
@@ -3010,7 +3010,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     vc.simulate_keystrokes("escape");
     finish_motion(vc, &view);
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_cloud");
     click_debug_element(vc, "settings_action_cloud");
@@ -3036,7 +3036,7 @@ fn test_connected_settings_load_runtime_config_and_tool_inventory(cx: &mut TestA
         }),
     ];
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "runtime settings and tool inventory", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3109,7 +3109,7 @@ fn test_connected_tool_policy_loads_and_saves_with_the_shared_revision(cx: &mut 
         state.tool_policy_supported.store(true, Ordering::SeqCst);
     });
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "live tool policy", |view| {
         matches!(
@@ -3186,7 +3186,7 @@ fn test_tool_policy_failure_preserves_the_draft_for_retry(cx: &mut TestAppContex
         *state.tool_policy_error.lock().unwrap() = Some("policy write denied".to_string());
     });
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "tool policy before failed save", |view| {
         matches!(
@@ -3261,7 +3261,7 @@ fn test_connected_provider_credentials_save_and_confirm_removal(cx: &mut TestApp
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
     *state.providers.lock().unwrap() = mock_providers();
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "provider inventory", |view| {
         matches!(
@@ -3422,7 +3422,7 @@ fn test_provider_credential_failure_preserves_the_masked_draft_for_retry(cx: &mu
     *state.providers.lock().unwrap() = mock_providers();
     *state.provider_mutation_error.lock().unwrap() = Some("write denied".to_string());
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before failed save", |view| {
         matches!(
@@ -3487,7 +3487,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
     *state.providers.lock().unwrap() = mock_providers();
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before endpoint edit", |view| {
         matches!(
@@ -3573,7 +3573,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
         anthropic["endpointWritable"] = json!(false);
         anthropic["effectiveBaseUrl"] = json!("https://model-config.invalid/v1");
     }
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers with model endpoint", |view| {
         matches!(
@@ -3604,7 +3604,7 @@ fn test_provider_endpoint_failure_preserves_the_draft_for_retry(cx: &mut TestApp
     *state.providers.lock().unwrap() = mock_providers();
     *state.provider_mutation_error.lock().unwrap() = Some("endpoint write denied".to_string());
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before endpoint failure", |view| {
         matches!(
@@ -3665,7 +3665,7 @@ fn test_late_config_load_preserves_provider_credential_draft(cx: &mut TestAppCon
     *state.providers.lock().unwrap() = mock_providers();
     state.config_delay_ms.store(500, Ordering::SeqCst);
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "providers before config", |view| {
         matches!(
@@ -3716,7 +3716,7 @@ fn test_late_config_load_preserves_provider_credential_draft(cx: &mut TestAppCon
 #[gpui::test]
 fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "revision-aware settings load", |view| {
         matches!(&view.shell.active_modal, ActiveModal::Settings(modal)
@@ -3760,7 +3760,7 @@ fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
 #[gpui::test]
 fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "settings before external edit", |view| {
         matches!(&view.shell.active_modal, ActiveModal::Settings(modal)
@@ -3826,7 +3826,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
         "risk_class": "R1"
     })];
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "tool inventory after config failure", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3886,7 +3886,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
     finish_motion(vc, &view);
     state.config_error.lock().unwrap().take();
     *state.tools_error.lock().unwrap() = Some("permission denied".to_string());
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "config settings after tool failure", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3916,7 +3916,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
     finish_motion(vc, &view);
     state.tools_error.lock().unwrap().take();
     state.tools.lock().unwrap().clear();
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "empty tool inventory", |view| {
         matches!(
@@ -3953,7 +3953,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
 #[gpui::test]
 fn test_skills_settings_require_a_real_session(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "settings without a session", |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -4029,7 +4029,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(cx: &mut T
         });
     });
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "active session skills", |view| {
         matches!(
@@ -4098,7 +4098,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(cx: &mut T
             view.shell.active_session_id = None;
         });
     });
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "known session skill failure", |view| {
         matches!(
@@ -4121,7 +4121,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(cx: &mut T
     finish_motion(vc, &view);
     state.skills_error.lock().unwrap().take();
     *state.skills_output.lock().unwrap() = "No skills registered in the ledger.".to_string();
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "empty skill registry", |view| {
         matches!(
@@ -4183,7 +4183,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
         });
     });
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "skills with statuses load", |view| {
         matches!(
@@ -4253,7 +4253,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
     finish_motion(vc, &view);
     *state.skill_toggle_error.lock().unwrap() =
         Some("Command failed: ledger unavailable".to_string());
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "skills load before failing toggle", |view| {
         matches!(
@@ -4298,7 +4298,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
 fn test_gc_preview_runs_dry_run_and_surfaces_failures(cx: &mut TestAppContext) {
     let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "settings inventories load", |view| {
         matches!(
@@ -4395,7 +4395,7 @@ fn test_stale_settings_requests_cannot_overwrite_a_newer_opening(cx: &mut TestAp
     state.tools_delay_ms.store(400, Ordering::SeqCst);
     state.provider_delay_ms.store(400, Ordering::SeqCst);
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "first settings inventory requests", |_| {
         state.tool_requests.load(Ordering::SeqCst) == 1
@@ -4412,7 +4412,7 @@ fn test_stale_settings_requests_cannot_overwrite_a_newer_opening(cx: &mut TestAp
     *state.providers.lock().unwrap() = mock_providers();
     state.tools_delay_ms.store(0, Ordering::SeqCst);
     state.provider_delay_ms.store(0, Ordering::SeqCst);
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(vc, &view, "fresh settings inventories", |view| {
         matches!(
@@ -4713,7 +4713,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         for pair in nav_controls.windows(2) {
             assert!(pair[0].right() <= pair[1].left() + px(0.5));
         }
-        assert!(vc.debug_bounds("sidebar_settings_gear").is_some());
+        assert!(vc.debug_bounds("sidebar_account_footer_settings").is_some());
         let card_actions = [
             vc.debug_bounds("home_new_tab_button").unwrap(),
             vc.debug_bounds("home_tab_overview_button").unwrap(),
@@ -6337,7 +6337,7 @@ fn test_sidebar_gear_opens_settings_and_footer_opens_account(cx: &mut TestAppCon
     });
     finish_motion(vc, &view);
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
         assert!(matches!(view.shell.active_modal, ActiveModal::Settings(_)));
@@ -6360,7 +6360,7 @@ fn test_sidebar_gear_opens_settings_and_footer_opens_account(cx: &mut TestAppCon
 fn test_settings_model_dropdown_discard_and_close_button(cx: &mut TestAppContext) {
     let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(
         vc,
@@ -6429,7 +6429,7 @@ fn test_settings_model_dropdown_discard_and_close_button(cx: &mut TestAppContext
 fn test_settings_dropdown_scroll_does_not_scroll_settings_list(cx: &mut TestAppContext) {
     let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
 
-    click_debug_element(vc, "sidebar_settings_gear");
+    click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     pump_until(
         vc,
@@ -6521,7 +6521,7 @@ fn test_sidebar_hides_chat_drawer_on_non_chat_pages_and_animates_folders(cx: &mu
         rail_only.right(),
     );
     assert!(snap(vc, &view, |v| !v.shell.sidebar.is_chats_mode()));
-    assert!(vc.debug_bounds("sidebar_settings_gear").is_some());
+    assert!(vc.debug_bounds("sidebar_account_footer_settings").is_some());
 
     // Returning to Chats restores the chat drawer.
     click_debug_element(vc, "sidebar_rail_chats");

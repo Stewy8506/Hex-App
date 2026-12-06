@@ -2093,6 +2093,7 @@ impl ChatView {
             true
         } else if self.shell.active_modal.is_open() && matches!(key, "tab" | "shift-tab") {
             // Trap Tab inside the active modal so focus cannot escape behind the scrim.
+            // Global key handling may also cycle focus; this keeps direct callers safe.
             true
         } else {
             false

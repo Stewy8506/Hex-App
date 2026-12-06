@@ -118,12 +118,14 @@ test(scope): add or update tests
 
 Before submitting your PR, make sure:
 
-- [ ] `cargo test -p hex-desktop` passes
-- [ ] `cargo clippy -p hex-desktop --all-targets` is clean
-- [ ] `cargo doc -p hex-desktop --no-deps` produces zero warnings
+- [ ] **Main is green:** `cargo test --workspace --locked` passes locally (do not merge or stack work on known red tests; fix or revert regressions first)
+- [ ] `cargo fmt --all -- --check` passes
+- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings` is clean
+- [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` produces zero warnings
 - [ ] PR description covers user-visible behavior and verification performed
 - [ ] Cross-repo impacts noted (if your change requires a matching `hex-protocol` update)
 - [ ] Changes are focused — no unrelated cleanups mixed in
+- [ ] If tests fail in CI, inspect the uploaded test-log artifact and include the root cause/fix in the PR
 
 ---
 

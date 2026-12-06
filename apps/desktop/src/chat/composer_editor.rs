@@ -1395,7 +1395,21 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         if self.shell.active_modal.is_open() && event.keystroke.key.as_str() == "tab" {
-            self.cycle_modal_focus(window, event.keystroke.modifiers.shift);
+            let key = if event.keystroke.modifiers.shift {
+                "shift-tab"
+            } else {
+                "tab"
+            };
+            // Extensions modal owns Tab for tab/field navigation; other modals use
+            // Tab for focus cycling within the modal focus ring.
+            if matches!(
+                self.shell.active_modal,
+                crate::ui::modals::ActiveModal::Extensions(_)
+            ) {
+                self.handle_modal_key(key, cx);
+            } else {
+                self.cycle_modal_focus(window, event.keystroke.modifiers.shift);
+            }
             cx.stop_propagation();
             return;
         }

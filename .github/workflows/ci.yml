@@ -35,7 +35,19 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
 
       - name: Test full workspace
-        run: cargo test --workspace --locked
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee artifacts/cargo-test.log
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-test-logs-macos
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Docs & secret hygiene check
         run: |
