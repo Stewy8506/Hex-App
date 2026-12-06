@@ -20,7 +20,6 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::theme::{HermesTheme, MockupTypeScale};
-use crate::ui::icon_svg;
 use crate::ui::motion;
 use crate::ui::session_list::{SessionItem, SessionListView};
 
@@ -231,14 +230,6 @@ pub struct SidebarProject {
     pub is_cloud: bool,
 }
 
-/// A git worktree of the active project shown in the sidebar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SidebarWorktree {
-    pub path: String,
-    pub branch: String,
-    pub is_current: bool,
-}
-
 /// Click handlers wired by `ChatView` to real backend operations.
 #[derive(Clone, Default)]
 pub struct SidebarHandlers {
@@ -285,10 +276,6 @@ pub struct SidebarHandlers {
     pub on_retry_sessions: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Right-click context menu trigger on a session row `(session_id, cursor_pos)`.
     pub on_session_context_menu: Option<Rc<dyn Fn(String, Point<Pixels>, &mut Window, &mut App)>>,
-    /// Switch the workspace to a worktree path.
-    pub on_select_worktree: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
-    /// Open the worktree manager.
-    pub on_manage_worktrees: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 /// State and rendering container for the mockup project navigator.
@@ -298,8 +285,6 @@ pub struct SidebarView {
     pub git_branch: String,
     /// Registered projects fetched from `Harness` (`project/list`).
     pub projects: Vec<SidebarProject>,
-    /// Git worktrees of the active project (parallel agent workspaces).
-    pub worktrees: Vec<SidebarWorktree>,
     /// Canonical path of the currently active workspace, if any.
     pub active_project_path: Option<String>,
     /// Whether the active workspace is a cloud/remote repo (shows `cloud` instead of `folder`).
@@ -377,7 +362,6 @@ impl SidebarView {
             workspace_name: "Harness".to_string(),
             git_branch: "experimental-features".to_string(),
             projects: Vec::new(),
-            worktrees: Vec::new(),
             active_project_path: None,
             active_project_is_cloud: false,
             has_active_project: true,
@@ -424,7 +408,6 @@ impl SidebarView {
             workspace_name: workspace_name.into(),
             git_branch: git_branch.into(),
             projects: Vec::new(),
-            worktrees: Vec::new(),
             active_project_path: None,
             active_project_is_cloud: false,
             has_active_project: true,
@@ -536,10 +519,6 @@ impl SidebarView {
 
     pub fn set_provider_status(&mut self, status: ProviderStatus) {
         self.provider_status = status;
-    }
-
-    pub fn set_worktrees(&mut self, worktrees: Vec<SidebarWorktree>) {
-        self.worktrees = worktrees;
     }
 
     pub fn set_workspace(&mut self, name: impl Into<String>, branch: impl Into<String>) {
@@ -2284,94 +2263,6 @@ impl SidebarView {
             }
         }
 
-        if !self.worktrees.is_empty() {
-            let mut block = div()
-                .w_full()
-                .mt(theme.space(crate::theme::SpaceTokens::MD))
-                .flex()
-                .flex_col()
-                .gap(theme.space(crate::theme::SpaceTokens::XS))
-                .child(
-                    div()
-                        .w_full()
-                        .px(theme.space(ROW_PADDING_X))
-                        .pb(theme.space(crate::theme::SpaceTokens::XS))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(theme.font(SIDEBAR_HEADER_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child("Worktrees")
-                        .when(handlers.on_manage_worktrees.is_some(), |row| {
-                            let on_manage = handlers.on_manage_worktrees.clone();
-                            row.child(
-                                div()
-                                    .id("sidebar_worktrees_manage")
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(theme.mockup_text))
-                                    .child("Manage")
-                                    .when_some(on_manage, |button, on_manage| {
-                                        button.on_click(move |event, window, cx| {
-                                            on_manage(event, window, cx)
-                                        })
-                                    }),
-                            )
-                        }),
-                );
-            for worktree in &self.worktrees {
-                let on_select = handlers.on_select_worktree.clone();
-                let path = worktree.path.clone();
-                let selector = format!(
-                    "sidebar_worktree_{}",
-                    worktree.path.replace(['/', ' '], "_")
-                );
-                let debug_selector = selector.clone();
-                let mut row = Self::mockup_row(theme)
-                    .id(SharedString::from(selector))
-                    .debug_selector(move || debug_selector.clone())
-                    .flex()
-                    .items_center()
-                    .gap(theme.space(crate::theme::SpaceTokens::SM))
-                    .when(worktree.is_current, |row| row.bg(theme.mockup_row_hover))
-                    .child(
-                        icon_svg("git-branch", crate::theme::IconSizeTokens::SM).text_color(
-                            if worktree.is_current {
-                                theme.accent_blue()
-                            } else {
-                                theme.mockup_text_dim
-                            },
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(theme.font(SIDEBAR_TITLE_SIZE))
-                            .text_color(if worktree.is_current {
-                                theme.mockup_text_bright
-                            } else {
-                                theme.mockup_text
-                            })
-                            .child(worktree.branch.clone()),
-                    );
-                if worktree.is_current {
-                    row = row.child(
-                        div()
-                            .text_size(theme.font(crate::theme::MockupTypeScale::HINT_SIZE))
-                            .text_color(theme.sage_fg())
-                            .child("current"),
-                    );
-                } else if let Some(on_select) = on_select {
-                    row = row.cursor_pointer().on_click(move |event, window, cx| {
-                        on_select(path.clone(), event, window, cx)
-                    });
-                }
-                block = block.child(row);
-            }
-            project_list = project_list.child(block);
-        }
-
         if !recents.is_empty() {
             project_list = project_list.child(
                 div()
@@ -2673,28 +2564,5 @@ mod tests {
         sidebar.collapse_all_projects();
         assert!(sidebar.projects_collapsed);
         assert!(sidebar.collapsed_projects.contains("/tmp/Hex-App"));
-    }
-
-    #[test]
-    fn test_sidebar_worktree_section_state() {
-        let mut sidebar = SidebarView::new();
-        sidebar.set_worktrees(vec![
-            SidebarWorktree {
-                path: "/repo".into(),
-                branch: "main".into(),
-                is_current: true,
-            },
-            SidebarWorktree {
-                path: "/repo-feature".into(),
-                branch: "feature/x".into(),
-                is_current: false,
-            },
-        ]);
-        assert_eq!(sidebar.worktrees.len(), 2);
-        assert!(sidebar.worktrees[0].is_current);
-        assert_eq!(sidebar.worktrees[1].branch, "feature/x");
-
-        sidebar.set_worktrees(Vec::new());
-        assert!(sidebar.worktrees.is_empty());
     }
 }

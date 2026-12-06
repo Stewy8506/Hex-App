@@ -639,7 +639,7 @@ impl ChatView {
         self.shell.sidebar.active_project_is_cloud = is_cloud;
         self.shell.sidebar.set_workspace(name, "…");
         self.start_git_branch_lookup(cx);
-        self.refresh_sidebar_worktrees(cx);
+        self.refresh_worktrees(cx);
 
         if self.preferences.active_workspace != path_str {
             self.preferences.active_workspace = path_str.clone();

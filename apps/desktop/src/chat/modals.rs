@@ -2526,10 +2526,10 @@ impl ChatView {
         }
     }
 
-    /// Refreshes the sidebar's worktree list for the active repository.
-    pub(super) fn refresh_sidebar_worktrees(&mut self, cx: &mut Context<Self>) {
+    /// Refreshes the context rail's worktree list for the active repository.
+    pub(super) fn refresh_worktrees(&mut self, cx: &mut Context<Self>) {
         if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
-            self.shell.sidebar.set_worktrees(Vec::new());
+            self.worktrees.clear();
             return;
         }
         let ws = self.workspace.clone();
@@ -2539,22 +2539,10 @@ impl ChatView {
                 .spawn_blocking(move || crate::git_worktrees::list_worktrees(&ws))
                 .await;
             this.update(cx, |view, cx| {
-                match res {
-                    Ok(Ok(worktrees)) => {
-                        let current = view.workspace.clone();
-                        view.shell.sidebar.set_worktrees(
-                            worktrees
-                                .into_iter()
-                                .map(|worktree| crate::ui::sidebar::SidebarWorktree {
-                                    is_current: worktree.is_current(&current),
-                                    branch: worktree.display_branch().to_string(),
-                                    path: worktree.path,
-                                })
-                                .collect(),
-                        );
-                    }
-                    Ok(Err(_)) | Err(_) => view.shell.sidebar.set_worktrees(Vec::new()),
-                }
+                view.worktrees = res.ok().and_then(Result::ok).unwrap_or_default();
+                // The rail cache keys on session/env state, not worktrees.
+                view.right_sidebar_cache_key = None;
+                view.sync_right_sidebar_data();
                 cx.notify();
             })
             .ok();
@@ -2639,7 +2627,7 @@ impl ChatView {
                             modal.anchor = 0;
                         }
                         view.reload_worktrees(cx);
-                        view.refresh_sidebar_worktrees(cx);
+                        view.refresh_worktrees(cx);
                     }
                     Ok(Err(err)) => {
                         if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
@@ -2727,7 +2715,7 @@ impl ChatView {
                             modal.status = Some(format!("Removed worktree {path}"));
                         }
                         view.reload_worktrees(cx);
-                        view.refresh_sidebar_worktrees(cx);
+                        view.refresh_worktrees(cx);
                     }
                     Ok(Err(err)) => {
                         if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {

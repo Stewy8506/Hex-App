@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use hex_protocol::models::SubagentInfo;
 use serde_json::Value;
@@ -34,7 +35,7 @@ pub const RIGHT_SIDEBAR_FOLD_LIMIT: usize = 5;
 
 const SECTION_PAD_X: f32 = 12.0;
 const SECTION_PAD_Y: f32 = 14.0;
-const ROW_PAD_X: f32 = 8.0;
+const ROW_PAD_X: f32 = 0.0;
 const ROW_PAD_Y: f32 = 5.0;
 const ROW_RADIUS: f32 = crate::theme::RadiusTokens::ROW;
 const BADGE_SIZE: f32 = 22.0;
@@ -169,10 +170,19 @@ pub struct RightSourceEntry {
     pub kind: RightFileKind,
 }
 
+/// A git worktree of the active project shown in the context rail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RightWorktreeInfo {
+    pub path: String,
+    pub branch: String,
+    pub is_current: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RightSidebarData {
     pub context: Option<RightContextInfo>,
     pub environment: Option<RightEnvironmentInfo>,
+    pub worktrees: Vec<RightWorktreeInfo>,
     pub processes: Vec<RightProcessEntry>,
     pub subagents: Vec<RightSubagentEntry>,
     pub skills_and_tools: Vec<RightSkillOrToolEntry>,
@@ -185,6 +195,7 @@ impl RightSidebarData {
     pub fn is_empty(&self) -> bool {
         self.context.is_none()
             && self.environment.is_none()
+            && self.worktrees.is_empty()
             && self.processes.is_empty()
             && self.subagents.is_empty()
             && self.skills_and_tools.is_empty()
@@ -333,6 +344,7 @@ impl RightSidebarData {
         Self {
             context: None,
             environment,
+            worktrees: Vec::new(),
             processes: Vec::new(),
             subagents,
             skills_and_tools,
@@ -666,6 +678,10 @@ pub struct RightSidebarHandlers {
     pub on_select_process: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     /// Opens the working-tree review / commit modal.
     pub on_review_changes: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// Switches the workspace to a worktree path.
+    pub on_select_worktree: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    /// Opens the worktree manager.
+    pub on_manage_worktrees: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -700,19 +716,6 @@ impl RightSidebarView {
             .flex_col()
             .bg(theme.mockup_canvas);
 
-        root = root.child(
-            div()
-                .w_full()
-                .flex_none()
-                .px(theme.space(SECTION_PAD_X + 2.0))
-                .pt(theme.space(15.0))
-                .pb(theme.space(9.0))
-                .text_size(theme.font(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text_muted)
-                .child("Context"),
-        );
-
         let mut scroll = div()
             .id("right_sidebar_scroll")
             .flex_1()
@@ -733,6 +736,11 @@ impl RightSidebarView {
         // 2. Environment (branch, diff stats, review entry point)
         if let Some(env) = &data.environment {
             scroll = scroll.child(render_environment_section(theme, env, handlers));
+        }
+
+        // 2b. Worktrees (parallel agent workspaces)
+        if !data.worktrees.is_empty() {
+            scroll = scroll.child(render_worktrees_section(theme, &data.worktrees, handlers));
         }
 
         // 3. Background processes (runtime PTYs; hidden if empty)
@@ -1135,6 +1143,92 @@ fn process_status_badge(theme: &HermesTheme, status: RightProcessStatus) -> Div 
         .items_center()
         .justify_center()
         .child(inner)
+}
+
+fn render_worktrees_section(
+    theme: &HermesTheme,
+    worktrees: &[RightWorktreeInfo],
+    handlers: &RightSidebarHandlers,
+) -> Div {
+    let manage = handlers.on_manage_worktrees.clone();
+    let mut section = div()
+        .debug_selector(|| "right_sidebar_worktrees".to_string())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme.space(2.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(section_header(theme, "Worktrees"))
+                .when(manage.is_some(), |row| {
+                    row.child(
+                        div()
+                            .id("right_worktrees_manage")
+                            .debug_selector(|| "right_worktrees_manage".to_string())
+                            .cursor_pointer()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text_dim)
+                            .hover(|style| style.text_color(theme.mockup_text))
+                            .child("Manage")
+                            .when_some(manage, |button, manage| {
+                                button.on_click(move |_, window, cx| manage(window, cx))
+                            }),
+                    )
+                }),
+        );
+
+    for worktree in worktrees {
+        let on_select = handlers.on_select_worktree.clone();
+        let path = worktree.path.clone();
+        let selector = format!("right_worktree_{}", worktree.path.replace(['/', ' '], "_"));
+        let debug_selector = selector.clone();
+        let mut row = compact_row(theme)
+            .id(SharedString::from(selector))
+            .debug_selector(move || debug_selector.clone())
+            .when(worktree.is_current, |row| row.bg(theme.mockup_row_hover))
+            .child(icon_badge(
+                theme,
+                "git-branch",
+                if worktree.is_current {
+                    theme.accent_blue()
+                } else {
+                    theme.mockup_text_muted
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme.font(12.5))
+                    .text_color(if worktree.is_current {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text
+                    })
+                    .child(worktree.branch.clone()),
+            );
+        if worktree.is_current {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.sage_fg())
+                    .child("current"),
+            );
+        } else if let Some(on_select) = on_select {
+            let on_select = on_select.clone();
+            row = row
+                .cursor_pointer()
+                .on_click(move |_, window, cx| on_select(path.as_str(), window, cx));
+        }
+        section = section.child(row);
+    }
+    section
 }
 
 fn render_processes_section(
@@ -1718,5 +1812,29 @@ mod tests {
             RightContextStatus::for_usage(80_000, 100_000, 80, 95),
             RightContextStatus::Warning
         );
+    }
+
+    #[test]
+    fn worktrees_render_in_the_context_rail() {
+        let theme = HermesTheme::default();
+        let worktrees = vec![
+            RightWorktreeInfo {
+                path: "/repo".into(),
+                branch: "main".into(),
+                is_current: true,
+            },
+            RightWorktreeInfo {
+                path: "/repo-feature".into(),
+                branch: "feature/x".into(),
+                is_current: false,
+            },
+        ];
+        let _ = render_worktrees_section(&theme, &worktrees, &RightSidebarHandlers::default());
+        let data = RightSidebarData {
+            worktrees,
+            ..RightSidebarData::default()
+        };
+        assert!(!data.is_empty());
+        assert!(!data.has_activity(), "worktrees are context, not activity");
     }
 }

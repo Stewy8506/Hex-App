@@ -1008,6 +1008,7 @@ pub struct ChatView {
     /// Latest process list mirrored into the right rail (survives modal close).
     sidebar_processes: Vec<RightProcessEntry>,
     sidebar_processes_rev: u64,
+    worktrees: Vec<crate::git_worktrees::WorktreeInfo>,
     sidebar_process_poll_active: bool,
     /// Process highlighted once the supervisor's first list arrives.
     pending_process_selection: Option<String>,
@@ -1627,20 +1628,6 @@ impl ChatView {
                             .ok();
                     })
                 }),
-                on_select_worktree: Some({
-                    let weak = weak.clone();
-                    Rc::new(move |path, _, _, cx| {
-                        weak.update(cx, |this, cx| this.switch_project(path, cx))
-                            .ok();
-                    })
-                }),
-                on_manage_worktrees: Some({
-                    let weak = weak.clone();
-                    Rc::new(move |_, _, cx| {
-                        weak.update(cx, |this, cx| this.open_worktrees_modal(cx))
-                            .ok();
-                    })
-                }),
             }
         };
         let (restored_tabs, restored_active_tab, next_tab_id, pending_restore_session) =
@@ -1789,6 +1776,7 @@ impl ChatView {
             processes_generation: 0,
             sidebar_processes: Vec::new(),
             sidebar_processes_rev: 0,
+            worktrees: Vec::new(),
             sidebar_process_poll_active: false,
             pending_process_selection: None,
             context_usage: None,
@@ -8242,6 +8230,15 @@ impl ChatView {
             now_epoch,
         );
         self.right_sidebar_data.processes = self.sidebar_processes.clone();
+        self.right_sidebar_data.worktrees = self
+            .worktrees
+            .iter()
+            .map(|worktree| crate::ui::right_sidebar::RightWorktreeInfo {
+                is_current: worktree.is_current(&self.workspace),
+                branch: worktree.display_branch().to_string(),
+                path: worktree.path.clone(),
+            })
+            .collect();
         self.right_sidebar_data.context = self
             .context_usage
             .as_ref()
@@ -8405,6 +8402,22 @@ impl ChatView {
                 Some(Rc::new(move |_window, cx| {
                     weak_review
                         .update(cx, |this, cx| this.open_changes_modal(cx))
+                        .ok();
+                }))
+            },
+            on_select_worktree: {
+                let weak_worktree = weak.clone();
+                Some(Rc::new(move |path, _window, cx| {
+                    weak_worktree
+                        .update(cx, |this, cx| this.switch_project(path.to_string(), cx))
+                        .ok();
+                }))
+            },
+            on_manage_worktrees: {
+                let weak_manage = weak.clone();
+                Some(Rc::new(move |_window, cx| {
+                    weak_manage
+                        .update(cx, |this, cx| this.open_worktrees_modal(cx))
                         .ok();
                 }))
             },
