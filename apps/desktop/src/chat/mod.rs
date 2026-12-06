@@ -8751,7 +8751,6 @@ impl Render for ChatView {
             .w_full()
             .flex()
             .flex_row()
-            .overflow_hidden()
             .bg(shell_bg);
 
         let rail_divider_alpha = (1.0 - card_presence) * 0.08;
@@ -8852,7 +8851,7 @@ impl Render for ChatView {
         }
         self.last_modal_open = modal_open;
 
-        let card_inset = f32::from(theme.space(crate::theme::SpaceTokens::SM)) * card_presence;
+        let card_inset = f32::from(theme.space(crate::theme::SpaceTokens::MD)) * card_presence;
         let card_radius = crate::theme::RadiusTokens::CARD * card_presence;
         let card_border_alpha = 0.055 * card_presence;
         let mut main_surface = div()
@@ -8862,12 +8861,7 @@ impl Render for ChatView {
             .when(card_presence > 0.01, |card| {
                 card.border_1()
                     .border_color(gpui::Hsla::from(theme.mockup_text).opacity(card_border_alpha))
-                    .shadow(vec![BoxShadow {
-                        color: gpui::black().opacity(0.28 * card_presence),
-                        offset: point(px(0.0), px(2.0)),
-                        blur_radius: px(14.0),
-                        spread_radius: px(0.0),
-                    }])
+                    .shadow(crate::theme::ElevationTokens::dock_shadow(&theme))
             })
             .bg(theme.mockup_canvas)
             .flex()
@@ -8934,7 +8928,10 @@ impl Render for ChatView {
         workspace_row = workspace_row.child(card_frame);
         workspace_row = workspace_row.children(self.render_workbench_panel(&theme, window, cx));
 
-        root = root.child(self.render_app_titlebar(&theme, drawer_visible, cx));
+        root = root.child(
+            self.render_app_titlebar(&theme, drawer_visible, cx)
+                .bg(shell_bg),
+        );
         root = root.child(workspace_row);
         if let Some(handle) = right_resize_handle {
             root = root.child(handle);

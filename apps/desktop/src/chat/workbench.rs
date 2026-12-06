@@ -387,9 +387,9 @@ impl ChatView {
                 .min_h_0()
                 .flex_shrink_0()
                 // The chat card already contributes the shared gap on the left.
-                .pt(theme.space(SpaceTokens::SM))
-                .pr(theme.space(SpaceTokens::SM))
-                .pb(theme.space(SpaceTokens::SM))
+                .pt(theme.space(SpaceTokens::MD))
+                .pr(theme.space(SpaceTokens::MD))
+                .pb(theme.space(SpaceTokens::MD))
                 .flex()
                 .flex_col()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -463,6 +463,7 @@ impl ChatView {
                         .rounded(px(RadiusTokens::PANEL))
                         .border_1()
                         .border_color(theme.mockup_border)
+                        .shadow(crate::theme::ElevationTokens::dock_shadow(theme))
                         .bg(theme.mockup_surface)
                         .overflow_hidden()
                         .flex()

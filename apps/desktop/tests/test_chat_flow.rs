@@ -1837,7 +1837,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     assert_eq!(home.len(), 1);
     assert_px_close(
         home[0].card.size.width,
-        home_column_width(900.0 - hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH - 6.0 - 2.0),
+        home_column_width(900.0 - hex_desktop::ui::sidebar::SIDEBAR_COMPACT_WIDTH - 8.0 - 2.0),
     );
     assert!(vc.debug_bounds("sidebar_toggle").unwrap().left() >= px(80.0));
     click_debug_element(vc, "continue_ses_test_1");
@@ -4675,7 +4675,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
         assert!(vc.debug_bounds("home_center_scroll").is_some());
         let rail_w = hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH;
         let effective_sidebar_w = if collapsed { rail_w } else { sidebar_width };
-        let card_inset = if collapsed { 0.0 } else { 6.0 };
+        let card_inset = if collapsed { 0.0 } else { 8.0 };
         let card_border = if collapsed { 0.0 } else { 2.0 };
         assert_px_close(
             vc.debug_bounds("persistent_icon_rail").unwrap().size.width,
@@ -4803,7 +4803,7 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
 
         let rail_w = hex_desktop::ui::sidebar::SIDEBAR_RAIL_WIDTH;
         let effective_sidebar_w = if collapsed { rail_w } else { sidebar_width };
-        let card_inset = if collapsed { 0.0 } else { 6.0 };
+        let card_inset = if collapsed { 0.0 } else { 8.0 };
         let card_border = if collapsed { 0.0 } else { 2.0 };
         let card_border_left = if collapsed { 0.0 } else { 1.0 };
 

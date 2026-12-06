@@ -147,7 +147,6 @@ impl ChatView {
             .flex()
             .flex_row()
             .items_center()
-            .bg(theme.mockup_canvas)
             .pr(px(14.0));
 
         // Native traffic lights occupy this gutter.

@@ -206,6 +206,39 @@ impl ElevationTokens {
         ]
     }
 
+    /// Soft elevation for docked cards: symmetric horizontal and vertical
+    /// falloff so panel edges separate without a hard hairline.
+    pub fn dock_shadow(theme: &HermesTheme) -> Vec<BoxShadow> {
+        let umbra = Rgba {
+            a: 0.18,
+            ..theme.scrim_shadow()
+        };
+        let penumbra = Rgba {
+            a: 0.09,
+            ..theme.scrim_shadow()
+        };
+        vec![
+            BoxShadow {
+                color: umbra.into(),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(14.0),
+                spread_radius: px(2.0),
+            },
+            BoxShadow {
+                color: penumbra.into(),
+                offset: point(px(2.0), px(0.0)),
+                blur_radius: px(14.0),
+                spread_radius: px(2.0),
+            },
+            BoxShadow {
+                color: penumbra.into(),
+                offset: point(px(-2.0), px(0.0)),
+                blur_radius: px(14.0),
+                spread_radius: px(2.0),
+            },
+        ]
+    }
+
     /// Deeper elevation shadow for full-viewport modal dialogs.
     pub fn modal_shadow(theme: &HermesTheme) -> Vec<BoxShadow> {
         let umbra = Rgba {
