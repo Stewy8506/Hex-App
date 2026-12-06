@@ -466,6 +466,32 @@ impl HarnessAdapter for AcpAdapter {
         Ok(())
     }
 
+    async fn set_config_option(
+        &self,
+        session: &SessionRef,
+        config_id: &str,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, HarnessError> {
+        // ACP agents may support config options even when not advertised in our
+        // static capability snapshot; attempt the call and surface the agent error.
+        let result = self
+            .client()?
+            .set_config_option(&session.native_session_id, config_id, value)
+            .await
+            .map_err(|err| HarnessError::Transport(err.to_string()))?;
+        if let Some(options) = result
+            .get("configOptions")
+            .cloned()
+            .or_else(|| result.get("options").cloned())
+        {
+            self.bus.send(HarnessEvent::ConfigOptions {
+                session_id: session.native_session_id.clone(),
+                options,
+            });
+        }
+        Ok(result)
+    }
+
     async fn load_session(&self, id: &str) -> Result<SessionRef, HarnessError> {
         if !self.capabilities().session_resume {
             return Err(HarnessError::unsupported(
@@ -480,6 +506,12 @@ impl HarnessAdapter for AcpAdapter {
             .map_err(|err| HarnessError::Transport(err.to_string()))?;
         self.record_session_modes(&response.session_id, response.modes);
         self.record_session_models(response.models);
+        if let Some(options) = response.config_options.clone() {
+            self.bus.send(HarnessEvent::ConfigOptions {
+                session_id: response.session_id.clone(),
+                options,
+            });
+        }
         Ok(SessionRef::new(
             self.instance.id.clone(),
             response.session_id,

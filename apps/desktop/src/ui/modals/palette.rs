@@ -53,6 +53,7 @@ pub enum PaletteAction {
     OpenExtensions,
     ReviewChanges,
     OpenCheckpoints,
+    OpenWorktrees,
     OpenQuickAsk,
     OpenProcesses,
     OpenSetting(String),
@@ -277,6 +278,16 @@ impl CommandPaletteModal {
             )
             .with_subtitle("Browse workspace snapshots and restore one")
             .with_shortcut("\u{2318}\u{21e7}H"),
+        );
+        items.push(
+            PaletteItem::new(
+                "act_open_worktrees",
+                "Worktrees...",
+                PaletteCategory::Actions,
+                "git-branch",
+                PaletteAction::OpenWorktrees,
+            )
+            .with_subtitle("Create, open, or remove git worktrees for parallel sessions"),
         );
         items.push(
             PaletteItem::new(

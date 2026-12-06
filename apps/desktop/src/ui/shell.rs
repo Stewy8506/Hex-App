@@ -172,6 +172,13 @@ impl AppShell {
         self.push_modal(ActiveModal::Checkpoints(modal));
     }
 
+    /// Open (or refresh) the git worktree manager.
+    pub fn open_worktrees(&mut self, modal: crate::ui::modals::WorktreesModal) {
+        self.modal_queue
+            .retain(|modal| !matches!(modal, ActiveModal::Worktrees(_)));
+        self.push_modal(ActiveModal::Worktrees(modal));
+    }
+
     /// Open the quick ask overlay, replacing any earlier one.
     pub fn open_quick_ask(&mut self, modal: crate::ui::modals::QuickAskModal) {
         self.modal_queue
@@ -382,8 +389,9 @@ impl AppShell {
             }
             AcpEvent::PlanEntries { .. }
             | AcpEvent::ModeOptions { .. }
-            | AcpEvent::CurrentMode { .. } => {
-                // Plan/checklist and mode menus are rendered by ChatView.
+            | AcpEvent::CurrentMode { .. }
+            | AcpEvent::ConfigOptions { .. } => {
+                // Plan/checklist, mode menus, and config options are rendered by ChatView.
             }
             AcpEvent::PermissionRequest { .. } => {
                 // Protocol-native permissions surface through ChatView's modal.

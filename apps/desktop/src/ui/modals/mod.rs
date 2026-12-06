@@ -27,6 +27,7 @@ pub mod quick_ask;
 pub mod session_actions;
 pub mod settings;
 pub mod text_input;
+pub mod worktrees;
 
 pub use account::{AccountAction, AccountHandler, AccountInteraction, AccountModal, AccountMode};
 pub use agent_picker::{
@@ -64,6 +65,7 @@ pub use settings::{
     SettingsAction, SettingsHandler, SettingsInteraction, SettingsModal, SettingsNavGroup,
     SettingsSection,
 };
+pub use worktrees::{WorktreesHandler, WorktreesInteraction, WorktreesKey, WorktreesModal};
 
 use crate::theme::HermesTheme;
 use crate::ui::motion::{MotionSystem, SpringKey, SNAPPY};
@@ -90,6 +92,8 @@ pub enum ActiveModal {
     Processes(ProcessesModal),
     /// Workspace checkpoint browser and restore surface.
     Checkpoints(CheckpointsModal),
+    /// Git worktree manager for parallel agent sessions.
+    Worktrees(WorktreesModal),
     /// Model selector dialog.
     ModelPicker(ModelPickerModal),
     /// Native extension discovery and lifecycle manager.

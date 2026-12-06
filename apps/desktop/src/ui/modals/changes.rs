@@ -500,7 +500,7 @@ impl ChangesModal {
                 .bg(theme.mockup_pill)
                 .text_size(theme.font(12.0))
                 .text_color(color)
-                .child(icon_svg(icon, 13.0).text_color(color))
+                .child(icon_svg(icon, 14.0).text_color(color))
                 .child(label);
             if enabled {
                 button = button

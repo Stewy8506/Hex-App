@@ -413,6 +413,22 @@ impl AcpClient {
         self.request("session/set_model", params).await.map(|_| ())
     }
 
+    /// `session/set_config_option` — updates a session config option when the
+    /// agent advertises configurable options.
+    pub async fn set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, AcpClientError> {
+        let params = json!({
+            "sessionId": session_id,
+            "configId": config_id,
+            "value": value,
+        });
+        self.request("session/set_config_option", params).await
+    }
+
     /// Answer a `session/request_permission` request.
     pub fn respond_permission(
         &self,

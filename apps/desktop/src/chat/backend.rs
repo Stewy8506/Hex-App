@@ -1806,6 +1806,23 @@ impl ChatView {
             return;
         }
 
+        if let AcpEvent::ConfigOptions {
+            session_id,
+            options,
+        } = event
+        {
+            let is_active = self.shell.active_session_id.as_deref() == Some(session_id.as_str());
+            self.session_config_options
+                .insert(session_id, options.clone());
+            if is_active {
+                if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
+                    modal.set_session_config_options(options);
+                }
+            }
+            cx.notify();
+            return;
+        }
+
         if let AcpEvent::PlanEntries {
             session_id,
             entries,

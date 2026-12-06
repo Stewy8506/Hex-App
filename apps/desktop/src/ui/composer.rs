@@ -86,7 +86,7 @@ pub struct SlashCommand {
     pub mode: Option<SessionMode>,
 }
 
-pub const SLASH_COMMANDS: [SlashCommand; 5] = [
+pub const SLASH_COMMANDS: [SlashCommand; 6] = [
     SlashCommand {
         name: "/plan",
         summary: "Plan a goal without changing the workspace",
@@ -95,6 +95,11 @@ pub const SLASH_COMMANDS: [SlashCommand; 5] = [
     SlashCommand {
         name: "/mode",
         summary: "Show or switch the live session mode",
+        mode: None,
+    },
+    SlashCommand {
+        name: "/config",
+        summary: "Set ACP session config option (id=value)",
         mode: None,
     },
     SlashCommand {
@@ -118,6 +123,8 @@ pub const SLASH_COMMANDS: [SlashCommand; 5] = [
 pub enum SlashDispatch {
     SetMode { mode: SessionMode, goal: String },
     CycleMode,
+    SetConfigOption { config_id: String, value: String },
+    InvalidConfigOption(String),
     InvalidMode(String),
 }
 
@@ -152,6 +159,26 @@ pub fn parse_slash_dispatch(input: &str) -> Option<SlashDispatch> {
                 })
                 .unwrap_or_else(|| SlashDispatch::InvalidMode(goal.to_string())),
         );
+    }
+    if command.name == "/config" {
+        if goal.is_empty() {
+            return Some(SlashDispatch::InvalidConfigOption(
+                "Use /config <id>=<value>".to_string(),
+            ));
+        }
+        let (config_id, value) = goal
+            .split_once('=')
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .unwrap_or((goal.trim(), ""));
+        if config_id.is_empty() || value.is_empty() {
+            return Some(SlashDispatch::InvalidConfigOption(
+                "Use /config <id>=<value>".to_string(),
+            ));
+        }
+        return Some(SlashDispatch::SetConfigOption {
+            config_id: config_id.to_string(),
+            value: value.to_string(),
+        });
     }
     command.mode.map(|mode| SlashDispatch::SetMode {
         mode,
@@ -498,7 +525,10 @@ mod planning_tests {
             .into_iter()
             .map(|command| command.name)
             .collect();
-        assert_eq!(names, vec!["/plan", "/mode", "/agent", "/code", "/chat"]);
+        assert_eq!(
+            names,
+            vec!["/plan", "/mode", "/config", "/agent", "/code", "/chat"]
+        );
         assert_eq!(matching_slash_commands("/pl")[0].name, "/plan");
         assert!(matching_slash_commands("/plan ").is_empty());
         assert!(matching_slash_commands("plan").is_empty());
@@ -554,6 +584,29 @@ mod planning_tests {
             Some(SlashDispatch::InvalidMode("turbo".to_string()))
         );
         assert_eq!(parse_slash_dispatch("/unknown"), None);
+    }
+
+    #[test]
+    fn config_slash_dispatch_parses_id_and_value() {
+        assert_eq!(
+            parse_slash_dispatch("/config model=claude-3-7-sonnet"),
+            Some(SlashDispatch::SetConfigOption {
+                config_id: "model".to_string(),
+                value: "claude-3-7-sonnet".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_slash_dispatch("/config"),
+            Some(SlashDispatch::InvalidConfigOption(
+                "Use /config <id>=<value>".to_string(),
+            ))
+        );
+        assert_eq!(
+            parse_slash_dispatch("/config model="),
+            Some(SlashDispatch::InvalidConfigOption(
+                "Use /config <id>=<value>".to_string(),
+            ))
+        );
     }
 }
 

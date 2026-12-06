@@ -1766,3 +1766,51 @@ fn configuration_doc_matches_section_and_descriptor_counts() {
         );
     }
 }
+
+#[test]
+fn session_config_options_snapshot_is_stored() {
+    let mut modal = SettingsModal::default();
+    assert!(modal.session_config_options.is_null());
+    let options = serde_json::json!([
+        {"id":"model","value":"gpt-5","choices":["gpt-5","gpt-5-mini"]}
+    ]);
+    modal.set_session_config_options(options.clone());
+    assert_eq!(modal.session_config_options, options);
+}
+
+#[test]
+fn session_config_options_parse_into_selectable_rows() {
+    let options = serde_json::json!({
+        "configOptions": [
+            {"id":"model","name":"Model","currentValue":"gpt-5","options":[
+                {"value":"gpt-5","name":"GPT-5"},
+                {"value":"gpt-5-mini","name":"GPT-5 Mini"}
+            ]},
+            {"id":"mode","name":"Mode","value":"agent","choices":["agent","plan"]}
+        ]
+    });
+    let rows = super::parse_config_option_rows(&options);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "model");
+    assert_eq!(rows[0].current, "gpt-5");
+    assert_eq!(rows[0].choices.len(), 2);
+    assert_eq!(rows[0].choices[1].label, "GPT-5 Mini");
+    assert_eq!(rows[1].id, "mode");
+    assert_eq!(rows[1].choices[0].value, "agent");
+}
+
+#[test]
+fn session_config_option_selection_updates_snapshot() {
+    let mut modal = SettingsModal::default();
+    modal.set_session_config_options(serde_json::json!({
+        "configOptions": [
+            {"id":"model","name":"Model","currentValue":"gpt-5","options":[
+                {"value":"gpt-5","name":"GPT-5"},
+                {"value":"gpt-5-mini","name":"GPT-5 Mini"}
+            ]}
+        ]
+    }));
+    modal.apply_config_option_selection("model", "gpt-5-mini");
+    let rows = modal.parse_session_config_options();
+    assert_eq!(rows[0].current, "gpt-5-mini");
+}

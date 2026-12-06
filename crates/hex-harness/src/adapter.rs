@@ -147,6 +147,17 @@ pub trait HarnessAdapter: Send + Sync {
         Err(HarnessError::unsupported("switching session mode"))
     }
 
+    /// Set a session config option (`session/set_config_option` in ACP).
+    /// Returns the raw agent response when supported.
+    async fn set_config_option(
+        &self,
+        _session: &SessionRef,
+        _config_id: &str,
+        _value: serde_json::Value,
+    ) -> Result<serde_json::Value, HarnessError> {
+        Err(HarnessError::unsupported("setting config options"))
+    }
+
     /// Answer a permission/approval request.
     async fn respond_approval(&self, req: ApprovalResponse) -> Result<(), HarnessError>;
 

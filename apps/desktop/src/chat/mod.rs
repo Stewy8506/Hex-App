@@ -1043,6 +1043,7 @@ pub struct ChatView {
     todos_expanded: bool,
     pending_planning: HashMap<String, DeferredPlanning>,
     session_mode_options: HashMap<String, Vec<hex_harness::ModeOption>>,
+    session_config_options: HashMap<String, serde_json::Value>,
     harness_diagnostics: HashMap<hex_harness::HarnessKind, Vec<String>>,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
@@ -1802,6 +1803,7 @@ impl ChatView {
             todos_expanded: true,
             pending_planning: HashMap::new(),
             session_mode_options: HashMap::new(),
+            session_config_options: HashMap::new(),
             harness_diagnostics: HashMap::new(),
             model_id: None,
             model_catalog: cached_models,
@@ -6113,6 +6115,12 @@ impl ChatView {
         let generation = self.settings_generation;
         let mut modal = SettingsModal::loading_with_preferences(self.preferences.clone());
         modal.set_model_catalog(self.model_catalog.clone());
+        let caps = self.harness.active_capabilities();
+        modal
+            .set_harness_capabilities(self.harness.active_instance_id().to_string(), caps.matrix());
+        if let Some(options) = self.shell.active_session_id.as_ref().and_then(|id| self.session_config_options.get(id)) {
+            modal.set_session_config_options(options.clone());
+        }
         if !self.bridge.is_connected() {
             modal.mark_load_failed("Runtime offline — settings unavailable until HEX connects.");
             modal.set_tools_error("Runtime offline — connect HEX to load the tool registry.");
@@ -10286,6 +10294,11 @@ impl ChatView {
                                             }
                                         }
                                     }
+                                    SettingsInteraction::SetConfigOption(config_id, value) => {
+                                        current.apply_config_option_selection(&config_id, &value);
+                                        deferred_action =
+                                            Some(SettingsAction::SetConfigOption(config_id, value));
+                                    }
                                 }
                             }
                             if let Some(action) = deferred_action {
@@ -10295,6 +10308,9 @@ impl ChatView {
                                     }
                                     SettingsAction::ToggleSkill(skill, enable) => {
                                         this.execute_skill_toggle(skill, enable, cx);
+                                    }
+                                    SettingsAction::SetConfigOption(config_id, value) => {
+                                        this.execute_set_config_option(config_id, value, cx);
                                     }
                                     _ => {}
                                 }
@@ -10335,6 +10351,24 @@ impl ChatView {
                         view.update(cx, |this, cx| {
                             if matches!(this.shell.active_modal, ActiveModal::Checkpoints(_)) {
                                 this.execute_checkpoints_interaction(interaction, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                modal.render(
+                    theme,
+                    motion,
+                    on_action,
+                    Some(&self.modal_close_focus_handle),
+                )
+            }
+            ActiveModal::Worktrees(modal) => {
+                let view = cx.entity().downgrade();
+                let on_action: crate::ui::modals::WorktreesHandler =
+                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                        view.update(cx, |this, cx| {
+                            if matches!(this.shell.active_modal, ActiveModal::Worktrees(_)) {
+                                this.execute_worktrees_interaction(interaction, cx);
                             }
                         })
                         .ok();

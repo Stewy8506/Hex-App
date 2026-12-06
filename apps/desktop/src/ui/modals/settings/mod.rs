@@ -881,6 +881,7 @@ pub enum SettingsAction {
     DeleteProviderCredential(String),
     SaveToolPolicy(String, ToolPolicyMode),
     ToggleSkill(String, bool),
+    SetConfigOption(String, String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -902,6 +903,7 @@ pub enum SettingsInteraction {
     Activate(&'static str),
     RequestProviderDelete(String),
     EditProviderEndpoint(String),
+    SetConfigOption(String, String),
 }
 
 pub type SettingsHandler =
@@ -954,6 +956,9 @@ pub struct SettingsModal {
     pub error: Option<String>,
     pub status: Option<String>,
     pub load_failed: bool,
+    pub harness_name: String,
+    pub harness_capabilities: Vec<(String, bool)>,
+    pub session_config_options: serde_json::Value,
     scroll_handle: gpui::ScrollHandle,
     dropdown_scroll_handle: gpui::ScrollHandle,
 }
@@ -1001,7 +1006,133 @@ impl PartialEq for SettingsModal {
             && self.error == other.error
             && self.status == other.status
             && self.load_failed == other.load_failed
+            && self.harness_name == other.harness_name
+            && self.harness_capabilities == other.harness_capabilities
+            && self.session_config_options == other.session_config_options
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOptionChoice {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOptionRow {
+    pub id: String,
+    pub label: String,
+    pub current: String,
+    pub choices: Vec<ConfigOptionChoice>,
+}
+
+pub fn parse_config_option_rows(value: &serde_json::Value) -> Vec<ConfigOptionRow> {
+    fn value_to_string(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Bool(b) => Some(b.to_string()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+    }
+
+    fn parse_row(value: &serde_json::Value) -> Option<ConfigOptionRow> {
+        let map = value.as_object()?;
+        let id = map
+            .get("id")
+            .and_then(value_to_string)
+            .or_else(|| map.get("configId").and_then(value_to_string))?;
+        let label = map
+            .get("name")
+            .and_then(value_to_string)
+            .or_else(|| map.get("label").and_then(value_to_string))
+            .unwrap_or_else(|| id.clone());
+        let current = map
+            .get("currentValue")
+            .and_then(value_to_string)
+            .or_else(|| map.get("value").and_then(value_to_string))
+            .unwrap_or_default();
+        let mut choices = Vec::new();
+        let choices_val = map.get("options").or_else(|| map.get("choices"));
+        if let Some(serde_json::Value::Array(items)) = choices_val {
+            for item in items {
+                match item {
+                    serde_json::Value::String(s) => choices.push(ConfigOptionChoice {
+                        value: s.clone(),
+                        label: s.clone(),
+                    }),
+                    serde_json::Value::Object(m) => {
+                        let value = m
+                            .get("value")
+                            .and_then(value_to_string)
+                            .or_else(|| m.get("id").and_then(value_to_string));
+                        let label = m
+                            .get("name")
+                            .and_then(value_to_string)
+                            .or_else(|| m.get("label").and_then(value_to_string))
+                            .or_else(|| value.clone());
+                        if let (Some(value), Some(label)) = (value, label) {
+                            choices.push(ConfigOptionChoice { value, label });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(ConfigOptionRow {
+            id,
+            label,
+            current,
+            choices,
+        })
+    }
+
+    fn push_rows(value: &serde_json::Value, out: &mut Vec<ConfigOptionRow>) {
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    let id = item
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| item.get("configId").and_then(|v| v.as_str()));
+                    let has_choices =
+                        item.get("options").is_some() || item.get("choices").is_some();
+                    if id.is_some()
+                        && (has_choices
+                            || item.get("currentValue").is_some()
+                            || item.get("value").is_some())
+                    {
+                        if let Some(row) = parse_row(item) {
+                            if !out.iter().any(|r| r.id == row.id) {
+                                out.push(row);
+                            }
+                        }
+                    } else {
+                        push_rows(item, out);
+                    }
+                }
+            }
+            serde_json::Value::Object(map) => {
+                if map.get("id").is_some() || map.get("configId").is_some() {
+                    if let Some(row) = parse_row(value) {
+                        if !out.iter().any(|r| r.id == row.id) {
+                            out.push(row);
+                        }
+                    }
+                }
+                for key in ["configOptions", "config_options", "options", "items"] {
+                    if let Some(inner) = map.get(key) {
+                        push_rows(inner, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    push_rows(value, &mut out);
+    out
 }
 
 impl Default for SettingsModal {
@@ -1062,6 +1193,9 @@ impl Default for SettingsModal {
             error: None,
             status: None,
             load_failed: false,
+            harness_name: String::new(),
+            harness_capabilities: Vec::new(),
+            session_config_options: serde_json::Value::Null,
             scroll_handle: gpui::ScrollHandle::new(),
             dropdown_scroll_handle: gpui::ScrollHandle::new(),
         }
@@ -2101,6 +2235,74 @@ impl SettingsModal {
 
     pub fn set_model_catalog(&mut self, catalog: Vec<super::ModelEntry>) {
         self.model_catalog = catalog;
+    }
+
+    pub fn set_harness_capabilities(
+        &mut self,
+        harness_name: impl Into<String>,
+        capabilities: Vec<(String, bool)>,
+    ) {
+        self.harness_name = harness_name.into();
+        self.harness_capabilities = capabilities;
+    }
+
+    pub fn parse_session_config_options(&self) -> Vec<ConfigOptionRow> {
+        parse_config_option_rows(&self.session_config_options)
+    }
+
+    pub fn set_session_config_options(&mut self, options: serde_json::Value) {
+        self.session_config_options = options;
+    }
+
+    pub fn apply_config_option_selection(&mut self, config_id: &str, value: &str) {
+        fn update(opts: &mut serde_json::Value, config_id: &str, value: &str) -> bool {
+            match opts {
+                serde_json::Value::Array(items) => {
+                    let mut changed = false;
+                    for item in items {
+                        changed |= update(item, config_id, value);
+                    }
+                    changed
+                }
+                serde_json::Value::Object(map) => {
+                    let id = map
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| map.get("configId").and_then(|v| v.as_str()))
+                        .or_else(|| map.get("name").and_then(|v| v.as_str()));
+                    let mut changed = false;
+                    if id == Some(config_id) {
+                        if map.contains_key("currentValue") {
+                            map.insert(
+                                "currentValue".to_string(),
+                                serde_json::Value::String(value.to_string()),
+                            );
+                            changed = true;
+                        } else if map.contains_key("value") {
+                            map.insert(
+                                "value".to_string(),
+                                serde_json::Value::String(value.to_string()),
+                            );
+                            changed = true;
+                        } else {
+                            map.insert(
+                                "currentValue".to_string(),
+                                serde_json::Value::String(value.to_string()),
+                            );
+                            changed = true;
+                        }
+                    }
+                    for (k, v) in map.iter_mut() {
+                        if k == "configOptions" || k == "options" || k == "items" {
+                            changed |= update(v, config_id, value);
+                        }
+                    }
+                    changed
+                }
+                _ => false,
+            }
+        }
+        let _ = update(&mut self.session_config_options, config_id, value);
     }
 
     fn visible_indices(&self) -> Vec<usize> {
@@ -3619,6 +3821,210 @@ impl SettingsModal {
                         )
                     }),
             );
+        }
+
+        let query = self.search_query.to_lowercase();
+        let show_caps = !self.harness_capabilities.is_empty()
+            && (query.contains("capab")
+                || query.contains("harness")
+                || query.contains("support")
+                || query.contains("matrix"));
+        let config_rows = self.parse_session_config_options();
+        let show_config = !self.session_config_options.is_null()
+            && (self.active_section == SettingsSection::Model
+                || query.contains("config")
+                || query.contains("model")
+                || query.contains("option")
+                || query.contains("acp"));
+        if show_caps {
+            let supported = self
+                .harness_capabilities
+                .iter()
+                .filter(|(_, on)| *on)
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let unsupported = self
+                .harness_capabilities
+                .iter()
+                .filter(|(_, on)| !*on)
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let title = if self.harness_name.is_empty() {
+                "Active harness capabilities".to_string()
+            } else {
+                format!("Active harness capabilities — {}", self.harness_name)
+            };
+            content = content.child(
+                div()
+                    .w_full()
+                    .px(theme.space(10.0))
+                    .py(theme.space(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(2.0))
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.sage_fg())
+                            .child(format!("Supported: {supported}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(format!("Not supported: {unsupported}")),
+                    ),
+            );
+        }
+
+        if show_config {
+            let mut section = div()
+                .w_full()
+                .px(theme.space(10.0))
+                .py(theme.space(8.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .bg(theme.mockup_dock)
+                .border_1()
+                .border_color(theme.mockup_border)
+                .flex()
+                .flex_col()
+                .gap(theme.space(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme.space(2.0))
+                        .child(
+                            div()
+                                .text_size(theme.font(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.mockup_text)
+                                .child("Session config options (ACP)"),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.font(11.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child("Select a value to apply it to the active session."),
+                        ),
+                );
+
+            if config_rows.is_empty() {
+                let pretty = serde_json::to_string_pretty(&self.session_config_options)
+                    .unwrap_or_else(|_| self.session_config_options.to_string());
+                section = section.child(
+                    div()
+                        .text_size(theme.font(11.0))
+                        .font_family(theme.font_mono()[0].clone())
+                        .text_color(theme.mockup_text_dim)
+                        .child(pretty),
+                );
+            } else {
+                for row in &config_rows {
+                    let mut choices_row = div().flex().flex_wrap().gap(theme.space(6.0));
+                    if row.choices.is_empty() {
+                        choices_row = choices_row.child(
+                            div()
+                                .text_size(theme.font(11.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child(format!(
+                                    "Current: {}",
+                                    if row.current.is_empty() {
+                                        "(unset)"
+                                    } else {
+                                        &row.current
+                                    }
+                                )),
+                        );
+                    } else {
+                        for choice in &row.choices {
+                            let selected = choice.value == row.current;
+                            let config_id = row.id.clone();
+                            let value = choice.value.clone();
+                            let handler = settings_click_handler(
+                                &on_action,
+                                SettingsInteraction::SetConfigOption(config_id, value),
+                            );
+                            let selector = format!(
+                                "config_opt_{}_{}",
+                                row.id.replace(['.', ':', '/', ' '], "_"),
+                                choice.value.replace(['.', ':', '/', ' '], "_")
+                            );
+                            let debug_selector = selector.clone();
+                            choices_row = choices_row.child(
+                                div()
+                                    .id(gpui::SharedString::from(selector))
+                                    .debug_selector(move || debug_selector.clone())
+                                    .px(theme.space(8.0))
+                                    .py(theme.space(4.0))
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        theme.sage_fg()
+                                    } else {
+                                        theme.mockup_border
+                                    })
+                                    .bg(if selected {
+                                        theme.mockup_pill
+                                    } else {
+                                        theme.transparent()
+                                    })
+                                    .text_size(theme.font(11.0))
+                                    .text_color(if selected {
+                                        theme.mockup_text_bright
+                                    } else {
+                                        theme.mockup_text
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.mockup_row_hover))
+                                    .on_click(move |event, window, cx| handler(event, window, cx))
+                                    .child(choice.label.clone()),
+                            );
+                        }
+                    }
+                    section = section.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(theme.space(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(theme.space(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(theme.font(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.mockup_text)
+                                            .child(row.label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(theme.font(11.0))
+                                            .text_color(theme.mockup_text_dim)
+                                            .child(format!("id: {}", row.id)),
+                                    ),
+                            )
+                            .child(choices_row),
+                    );
+                }
+            }
+            content = content.child(section);
         }
 
         if !self.active_section.is_local()

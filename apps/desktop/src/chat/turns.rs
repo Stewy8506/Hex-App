@@ -219,6 +219,13 @@ impl ChatView {
                     .add_system_notice(format!("Switched to {} mode.", mode.label()));
                 cx.notify();
             }
+            SlashDispatch::SetConfigOption { config_id, value } => {
+                self.set_active_session_config_option(config_id, value, cx);
+            }
+            SlashDispatch::InvalidConfigOption(message) => {
+                self.shell.feed.add_system_notice(message);
+                cx.notify();
+            }
             SlashDispatch::InvalidMode(mode) => {
                 self.shell.feed.add_system_notice(format!(
                     "Unknown mode \"{mode}\". Choose /plan, /agent, /code, or /chat."
@@ -227,6 +234,161 @@ impl ChatView {
             }
         }
         true
+    }
+
+    fn set_active_session_config_option(
+        &mut self,
+        config_id: String,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_id) = self.shell.active_session_id.clone() else {
+            self.shell
+                .feed
+                .add_system_notice("Start a session before setting ACP config options.");
+            cx.notify();
+            return;
+        };
+        let adapter = self.harness.adapter_for_session(&session_id);
+        let target =
+            hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
+        let parsed = serde_json::from_str::<serde_json::Value>(&value)
+            .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+        let rt = self.rt.clone();
+        self.shell
+            .feed
+            .add_system_notice(format!("Setting ACP config option `{config_id}`..."));
+        cx.notify();
+        let config_id_for_task = config_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move {
+                    adapter
+                        .set_config_option(&target, &config_id_for_task, parsed)
+                        .await
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(Ok(_)) => view
+                        .shell
+                        .feed
+                        .add_system_notice(format!("ACP config option `{config_id}` updated.")),
+                    Ok(Err(err)) => view.shell.feed.add_system_notice(format!(
+                        "ACP config option `{config_id}` failed: {err}"
+                    )),
+                    Err(err) => view.shell.feed.add_system_notice(format!(
+                        "ACP config option `{config_id}` task aborted: {err}"
+                    )),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn execute_set_config_option(
+        &mut self,
+        config_id: String,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_id) = self.shell.active_session_id.clone() else {
+            self.shell
+                .feed
+                .add_system_notice("Start a session before setting ACP config options.");
+            cx.notify();
+            return;
+        };
+        // Optimistically reflect selection in stored session config options.
+        if let Some(opts) = self.session_config_options.get_mut(&session_id) {
+            // best-effort local patch
+            fn patch(v: &mut serde_json::Value, config_id: &str, value: &str) -> bool {
+                match v {
+                    serde_json::Value::Array(items) => {
+                        let mut changed = false;
+                        for item in items {
+                            changed |= patch(item, config_id, value);
+                        }
+                        changed
+                    }
+                    serde_json::Value::Object(map) => {
+                        let id = map
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| map.get("configId").and_then(|v| v.as_str()))
+                            .or_else(|| map.get("name").and_then(|v| v.as_str()));
+                        let mut changed = false;
+                        if id == Some(config_id) {
+                            let val = serde_json::Value::String(value.to_string());
+                            if map.contains_key("currentValue") {
+                                map.insert("currentValue".into(), val);
+                                changed = true;
+                            } else {
+                                map.insert("value".into(), val);
+                                changed = true;
+                            }
+                        }
+                        for k in ["configOptions", "config_options", "options", "items"] {
+                            if let Some(inner) = map.get_mut(k) {
+                                changed |= patch(inner, config_id, value);
+                            }
+                        }
+                        changed
+                    }
+                    _ => false,
+                }
+            }
+            let _ = patch(opts, &config_id, &value);
+        }
+        let adapter = self.harness.adapter_for_session(&session_id);
+        let target =
+            hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
+        let parsed = serde_json::from_str::<serde_json::Value>(&value)
+            .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+        let rt = self.rt.clone();
+        let config_id_for_task = config_id.clone();
+        let session_id_for_task = session_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move {
+                    adapter
+                        .set_config_option(&target, &config_id_for_task, parsed)
+                        .await
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(Ok(resp)) => {
+                        // If adapter/harness didn't emit event, store returned options when present.
+                        if let Some(options) = resp
+                            .get("configOptions")
+                            .cloned()
+                            .or_else(|| resp.get("options").cloned())
+                        {
+                            view.session_config_options
+                                .insert(session_id_for_task.clone(), options.clone());
+                            if let ActiveModal::Settings(modal) = &mut view.shell.active_modal {
+                                modal.set_session_config_options(options);
+                            }
+                        }
+                        view.shell
+                            .feed
+                            .add_system_notice(format!("ACP config option `{config_id}` updated."));
+                    }
+                    Ok(Err(err)) => view.shell.feed.add_system_notice(format!(
+                        "ACP config option `{config_id}` failed: {err}"
+                    )),
+                    Err(err) => view.shell.feed.add_system_notice(format!(
+                        "ACP config option `{config_id}` task aborted: {err}"
+                    )),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn submit_clarification_choice(&mut self, option: String, cx: &mut Context<Self>) {

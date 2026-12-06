@@ -51,3 +51,5 @@ pub use ui::{
     ToolApprovalResult, ToolCallCard, ToolStatus, UserMessageCard,
 };
 pub use window::WindowConfig;
+
+pub mod git_worktrees;

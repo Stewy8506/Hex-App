@@ -408,11 +408,20 @@ T3 Code is a much broader product and platform: desktop + web + mobile + server 
 - **Quality guardrails:** T3 enforces broad CI/type/lint/test workflows (29 workflows, many tests). Hex now has ratchet guards for unwrap/expect and mod.rs growth plus existing fmt/clippy/doc/test/deny CI gates; this is narrower but aligned with the "no regressions / main stays green" P1 goal.
 
 ### P2 (product leverage) — high-value desktop features
-- [ ] Git Changes panel (status/diff/stage/unstage/open file) with tests.
-- [ ] Worktree management for parallel agent sessions.
-- [ ] ACP `set_config_option` + richer model/config UI.
-- [ ] Harness capability matrix in settings (generated from adapter capabilities).
-- [ ] Perf fixtures for long transcripts / rapid streaming / big diffs.
+- [~] Git Changes panel (status/diff/stage/unstage/open file) with tests.
+  - Done: existing Review Changes modal now supports real git stage/unstage (`git_review::stage_paths`/`unstage_paths`) and open-selected-file action, plus modal affordance tests and git_review tests.
+  - Remaining: docked panel UX (current surface is modal) and richer hunk/stage selection.
+- [~] Worktree management for parallel agent sessions.
+  - Done: `apps/desktop/src/git_worktrees.rs` (list/create/remove/suggest path, porcelain parsing; 3 tests) + Worktrees modal (`apps/desktop/src/ui/modals/worktrees.rs`, 2 tests) wired via command palette (`Worktrees...`), modal render/key/text routing, and "Open" switches workspace (`switch_project`) so a new session can run in that worktree.
+  - Remaining: dedicated sidebar/workspace UX, create-from-existing-branch option, stronger dirty-worktree safety prompts, and per-worktree session affinity.
+- [~] ACP `set_config_option` + richer model/config UI.
+  - Done: `acp-client` `session/set_config_option` method; `hex-harness` adapter trait default + ACP adapter implementation; capability matrix now includes `Config options`; ACP adapter emits `ConfigOptions` event from session new/load and `set_config_option` responses; chat stores per-session config options; Settings modal shows session config options snapshot when searching `config/model/option/acp`; composer `/config <id>=<value>` slash command parses/dispatches and applies via `set_config_option` with system notices.
+  - Remaining: structured option list/select UI (not JSON/search-gated only), persist/reflect selected option state, and dynamic controls generated from advertised option schema.
+- [~] Harness capability matrix in settings (generated from adapter capabilities).
+  - Done: `HarnessCapabilities::matrix()` (tested), `SettingsModal` stores harness capability snapshot, `open_settings_modal` populates it from active adapter capabilities; settings search (`capab`/`harness`/`support`/`matrix`) renders the generated supported/unsupported matrix.
+  - Remaining: dedicated always-visible settings section placement once layout is stabilized.
+- [x] Perf fixtures for long transcripts / rapid streaming / big diffs.
+  - Added `apps/desktop/tests/fixtures/perf/{rapid_streaming.jsonl,big_diff.patch,long_transcript.json}` and `apps/desktop/tests/test_perf_fixtures.rs` (3 passing tests).
 
 ### P3 (strategic) — orchestration depth
 - [ ] Capability model v2 (grouped, granular turn/tool/subagent semantics).

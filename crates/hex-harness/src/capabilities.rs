@@ -56,6 +56,8 @@ pub struct HarnessCapabilities {
     pub review_mode: bool,
     /// The harness CLI reports its own login state.
     pub auth_status: bool,
+    /// Session config options can be read/updated (`session/set_config_option`).
+    pub config_options: bool,
 }
 
 impl Default for HarnessCapabilities {
@@ -84,6 +86,7 @@ impl Default for HarnessCapabilities {
             cloud: false,
             review_mode: false,
             auth_status: false,
+            config_options: false,
         }
     }
 }
@@ -114,7 +117,37 @@ impl HarnessCapabilities {
             cloud: true,
             review_mode: false,
             auth_status: true,
+            config_options: false,
         }
+    }
+
+    /// Human-readable capability matrix rows for UI surfaces.
+    pub fn matrix(&self) -> Vec<(String, bool)> {
+        vec![
+            ("Streaming text".to_string(), self.streaming_text),
+            ("Thoughts".to_string(), self.thoughts),
+            ("Tool cards".to_string(), self.tool_cards),
+            ("Diffs".to_string(), self.diffs),
+            ("Approvals".to_string(), self.approvals),
+            ("Approval lease".to_string(), self.approval_lease),
+            ("Modes".to_string(), self.modes),
+            ("Plan artifacts".to_string(), self.plan_artifacts),
+            ("Todos".to_string(), self.todos),
+            ("Clarification".to_string(), self.clarification),
+            ("Session list".to_string(), self.session_list),
+            ("Session resume".to_string(), self.session_resume),
+            ("Session fork".to_string(), self.session_fork),
+            ("Model listing".to_string(), self.model_listing),
+            ("Model switching".to_string(), self.model_switching),
+            ("Attachments".to_string(), self.attachments),
+            ("Teams".to_string(), self.teams),
+            ("Extensions".to_string(), self.extensions),
+            ("Vault".to_string(), self.vault),
+            ("Cloud".to_string(), self.cloud),
+            ("Review mode".to_string(), self.review_mode),
+            ("Auth status".to_string(), self.auth_status),
+            ("Config options".to_string(), self.config_options),
+        ]
     }
 
     /// A spec-pure ACP agent: everything is advertised by the agent itself, so
@@ -150,6 +183,7 @@ impl HarnessCapabilities {
             cloud: false,
             review_mode: false,
             auth_status: false,
+            config_options: false,
         }
     }
 
@@ -179,6 +213,7 @@ impl HarnessCapabilities {
             cloud: false,
             review_mode: false,
             auth_status: false,
+            config_options: false,
         }
     }
 
@@ -292,5 +327,16 @@ mod tests {
                 && !caps.auth_status
         );
         assert!(!caps.teams);
+    }
+
+    #[test]
+    fn matrix_exposes_all_capabilities() {
+        let rows = HarnessCapabilities::hex().matrix();
+        assert!(rows
+            .iter()
+            .any(|(name, on)| name == "Streaming text" && *on));
+        assert!(rows.iter().any(|(name, on)| name == "Teams" && *on));
+        assert!(rows.iter().any(|(name, on)| name == "Review mode" && !*on));
+        assert_eq!(rows.len(), 23);
     }
 }

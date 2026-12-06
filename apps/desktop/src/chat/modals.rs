@@ -202,6 +202,7 @@ impl ChatView {
             PaletteAction::OpenExtensions => self.open_extensions(cx),
             PaletteAction::ReviewChanges => self.open_changes_modal(cx),
             PaletteAction::OpenCheckpoints => self.open_checkpoints_modal(cx),
+            PaletteAction::OpenWorktrees => self.open_worktrees_modal(cx),
             PaletteAction::OpenQuickAsk => self.open_quick_ask_modal(cx),
             PaletteAction::OpenProcesses => self.open_processes_modal(cx),
             PaletteAction::OpenSetting(key) => self.open_setting(key, cx),
@@ -1673,6 +1674,36 @@ impl ChatView {
                     CheckpointsKey::Ignored => false,
                 }
             }
+            ActiveModal::Worktrees(modal) => {
+                let busy = modal.busy;
+                let outcome = modal.handle_key(key);
+                match outcome {
+                    crate::ui::modals::WorktreesKey::Dismiss => {
+                        if !busy {
+                            self.shell.dismiss_modal();
+                        } else {
+                            self.show_toast("Busy — wait for the worktree operation to finish", cx);
+                        }
+                        cx.notify();
+                        true
+                    }
+                    crate::ui::modals::WorktreesKey::Activate => {
+                        if let ActiveModal::Worktrees(m) = &self.shell.active_modal {
+                            if m.can_create() {
+                                self.create_worktree_from_modal(cx);
+                                return true;
+                            }
+                        }
+                        self.open_selected_worktree(cx);
+                        true
+                    }
+                    crate::ui::modals::WorktreesKey::SelectionChanged => {
+                        cx.notify();
+                        true
+                    }
+                    crate::ui::modals::WorktreesKey::Ignored => false,
+                }
+            }
             ActiveModal::Palette(palette) => {
                 if key == "escape" {
                     self.shell.dismiss_modal();
@@ -2054,6 +2085,10 @@ impl ChatView {
                         self.execute_provider_credential_delete(provider, cx);
                         return true;
                     }
+                    Some(SettingsAction::SetConfigOption(config_id, value)) => {
+                        self.execute_set_config_option(config_id, value, cx);
+                        return true;
+                    }
                     None => {}
                 }
                 // Consume navigation keys so they never reach the composer.
@@ -2231,6 +2266,217 @@ impl ChatView {
                         if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
                             modal.busy = false;
                             modal.error = Some(format!("git task aborted: {err}"));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn open_worktrees_modal(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
+            self.shell
+                .feed
+                .add_system_notice("Open a project before managing worktrees.");
+            cx.notify();
+            return;
+        }
+        let current = self.workspace.to_string_lossy().to_string();
+        self.shell
+            .open_worktrees(crate::ui::modals::WorktreesModal::loading(current));
+        self.reload_worktrees(cx);
+    }
+
+    pub(super) fn reload_worktrees(&mut self, cx: &mut Context<Self>) {
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || crate::git_worktrees::list_worktrees(&ws))
+                .await;
+            this.update(cx, |view, cx| {
+                if !matches!(view.shell.active_modal, ActiveModal::Worktrees(_)) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(worktrees)) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.set_worktrees(worktrees);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(err));
+                        }
+                    }
+                    Err(err) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(format!("git task aborted: {err}")));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn execute_worktrees_interaction(
+        &mut self,
+        interaction: crate::ui::modals::WorktreesInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::modals::WorktreesInteraction;
+        match interaction {
+            WorktreesInteraction::Select(index) => {
+                if let ActiveModal::Worktrees(modal) = &mut self.shell.active_modal {
+                    modal.selected = index.min(modal.worktrees.len().saturating_sub(1));
+                }
+                cx.notify();
+            }
+            WorktreesInteraction::Create => self.create_worktree_from_modal(cx),
+            WorktreesInteraction::OpenSelected => self.open_selected_worktree(cx),
+            WorktreesInteraction::RemoveSelected => self.remove_selected_worktree(cx),
+            WorktreesInteraction::Close => {
+                if matches!(&self.shell.active_modal, ActiveModal::Worktrees(m) if m.busy) {
+                    return;
+                }
+                self.shell.dismiss_modal();
+                cx.notify();
+            }
+        }
+    }
+
+    fn create_worktree_from_modal(&mut self, cx: &mut Context<Self>) {
+        let (branch, ok) = match &self.shell.active_modal {
+            ActiveModal::Worktrees(modal) => {
+                (modal.branch_name.trim().to_string(), modal.can_create())
+            }
+            _ => return,
+        };
+        if !ok {
+            return;
+        }
+        if let ActiveModal::Worktrees(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.error = None;
+            modal.status = None;
+        }
+        cx.notify();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let branch_for_path = branch.clone();
+            let res = rt
+                .spawn_blocking(move || {
+                    let path =
+                        crate::git_worktrees::suggested_worktree_path(&ws, &branch_for_path)?;
+                    let created = crate::git_worktrees::create_worktree(&ws, &path, &branch)?;
+                    Ok::<_, String>(created)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if !matches!(view.shell.active_modal, ActiveModal::Worktrees(_)) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(created)) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.status = Some(format!(
+                                "Created worktree {} at {}",
+                                created.display_branch(),
+                                created.path
+                            ));
+                            modal.branch_name.clear();
+                            modal.cursor = 0;
+                            modal.anchor = 0;
+                        }
+                        view.reload_worktrees(cx);
+                    }
+                    Ok(Err(err)) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(err));
+                        }
+                    }
+                    Err(err) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(format!("git task aborted: {err}")));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_selected_worktree(&mut self, cx: &mut Context<Self>) {
+        let path = match &self.shell.active_modal {
+            ActiveModal::Worktrees(modal) => modal.selected_worktree().map(|wt| wt.path.clone()),
+            _ => None,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        self.shell.dismiss_modal();
+        self.switch_project(path, cx);
+    }
+
+    fn remove_selected_worktree(&mut self, cx: &mut Context<Self>) {
+        let (path, ok) = match &self.shell.active_modal {
+            ActiveModal::Worktrees(modal) => (
+                modal.selected_worktree().map(|wt| wt.path.clone()),
+                modal.can_remove_selected(),
+            ),
+            _ => return,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        if !ok {
+            return;
+        }
+        if let ActiveModal::Worktrees(modal) = &mut self.shell.active_modal {
+            modal.busy = true;
+            modal.error = None;
+            modal.status = None;
+        }
+        cx.notify();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let path_buf = std::path::PathBuf::from(&path);
+            let res = rt
+                .spawn_blocking(move || {
+                    crate::git_worktrees::remove_worktree(&ws, &path_buf, false)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if !matches!(view.shell.active_modal, ActiveModal::Worktrees(_)) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(())) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.status = Some(format!("Removed worktree {path}"));
+                        }
+                        view.reload_worktrees(cx);
+                    }
+                    Ok(Err(err)) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(err));
+                        }
+                    }
+                    Err(err) => {
+                        if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
+                            modal.set_error(Some(format!("git task aborted: {err}")));
                         }
                     }
                 }
