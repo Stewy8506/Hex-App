@@ -56,11 +56,6 @@ jobs:
           test ! -f apps/desktop/assets/.DS_Store
           ! git grep -nE '(ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)'
 
-      - name: Cargo deny check
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check advisories licenses sources
-
   check-linux:
     name: Cross-platform check (Linux)
     runs-on: ubuntu-latest
@@ -75,6 +70,10 @@ jobs:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --locked
+      - name: Cargo deny check
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses sources
 
   check-windows:
     name: Cross-platform check (Windows)
