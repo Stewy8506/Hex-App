@@ -2363,12 +2363,9 @@ impl SidebarView {
                             .child("current"),
                     );
                 } else if let Some(on_select) = on_select {
-                    row = row
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.mockup_row_hover))
-                        .on_click(move |event, window, cx| {
-                            on_select(path.clone(), event, window, cx)
-                        });
+                    row = row.cursor_pointer().on_click(move |event, window, cx| {
+                        on_select(path.clone(), event, window, cx)
+                    });
                 }
                 block = block.child(row);
             }

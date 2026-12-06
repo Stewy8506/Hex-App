@@ -6252,6 +6252,82 @@ async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn test_review_changes_pin_and_collapse_controls(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        output
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Hex Test"]);
+    git(&["config", "user.email", "hex@test.local"]);
+    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
+
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+
+    vc.dispatch_action(ReviewChanges);
+    pump_until(vc, &view, "changes modal loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Changes(modal) if !modal.loading && modal.entries.len() == 1
+        )
+    });
+    finish_motion(vc, &view);
+
+    // Collapse keeps the dock mounted but hides the body/footer.
+    click_debug_element(vc, "changes_toggle_collapse");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |view| matches!(
+        &view.shell.active_modal,
+        ActiveModal::Changes(modal) if modal.collapsed
+    )));
+
+    click_debug_element(vc, "changes_toggle_collapse");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |view| matches!(
+        &view.shell.active_modal,
+        ActiveModal::Changes(modal) if !modal.collapsed
+    )));
+
+    // Pinned: Escape collapses instead of closing the panel.
+    click_debug_element(vc, "changes_toggle_pin");
+    finish_motion(vc, &view);
+    vc.simulate_keystrokes("escape");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |view| matches!(
+        &view.shell.active_modal,
+        ActiveModal::Changes(modal) if modal.pinned && modal.collapsed
+    )));
+
+    // Unpinned: Escape closes it.
+    click_debug_element(vc, "changes_toggle_pin");
+    finish_motion(vc, &view);
+    vc.simulate_keystrokes("escape");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |view| matches!(
+        view.shell.active_modal,
+        ActiveModal::None
+    )));
+}
+
+#[gpui::test]
 async fn test_checkpoints_capture_and_restore_working_tree(cx: &mut TestAppContext) {
     cx.update(|cx| {
         init_app(cx);

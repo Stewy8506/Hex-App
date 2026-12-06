@@ -1090,39 +1090,48 @@ impl ModelPickerModal {
             let mut choices = div().flex().flex_wrap().gap(theme.space(SpaceTokens::XS));
             for value in Self::config_values(row) {
                 let active = value == row.current;
+                let choice = row.choices.iter().find(|choice| choice.value == value);
                 let label = if row.kind == ConfigOptionKind::Boolean {
                     if value == "true" { "On" } else { "Off" }.to_string()
                 } else {
-                    row.choices
-                        .iter()
-                        .find(|choice| choice.value == value)
+                    choice
                         .map(|choice| choice.label.clone())
                         .unwrap_or_else(|| value.clone())
                 };
-                choices = choices.child(
-                    div()
-                        .px(theme.space(SpaceTokens::SM))
-                        .py(theme.space(SpaceTokens::XS))
-                        .rounded(px(crate::theme::RadiusTokens::CHIP))
-                        .border_1()
-                        .border_color(if active {
-                            theme.sage_fg()
-                        } else {
-                            theme.mockup_border
-                        })
-                        .bg(if active {
-                            theme.mockup_pill
-                        } else {
-                            theme.transparent()
-                        })
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(if active {
-                            theme.mockup_text_bright
-                        } else {
-                            theme.mockup_text
-                        })
-                        .child(label),
+                let selector = format!(
+                    "config_pick_{}_{}",
+                    row.id.replace(['.', ':', '/', ' '], "_"),
+                    value.replace(['.', ':', '/', ' '], "_")
                 );
+                let debug_selector = selector.clone();
+                let mut chip = div()
+                    .id(gpui::SharedString::from(selector))
+                    .debug_selector(move || debug_selector.clone())
+                    .px(theme.space(SpaceTokens::SM))
+                    .py(theme.space(SpaceTokens::XS))
+                    .rounded(px(crate::theme::RadiusTokens::CHIP))
+                    .border_1()
+                    .border_color(if active {
+                        theme.sage_fg()
+                    } else {
+                        theme.mockup_border
+                    })
+                    .bg(if active {
+                        theme.mockup_pill
+                    } else {
+                        theme.transparent()
+                    })
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .text_color(if active {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text
+                    })
+                    .child(label);
+                if let Some(description) = choice.and_then(|choice| choice.description.clone()) {
+                    chip = chip.tooltip(crate::ui::pill::text_tooltip(description));
+                }
+                choices = choices.child(chip);
             }
             card = card.child(
                 div()
@@ -1153,8 +1162,36 @@ impl ModelPickerModal {
                                     .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                     .text_color(theme.mockup_text_dim)
                                     .child(format!("id: {}", row.id)),
-                            ),
+                            )
+                            .when(row.role.is_some(), |line| {
+                                line.child(
+                                    div()
+                                        .px(theme.space(SpaceTokens::SM))
+                                        .py(theme.space(SpaceTokens::XS))
+                                        .rounded(px(crate::theme::RadiusTokens::CHIP))
+                                        .bg(theme.mockup_pill)
+                                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                                        .text_color(theme.accent_blue())
+                                        .child(match row.role {
+                                            Some(crate::ui::modals::settings::ConfigOptionRole::Reasoning) => {
+                                                "reasoning"
+                                            }
+                                            Some(crate::ui::modals::settings::ConfigOptionRole::Mode) => {
+                                                "mode"
+                                            }
+                                            None => "",
+                                        }),
+                                )
+                            }),
                     )
+                    .when(row.description.is_some(), |card| {
+                        card.child(
+                            div()
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                                .text_color(theme.mockup_text_dim)
+                                .child(row.description.clone().unwrap_or_default()),
+                        )
+                    })
                     .child(choices),
             );
         }

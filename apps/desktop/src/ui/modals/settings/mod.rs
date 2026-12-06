@@ -3838,35 +3838,42 @@ impl SettingsModal {
                             value.replace(['.', ':', '/', ' '], "_")
                         );
                         let debug_selector = selector.clone();
-                        choices_row = choices_row.child(
-                            div()
-                                .id(gpui::SharedString::from(selector))
-                                .debug_selector(move || debug_selector.clone())
-                                .px(theme.space(SpaceTokens::MD))
-                                .py(theme.space(SpaceTokens::XS))
-                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                                .border_1()
-                                .border_color(if selected {
-                                    theme.sage_fg()
-                                } else {
-                                    theme.mockup_border
-                                })
-                                .bg(if selected {
-                                    theme.mockup_pill
-                                } else {
-                                    theme.transparent()
-                                })
-                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                .text_color(if selected {
-                                    theme.mockup_text_bright
-                                } else {
-                                    theme.mockup_text
-                                })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.mockup_row_hover))
-                                .on_click(move |event, window, cx| handler(event, window, cx))
-                                .child(label),
-                        );
+                        let description = row
+                            .choices
+                            .iter()
+                            .find(|choice| choice.value == value)
+                            .and_then(|choice| choice.description.clone());
+                        let mut chip = div()
+                            .id(gpui::SharedString::from(selector))
+                            .debug_selector(move || debug_selector.clone())
+                            .px(theme.space(SpaceTokens::MD))
+                            .py(theme.space(SpaceTokens::XS))
+                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                            .border_1()
+                            .border_color(if selected {
+                                theme.sage_fg()
+                            } else {
+                                theme.mockup_border
+                            })
+                            .bg(if selected {
+                                theme.mockup_pill
+                            } else {
+                                theme.transparent()
+                            })
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                            .text_color(if selected {
+                                theme.mockup_text_bright
+                            } else {
+                                theme.mockup_text
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.mockup_row_hover))
+                            .on_click(move |event, window, cx| handler(event, window, cx))
+                            .child(label);
+                        if let Some(description) = description {
+                            chip = chip.tooltip(crate::ui::pill::text_tooltip(description));
+                        }
+                        choices_row = choices_row.child(chip);
                     }
                     section = section.child(
                         div()
@@ -3891,7 +3898,25 @@ impl SettingsModal {
                                             .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                             .text_color(theme.mockup_text_dim)
                                             .child(format!("id: {}", row.id)),
-                                    ),
+                                    )
+                                    .when(row.role.is_some(), |line| {
+                                        line.child(
+                                            div()
+                                                .px(theme.space(SpaceTokens::SM))
+                                                .py(theme.space(SpaceTokens::XS))
+                                                .rounded(px(crate::theme::RadiusTokens::CHIP))
+                                                .bg(theme.mockup_pill)
+                                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                                                .text_color(theme.accent_blue())
+                                                .child(match row.role {
+                                                    Some(ConfigOptionRole::Reasoning) => {
+                                                        "reasoning"
+                                                    }
+                                                    Some(ConfigOptionRole::Mode) => "mode",
+                                                    None => "",
+                                                }),
+                                        )
+                                    }),
                             )
                             .when(row.description.is_some(), |card| {
                                 card.child(

@@ -2338,6 +2338,131 @@ fn model_choice_routes_through_acp_model_config_option(cx: &mut gpui::TestAppCon
     });
 }
 
+#[gpui::test]
+fn worktrees_modal_lists_branches_and_creates_a_worktree(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Hex Test"]);
+    git(&["config", "user.email", "hex@test.local"]);
+    std::fs::write(repo.path().join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|_window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.open_worktrees_modal(cx);
+        });
+    });
+    let mut loaded = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        loaded = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                matches!(&chat.shell.active_modal, ActiveModal::Worktrees(modal) if !modal.loading)
+            })
+        });
+        if loaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(loaded, "worktrees should load");
+    vc.update(|_window, app| {
+        view.update(app, |chat, _cx| match &chat.shell.active_modal {
+            ActiveModal::Worktrees(modal) => {
+                assert!(
+                    modal.worktrees.iter().any(|worktree| worktree
+                        .is_current(&repo.path().canonicalize().unwrap())
+                        || worktree.is_current(repo.path())),
+                    "current worktree should be listed: {:?}",
+                    modal.worktrees
+                );
+            }
+            other => panic!("expected worktrees modal, got {other:?}"),
+        });
+    });
+
+    // Existing-branch mode loads local branches for the picker.
+    vc.update(|_window, app| {
+        view.update(app, |chat, cx| {
+            chat.execute_worktrees_interaction(
+                crate::ui::modals::WorktreesInteraction::ToggleCreateMode,
+                cx,
+            );
+        });
+    });
+    let mut branches_loaded = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        branches_loaded = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                matches!(&chat.shell.active_modal,
+                    ActiveModal::Worktrees(modal) if !modal.branch_options.is_empty())
+            })
+        });
+        if branches_loaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(branches_loaded, "local branches should load");
+
+    vc.update(|_window, app| {
+        view.update(app, |chat, cx| {
+            // Back to new-branch mode so the create is not constrained to an
+            // existing branch.
+            chat.execute_worktrees_interaction(
+                crate::ui::modals::WorktreesInteraction::ToggleCreateMode,
+                cx,
+            );
+            chat.execute_worktrees_interaction(
+                crate::ui::modals::WorktreesInteraction::PickBranch("e2e-worktree".to_string()),
+                cx,
+            );
+            chat.execute_worktrees_interaction(crate::ui::modals::WorktreesInteraction::Create, cx);
+        });
+    });
+    let mut created = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        created = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                matches!(&chat.shell.active_modal,
+                    ActiveModal::Worktrees(modal)
+                        if modal.worktrees.iter().any(|worktree| worktree.branch == "e2e-worktree"))
+            })
+        });
+        if created {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(created, "created worktree should be listed");
+}
+
 #[test]
 fn workspace_affinity_keys_are_canonical() {
     let dir = tempfile::tempdir().unwrap();

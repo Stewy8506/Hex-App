@@ -10380,6 +10380,8 @@ impl ChatView {
         self.sync_modal_motion(window, cx);
 
         let mut modals = self.outgoing_modals.clone();
+        // Docked Changes is rendered in the main layout, never as an overlay.
+        modals.retain(|(_, modal)| !matches!(modal, ActiveModal::Changes(_)));
         if let Some(active) = self.rendered_modal.clone() {
             if !matches!(active.1, ActiveModal::Changes(_)) {
                 modals.push(active);
