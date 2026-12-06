@@ -396,7 +396,7 @@ pub fn text_field(
                     theme.mockup_border
                 })
                 .when(focused, |this| this.shadow_sm())
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(13.0))
                 .cursor_pointer()
                 .child(input_content(

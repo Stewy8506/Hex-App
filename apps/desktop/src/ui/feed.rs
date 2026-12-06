@@ -250,7 +250,7 @@ impl ApprovalCard {
                     )
                     .child(
                         div()
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(crate::ui::tool_card::TOOL_NAME_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
@@ -279,7 +279,7 @@ impl ApprovalCard {
                     .min_w_0()
                     .max_h(px(140.0))
                     .scroll_y(&format!("approval_{}_summary_scroll", self.approval_id))
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(crate::ui::tool_card::TOOL_BODY_SIZE))
                     .line_height(px(crate::ui::tool_card::TOOL_BODY_LINE_HEIGHT))
                     .px(theme.space(16.0))
@@ -798,14 +798,14 @@ impl MessageFeed {
         } else if self.is_connecting {
             let spinner_el: AnyElement = if motion::MotionSystem::is_reduced(cx) {
                 div()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                     .text_color(theme.accent_blue())
                     .child(motion::spinner_frame(Duration::ZERO).to_string())
                     .into_any_element()
             } else {
                 div()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                     .text_color(theme.accent_blue())
                     .with_animation(
@@ -1076,7 +1076,7 @@ impl MessageFeed {
                         .gap(theme.space(10.0))
                         .child(
                             div()
-                                .font_family(theme.font_mono()[0].clone())
+                                .font_family(theme.font_sans()[0].clone())
                                 .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                                 .text_color(theme.accent_blue())
                                 .child(motion::spinner_frame(Duration::ZERO).to_string()),

@@ -622,7 +622,7 @@ impl ToolCallCard {
         match self.status {
             ToolStatus::Running => {
                 let spinner = div()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                     .text_color(theme.accent_blue());
                 if reduced {
@@ -674,7 +674,7 @@ impl ToolCallCard {
                     .child(icon_svg(icon, 14.0).text_color(theme.mockup_text_muted))
                     .child(
                         div()
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(TOOL_NAME_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.mockup_text)
@@ -886,7 +886,7 @@ impl ToolCallCard {
                 self.call_id,
                 if is_output { "output" } else { "input" }
             ))
-            .font_family(theme.font_mono()[0].clone())
+            .font_family(theme.font_sans()[0].clone())
             .text_size(theme.font(TOOL_BODY_SIZE))
             .line_height(px(TOOL_BODY_LINE_HEIGHT))
             .px(theme.space(TOOL_BLOCK_PADDING_X))

@@ -589,7 +589,7 @@ pub fn render_about_with_context(
                 .flex()
                 .flex_col()
                 .gap(theme.space(6.0))
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(12.0))
                 .text_color(theme.mockup_text_dim)
                 .child(format!(
@@ -609,7 +609,7 @@ pub fn render_about_with_context(
         .child(
             div()
                 .mt(theme.space(4.0))
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(11.5))
                 .text_color(theme.mockup_text_dim)
                 .child("Press Enter or Esc to close"),
@@ -826,7 +826,7 @@ pub fn render_shortcuts_modal(
                             .bg(theme.mockup_pill)
                             .border_1()
                             .border_color(theme.mockup_border_strong)
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(11.5))
                             .text_color(theme.mockup_text_bright)
                             .child(row.keys.clone()),

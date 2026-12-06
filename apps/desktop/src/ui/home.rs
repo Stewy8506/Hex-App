@@ -41,7 +41,7 @@ pub const CONTINUE_ROW_PADDING_Y: f32 = 7.0;
 pub const CONTINUE_ROW_GAP: f32 = 12.0;
 /// 7px leading dot slot (empty, or pulsing accent dot when running).
 pub const CONTINUE_DOT_SIZE: f32 = 7.0;
-/// Project column: Geist Mono 12.
+/// Project column: mono 12.
 pub const CONTINUE_PROJECT_SIZE: f32 = 12.0;
 /// Time column: 13px, w48 right-aligned so dates like "Nov 17" fit on one line.
 pub const CONTINUE_TIME_SIZE: f32 = 13.0;
@@ -67,7 +67,7 @@ fn render_agent_hero_lockup(agent_id: &str, agent_name: &str, theme: &HermesThem
     if lower_id.is_empty() || lower_id == "hex" {
         return div().flex().flex_col().items_center().child(
             div()
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(46.0))
                 .line_height(px(46.0))
                 .font_weight(MockupTypeScale::LOGO_WEIGHT)
@@ -344,7 +344,7 @@ pub fn render_continue_row(
         })
         .child(
             div()
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(CONTINUE_PROJECT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .min_w_0()

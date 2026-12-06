@@ -256,7 +256,6 @@ struct TextRunsStyleKey {
     inline_code_bg_bits: [u32; 4],
     accent_blue_bits: [u32; 4],
     sans_family: SharedString,
-    mono_family: SharedString,
 }
 
 struct TextRunsCacheEntry {
@@ -372,11 +371,6 @@ fn cached_text_runs(
         .first()
         .cloned()
         .unwrap_or_else(|| SharedString::from(".SystemFont"));
-    let mono_family = theme
-        .font_mono()
-        .first()
-        .cloned()
-        .unwrap_or_else(|| SharedString::from("Menlo"));
     let style = TextRunsStyleKey {
         default_bold,
         default_color_bits: rgba_bits(default_color),
@@ -384,7 +378,6 @@ fn cached_text_runs(
         inline_code_bg_bits: rgba_bits(theme.mockup_inline_code_bg),
         accent_blue_bits: rgba_bits(theme.accent_blue()),
         sans_family,
-        mono_family,
     };
     let hash = hash_str(raw);
 
@@ -429,12 +422,6 @@ fn build_text_runs(
         .first()
         .cloned()
         .unwrap_or_else(|| SharedString::from(".SystemFont"));
-    let mono_family = theme
-        .font_mono()
-        .first()
-        .cloned()
-        .unwrap_or_else(|| SharedString::from("Menlo"));
-
     let mut full_text = String::new();
     let mut runs = Vec::new();
     for token in tokens {
@@ -443,11 +430,7 @@ fn build_text_runs(
         }
         full_text.push_str(&token.text);
         let is_bold = default_bold || token.bold;
-        let mut font = if token.code {
-            gpui::font(mono_family.clone())
-        } else {
-            gpui::font(sans_family.clone())
-        };
+        let mut font = gpui::font(sans_family.clone());
         if is_bold {
             font.weight = FontWeight::BOLD;
         }
@@ -573,7 +556,7 @@ fn style_inline_node(
             .py(theme.space(1.0))
             .rounded(px(crate::theme::RadiusTokens::XS))
             .bg(theme.mockup_inline_code_bg)
-            .font_family(theme.font_mono()[0].clone())
+            .font_family(theme.font_sans()[0].clone())
             .text_size(theme.font(MockupTypeScale::INLINE_CODE_SIZE))
             .text_color(theme.mockup_text);
     }
@@ -1267,7 +1250,7 @@ fn render_code_block(
             let body = body
                 .px(theme.space(12.0))
                 .py(theme.space(10.0))
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_code()[0].clone())
                 .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
                 .text_color(theme.mockup_text_base)
@@ -1811,7 +1794,7 @@ impl UserMessageCard {
             for name in &self.attachments {
                 chips = chips.child(
                     div()
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .px(theme.space(8.0))
                         .py(theme.space(2.0))
@@ -2547,7 +2530,7 @@ impl AssistantMessageView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(11.0))
                 .text_color(theme.accent_blue());
             if reduced {
@@ -2629,7 +2612,7 @@ impl AssistantMessageView {
             row_line = row_line.child(
                 div()
                     .flex_none()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child(dur),
@@ -2832,7 +2815,7 @@ impl AssistantMessageView {
     /// the first frame static.
     fn render_streaming_spinner(&self, theme: &HermesTheme, reduced: bool) -> AnyElement {
         let spinner = div()
-            .font_family(theme.font_mono()[0].clone())
+            .font_family(theme.font_sans()[0].clone())
             .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
             .text_color(theme.accent_blue());
         if reduced {

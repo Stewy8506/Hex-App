@@ -11,16 +11,16 @@ use gpui::{App, Result};
 
 const APFEL_GROTEZK_REGULAR: &[u8] = include_bytes!("../assets/fonts/ApfelGrotezk-Regular.ttf");
 const APFEL_GROTEZK_BOLD: &[u8] = include_bytes!("../assets/fonts/ApfelGrotezk-Bold.ttf");
-const GEIST_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/GeistMono-Regular.ttf");
-const GEIST_MONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/GeistMono-Medium.ttf");
+const FRAGMENT_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/FragmentMono-Regular.ttf");
+const FRAGMENT_MONO_ITALIC: &[u8] = include_bytes!("../assets/fonts/FragmentMono-Italic.ttf");
 
 /// Registers the embedded brand fonts with the text system.
 pub fn load_embedded_fonts(cx: &App) -> Result<()> {
     cx.text_system().add_fonts(vec![
         Cow::Borrowed(APFEL_GROTEZK_REGULAR),
         Cow::Borrowed(APFEL_GROTEZK_BOLD),
-        Cow::Borrowed(GEIST_MONO_REGULAR),
-        Cow::Borrowed(GEIST_MONO_MEDIUM),
+        Cow::Borrowed(FRAGMENT_MONO_REGULAR),
+        Cow::Borrowed(FRAGMENT_MONO_ITALIC),
     ])
 }
 
@@ -29,8 +29,8 @@ pub fn embedded_font(name: &str) -> Option<&'static [u8]> {
     match name {
         "ApfelGrotezk-Regular.ttf" => Some(APFEL_GROTEZK_REGULAR),
         "ApfelGrotezk-Bold.ttf" => Some(APFEL_GROTEZK_BOLD),
-        "GeistMono-Regular.ttf" => Some(GEIST_MONO_REGULAR),
-        "GeistMono-Medium.ttf" => Some(GEIST_MONO_MEDIUM),
+        "FragmentMono-Regular.ttf" => Some(FRAGMENT_MONO_REGULAR),
+        "FragmentMono-Italic.ttf" => Some(FRAGMENT_MONO_ITALIC),
         _ => None,
     }
 }

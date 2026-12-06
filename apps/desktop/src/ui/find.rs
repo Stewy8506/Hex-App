@@ -350,7 +350,7 @@ impl ConversationFind {
                 div()
                     .flex_none()
                     .text_size(theme.font(11.0))
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_color(theme.mockup_text_dim)
                     .child(self.status()),
             )

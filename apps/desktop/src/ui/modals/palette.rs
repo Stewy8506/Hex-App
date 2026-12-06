@@ -773,7 +773,7 @@ fn render_palette_row(
                     .py_0p5()
                     .rounded(px(crate::theme::RadiusTokens::MICRO))
                     .bg(theme.mockup_border)
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(11.0))
                     .text_color(if selected {
                         theme.mockup_text_bright

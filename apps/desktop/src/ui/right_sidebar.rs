@@ -1035,7 +1035,7 @@ fn render_environment_section(
                     .flex_row()
                     .items_center()
                     .gap(theme.space(8.0))
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(12.0))
                     .child(
                         div()
@@ -1269,7 +1269,7 @@ fn render_processes_section(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(12.0))
                         .text_color(theme.mockup_text)
                         .child(SharedString::from(entry.command.clone())),
@@ -1454,7 +1454,7 @@ fn render_skills_tools_section(
             row = row.child(
                 div()
                     .flex_none()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(format!("×{}", entry.count)),

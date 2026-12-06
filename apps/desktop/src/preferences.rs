@@ -85,6 +85,8 @@ pub struct DesktopPreferences {
     pub changes_panel_width: Option<u32>,
     /// Optional user-resized workbench panel width in logical pixels.
     pub workbench_width: Option<u32>,
+    /// Render code surfaces in the mono stack (`false` uses the sans stack).
+    pub monospace_code: bool,
     /// Keep the docked Changes panel open when it would otherwise dismiss.
     pub changes_panel_pinned: bool,
     /// Show the docked Changes panel collapsed to its header.
@@ -164,6 +166,7 @@ impl Default for DesktopPreferences {
             right_sidebar_width: None,
             changes_panel_width: None,
             workbench_width: None,
+            monospace_code: true,
             changes_panel_pinned: false,
             changes_panel_collapsed: false,
             motion: MotionPreference::default(),

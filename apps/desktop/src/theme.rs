@@ -342,8 +342,8 @@ impl Default for TypographyTokens {
     fn default() -> Self {
         Self {
             font_mono: std::sync::Arc::from([
-                // Mockup (DesktopStart.dc.html) typography: Geist Mono first.
-                "Geist Mono".into(),
+                // Humanist mono that reads like a sans: Fragment Mono first.
+                "Fragment Mono".into(),
                 "JetBrains Mono".into(),
                 "SF Mono".into(),
                 "Menlo".into(),
@@ -402,6 +402,8 @@ pub struct HermesTheme {
     pub warning_amber: Rgba,
     /// Typography tokens.
     pub typography: TypographyTokens,
+    /// Render code surfaces in the mono stack (`false` uses the sans stack).
+    pub monospace_code: bool,
     // --- Mockup palette (docs/design/mockups-desktop) ---
     /// Window canvas (#141414).
     pub mockup_canvas: Rgba,
@@ -478,6 +480,7 @@ impl Default for HermesTheme {
             rose_fg: rgb(0xc98b8b),
             rose_bg: rgba(0xc98b8b1a),
             warning_amber: rgb(0xf59e0b),
+            monospace_code: true,
             mockup_canvas: rgb(0x141414),
             mockup_body: rgb(0x141414),
             mockup_sidebar: rgb(0x1c1c1c),
@@ -545,6 +548,12 @@ impl HermesTheme {
         theme.typography.caption_size = px((12.0 * s).round());
         preset.apply(&mut theme);
         theme
+    }
+
+    /// Chooses the code font stack (mono when enabled, sans otherwise).
+    pub fn with_monospace_code(mut self, enabled: bool) -> Self {
+        self.monospace_code = enabled;
+        self
     }
 
     pub fn with_extension_colors(
@@ -928,6 +937,16 @@ impl HermesTheme {
     #[inline]
     pub fn font_serif(&self) -> &[SharedString] {
         &self.typography.font_serif
+    }
+
+    /// Font stack for code surfaces, honoring the "Monospace code" setting.
+    #[inline]
+    pub fn font_code(&self) -> &[SharedString] {
+        if self.monospace_code {
+            &self.typography.font_mono
+        } else {
+            &self.typography.font_sans
+        }
     }
 
     #[inline]

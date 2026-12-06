@@ -417,11 +417,14 @@ pub fn open_chat_window_with_notice(
     preferences: DesktopPreferences,
     startup_notice: Option<String>,
 ) -> anyhow::Result<WindowHandle<ChatView>> {
-    cx.set_global(HermesTheme::configured_with_text_scale(
-        preferences.theme,
-        preferences.density,
-        preferences.text_size,
-    ));
+    cx.set_global(
+        HermesTheme::configured_with_text_scale(
+            preferences.theme,
+            preferences.density,
+            preferences.text_size,
+        )
+        .with_monospace_code(preferences.monospace_code),
+    );
     cx.set_global(motion::MotionSystem::with_policy(
         motion::MotionPolicy::new(preferences.motion.is_reduced(motion::reduced_motion())),
     ));

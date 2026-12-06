@@ -139,7 +139,7 @@ The scheduler runs only while at least one spring in a window is unsettled. Reta
 
 ### Fonts
 
-Apfel Grotezk and Geist Mono are embedded at compile time for consistent rendering. Font tests validate the embedded SFNT data and weight classes used by platform text systems.
+Apfel Grotezk and Fragment Mono are embedded at compile time for consistent rendering. Font tests validate the embedded SFNT data and weight classes used by platform text systems.
 
 ### Icons
 

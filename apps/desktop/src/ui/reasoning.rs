@@ -238,7 +238,7 @@ impl ThinkingDisclosure {
                 .border_color(theme.mockup_border_strong)
                 .px(theme.space(12.0))
                 .py(theme.space(10.0))
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(MockupTypeScale::INLINE_CODE_SIZE))
                 .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
                 .whitespace_normal()

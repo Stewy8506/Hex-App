@@ -1,6 +1,6 @@
 //! Brand-font embedding proof (parity plan P0.1).
 //!
-//! The mockups are set in Apfel Grotezk (400/700) and Geist Mono (400/500).
+//! The mockups are set in Apfel Grotezk (400/700) and Fragment Mono (400).
 //! GPUI's Windows text system (DirectWrite) only accepts TTF/OTF, so the
 //! woff2 sources are pre-converted to static TTFs and embedded in
 //! `fonts.rs`, then registered in `init_app`.
@@ -97,8 +97,8 @@ async fn test_embedded_brand_fonts_match_mockup_families(cx: &mut TestAppContext
     for (file, family, weight) in [
         ("ApfelGrotezk-Regular.ttf", "Apfel Grotezk", 400),
         ("ApfelGrotezk-Bold.ttf", "Apfel Grotezk", 700),
-        ("GeistMono-Regular.ttf", "Geist Mono", 400),
-        ("GeistMono-Medium.ttf", "Geist Mono", 500),
+        ("FragmentMono-Regular.ttf", "Fragment Mono", 400),
+        ("FragmentMono-Italic.ttf", "Fragment Mono", 400),
     ] {
         let bytes = hex_desktop::fonts::embedded_font(file)
             .unwrap_or_else(|| panic!("missing embedded font {file}"));

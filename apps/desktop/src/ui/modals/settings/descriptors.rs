@@ -299,7 +299,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -437,6 +437,15 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
         description: "Interface text scaling across navigation, chat, and controls.",
         kind: SettingKind::Choice {
             fallback: &["standard", "large", "extra_large"],
+        },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Appearance,
+        key: "desktop.appearance.monospace_code",
+        label: "Monospace code",
+        description: "Render code blocks and inline code in Fragment Mono. Turn off to use the interface sans font.",
+        kind: SettingKind::Choice {
+            fallback: &["enabled", "disabled"],
         },
     },
     SettingDescriptor {

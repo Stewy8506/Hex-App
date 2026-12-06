@@ -537,7 +537,7 @@ impl ChatView {
             chips_row = chips_row.child(
                 chip.child(
                     div()
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(px(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_muted)
                         .min_w_0()
@@ -1021,7 +1021,7 @@ impl ChatView {
                         }))
                         .child(
                             div()
-                                .font_family(theme.font_mono()[0].clone())
+                                .font_family(theme.font_sans()[0].clone())
                                 .text_size(px(13.0))
                                 .text_color(if is_selected {
                                     theme.accent_blue()

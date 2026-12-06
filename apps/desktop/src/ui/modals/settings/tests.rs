@@ -148,7 +148,7 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
         .into_iter()
         .filter(|id| id.available())
         .count();
-    assert_eq!(modal.fields.len(), 62 + keyboard_count);
+    assert_eq!(modal.fields.len(), 63 + keyboard_count);
     assert_eq!(SettingsSection::ALL.len(), 17);
     assert_eq!(modal.fields[2].key(), "model.localModelId");
     assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -157,12 +157,13 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
     assert_eq!(modal.fields[14].key(), "notifications.approvals");
     assert_eq!(modal.fields[15].key(), "notifications.alerts");
     assert_eq!(modal.fields[18].key(), "desktop.text_size");
-    assert_eq!(modal.fields[19].key(), "desktop.follow_agent_palette");
-    assert_eq!(modal.fields[20].key(), "desktop.motion");
-    assert_eq!(modal.fields[21].key(), "desktop.sidebar");
-    assert_eq!(modal.fields[22].key(), "desktop.context.warning");
-    assert_eq!(modal.fields[23].key(), "desktop.context.critical");
-    assert_eq!(modal.fields[24].key(), "desktop.context.limit");
+    assert_eq!(modal.fields[19].key(), "desktop.appearance.monospace_code");
+    assert_eq!(modal.fields[20].key(), "desktop.follow_agent_palette");
+    assert_eq!(modal.fields[21].key(), "desktop.motion");
+    assert_eq!(modal.fields[22].key(), "desktop.sidebar");
+    assert_eq!(modal.fields[23].key(), "desktop.context.warning");
+    assert_eq!(modal.fields[24].key(), "desktop.context.critical");
+    assert_eq!(modal.fields[25].key(), "desktop.context.limit");
     let channel = modal
         .fields
         .iter()
@@ -174,7 +175,7 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
         .position(|field| field.key() == "desktop.privacy.telemetry")
         .unwrap();
     assert_eq!(telemetry, channel + 1);
-    assert_eq!(modal.fields[25].key(), "desktop.keybind.command_palette");
+    assert_eq!(modal.fields[26].key(), "desktop.keybind.command_palette");
     assert_eq!(modal.dirty_count(), 0);
 
     // Choice cycling from the set value; dirty count follows.
@@ -1348,14 +1349,14 @@ fn test_split_navigation_scopes_rows_to_the_active_section() {
 
     assert_eq!(modal.active_section, SettingsSection::Appearance);
     assert_eq!(modal.active_group(), SettingsNavGroup::General);
-    assert_eq!(modal.section_indices(), vec![16, 17, 18, 19]);
+    assert_eq!(modal.section_indices(), vec![16, 17, 18, 19, 20]);
     modal.handle_key("down");
     assert_eq!(modal.selected, 17);
 
     modal.handle_key("pageup");
     assert_eq!(modal.active_group(), SettingsNavGroup::Shortcuts);
     assert_eq!(modal.active_section, SettingsSection::Keyboard);
-    assert_eq!(modal.section_indices().first(), Some(&25));
+    assert_eq!(modal.section_indices().first(), Some(&26));
 
     modal.handle_key("pageup");
     assert_eq!(modal.active_group(), SettingsNavGroup::Cloud);
@@ -1363,7 +1364,7 @@ fn test_split_navigation_scopes_rows_to_the_active_section() {
 
     modal.select_group(SettingsNavGroup::Models);
     assert_eq!(modal.active_section, SettingsSection::Model);
-    assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 39]);
+    assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 40]);
     modal.handle_key("down");
     assert_eq!(modal.selected, 1);
 
@@ -1656,8 +1657,9 @@ fn test_desktop_settings_stay_out_of_acp_updates() {
     assert_eq!(modal.fields[17].display(), "comfortable");
     assert_eq!(modal.fields[18].display(), "standard");
     assert_eq!(modal.fields[19].display(), "enabled");
-    assert_eq!(modal.fields[20].display(), "full");
-    assert_eq!(modal.fields[21].display(), "expanded");
+    assert_eq!(modal.fields[20].display(), "enabled");
+    assert_eq!(modal.fields[21].display(), "full");
+    assert_eq!(modal.fields[22].display(), "expanded");
     assert_eq!(modal.desktop_dirty_count(), 4);
 
     modal.desktop_preferences = changed;

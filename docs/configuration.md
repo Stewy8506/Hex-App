@@ -98,7 +98,7 @@ OS detection: `NSWorkspace.accessibilityDisplayShouldReduceMotion` on macOS, `SP
 
 ## 5. Settings Modal (⌘,)
 
-The Settings modal organizes **17 sections** with **74 setting descriptors**, all searchable via the Command Palette (⌘K):
+The Settings modal organizes **17 sections** with **75 setting descriptors**, all searchable via the Command Palette (⌘K):
 
 | # | Section | Backend | Key Settings |
 |---:|:---|:---|:---|

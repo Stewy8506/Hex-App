@@ -447,7 +447,7 @@ fn render_checkpoint_row(
                         .flex()
                         .items_center()
                         .gap(theme.space(8.0))
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(when)

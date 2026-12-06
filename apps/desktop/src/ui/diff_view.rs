@@ -553,8 +553,8 @@ mod tests {
         let code_rgb = gpui::Rgba::from(runs[1].color);
         assert_eq!((code_rgb.r * 255.0).round() as u8, 0xc4);
         // Mono font on both runs.
-        assert_eq!(runs[0].font.family.as_ref(), "Geist Mono");
-        assert_eq!(runs[1].font.family.as_ref(), "Geist Mono");
+        assert_eq!(runs[0].font.family.as_ref(), "Fragment Mono");
+        assert_eq!(runs[1].font.family.as_ref(), "Fragment Mono");
     }
 
     #[test]

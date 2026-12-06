@@ -1312,7 +1312,7 @@ impl SidebarView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(MockupTypeScale::SPINNER_SIZE))
                 .text_color(theme.accent_blue);
             if reduced {

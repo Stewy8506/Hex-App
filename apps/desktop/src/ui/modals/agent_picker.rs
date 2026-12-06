@@ -317,7 +317,7 @@ impl AgentPickerModal {
                     )
                     .child(
                         div()
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_muted)
                             .child(hint.clone()),

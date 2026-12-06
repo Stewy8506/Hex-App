@@ -2458,7 +2458,7 @@ impl NotebookWorkspace {
                             .max_h(px(260.0))
                             .scroll_y(&format!("nb_note_edit_scroll_{}", note.id))
                             .p(theme.space(8.0))
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(12.0))
                             .child(multiline_input_content(
                                 &note.markdown,

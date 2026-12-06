@@ -386,7 +386,7 @@ impl PlanArtifactCard {
                             )
                             .child(
                                 div()
-                                    .font_family(theme.font_mono()[0].clone())
+                                    .font_family(theme.font_sans()[0].clone())
                                     .text_size(theme.font(11.0))
                                     .text_color(theme.mockup_text_dim)
                                     .child(path.clone()),
@@ -537,7 +537,7 @@ pub fn render_todo_stack_collapsible(
                     .gap(theme.space(8.0))
                     .child(
                         div()
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(11.5))
                             .text_color(color)
                             .child(marker),

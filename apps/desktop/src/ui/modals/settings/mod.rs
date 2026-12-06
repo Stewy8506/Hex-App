@@ -191,7 +191,8 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
                 "desktop.context.critical" => critical_options.clone(),
                 "desktop.context.limit" => context_limit_options.clone(),
                 "desktop.updates.channel" => update_channel_options.clone(),
-                "desktop.notifications.approval_badges"
+                "desktop.appearance.monospace_code"
+                | "desktop.notifications.approval_badges"
                 | "desktop.follow_agent_palette"
                 | "desktop.notifications.update_badges"
                 | "desktop.notifications.update_banners"
@@ -200,6 +201,13 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
             },
             value: Some(match descriptor.key {
                 "desktop.theme" => preferences.theme.id().to_string(),
+                "desktop.appearance.monospace_code" => {
+                    if preferences.monospace_code {
+                        "enabled".to_string()
+                    } else {
+                        "disabled".to_string()
+                    }
+                }
                 "desktop.follow_agent_palette" => {
                     if preferences.follow_agent_palette {
                         "enabled".to_string()
@@ -3235,6 +3243,12 @@ impl SettingsModal {
                     ("desktop.context.limit", Some(value)) => {
                         preferences.context_limit_tokens = context_window_choice_tokens(value);
                     }
+                    ("desktop.appearance.monospace_code", Some("enabled")) => {
+                        preferences.monospace_code = true
+                    }
+                    ("desktop.appearance.monospace_code", Some("disabled")) => {
+                        preferences.monospace_code = false
+                    }
                     ("desktop.notifications.approval_badges", Some("enabled")) => {
                         preferences.approval_badges = true
                     }
@@ -3646,7 +3660,7 @@ impl SettingsModal {
                     .py(theme.space(1.0))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .bg(theme.mockup_pill)
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child("/"),
@@ -3807,7 +3821,7 @@ impl SettingsModal {
                 section = section.child(
                     div()
                         .text_size(theme.font(11.0))
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_color(theme.mockup_text_dim)
                         .child(pretty),
                 );
@@ -4524,7 +4538,7 @@ fn render_dropdown_menu(
         } else if opt.value != "__custom__" && opt.value != opt.label {
             item = item.child(
                 div()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(11.0))
                     .text_color(theme.mockup_text_dim)
                     .child(opt.value.clone()),
@@ -4591,7 +4605,7 @@ fn render_storage_paths_block(
                         .text_right()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_dim)
                         .child(display.to_string()),
@@ -4732,7 +4746,7 @@ fn render_setting_row(
                             !busy,
                             theme,
                         )
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE)),
                     )
                     .into_any_element()
@@ -4744,7 +4758,7 @@ fn render_setting_row(
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.mockup_dock_border)
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(if value.is_empty() {
                         theme.mockup_text_dim
@@ -4789,7 +4803,7 @@ fn render_setting_row(
                             !busy,
                             theme,
                         )
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE)),
                     )
                     .into_any_element()
@@ -4801,7 +4815,7 @@ fn render_setting_row(
                     .bg(theme.mockup_dock)
                     .border_1()
                     .border_color(theme.mockup_dock_border)
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(if value.is_empty() {
                         theme.mockup_text_dim
@@ -4928,7 +4942,7 @@ fn render_setting_row(
                 } else {
                     theme.mockup_border_strong
                 })
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(if capturing || value.is_none() {
                     theme.accent_blue
@@ -4959,7 +4973,7 @@ fn render_setting_row(
             .py(theme.space(3.0))
             .rounded(px(crate::theme::RadiusTokens::CONTROL))
             .bg(theme.mockup_dock)
-            .font_family(theme.font_mono()[0].clone())
+            .font_family(theme.font_sans()[0].clone())
             .text_size(theme.font(MockupTypeScale::HINT_SIZE))
             .text_color(if value.is_empty() {
                 theme.mockup_text_dim
@@ -5002,7 +5016,7 @@ fn render_setting_row(
                                 !busy,
                                 theme,
                             )
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(MockupTypeScale::HINT_SIZE)),
                         ),
                 );

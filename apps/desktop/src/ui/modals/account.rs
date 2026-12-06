@@ -486,7 +486,7 @@ impl AccountModal {
                         .border_1()
                         .border_color(theme.mockup_border)
                         .text_size(theme.font(11.0))
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_color(theme.mockup_text_dim)
                         .child("Esc"),
                 ),
@@ -836,7 +836,7 @@ fn render_device_row(
                         .child(
                             div()
                                 .text_size(theme.font(12.0))
-                                .font_family(theme.font_mono()[0].clone())
+                                .font_family(theme.font_sans()[0].clone())
                                 .text_color(if selected {
                                     theme.mockup_text_bright
                                 } else {

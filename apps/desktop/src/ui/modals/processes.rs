@@ -551,7 +551,7 @@ impl ProcessesModal {
                 )
                 .child(
                     div()
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(short_id.clone()),
@@ -589,7 +589,7 @@ impl ProcessesModal {
                                 .w_full()
                                 .max_h(px(OUTPUT_MAX_HEIGHT))
                                 .scroll_both(&format!("processes_output_scroll_{short_id}"))
-                                .font_family(theme.font_mono()[0].clone())
+                                .font_family(theme.font_sans()[0].clone())
                                 .text_size(theme.font(11.0))
                                 .line_height(px(16.0))
                                 .whitespace_nowrap()
@@ -844,7 +844,7 @@ fn render_process_row(
                 .child(
                     div()
                         .truncate()
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(12.0))
                         .text_color(if confirming {
                             theme.rose_fg()

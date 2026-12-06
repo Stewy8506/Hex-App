@@ -485,7 +485,7 @@ impl ChangesModal {
                         .py(theme.space(2.0))
                         .rounded(px(crate::theme::RadiusTokens::CONTROL))
                         .bg(theme.mockup_pill)
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(11.0))
                         .text_color(theme.mockup_text_dim)
                         .child(branch.to_string()),
@@ -884,7 +884,7 @@ impl ChangesModal {
             .child(
                 div()
                     .flex_none()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(11.0))
                     .text_color(kind_color(entry.kind, theme))
                     .child(entry.kind.label()),
@@ -907,7 +907,7 @@ impl ChangesModal {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(theme.font_sans()[0].clone())
                     .text_size(theme.font(12.5))
                     .text_color(theme.mockup_text)
                     .child(entry.path.clone()),
@@ -919,7 +919,7 @@ impl ChangesModal {
                         .flex()
                         .items_center()
                         .gap(theme.space(6.0))
-                        .font_family(theme.font_mono()[0].clone())
+                        .font_family(theme.font_sans()[0].clone())
                         .text_size(theme.font(11.5))
                         .child(div().text_color(theme.sage_fg()).child(format!("+{adds}")))
                         .child(div().text_color(theme.rose_fg()).child(format!("-{dels}"))),
@@ -1087,7 +1087,7 @@ fn render_file_row(
             div()
                 .flex_none()
                 .w(px(14.0))
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(status_color)
@@ -1098,7 +1098,7 @@ fn render_file_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(12.0))
                 .text_color(if included {
                     theme.mockup_text

@@ -859,7 +859,7 @@ impl CloudTasksView {
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .font_family(theme.font_mono()[0].clone())
+                            .font_family(theme.font_sans()[0].clone())
                             .text_size(theme.font(12.0))
                             .text_color(theme.mockup_text)
                             .child(task.task_id.clone()),
@@ -973,7 +973,7 @@ impl CloudTasksView {
             .min_w_0()
             .overflow_hidden()
             .text_ellipsis()
-            .font_family(theme.font_mono()[0].clone())
+            .font_family(theme.font_sans()[0].clone())
             .text_size(theme.font(11.0))
             .text_color(color)
             .child(text)

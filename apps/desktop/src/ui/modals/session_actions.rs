@@ -623,7 +623,7 @@ impl SessionActionModal {
         };
         card = card.child(
             div()
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child(hint),
@@ -860,7 +860,7 @@ impl SessionSearchModal {
 
         card.child(
             div()
-                .font_family(theme.font_mono()[0].clone())
+                .font_family(theme.font_sans()[0].clone())
                 .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                 .text_color(theme.mockup_text_dim)
                 .child("↑↓ — choose · Enter — open · Esc — close"),
