@@ -6115,12 +6115,7 @@ impl ChatView {
         let generation = self.settings_generation;
         let mut modal = SettingsModal::loading_with_preferences(self.preferences.clone());
         modal.set_model_catalog(self.model_catalog.clone());
-        let caps = self.harness.active_capabilities();
-        modal
-            .set_harness_capabilities(self.harness.active_instance_id().to_string(), caps.matrix());
-        if let Some(options) = self.shell.active_session_id.as_ref().and_then(|id| self.session_config_options.get(id)) {
-            modal.set_session_config_options(options.clone());
-        }
+        self.populate_settings_harness_context(&mut modal);
         if !self.bridge.is_connected() {
             modal.mark_load_failed("Runtime offline — settings unavailable until HEX connects.");
             modal.set_tools_error("Runtime offline — connect HEX to load the tool registry.");

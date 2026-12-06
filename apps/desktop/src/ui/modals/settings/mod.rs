@@ -2241,9 +2241,13 @@ impl SettingsModal {
         &mut self,
         harness_name: impl Into<String>,
         capabilities: Vec<(String, bool)>,
+        session_config_options: Option<serde_json::Value>,
     ) {
         self.harness_name = harness_name.into();
         self.harness_capabilities = capabilities;
+        if let Some(options) = session_config_options {
+            self.session_config_options = options;
+        }
     }
 
     pub fn parse_session_config_options(&self) -> Vec<ConfigOptionRow> {
@@ -3825,7 +3829,8 @@ impl SettingsModal {
 
         let query = self.search_query.to_lowercase();
         let show_caps = !self.harness_capabilities.is_empty()
-            && (query.contains("capab")
+            && (self.active_section == SettingsSection::Model
+                || query.contains("capab")
                 || query.contains("harness")
                 || query.contains("support")
                 || query.contains("matrix"));

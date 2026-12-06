@@ -288,6 +288,23 @@ impl ChatView {
         .detach();
     }
 
+    pub(super) fn active_session_config_options(&self) -> Option<serde_json::Value> {
+        let session_id = self.shell.active_session_id.as_deref()?;
+        self.session_config_options.get(session_id).cloned()
+    }
+
+    pub(super) fn populate_settings_harness_context(
+        &self,
+        modal: &mut crate::ui::modals::settings::SettingsModal,
+    ) {
+        let caps = self.harness.active_capabilities();
+        modal.set_harness_capabilities(
+            self.harness.active_instance_id().to_string(),
+            caps.matrix(),
+            self.active_session_config_options(),
+        );
+    }
+
     pub(super) fn execute_set_config_option(
         &mut self,
         config_id: String,
