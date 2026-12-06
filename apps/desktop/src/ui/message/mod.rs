@@ -588,6 +588,18 @@ fn style_inline_node(
     view
 }
 
+/// True when an inline paragraph needs per-token elements (links or file chips).
+fn needs_inline_token_rendering(
+    tokens: &[InlineToken],
+    on_file: Option<&FileClickHandler>,
+) -> bool {
+    tokens.iter().any(|token| token.link.is_some())
+        || (on_file.is_some()
+            && tokens
+                .iter()
+                .any(|token| token.code && file_path_candidate(&token.text).is_some()))
+}
+
 fn render_inline_tokens_styled(
     tokens: &[InlineToken],
     theme: &HermesTheme,
@@ -597,12 +609,7 @@ fn render_inline_tokens_styled(
     on_link: Option<&LinkClickHandler>,
     on_file: Option<&FileClickHandler>,
 ) -> Div {
-    let has_links = tokens.iter().any(|t| t.link.is_some());
-    let has_files = on_file.is_some()
-        && tokens
-            .iter()
-            .any(|t| t.code && file_path_candidate(&t.text).is_some());
-    if !has_links && !has_files {
+    if !needs_inline_token_rendering(tokens, on_file) {
         let (full_text, runs) = build_text_runs(tokens, theme, default_bold, default_color);
         if full_text.is_empty() {
             return div().w_full().min_w_0();
@@ -683,9 +690,10 @@ fn render_inline_tokens_styled(
                             .map(|name| name.to_string_lossy().to_string())
                             .unwrap_or_else(|| path.clone());
                         let tooltip_path = path.clone();
+                        let file_selector = format!("markdown_file_{id_prefix}_{token_index}");
                         let mut chip = style_inline_node(token, theme, default_bold, default_color)
                             .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
+                            .debug_selector(move || file_selector)
                             .text_color(theme.accent_blue())
                             .underline()
                             .cursor_pointer()
@@ -735,8 +743,7 @@ fn render_inline_markdown_styled(
     on_file: Option<&FileClickHandler>,
 ) -> Div {
     let tokens = cached_inline_tokens(raw);
-    let has_links = tokens.iter().any(|t| t.link.is_some());
-    if !has_links {
+    if !needs_inline_token_rendering(&tokens, on_file) {
         let (full_text, runs) = cached_text_runs(raw, &tokens, theme, default_bold, default_color);
         if full_text.is_empty() {
             return div().w_full().min_w_0();

@@ -545,4 +545,15 @@ fn file_path_candidates_only_match_real_file_shapes() {
     assert_eq!(file_path_candidate("e.g."), None);
     assert_eq!(file_path_candidate("v1.2"), None);
     assert_eq!(file_path_candidate("two words.rs"), None);
+
+    #[test]
+    fn file_path_tokens_force_interactive_rendering_only_with_a_handler() {
+        let tokens = crate::ui::markdown::parse_inline("See `apps/desktop/src/assets.rs` now.");
+        let handler: FileClickHandler = Rc::new(|_, _, _| {});
+        assert!(needs_inline_token_rendering(&tokens, Some(&handler)));
+        assert!(!needs_inline_token_rendering(&tokens, None));
+
+        let plain = crate::ui::markdown::parse_inline("See `AssetSource` now.");
+        assert!(!needs_inline_token_rendering(&plain, Some(&handler)));
+    }
 }
