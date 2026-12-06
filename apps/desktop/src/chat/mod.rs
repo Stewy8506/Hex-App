@@ -32,6 +32,7 @@ mod modals;
 mod notebook_controller;
 mod render_surfaces;
 mod sessions;
+mod sidebar_search;
 mod tabs;
 mod titlebar;
 mod turns;
@@ -82,7 +83,7 @@ use crate::ui::modals::agent_picker::{
 use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
 };
-use crate::ui::modals::changes::{ChangesInteraction, ChangesKey, ChangesModal};
+use crate::ui::modals::changes::{ChangesKey, ChangesModal};
 use crate::ui::modals::checkpoints::{CheckpointsInteraction, CheckpointsKey, CheckpointsModal};
 use crate::ui::modals::model_picker::{
     model_display_name, ModelEffortDragStartHandler, ModelEffortHoverHandler, ModelPickerActions,
@@ -923,6 +924,7 @@ pub struct ChatView {
     focus_handle: FocusHandle,
     modal_focus_handle: FocusHandle,
     find_focus_handle: FocusHandle,
+    sidebar_search_focus_handle: FocusHandle,
     modal_focus_ring: Vec<FocusHandle>,
     modal_close_focus_handle: FocusHandle,
     modal_primary_focus_handle: FocusHandle,
@@ -1447,6 +1449,7 @@ impl ChatView {
         let agent_pill_bounds = Rc::new(std::cell::Cell::new(None));
         let cached_sidebar_handlers = {
             let weak = cx.entity().downgrade();
+            let (on_search, on_search_close) = sidebar_search::search_handlers(weak.clone());
             SidebarHandlers {
                 on_open_agent_picker: Some({
                     let weak = weak.clone();
@@ -1500,13 +1503,8 @@ impl ChatView {
                         weak.update(cx, |this, cx| this.open_tasks(cx)).ok();
                     })
                 }),
-                on_search: Some({
-                    let weak = weak.clone();
-                    Rc::new(move |_, _, cx| {
-                        weak.update(cx, |this, cx| this.open_session_search(cx))
-                            .ok();
-                    })
-                }),
+                on_search: Some(on_search),
+                on_search_close: Some(on_search_close),
                 on_settings: Some({
                     let weak = weak.clone();
                     Rc::new(move |_, window, cx| {
@@ -1686,6 +1684,7 @@ impl ChatView {
             focus_handle: cx.focus_handle(),
             modal_focus_handle: cx.focus_handle(),
             find_focus_handle: cx.focus_handle(),
+            sidebar_search_focus_handle: cx.focus_handle(),
             modal_focus_ring: Vec::new(),
             modal_close_focus_handle: cx.focus_handle(),
             modal_primary_focus_handle: cx.focus_handle(),
@@ -4681,41 +4680,6 @@ impl ChatView {
             .ok();
         })
         .detach();
-    }
-
-    fn execute_changes_interaction(
-        &mut self,
-        interaction: ChangesInteraction,
-        cx: &mut Context<Self>,
-    ) {
-        match interaction {
-            ChangesInteraction::Select(index) => {
-                let reload = match &mut self.shell.active_modal {
-                    ActiveModal::Changes(modal) => modal.activate(index),
-                    _ => return,
-                };
-                if reload {
-                    self.load_selected_change_diff(cx);
-                }
-                cx.notify();
-            }
-            ChangesInteraction::Toggle(index) => {
-                if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
-                    modal.toggle_included(index);
-                }
-                cx.notify();
-            }
-            ChangesInteraction::Commit => self.commit_changes(cx),
-            ChangesInteraction::Close => {
-                if let ActiveModal::Changes(modal) = &self.shell.active_modal {
-                    if modal.busy {
-                        return;
-                    }
-                }
-                self.shell.dismiss_modal();
-                cx.notify();
-            }
-        }
     }
 
     fn commit_changes(&mut self, cx: &mut Context<Self>) {
@@ -8277,7 +8241,7 @@ impl ChatView {
         }
     }
 
-    fn sync_sidebar_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_sidebar_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (width, opacity) = self.sidebar_motion_keys(cx);
         let target = f32::from(!self.shell.sidebar_collapsed);
         if !motion::MotionSystem::has(&*cx, width) {
@@ -8287,6 +8251,7 @@ impl ChatView {
             motion::MotionSystem::set_target(window, cx, width, target, motion::SMOOTH);
             motion::MotionSystem::set_opacity_target(window, cx, opacity, target, motion::SMOOTH);
         }
+        self.sync_sidebar_search_motion(window, cx);
     }
 
     fn sync_sidebar_folder_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -8992,7 +8957,7 @@ impl Render for ChatView {
             } else {
                 self.focus_handle.focus(window);
             }
-        } else if !self.focus_handle.is_focused(window) {
+        } else if !self.focus_handle.is_focused(window) && self.should_restore_composer_focus() {
             self.focus_handle.focus(window);
         }
         self.last_modal_open = modal_open;

@@ -4543,3 +4543,67 @@ fn restored_window_bounds_clamp_to_display_geometry() {
     let centered = config.centered_on_display(display);
     assert_eq!(fallback.as_ref(), Some(&centered));
 }
+
+#[gpui::test]
+fn sidebar_search_filters_chats_and_keeps_keyboard_focus(cx: &mut TestAppContext) {
+    let (view, vc) = modal_test_view(cx, true);
+    vc.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.persist_preferences = false;
+            view.content = "keep me".to_string();
+            view.open_sidebar_search(window, cx);
+        });
+    });
+    vc.run_until_parked();
+    assert!(vc.debug_bounds("sidebar_search_bar").is_some());
+    assert!(vc.debug_bounds("sidebar_search_close").is_some());
+    vc.update(|window, app| {
+        view.update(app, |view, _cx| {
+            assert!(
+                view.sidebar_search_focus_handle.is_focused(window),
+                "opening sidebar search should move focus into the search input"
+            );
+            assert!(!view.focus_handle.is_focused(window));
+            assert!(
+                view.shell.sidebar.search_progress > 0.9,
+                "open spring should expand the bar"
+            );
+            assert!(
+                view.shell.sidebar.search_focus_progress > 0.9,
+                "focus spring should brighten the bar while focused"
+            );
+        });
+    });
+
+    vc.simulate_input("repo");
+    vc.run_until_parked();
+    vc.read(|app| {
+        let view = view.read(app);
+        assert_eq!(view.shell.sidebar.search_query, "repo");
+        assert_eq!(view.shell.sidebar.session_list.search_query, "repo");
+        assert_eq!(
+            view.content, "keep me",
+            "typing must stay in sidebar search"
+        );
+    });
+
+    vc.simulate_keystrokes("backspace");
+    vc.run_until_parked();
+    vc.read(|app| {
+        let view = view.read(app);
+        assert_eq!(view.shell.sidebar.search_query, "rep");
+        assert_eq!(view.shell.sidebar.session_list.search_query, "rep");
+    });
+
+    vc.simulate_keystrokes("escape");
+    vc.run_until_parked();
+    vc.update(|window, app| {
+        view.update(app, |view, _cx| {
+            assert!(!view.shell.sidebar.search_open);
+            assert!(view.shell.sidebar.search_query.is_empty());
+            assert!(view.shell.sidebar.session_list.search_query.is_empty());
+            assert!(view.focus_handle.is_focused(window));
+        });
+    });
+    vc.run_until_parked();
+}

@@ -274,7 +274,7 @@ pub fn glow_card(inner: Div, theme: &HermesTheme, reduced: bool) -> Div {
 }
 
 pub fn glow_card_with_accent(inner: Div, theme: &HermesTheme, reduced: bool, accent: Rgba) -> Div {
-    glow_card_with_bloom(inner, theme, reduced, accent, 0)
+    glow_card_with_bloom(inner, theme, reduced, accent, 0, 1.0)
 }
 
 /// Tight, zero-spread shadow stack for a sharp border-hugging glow.
@@ -301,9 +301,14 @@ pub fn glow_card_with_bloom(
     reduced: bool,
     accent: Rgba,
     bloom_generation: u64,
+    focus: f32,
 ) -> Div {
+    let focus = focus.clamp(0.0, 1.0);
+    // Focus keeps a calmer but visibly brighter rim than an unfocused editor.
+    let rest_opacity = HALO_STATIC_OPACITY * (0.62 + 0.38 * focus);
+    let border_alpha = theme.mockup_accent_border.a.max(0.42) + 0.20 * focus;
     let border_color = Rgba {
-        a: theme.mockup_accent_border.a.max(0.42),
+        a: border_alpha.min(1.0),
         ..accent
     };
     let card = div()
@@ -329,13 +334,14 @@ pub fn glow_card_with_bloom(
         .shadow(glow_crisp_shadow_stack(accent));
 
     let halo = if reduced {
-        halo.opacity(HALO_STATIC_OPACITY).into_any_element()
+        halo.opacity(rest_opacity).into_any_element()
     } else if bloom_generation == 0 {
+        let scale = rest_opacity / HALO_STATIC_OPACITY;
         halo.with_animation(
             "glow-entrance",
             Animation::new(std::time::Duration::from_millis(GLOW_ENTRANCE_DURATION_MS))
                 .with_easing(|phase| phase * phase * (3.0 - 2.0 * phase)),
-            |el, phase| el.opacity(glow_entrance_opacity(phase)),
+            move |el, phase| el.opacity(glow_entrance_opacity(phase) * scale),
         )
         .into_any_element()
     } else {
@@ -344,7 +350,7 @@ pub fn glow_card_with_bloom(
             Animation::new(std::time::Duration::from_millis(420)),
             move |el, phase| {
                 let envelope = glow_bloom_envelope(phase);
-                el.opacity(HALO_STATIC_OPACITY + 0.34 * envelope)
+                el.opacity(rest_opacity + 0.34 * envelope)
             },
         )
         .into_any_element()

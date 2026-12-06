@@ -17,7 +17,7 @@ fn default_snapshot_schema_version() -> u32 {
     SNAPSHOT_SCHEMA_VERSION
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InFlightTurnSnapshot {
     pub session_id: String,
@@ -26,19 +26,6 @@ pub struct InFlightTurnSnapshot {
     pub model_id: String,
     pub started_at_ms: i64,
     pub last_status: String,
-}
-
-impl Default for InFlightTurnSnapshot {
-    fn default() -> Self {
-        Self {
-            session_id: String::new(),
-            turn_id: None,
-            prompt_preview: String::new(),
-            model_id: String::new(),
-            started_at_ms: 0,
-            last_status: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

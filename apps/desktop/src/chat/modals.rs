@@ -2129,4 +2129,152 @@ impl ChatView {
             false
         }
     }
+
+    pub(super) fn execute_changes_interaction(
+        &mut self,
+        interaction: crate::ui::modals::changes::ChangesInteraction,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::modals::changes::ChangesInteraction;
+        match interaction {
+            ChangesInteraction::Select(index) => {
+                let reload = match &mut self.shell.active_modal {
+                    ActiveModal::Changes(modal) => modal.activate(index),
+                    _ => return,
+                };
+                if reload {
+                    self.load_selected_change_diff(cx);
+                }
+                cx.notify();
+            }
+            ChangesInteraction::Toggle(index) => {
+                if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+                    modal.toggle_included(index);
+                }
+                cx.notify();
+            }
+            ChangesInteraction::StageSelected => self.stage_or_unstage_selected_change(true, cx),
+            ChangesInteraction::UnstageSelected => self.stage_or_unstage_selected_change(false, cx),
+            ChangesInteraction::OpenSelected => self.open_selected_change_file(cx),
+            ChangesInteraction::Commit => self.commit_changes(cx),
+            ChangesInteraction::Close => {
+                if let ActiveModal::Changes(modal) = &self.shell.active_modal {
+                    if modal.busy {
+                        return;
+                    }
+                }
+                self.shell.dismiss_modal();
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn stage_or_unstage_selected_change(&mut self, stage: bool, cx: &mut Context<Self>) {
+        let path = match &self.shell.active_modal {
+            ActiveModal::Changes(modal) => modal.selected_path(),
+            _ => None,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+            if modal.busy {
+                return;
+            }
+            modal.busy = true;
+            modal.error = None;
+        }
+        cx.notify();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        let action = if stage { "stage" } else { "unstage" };
+        cx.spawn(async move |this, cx| {
+            let path_for_task = path.clone();
+            let res = rt
+                .spawn_blocking(move || {
+                    if stage {
+                        crate::git_review::stage_paths(&ws, &[path_for_task])
+                    } else {
+                        crate::git_review::unstage_paths(&ws, &[path_for_task])
+                    }
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if !matches!(view.shell.active_modal, ActiveModal::Changes(_)) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(())) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = None;
+                        }
+                        view.shell.feed.add_system_notice(format!(
+                            "{}d {}",
+                            action
+                                .chars()
+                                .next()
+                                .map(|c| c.to_uppercase().collect::<String>())
+                                .unwrap_or_default()
+                                + &action[1..],
+                            path
+                        ));
+                        view.reload_changes(cx);
+                    }
+                    Ok(Err(err)) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = Some(err);
+                        }
+                    }
+                    Err(err) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = Some(format!("git task aborted: {err}"));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn open_selected_change_file(&mut self, cx: &mut Context<Self>) {
+        let path = match &self.shell.active_modal {
+            ActiveModal::Changes(modal) => modal.selected_path(),
+            _ => None,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let full = if std::path::Path::new(&path).is_absolute() {
+            std::path::PathBuf::from(&path)
+        } else {
+            self.workspace.join(&path)
+        };
+        #[cfg(target_os = "macos")]
+        let result = std::process::Command::new("open").arg(&full).spawn();
+        #[cfg(target_os = "windows")]
+        let result = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(&full)
+            .spawn();
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let result = std::process::Command::new("xdg-open").arg(&full).spawn();
+        match result {
+            Ok(_) => {
+                self.shell
+                    .feed
+                    .add_system_notice(format!("Opened {}", full.display()));
+            }
+            Err(err) => {
+                self.shell
+                    .feed
+                    .add_system_notice(format!("Could not open {}: {err}", full.display()));
+            }
+        }
+        cx.notify();
+    }
 }

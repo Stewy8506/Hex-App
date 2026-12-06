@@ -29,6 +29,12 @@ pub enum ChangesInteraction {
     /// Toggles whether a path is included in the commit. Conflicted files
     /// ignore this.
     Toggle(usize),
+    /// Stage the currently selected path in the git index.
+    StageSelected,
+    /// Unstage the currently selected path from the git index.
+    UnstageSelected,
+    /// Open the currently selected file with the OS default handler.
+    OpenSelected,
     Commit,
     Close,
 }
@@ -167,6 +173,18 @@ impl ChangesModal {
 
     pub fn can_commit(&self) -> bool {
         !self.busy && !self.message.trim().is_empty() && !self.included_paths().is_empty()
+    }
+
+    pub fn can_stage_selected(&self) -> bool {
+        !self.busy && !self.loading && self.selected_entry().is_some()
+    }
+
+    pub fn can_unstage_selected(&self) -> bool {
+        !self.busy && !self.loading && self.selected_entry().is_some_and(|entry| entry.staged)
+    }
+
+    pub fn can_open_selected(&self) -> bool {
+        !self.busy && !self.loading && self.selected_entry().is_some()
     }
 
     pub fn toggle_included(&mut self, index: usize) {
@@ -422,7 +440,7 @@ impl ChangesModal {
             format!("Commit {included_count} files")
         };
         let commit_button = {
-            let commit = on_action;
+            let commit = on_action.clone();
             let button = div()
                 .id("changes_commit")
                 .debug_selector(|| "changes_commit".to_string())
@@ -458,17 +476,105 @@ impl ChangesModal {
             modal_press(button, "changes_commit", motion)
         };
 
+        let action_button = |id: &'static str,
+                             label: &'static str,
+                             icon: &'static str,
+                             enabled: bool,
+                             interaction: ChangesInteraction,
+                             on_action: ChangesHandler| {
+            let color = if enabled {
+                theme.mockup_text
+            } else {
+                theme.mockup_text_dim
+            };
+            let mut button = div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(theme.space(6.0))
+                .h(px(32.0))
+                .px(theme.space(10.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .bg(theme.mockup_pill)
+                .text_size(theme.font(12.0))
+                .text_color(color)
+                .child(icon_svg(icon, 13.0).text_color(color))
+                .child(label);
+            if enabled {
+                button = button
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.mockup_row_hover))
+                    .on_click(move |event, window, cx| {
+                        on_action(interaction.clone(), event, window, cx)
+                    });
+            } else {
+                button = button.opacity(0.5);
+            }
+            modal_press(button, id, motion)
+        };
+
+        let open_button = action_button(
+            "changes_open_file",
+            "Open",
+            "file",
+            self.can_open_selected(),
+            ChangesInteraction::OpenSelected,
+            on_action.clone(),
+        );
+        let stage_button = action_button(
+            "changes_stage_file",
+            "Stage",
+            "plus",
+            self.can_stage_selected(),
+            ChangesInteraction::StageSelected,
+            on_action.clone(),
+        );
+        let unstage_button = action_button(
+            "changes_unstage_file",
+            "Unstage",
+            "x",
+            self.can_unstage_selected(),
+            ChangesInteraction::UnstageSelected,
+            on_action.clone(),
+        );
+
         let footer = div()
             .w_full()
             .flex()
-            .items_center()
+            .flex_col()
             .gap(theme.space(10.0))
             .px(theme.space(16.0))
             .py(theme.space(12.0))
             .border_t_1()
             .border_color(theme.mockup_border)
-            .child(input)
-            .child(commit_button);
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .child(open_button)
+                    .child(stage_button)
+                    .child(unstage_button)
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child("Stage/unstage updates the git index"),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(10.0))
+                    .child(input)
+                    .child(commit_button),
+            );
 
         div()
             .w(px(880.0))
@@ -863,5 +969,21 @@ mod tests {
         modal.toggle_included(1);
         assert!(modal.included_paths().is_empty());
         assert!(!modal.can_commit());
+    }
+
+    #[test]
+    fn stage_unstage_and_open_affordances_follow_selection() {
+        let mut modal = two_files();
+        assert_eq!(modal.selected_path().as_deref(), Some("src/a.rs"));
+        assert!(modal.can_stage_selected());
+        assert!(!modal.can_unstage_selected());
+        assert!(modal.can_open_selected());
+
+        modal.entries[0].staged = true;
+        assert!(modal.can_unstage_selected());
+
+        modal.set_entries(vec![]);
+        assert!(!modal.can_stage_selected());
+        assert!(!modal.can_open_selected());
     }
 }

@@ -789,9 +789,16 @@ impl ChatView {
     pub(super) fn on_cancel_or_dismiss(
         &mut self,
         _: &shortcuts::CancelOrDismiss,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.shell.sidebar.search_open
+            && !self.shell.active_modal.is_open()
+            && self.sidebar_search_focus_handle.is_focused(window)
+        {
+            self.close_sidebar_search(window, cx);
+            return;
+        }
         if self.context_menu.take().is_some() {
             cx.notify();
             return;
@@ -866,6 +873,20 @@ impl ChatView {
         if self.handle_modal_key("cmd-c", cx) {
             return;
         }
+        if self.shell.sidebar.search_open
+            && !self.shell.active_modal.is_open()
+            && self.sidebar_search_focus_handle.is_focused(window)
+        {
+            let text = crate::ui::modals::text_input::selected_text(
+                &self.shell.sidebar.search_query,
+                self.shell.sidebar.search_cursor,
+                self.shell.sidebar.search_anchor,
+            );
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        }
         if self.show_tasks && !self.shell.active_modal.is_open() {
             if let Some(draft) = &self.cloud_tasks.draft {
                 if !draft.payload_ref.is_empty() {
@@ -920,6 +941,20 @@ impl ChatView {
         if self.handle_modal_key("cmd-x", cx) || self.shell.active_modal.is_open() {
             return;
         }
+        if self.shell.sidebar.search_open && self.sidebar_search_focus_handle.is_focused(window) {
+            let text = crate::ui::modals::text_input::selected_text(
+                &self.shell.sidebar.search_query,
+                self.shell.sidebar.search_cursor,
+                self.shell.sidebar.search_anchor,
+            );
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                if self.sidebar_search_backspace() {
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if self.show_tasks {
             return;
         }
@@ -956,6 +991,19 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         if self.handle_modal_key("cmd-v", cx) {
+            return;
+        }
+        if self.shell.sidebar.search_open
+            && !self.shell.active_modal.is_open()
+            && self.sidebar_search_focus_handle.is_focused(window)
+        {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let text = text.replace(['\n', '\r', '\t'], " ");
+                if !text.is_empty() {
+                    self.sidebar_search_insert(&text);
+                    cx.notify();
+                }
+            }
             return;
         }
         if self.show_tasks && !self.shell.active_modal.is_open() {
@@ -1008,10 +1056,18 @@ impl ChatView {
     pub(super) fn on_select_all(
         &mut self,
         _: &shortcuts::SelectAll,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.handle_modal_key("cmd-a", cx) {
+            return;
+        }
+        if self.shell.sidebar.search_open
+            && !self.shell.active_modal.is_open()
+            && self.sidebar_search_focus_handle.is_focused(window)
+        {
+            self.sidebar_search_select_all();
+            cx.notify();
             return;
         }
         if self.show_tasks && !self.shell.active_modal.is_open() {
@@ -1411,6 +1467,15 @@ impl ChatView {
                 self.cycle_modal_focus(window, event.keystroke.modifiers.shift);
             }
             cx.stop_propagation();
+            return;
+        }
+        if self.shell.sidebar.search_open
+            && !self.shell.active_modal.is_open()
+            && self.sidebar_search_focus_handle.is_focused(window)
+        {
+            if self.handle_sidebar_search_key_event(event, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.find.is_open()

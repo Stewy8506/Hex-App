@@ -248,6 +248,8 @@ pub struct SidebarHandlers {
     /// Open the Cloud Tasks workspace (below Extensions).
     pub on_tasks: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_search: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    /// Close the inline sidebar chat search.
+    pub on_search_close: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_settings: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_toggle_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     /// Toggle collapse/expand for a specific registered project's chat list.
@@ -334,6 +336,18 @@ pub struct SidebarView {
     pub tasks_active: bool,
     /// Error shown when loading the session list fails, with a retry action.
     pub session_list_error: Option<String>,
+    /// Inline sidebar chat-search state (fills the header row when open).
+    pub search_open: bool,
+    pub search_query: String,
+    pub search_cursor: usize,
+    pub search_anchor: usize,
+    pub search_focus_handle: Option<gpui::FocusHandle>,
+    /// 0 = collapsed, 1 = expanded. Sampled from the search spring each render.
+    pub search_progress: f32,
+    /// 0 = unfocused, 1 = focused. Sampled from the focus spring each render.
+    pub search_focus_progress: f32,
+    /// Caret x offset within the query text, in logical pixels.
+    pub search_caret_x: f32,
 }
 
 impl Default for SidebarView {
@@ -375,6 +389,14 @@ impl SidebarView {
             extensions_count: 0,
             tasks_active: false,
             session_list_error: None,
+            search_open: false,
+            search_query: String::new(),
+            search_cursor: 0,
+            search_anchor: 0,
+            search_focus_handle: None,
+            search_progress: 0.0,
+            search_focus_progress: 0.0,
+            search_caret_x: 0.0,
         }
     }
 
@@ -413,6 +435,14 @@ impl SidebarView {
             extensions_count: 0,
             tasks_active: false,
             session_list_error: None,
+            search_open: false,
+            search_query: String::new(),
+            search_cursor: 0,
+            search_anchor: 0,
+            search_focus_handle: None,
+            search_progress: 0.0,
+            search_focus_progress: 0.0,
+            search_caret_x: 0.0,
         }
     }
 
@@ -542,7 +572,12 @@ impl SidebarView {
 
     /// ChatGPT-style top header: compact `[Brand Logo + Name ⌄]` switcher on the
     /// left with Notification bell & Search beside it, above full-width `New chat`.
-    fn render_top_header(&self, theme: &HermesTheme, handlers: &SidebarHandlers) -> Div {
+    fn render_top_header(
+        &self,
+        theme: &HermesTheme,
+        handlers: &SidebarHandlers,
+        reduced: bool,
+    ) -> Div {
         let mut agent_trigger = div()
             .id("sidebar_agent_pill")
             .debug_selector(|| "sidebar_agent_pill".to_string())
@@ -654,7 +689,7 @@ impl SidebarView {
             .flex_none()
             .hover(|s| s.bg(theme.mockup_row_hover))
             .cursor_pointer()
-            .tooltip(crate::ui::pill::text_tooltip("Search chats (\u{2318}K)"))
+            .tooltip(crate::ui::pill::text_tooltip("Search chats"))
             .child(Self::tinted_icon(
                 "search",
                 SEARCH_ICON,
@@ -697,20 +732,28 @@ impl SidebarView {
             new_chat = new_chat.on_click(move |event, window, cx| on_new_chat(event, window, cx));
         }
 
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(theme.space(6.0))
-            .mb(theme.space(SEARCH_MARGIN_BOTTOM))
-            .child(
+        let progress = self.search_progress.clamp(0.0, 1.0);
+        let focus = self.search_focus_progress.clamp(0.0, 1.0);
+        let show_search = self.search_open || progress > 0.001;
+        let show_normal = !self.search_open || progress < 0.999;
+
+        let mut header_row = div().relative().w_full().h(px(32.0));
+        if show_normal {
+            header_row = header_row.child(
                 div()
-                    .w_full()
+                    .id("sidebar_header_actions")
+                    .debug_selector(|| "sidebar_header_actions".to_string())
+                    .absolute()
+                    .top(px(0.0))
+                    .right(px(0.0))
+                    .left(px(0.0))
+                    .h(px(32.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .gap(theme.space(4.0))
+                    .opacity((1.0 - progress).clamp(0.0, 1.0))
                     .child(agent_trigger_wrap)
                     .child(
                         div()
@@ -722,8 +765,177 @@ impl SidebarView {
                             .child(bell_btn)
                             .child(search_btn),
                     ),
-            )
+            );
+        }
+        if show_search {
+            header_row = header_row.child(self.render_search_bar(theme, handlers, focus, reduced));
+        }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space(6.0))
+            .mb(theme.space(SEARCH_MARGIN_BOTTOM))
+            .child(header_row)
             .child(new_chat)
+    }
+
+    /// Expanded inline chat search. Crossfades/slides over the normal header row
+    /// while the spring progresses, and brightens with a focus ring once active.
+    fn render_search_bar(
+        &self,
+        theme: &HermesTheme,
+        handlers: &SidebarHandlers,
+        focus: f32,
+        reduced: bool,
+    ) -> AnyElement {
+        let progress = self.search_progress.clamp(0.0, 1.0);
+        let focus = focus.clamp(0.0, 1.0);
+
+        let mut close_btn = div()
+            .id("sidebar_search_close")
+            .debug_selector(|| "sidebar_search_close".to_string())
+            .size(px(28.0))
+            .rounded(px(crate::theme::RadiusTokens::CHIP))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.mockup_row_hover))
+            .tooltip(crate::ui::pill::text_tooltip("Close search"))
+            .child(Self::tinted_icon(
+                "x",
+                13.0,
+                motion::lerp_hsla(
+                    theme.mockup_text_dim.into(),
+                    theme.mockup_text.into(),
+                    focus,
+                )
+                .into(),
+            ));
+        if let Some(on_search_close) = &handlers.on_search_close {
+            let on_search_close = on_search_close.clone();
+            close_btn =
+                close_btn.on_click(move |event, window, cx| on_search_close(event, window, cx));
+        }
+
+        let query = self.search_query.as_str();
+        let has_query = !query.is_empty();
+        let placeholder = "Search chats...";
+        let display_text: SharedString = if has_query {
+            SharedString::from(query.to_string())
+        } else {
+            SharedString::from(placeholder)
+        };
+        let selection = crate::ui::modals::text_input::selected_range(
+            query,
+            self.search_cursor,
+            self.search_anchor,
+        );
+        let mut highlights = Vec::new();
+        if has_query && !selection.is_empty() {
+            highlights.push((
+                selection.clone(),
+                HighlightStyle {
+                    background_color: Some(theme.selection_tint().into()),
+                    ..Default::default()
+                },
+            ));
+        }
+        let text = StyledText::new(display_text).with_highlights(highlights);
+
+        let caret = div()
+            .absolute()
+            .left(px(self.search_caret_x))
+            .top(px(3.0))
+            .bottom(px(3.0))
+            .w(px(1.5))
+            .bg(motion::lerp_hsla(
+                theme.mockup_text_muted.into(),
+                theme.accent_blue().into(),
+                focus,
+            ));
+        let caret_el: AnyElement = if reduced {
+            caret.into_any_element()
+        } else {
+            caret
+                .with_animation(
+                    ElementId::Name("sidebar_search_caret".into()),
+                    Animation::new(motion::BLINK_PERIOD).repeat(),
+                    |el, phase| {
+                        let elapsed =
+                            Duration::from_secs_f32(phase * motion::BLINK_PERIOD.as_secs_f32());
+                        el.opacity(if motion::blink_visible(elapsed) {
+                            1.0
+                        } else {
+                            0.0
+                        })
+                    },
+                )
+                .into_any_element()
+        };
+
+        let show_caret = focus > 0.5 && selection.is_empty();
+        let mut field = div()
+            .id("sidebar_search_input_text")
+            .debug_selector(|| "sidebar_search_input_text".to_string())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(theme.font(SIDEBAR_TITLE_SIZE))
+            .text_color(if has_query {
+                theme.mockup_text
+            } else {
+                theme.mockup_text_dim
+            })
+            .child(text);
+        if show_caret {
+            field = field.child(caret_el);
+        }
+
+        let mut bar = div()
+            .id("sidebar_search_bar")
+            .debug_selector(|| "sidebar_search_bar".to_string())
+            .absolute()
+            .top(px(0.0))
+            .right(px(0.0))
+            .left(px(8.0 * (1.0 - progress)))
+            .h(px(32.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(theme.space(8.0))
+            .px(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .border_1()
+            .border_color(Hsla::from(theme.mockup_accent_border).opacity(focus))
+            .bg(motion::lerp_hsla(
+                theme.mockup_pill.into(),
+                theme.mockup_seg_active.into(),
+                focus,
+            ))
+            .opacity(progress)
+            .child(Self::tinted_icon(
+                "search",
+                SEARCH_ICON,
+                motion::lerp_hsla(
+                    theme.mockup_text_muted.into(),
+                    theme.accent_blue().into(),
+                    focus,
+                )
+                .into(),
+            ))
+            .child(field)
+            .child(close_btn);
+        if let Some(handle) = &self.search_focus_handle {
+            bar = bar.track_focus(handle);
+        }
+        bar.into_any_element()
     }
 
     /// Projects header: compact muted label + `+` button to add a project directory.
@@ -1657,7 +1869,7 @@ impl SidebarView {
             .pt(theme.space(4.0))
             .px(theme.space(SIDEBAR_PADDING_X))
             .pb(theme.space(SIDEBAR_PADDING_BOTTOM))
-            .child(self.render_top_header(theme, handlers))
+            .child(self.render_top_header(theme, handlers, reduced))
             .child(project_list);
         if let Some(status_bar) = self.render_connection_status_strip(theme, handlers) {
             drawer = drawer.child(status_bar);

@@ -6621,11 +6621,26 @@ async fn test_sidebar_chatgpt_switcher_bell_search_and_anchored_popover(cx: &mut
         ActiveModal::None
     )));
 
-    // Clicking Search next reaches `sidebar_search` directly (popover backdrop unmounted cleanly).
+    // Clicking Search expands the inline sidebar search across the header row
+    // instead of opening the global session-search modal.
     click_debug_element(vc, "sidebar_search");
     finish_motion(vc, &view);
-    assert!(snap(vc, &view, |v| matches!(
-        v.shell.active_modal,
-        ActiveModal::SessionSearch(_)
-    )));
+    let bar = vc
+        .debug_bounds("sidebar_search_bar")
+        .expect("inline sidebar search bar expanded");
+    let close = vc
+        .debug_bounds("sidebar_search_close")
+        .expect("inline sidebar search exposes a close control");
+    assert!(bar.size.width >= search.right() - switcher.left());
+    assert!(close.right() <= bar.right());
+    assert!(snap(vc, &view, |v| {
+        v.shell.sidebar.search_open
+            && v.shell.sidebar.search_query.is_empty()
+            && matches!(v.shell.active_modal, ActiveModal::None)
+    }));
+
+    // The close control collapses back to the normal header row.
+    click_debug_element(vc, "sidebar_search_close");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| !v.shell.sidebar.search_open));
 }

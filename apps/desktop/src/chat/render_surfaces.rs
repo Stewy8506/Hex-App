@@ -946,12 +946,22 @@ impl ChatView {
         let column = column.child(input_area).child(toolbar);
 
         let accent = self.current_mode_glow_accent(theme, cx);
+        let focus_key = motion::SpringKey::new(cx.entity().entity_id(), "composer_focus_state");
+        let focus_target = f32::from(self.focus_handle.is_focused(window));
+        if motion::MotionSystem::is_reduced(cx) || !motion::MotionSystem::has(&*cx, focus_key) {
+            motion::MotionSystem::snap(window, cx, focus_key, focus_target, motion::SNAPPY);
+        } else {
+            motion::MotionSystem::set_target(window, cx, focus_key, focus_target, motion::SNAPPY);
+        }
+        let composer_focus =
+            motion::MotionSystem::value_or(cx, focus_key, focus_target).clamp(0.0, 1.0);
         let glow = glow_card_with_bloom(
             column,
             theme,
             motion::MotionSystem::is_reduced(cx),
             accent,
             self.composer_bloom_gen,
+            composer_focus,
         );
 
         let slash_matches = matching_slash_commands(&self.content);

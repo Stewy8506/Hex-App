@@ -204,6 +204,48 @@ pub fn commit(root: &Path, message: &str, paths: &[String]) -> Result<String, St
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// Stages the given paths in the index (`git add -A -- <paths>`).
+pub fn stage_paths(root: &Path, paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("Select at least one changed file.".to_string());
+    }
+    let repo = git_checkpoints::repo_root(root)?;
+    let pathspecs: Vec<String> = paths.iter().map(|path| literal_pathspec(path)).collect();
+    let mut args = vec!["add", "-A", "--"];
+    args.extend(pathspecs.iter().map(String::as_str));
+    let output = git(&repo, &args)?;
+    if !output.status.success() {
+        return Err(failure(&output, "git add failed."));
+    }
+    Ok(())
+}
+
+/// Unstages the given paths (`git restore --staged -- <paths>`). For a new
+/// repository without HEAD, falls back to `git rm --cached`.
+pub fn unstage_paths(root: &Path, paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("Select at least one changed file.".to_string());
+    }
+    let repo = git_checkpoints::repo_root(root)?;
+    let pathspecs: Vec<String> = paths.iter().map(|path| literal_pathspec(path)).collect();
+    let head = git(&repo, &["rev-parse", "--verify", "HEAD"])?;
+    let (cmd, label): (&[&str], &str) = if head.status.success() {
+        (
+            &["restore", "--staged", "--"],
+            "git restore --staged failed.",
+        )
+    } else {
+        (&["rm", "--cached", "-q", "--"], "git rm --cached failed.")
+    };
+    let mut args: Vec<&str> = cmd.to_vec();
+    args.extend(pathspecs.iter().map(String::as_str));
+    let output = git(&repo, &args)?;
+    if !output.status.success() {
+        return Err(failure(&output, label));
+    }
+    Ok(())
+}
+
 /// Wraps a repository-relative path as a literal pathspec so names starting
 /// with `:` (pathspec magic) or `-` are never reinterpreted by git.
 fn literal_pathspec(path: &str) -> String {
@@ -490,5 +532,32 @@ mod tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&files.stdout).contains(":weird.txt"));
+    }
+
+    #[test]
+    fn stage_and_unstage_paths_updates_index() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        std::fs::write(root.join("b.txt"), "other\n").unwrap();
+
+        stage_paths(root, &["a.txt".into()]).unwrap();
+        let changes = load_changes(root).unwrap();
+        let a = changes.iter().find(|c| c.path == "a.txt").unwrap();
+        let b = changes.iter().find(|c| c.path == "b.txt").unwrap();
+        assert!(a.staged, "a.txt should be staged: {changes:?}");
+        assert!(!b.staged, "b.txt should remain unstaged: {changes:?}");
+
+        unstage_paths(root, &["a.txt".into()]).unwrap();
+        let changes = load_changes(root).unwrap();
+        let a = changes.iter().find(|c| c.path == "a.txt").unwrap();
+        assert!(
+            !a.staged,
+            "a.txt should be unstaged after restore: {changes:?}"
+        );
     }
 }
