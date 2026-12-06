@@ -36,7 +36,7 @@ prefer plain Cargo, select Xcode once with
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` before running
 `cargo run -p hex-desktop`.
 
-Building `hex-desktop` is self-contained (via `vendor/hex-protocol`). To run an agent session against a local HEX runtime checkout, clone sibling [Hex-Agent](https://github.com/Stewy8506/Hex-Agent) at `../Harness` (or set `HEX_REPO_ROOT=/path/to/Harness` / `HEX_PYTHON_BIN=/path/to/python`):
+Building `hex-desktop` is self-contained (via `crates/hex-protocol`). To run an agent session against a local HEX runtime checkout, clone sibling [Hex-Agent](https://github.com/Stewy8506/Hex-Agent) at `../Harness` (or set `HEX_REPO_ROOT=/path/to/Harness` / `HEX_PYTHON_BIN=/path/to/python`):
 
 ```bash
 git clone https://github.com/Stewy8506/Hex-Agent.git Harness
@@ -181,7 +181,7 @@ See [Testing and Verification](docs/testing.md).
 | [Motion Architecture](docs/motion-architecture.md) | Spring model, presets, scheduling, reduced motion, choreography |
 | [Teams Architecture](docs/teams-architecture.md) | Delivered desktop/runtime/backend Teams architecture |
 | [Testing](docs/testing.md) | Headless GPUI testing, CI, manual verification |
-| [Accessibility](ACCESSIBILITY.md) | Keyboard workflows, reduced motion, known limitations |
+| [Accessibility](docs/ACCESSIBILITY.md) | Keyboard workflows, reduced motion, known limitations |
 | [Security](SECURITY.md) | Credential, ACP, Teams, and local-storage boundaries |
 | [Contributing](CONTRIBUTING.md) | Setup, conventions, and PR checklist |
 

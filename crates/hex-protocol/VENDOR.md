@@ -1,6 +1,6 @@
 # Vendored `hex-protocol`
 
-Vendored into `Hex-App/vendor/hex-protocol` so clean clones build hermetically
+Vendored into `Hex-App/crates/hex-protocol` so clean clones build hermetically
 without requiring a sibling `../Harness` checkout on disk.
 
 - **Upstream repository:** `https://github.com/Stewy8506/Hex-Agent`

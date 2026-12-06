@@ -23,7 +23,7 @@ Development/
     └── .github/workflows/
 ```
 
-`apps/desktop/Cargo.toml` and `crates/hex-harness/Cargo.toml` use the vendored `vendor/hex-protocol` crate so clean clones build hermetically without a sibling checkout. At runtime, `AcpBridge::connect_auto()` starts `<python> -m harness_core.client.cli acp` over stdio. Repository and interpreter discovery are documented in [ACP Integration](acp-integration.md).
+`apps/desktop/Cargo.toml` and `crates/hex-harness/Cargo.toml` use the vendored `crates/hex-protocol` crate so clean clones build hermetically without a sibling checkout. At runtime, `AcpBridge::connect_auto()` starts `<python> -m harness_core.client.cli acp` over stdio. Repository and interpreter discovery are documented in [ACP Integration](acp-integration.md).
 
 The desktop does not execute agent tools, own the Teams replication protocol, or persist provider-key values. Those responsibilities remain in Harness and on enrolled peer devices.
 

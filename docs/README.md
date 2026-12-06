@@ -21,7 +21,7 @@ Technical documentation for the native GPUI client and its integration with the 
 | :--- | :--- |
 | [Contributing](../CONTRIBUTING.md) | Setup, conventions, commit format, PR checklist |
 | [Security](../SECURITY.md) | ACP, credential, local-storage, Teams, and vault boundaries |
-| [Accessibility](../ACCESSIBILITY.md) | Keyboard workflows, reduced motion, contrast, known limitations |
+| [Accessibility](ACCESSIBILITY.md) | Keyboard workflows, reduced motion, contrast, known limitations |
 | [Code of Conduct](../CODE_OF_CONDUCT.md) | Contributor Covenant v2.1 |
 | [License](../LICENSE) | Apache License 2.0 |
 

@@ -6,6 +6,7 @@ members = [
     "crates/claude-client",
     "crates/codex-client",
     "crates/hex-harness",
+    "crates/hex-protocol",
 ]
 
 [workspace.lints.rust]
