@@ -1045,7 +1045,6 @@ pub struct ChatView {
     session_mode_options: HashMap<String, Vec<hex_harness::ModeOption>>,
     session_config_options: HashMap<String, serde_json::Value>,
     config_reapply_attempted: HashSet<String>,
-    workspace_last_session: HashMap<String, String>,
     harness_diagnostics: HashMap<hex_harness::HarnessKind, Vec<String>>,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
@@ -1628,6 +1627,20 @@ impl ChatView {
                             .ok();
                     })
                 }),
+                on_select_worktree: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |path, _, _, cx| {
+                        weak.update(cx, |this, cx| this.switch_project(path, cx))
+                            .ok();
+                    })
+                }),
+                on_manage_worktrees: Some({
+                    let weak = weak.clone();
+                    Rc::new(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.open_worktrees_modal(cx))
+                            .ok();
+                    })
+                }),
             }
         };
         let (restored_tabs, restored_active_tab, next_tab_id, pending_restore_session) =
@@ -1807,7 +1820,7 @@ impl ChatView {
             session_mode_options: HashMap::new(),
             session_config_options: HashMap::new(),
             config_reapply_attempted: HashSet::new(),
-            workspace_last_session: HashMap::new(),
+
             harness_diagnostics: HashMap::new(),
             model_id: None,
             model_catalog: cached_models,
@@ -4598,164 +4611,6 @@ impl ChatView {
     // ------------------------------------------------------------------
     // Working-tree review (Changes modal)
     // ------------------------------------------------------------------
-
-    fn open_changes_modal(&mut self, cx: &mut Context<Self>) {
-        if self.workspace.as_os_str().is_empty() || !self.workspace.is_dir() {
-            self.shell
-                .feed
-                .add_system_notice("Open a project before reviewing changes.");
-            cx.notify();
-            return;
-        }
-        let branch = self.shell.sidebar.git_branch.clone();
-        let branch = if branch == "no git" {
-            String::new()
-        } else {
-            branch
-        };
-        self.shell.open_changes(ChangesModal::loading(branch));
-        self.reload_changes(cx);
-    }
-
-    fn reload_changes(&mut self, cx: &mut Context<Self>) {
-        let ws = self.workspace.clone();
-        let rt = self.rt.clone();
-        cx.spawn(async move |this, cx| {
-            let res = rt
-                .spawn_blocking(move || git_review::load_changes(&ws))
-                .await;
-            this.update(cx, |view, cx| {
-                if !matches!(view.shell.active_modal, ActiveModal::Changes(_)) {
-                    return;
-                }
-                match res {
-                    Ok(Ok(entries)) => {
-                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
-                            modal.set_entries(entries);
-                        }
-                        view.load_selected_change_diff(cx);
-                    }
-                    Ok(Err(err)) => {
-                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
-                            modal.set_error(Some(err));
-                        }
-                    }
-                    Err(err) => {
-                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
-                            modal.set_error(Some(format!("git task aborted: {err}")));
-                        }
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn load_selected_change_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = (match &self.shell.active_modal {
-            ActiveModal::Changes(modal) => modal.selected_entry().cloned(),
-            _ => None,
-        }) else {
-            return;
-        };
-        let path = entry.path.clone();
-        let ws = self.workspace.clone();
-        let rt = self.rt.clone();
-        cx.spawn(async move |this, cx| {
-            let res = rt
-                .spawn_blocking(move || git_review::file_diff(&ws, &entry))
-                .await;
-            this.update(cx, |view, cx| {
-                if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
-                    match res {
-                        Ok(Ok(diff)) => modal.set_diff(path, diff),
-                        Ok(Err(err)) => {
-                            modal.diff_loading = false;
-                            modal.error = Some(err);
-                        }
-                        Err(err) => {
-                            modal.diff_loading = false;
-                            modal.error = Some(format!("git task aborted: {err}"));
-                        }
-                    }
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn commit_changes(&mut self, cx: &mut Context<Self>) {
-        let (message, paths) = match &self.shell.active_modal {
-            ActiveModal::Changes(modal) => {
-                (modal.message.trim().to_string(), modal.included_paths())
-            }
-            _ => return,
-        };
-        let validation = if message.is_empty() {
-            Some("Write a commit message first.".to_string())
-        } else if paths.is_empty() {
-            Some("Select at least one changed file.".to_string())
-        } else {
-            None
-        };
-        if let Some(error) = validation {
-            if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
-                modal.error = Some(error);
-            }
-            cx.notify();
-            return;
-        }
-        if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
-            if modal.busy {
-                return;
-            }
-            modal.busy = true;
-            modal.error = None;
-        }
-        cx.notify();
-        let ws = self.workspace.clone();
-        let rt = self.rt.clone();
-        let subject = message.lines().next().unwrap_or_default().to_string();
-        cx.spawn(async move |this, cx| {
-            let res = rt
-                .spawn_blocking(move || git_review::commit(&ws, &message, &paths))
-                .await;
-            this.update(cx, |view, cx| {
-                if !matches!(view.shell.active_modal, ActiveModal::Changes(_)) {
-                    return;
-                }
-                match res {
-                    Ok(Ok(hash)) => {
-                        view.shell.dismiss_modal();
-                        view.shell.feed.add_system_notice(format!(
-                            "Committed {hash}{}{subject}",
-                            if subject.is_empty() { "" } else { ": " },
-                        ));
-                        view.start_git_branch_lookup(cx);
-                    }
-                    Ok(Err(err)) => {
-                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
-                            modal.busy = false;
-                            modal.error = Some(err);
-                        }
-                    }
-                    Err(err) => {
-                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
-                            modal.busy = false;
-                            modal.error = Some(format!("git task aborted: {err}"));
-                        }
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
 
     // ------------------------------------------------------------------
     // Workspace checkpoints

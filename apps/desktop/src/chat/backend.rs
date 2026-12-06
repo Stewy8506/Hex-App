@@ -639,6 +639,7 @@ impl ChatView {
         self.shell.sidebar.active_project_is_cloud = is_cloud;
         self.shell.sidebar.set_workspace(name, "…");
         self.start_git_branch_lookup(cx);
+        self.refresh_sidebar_worktrees(cx);
 
         if self.preferences.active_workspace != path_str {
             self.preferences.active_workspace = path_str.clone();
@@ -936,6 +937,22 @@ impl ChatView {
         self.shell.sidebar.tasks_active = false;
     }
 
+    /// Stable affinity key for a workspace path (canonical when it exists).
+    pub(super) fn workspace_affinity_key(path: &std::path::Path) -> String {
+        path.canonicalize()
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .to_string()
+    }
+
+    /// Last session used in `path`, used to restore worktree affinity.
+    pub(super) fn preferred_session_for_workspace(&self, path: &std::path::Path) -> Option<String> {
+        self.preferences
+            .workspace_last_session
+            .get(&Self::workspace_affinity_key(path))
+            .cloned()
+    }
+
     pub(super) fn switch_project(&mut self, path_or_id: String, cx: &mut Context<Self>) {
         if !self.running_turns.is_empty() {
             self.shell
@@ -949,8 +966,10 @@ impl ChatView {
         }
         // Per-worktree/session affinity: remember active session for current workspace.
         if let Some(active) = self.shell.active_session_id.clone() {
-            self.workspace_last_session
-                .insert(self.workspace.to_string_lossy().to_string(), active);
+            self.preferences
+                .workspace_last_session
+                .insert(Self::workspace_affinity_key(&self.workspace), active);
+            let _ = self.save_desktop_preferences();
         }
         let requested_workspace = path_or_id.clone();
         let bridge = self.bridge.clone();
@@ -967,18 +986,15 @@ impl ChatView {
                         if view.show_home && view.session_mode == SessionMode::Chat {
                             view.set_session_mode(view.last_project_mode, cx);
                         }
-                        let target_workspace = view.workspace.to_string_lossy().to_string();
                         view.refresh_session_list(cx);
                         view.reload_processes(cx);
                         view.request_model_identity(cx);
                         if let Some(session_id) = view
-                            .workspace_last_session
-                            .get(&target_workspace)
-                            .cloned()
+                            .preferred_session_for_workspace(&view.workspace)
                             .or_else(|| {
-                                view.workspace_last_session
-                                    .get(&requested_workspace)
-                                    .cloned()
+                                view.preferred_session_for_workspace(std::path::Path::new(
+                                    &requested_workspace,
+                                ))
                             })
                         {
                             view.switch_session(session_id, cx);

@@ -83,6 +83,10 @@ pub struct DesktopPreferences {
     pub right_sidebar_width: Option<u32>,
     /// Optional user-resized docked Changes panel width in logical pixels.
     pub changes_panel_width: Option<u32>,
+    /// Keep the docked Changes panel open when it would otherwise dismiss.
+    pub changes_panel_pinned: bool,
+    /// Show the docked Changes panel collapsed to its header.
+    pub changes_panel_collapsed: bool,
     /// Animation preference (`system`, `reduced`, or `full`), migrating legacy `reduce_motion`.
     #[serde(
         default,
@@ -128,6 +132,8 @@ pub struct DesktopPreferences {
     pub acp_config_options: BTreeMap<String, String>,
     /// Recently opened HEX project workspace paths (most recent first).
     pub recent_projects: Vec<String>,
+    /// Last active session per workspace/worktree path, restored on project switch.
+    pub workspace_last_session: BTreeMap<String, String>,
     /// Starred/favorite model identifiers pinned to the top of the model selector.
     pub favorite_models: Vec<String>,
     /// Last verified model catalog persisted across launches for instant popover open.
@@ -155,6 +161,8 @@ impl Default for DesktopPreferences {
             right_sidebar_collapsed: false,
             right_sidebar_width: None,
             changes_panel_width: None,
+            changes_panel_pinned: false,
+            changes_panel_collapsed: false,
             motion: MotionPreference::default(),
             theme: ThemePreset::default(),
             follow_agent_palette: true,
@@ -173,6 +181,7 @@ impl Default for DesktopPreferences {
             harness_defaults: BTreeMap::new(),
             acp_config_options: BTreeMap::new(),
             recent_projects: Vec::new(),
+            workspace_last_session: BTreeMap::new(),
             favorite_models: Vec::new(),
             cached_models: Vec::new(),
             context_warning_percent: DEFAULT_CONTEXT_WARNING_PERCENT,
@@ -416,6 +425,10 @@ mod tests {
             team_id: "team-alpha".into(),
             project_session_id: "project-alpha".into(),
             acp_config_options: BTreeMap::from([("model".into(), "gpt-5-mini".into())]),
+            workspace_last_session: BTreeMap::from([(
+                "/tmp/worktree-feature".into(),
+                "ses_feature".into(),
+            )]),
             ..DesktopPreferences::default()
         };
 

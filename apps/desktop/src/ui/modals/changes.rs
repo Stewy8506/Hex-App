@@ -52,6 +52,10 @@ pub enum ChangesInteraction {
     /// Open the currently selected file with the OS default handler.
     OpenSelected,
     Commit,
+    /// Keep the panel docked when it would otherwise dismiss.
+    TogglePin,
+    /// Collapse the panel to its header (or expand it again).
+    ToggleCollapse,
     Close,
 }
 
@@ -84,6 +88,10 @@ pub struct ChangesModal {
     pub loading: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// Keep the panel docked when it would otherwise dismiss.
+    pub pinned: bool,
+    /// Show only the header while the panel stays docked.
+    pub collapsed: bool,
     /// Live dock width while the user drags the panel divider.
     pub dock_width: Option<f32>,
     /// Pointer x and width captured when a dock resize starts.
@@ -108,6 +116,8 @@ impl PartialEq for ChangesModal {
             && self.busy == other.busy
             && self.error == other.error
             && self.dock_width == other.dock_width
+            && self.pinned == other.pinned
+            && self.collapsed == other.collapsed
     }
 }
 
@@ -134,6 +144,8 @@ impl ChangesModal {
             loading: true,
             busy: false,
             error: None,
+            pinned: false,
+            collapsed: false,
             dock_width: None,
             dock_resize: None,
             scroll_handle: UniformListScrollHandle::new(),
@@ -329,6 +341,16 @@ impl ChangesModal {
         }
     }
 
+    pub fn toggle_pinned(&mut self) -> bool {
+        self.pinned = !self.pinned;
+        self.pinned
+    }
+
+    pub fn toggle_collapsed(&mut self) -> bool {
+        self.collapsed = !self.collapsed;
+        self.collapsed
+    }
+
     /// Width used by the docked panel, falling back to the persisted preference.
     pub fn effective_dock_width(&self, persisted: Option<u32>) -> f32 {
         self.dock_width
@@ -471,6 +493,36 @@ impl ChangesModal {
             })
             .child(div().flex_1())
             .child({
+                let pin = on_action.clone();
+                header_icon_button(
+                    theme,
+                    "changes_toggle_pin",
+                    "star",
+                    self.pinned,
+                    "Pin panel",
+                )
+                .on_click(move |event, window, cx| {
+                    pin(ChangesInteraction::TogglePin, event, window, cx);
+                })
+            })
+            .child({
+                let collapse = on_action.clone();
+                header_icon_button(
+                    theme,
+                    "changes_toggle_collapse",
+                    if self.collapsed {
+                        "chevron-down"
+                    } else {
+                        "chevron-up"
+                    },
+                    self.collapsed,
+                    "Collapse panel",
+                )
+                .on_click(move |event, window, cx| {
+                    collapse(ChangesInteraction::ToggleCollapse, event, window, cx);
+                })
+            })
+            .child({
                 let close = on_action.clone();
                 let mut button = div()
                     .id("changes_close")
@@ -489,6 +541,16 @@ impl ChangesModal {
                 let button = button.child(icon_svg("x", 14.0).text_color(theme.mockup_text_dim));
                 modal_press(button, "changes_close", motion)
             });
+
+        if self.collapsed {
+            return div()
+                .w_full()
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .bg(theme.mockup_surface)
+                .child(header);
+        }
 
         let body = if self.loading {
             centered_note(theme, "Reading working tree…")
@@ -739,7 +801,7 @@ impl ChangesModal {
             );
 
         div()
-            .w(px(880.0))
+            .w_full()
             .max_w_full()
             .flex()
             .flex_col()
@@ -907,6 +969,30 @@ impl ChangesModal {
             .child(left)
             .child(right)
     }
+}
+
+fn header_icon_button(
+    theme: &HermesTheme,
+    id: &'static str,
+    icon: &'static str,
+    active: bool,
+    tooltip: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .tooltip(crate::ui::pill::text_tooltip(tooltip))
+        .cursor_pointer()
+        .p(theme.space(crate::theme::SpaceTokens::XS))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
+        .hover(|style| style.bg(theme.mockup_row_hover))
+        .child(
+            icon_svg(icon, crate::theme::IconSizeTokens::MD).text_color(if active {
+                theme.accent_blue()
+            } else {
+                theme.mockup_text_dim
+            }),
+        )
 }
 
 fn centered_note(theme: &HermesTheme, text: &str) -> Div {
@@ -1209,5 +1295,18 @@ index 1111111..2222222 100644
 
         modal.dock_width = None;
         assert_eq!(modal.effective_dock_width(Some(700)), 700.0);
+    }
+
+    #[test]
+    fn pin_and_collapse_toggle_state() {
+        let mut modal = two_files();
+        assert!(!modal.pinned);
+        assert!(!modal.collapsed);
+        assert!(modal.toggle_pinned());
+        assert!(modal.pinned);
+        assert!(modal.toggle_collapsed());
+        assert!(modal.collapsed);
+        assert!(!modal.toggle_collapsed());
+        assert!(!modal.collapsed);
     }
 }

@@ -2338,6 +2338,59 @@ fn model_choice_routes_through_acp_model_config_option(cx: &mut gpui::TestAppCon
     });
 }
 
+#[test]
+fn workspace_affinity_keys_are_canonical() {
+    let dir = tempfile::tempdir().unwrap();
+    let worktree = dir.path().join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let direct = ChatView::workspace_affinity_key(&worktree);
+    let dotted = ChatView::workspace_affinity_key(&dir.path().join(".").join("worktree"));
+    assert_eq!(direct, dotted);
+    assert!(!dotted.contains("/./"));
+    // Non-existent ids fall back to the literal string, preserving old lookups.
+    assert_eq!(
+        ChatView::workspace_affinity_key(std::path::Path::new("project-id")),
+        "project-id"
+    );
+}
+
+#[gpui::test]
+fn pinned_changes_panel_collapses_instead_of_closing(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = std::env::temp_dir();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(AcpBridge::new(), rt.handle().clone(), workspace.clone(), cx)
+    });
+    vc.update(|_, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            let mut modal = ChangesModal::loading("main");
+            modal.pinned = true;
+            chat.shell.open_changes(modal);
+
+            chat.close_changes_panel(cx);
+            match &chat.shell.active_modal {
+                ActiveModal::Changes(modal) => {
+                    assert!(modal.pinned);
+                    assert!(modal.collapsed, "pinned panel collapses instead of closing");
+                }
+                _ => panic!("expected the pinned changes panel to stay docked"),
+            }
+
+            if let ActiveModal::Changes(modal) = &mut chat.shell.active_modal {
+                modal.pinned = false;
+            }
+            chat.close_changes_panel(cx);
+            assert!(matches!(chat.shell.active_modal, ActiveModal::None));
+        });
+    });
+}
+
 #[gpui::test]
 fn cached_catalog_opens_model_picker_immediately(cx: &mut gpui::TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()

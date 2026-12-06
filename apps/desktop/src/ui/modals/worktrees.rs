@@ -27,6 +27,8 @@ pub enum WorktreesInteraction {
     RemoveSelected,
     ForceRemoveSelected,
     ToggleCreateMode,
+    /// Fill the branch input from a local-branch suggestion.
+    PickBranch(String),
     Close,
 }
 
@@ -50,6 +52,9 @@ pub struct WorktreesModal {
     pub cursor: usize,
     pub anchor: usize,
     pub use_existing_branch: bool,
+    /// Local branches offered while creating from an existing branch.
+    pub branch_options: Vec<String>,
+    pub branch_highlight: usize,
     pub remove_confirm_path: Option<String>,
     pub loading: bool,
     pub busy: bool,
@@ -64,6 +69,8 @@ impl PartialEq for WorktreesModal {
             && self.selected == other.selected
             && self.current_workspace == other.current_workspace
             && self.branch_name == other.branch_name
+            && self.branch_options == other.branch_options
+            && self.branch_highlight == other.branch_highlight
             && self.cursor == other.cursor
             && self.anchor == other.anchor
             && self.loading == other.loading
@@ -89,6 +96,8 @@ impl WorktreesModal {
             cursor: 0,
             anchor: 0,
             use_existing_branch: false,
+            branch_options: Vec::new(),
+            branch_highlight: 0,
             remove_confirm_path: None,
             loading: true,
             busy: false,
@@ -133,6 +142,59 @@ impl WorktreesModal {
         self.use_existing_branch = !self.use_existing_branch;
         self.error = None;
         self.status = None;
+    }
+
+    pub fn set_branch_options(&mut self, branches: Vec<String>) {
+        self.branch_options = branches;
+        self.branch_highlight = 0;
+    }
+
+    /// Local branches matching the typed query (all when the query is empty).
+    pub fn filtered_branch_options(&self) -> Vec<&String> {
+        let query = self.branch_name.trim().to_lowercase();
+        self.branch_options
+            .iter()
+            .filter(|branch| query.is_empty() || branch.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    pub fn branch_suggestions_visible(&self) -> bool {
+        self.use_existing_branch && !self.filtered_branch_options().is_empty()
+    }
+
+    fn move_branch_highlight(&mut self, delta: isize) {
+        let count = self.filtered_branch_options().len();
+        if count == 0 {
+            self.branch_highlight = 0;
+        } else {
+            self.branch_highlight =
+                (self.branch_highlight as isize + delta).rem_euclid(count as isize) as usize;
+        }
+    }
+
+    /// Completes the highlighted branch into the input.
+    pub fn accept_branch_suggestion(&mut self) -> bool {
+        let branch = {
+            let filtered = self.filtered_branch_options();
+            filtered
+                .get(self.branch_highlight)
+                .map(|branch| (*branch).clone())
+        };
+        let Some(branch) = branch else {
+            return false;
+        };
+        self.branch_name = branch;
+        self.cursor = self.branch_name.len();
+        self.anchor = self.cursor;
+        self.error = None;
+        true
+    }
+
+    pub fn select_branch(&mut self, branch: String) {
+        self.branch_name = branch;
+        self.cursor = self.branch_name.len();
+        self.anchor = self.cursor;
+        self.error = None;
     }
 
     pub fn create_mode_label(&self) -> &'static str {
@@ -202,6 +264,22 @@ impl WorktreesModal {
     }
 
     pub fn handle_key(&mut self, key: &str) -> WorktreesKey {
+        if self.use_existing_branch {
+            match key {
+                "up" | "arrowup" if self.branch_suggestions_visible() => {
+                    self.move_branch_highlight(-1);
+                    return WorktreesKey::SelectionChanged;
+                }
+                "down" | "arrowdown" if self.branch_suggestions_visible() => {
+                    self.move_branch_highlight(1);
+                    return WorktreesKey::SelectionChanged;
+                }
+                "tab" if self.accept_branch_suggestion() => {
+                    return WorktreesKey::SelectionChanged;
+                }
+                _ => {}
+            }
+        }
         match key {
             "escape" => WorktreesKey::Dismiss,
             "up" | "arrowup" => {
@@ -509,6 +587,55 @@ impl WorktreesModal {
                         on_action.clone(),
                     )),
             )
+            .when(self.branch_suggestions_visible(), |footer| {
+                let suggestions: Vec<String> = self
+                    .filtered_branch_options()
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let mut list = div()
+                    .id("worktree_branch_suggestions")
+                    .w_full()
+                    .max_h(px(140.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(crate::theme::SpaceTokens::XS))
+                    .p(theme.space(crate::theme::SpaceTokens::XS))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .bg(theme.mockup_canvas);
+                for (index, branch) in suggestions.into_iter().enumerate() {
+                    let highlighted = index == self.branch_highlight;
+                    let handler = on_action.clone();
+                    let action = WorktreesInteraction::PickBranch(branch.clone());
+                    let selector = format!("worktree_branch_{}", branch.replace('/', "_"));
+                    let debug_selector = selector.clone();
+                    list = list.child(
+                        div()
+                            .id(gpui::SharedString::from(selector))
+                            .debug_selector(move || debug_selector.clone())
+                            .px(theme.space(crate::theme::SpaceTokens::SM))
+                            .py(theme.space(crate::theme::SpaceTokens::XS))
+                            .rounded(px(crate::theme::RadiusTokens::XS))
+                            .when(highlighted, |row| row.bg(theme.mockup_row_hover))
+                            .text_size(theme.font(crate::theme::MockupTypeScale::HINT_SIZE))
+                            .text_color(if highlighted {
+                                theme.mockup_text_bright
+                            } else {
+                                theme.mockup_text
+                            })
+                            .cursor_pointer()
+                            .hover(|row| row.bg(theme.mockup_row_hover))
+                            .on_click(move |event, window, cx| {
+                                handler(action.clone(), event, window, cx)
+                            })
+                            .child(branch),
+                    );
+                }
+                footer.child(list)
+            })
             .child(
                 div()
                     .w_full()
@@ -650,5 +777,38 @@ mod tests {
         assert!(m.remove_confirmation_for_selected());
         m.clear_remove_confirmation();
         assert!(!m.remove_confirmation_for_selected());
+    }
+
+    #[test]
+    fn branch_suggestions_filter_complete_and_navigate() {
+        let mut m = WorktreesModal::loading("/ws");
+        m.use_existing_branch = true;
+        m.set_branch_options(vec![
+            "main".to_string(),
+            "feature/x".to_string(),
+            "fix/y".to_string(),
+        ]);
+        assert_eq!(m.filtered_branch_options().len(), 3);
+        assert!(m.branch_suggestions_visible());
+
+        m.branch_name = "feat".to_string();
+        assert_eq!(
+            m.filtered_branch_options()
+                .iter()
+                .map(|branch| branch.as_str())
+                .collect::<Vec<_>>(),
+            vec!["feature/x"]
+        );
+        assert!(m.accept_branch_suggestion());
+        assert_eq!(m.branch_name, "feature/x");
+        assert_eq!(m.cursor, m.branch_name.len());
+
+        m.branch_name.clear();
+        assert_eq!(m.handle_key("down"), WorktreesKey::SelectionChanged);
+        assert_eq!(m.handle_key("up"), WorktreesKey::SelectionChanged);
+
+        m.use_existing_branch = false;
+        assert!(!m.branch_suggestions_visible());
+        assert_eq!(m.handle_key("tab"), WorktreesKey::Ignored);
     }
 }
