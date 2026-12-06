@@ -345,6 +345,32 @@ impl ChatView {
                         None,
                     )),
             );
+
+            actions = actions.child(
+                div()
+                    .id("header_workbench_toggle")
+                    .debug_selector(|| "header_workbench_toggle".to_string())
+                    .cursor_pointer()
+                    .tooltip(text_tooltip(if self.workbench.open {
+                        "Hide workbench panel (\u{21e7}\u{2318}R)"
+                    } else {
+                        "Show workbench panel (\u{21e7}\u{2318}R)"
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_workbench(window, cx);
+                    }))
+                    .child(mockup_icon_button(
+                        theme,
+                        "panel-right",
+                        TITLEBAR_ACTION_ICON,
+                        if self.workbench.open {
+                            theme.mockup_text_bright
+                        } else {
+                            theme.mockup_text_muted
+                        },
+                        None,
+                    )),
+            );
         }
 
         bar.child(self.render_tab_strip(theme, "card_top_bar_drag", cx))

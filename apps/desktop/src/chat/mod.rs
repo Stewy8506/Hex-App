@@ -36,6 +36,7 @@ mod sidebar_search;
 mod tabs;
 mod titlebar;
 mod turns;
+mod workbench;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -1009,6 +1010,10 @@ pub struct ChatView {
     sidebar_processes: Vec<RightProcessEntry>,
     sidebar_processes_rev: u64,
     worktrees: Vec<crate::git_worktrees::WorktreeInfo>,
+    /// Right-side workbench (Files / Terminal / Browser / Mobile).
+    workbench: crate::workbench::WorkbenchState,
+    /// Focus target for workbench text fields (terminal input, address bar).
+    workbench_focus_handle: FocusHandle,
     sidebar_process_poll_active: bool,
     /// Process highlighted once the supervisor's first list arrives.
     pending_process_selection: Option<String>,
@@ -1777,6 +1782,8 @@ impl ChatView {
             sidebar_processes: Vec::new(),
             sidebar_processes_rev: 0,
             worktrees: Vec::new(),
+            workbench: crate::workbench::WorkbenchState::default(),
+            workbench_focus_handle: cx.focus_handle(),
             sidebar_process_poll_active: false,
             pending_process_selection: None,
             context_usage: None,
@@ -8646,6 +8653,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_find_in_conversation))
             .on_action(cx.listener(Self::on_quote_selection))
             .on_action(cx.listener(Self::on_review_changes))
+            .on_action(cx.listener(Self::on_toggle_workbench))
             .on_action(cx.listener(Self::on_open_checkpoints))
             .on_action(cx.listener(Self::on_open_processes))
             .on_action(cx.listener(Self::on_cancel_or_dismiss))
@@ -8831,7 +8839,10 @@ impl Render for ChatView {
             } else {
                 self.focus_handle.focus(window);
             }
-        } else if !self.focus_handle.is_focused(window) && self.should_restore_composer_focus() {
+        } else if !self.focus_handle.is_focused(window)
+            && !self.workbench_focus_handle.is_focused(window)
+            && self.should_restore_composer_focus()
+        {
             self.focus_handle.focus(window);
         }
         self.last_modal_open = modal_open;
@@ -8895,9 +8906,15 @@ impl Render for ChatView {
         }
 
         main_body = main_body.children(self.render_docked_changes_panel(&theme, window, cx));
-        let (right_rail, right_resize_handle) = self.render_right_sidebar_slot(&theme, window, cx);
-        if let Some(rail) = right_rail {
-            main_body = main_body.child(rail);
+        main_body = main_body.children(self.render_workbench_panel(&theme, window, cx));
+        // The workbench replaces the context rail while it is open.
+        let mut right_resize_handle = None;
+        if !self.workbench.open {
+            let (right_rail, handle) = self.render_right_sidebar_slot(&theme, window, cx);
+            if let Some(rail) = right_rail {
+                main_body = main_body.child(rail);
+            }
+            right_resize_handle = handle;
         }
 
         main_surface = main_surface.child(main_body);

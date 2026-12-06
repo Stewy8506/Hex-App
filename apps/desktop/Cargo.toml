@@ -31,6 +31,8 @@ async-trait = "0.1"
 futures = "0.3"
 unicode-segmentation = "1.10"
 log = "0.4"
+portable-pty = "0.9"
+vte = "0.15"
 rfd = "0.18"
 lru = "0.19"
 zeroize = "1.9"
@@ -39,12 +41,16 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3.2", features = ["NSDockTile"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSDockTile", "NSView", "NSWindow", "NSResponder"] }
+objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKWebViewConfiguration", "WKNavigation"] }
+raw-window-handle = "0.6"
 objc2-foundation = { version = "0.3.2", features = [
     "NSBundle",
     "NSData",
     "NSError",
     "NSString",
+    "NSURL",
+    "NSURLRequest",
 ] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
     "std",

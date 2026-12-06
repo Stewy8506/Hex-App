@@ -1450,6 +1450,13 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench.open
+            && self.workbench_focus_handle.is_focused(window)
+            && self.handle_workbench_key(event, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.shell.active_modal.is_open() && event.keystroke.key.as_str() == "tab" {
             let key = if event.keystroke.modifiers.shift {
                 "shift-tab"

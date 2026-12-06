@@ -638,6 +638,9 @@ impl ChatView {
         self.shell.sidebar.active_project_path = Some(path_str.clone());
         self.shell.sidebar.active_project_is_cloud = is_cloud;
         self.shell.sidebar.set_workspace(name, "…");
+        // Workbench surfaces are workspace-scoped: drop stale files/shell.
+        self.workbench.files.loaded_workspace = None;
+        self.workbench.terminal.session = None;
         self.start_git_branch_lookup(cx);
         self.refresh_worktrees(cx);
 

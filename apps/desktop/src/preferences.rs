@@ -83,6 +83,8 @@ pub struct DesktopPreferences {
     pub right_sidebar_width: Option<u32>,
     /// Optional user-resized docked Changes panel width in logical pixels.
     pub changes_panel_width: Option<u32>,
+    /// Optional user-resized workbench panel width in logical pixels.
+    pub workbench_width: Option<u32>,
     /// Keep the docked Changes panel open when it would otherwise dismiss.
     pub changes_panel_pinned: bool,
     /// Show the docked Changes panel collapsed to its header.
@@ -161,6 +163,7 @@ impl Default for DesktopPreferences {
             right_sidebar_collapsed: false,
             right_sidebar_width: None,
             changes_panel_width: None,
+            workbench_width: None,
             changes_panel_pinned: false,
             changes_panel_collapsed: false,
             motion: MotionPreference::default(),
@@ -429,6 +432,7 @@ mod tests {
                 "/tmp/worktree-feature".into(),
                 "ses_feature".into(),
             )]),
+            workbench_width: Some(640),
             ..DesktopPreferences::default()
         };
 

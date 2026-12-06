@@ -1,0 +1,589 @@
+//! Right-side workbench state: tabbed Files / Terminal / Browser / Mobile
+//! surfaces opened from the sidebar. Rendering and backend wiring live in
+//! `chat::workbench`; this module is pure state so it stays testable.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::path::Path;
+use std::rc::Rc;
+
+use crate::browser_host::{new_host, BrowserHost};
+use crate::terminal::TerminalSession;
+
+/// Narrowest the workbench panel may become.
+pub const MIN_WIDTH: f32 = 360.0;
+/// Chat keeps at least this much room when the panel is open.
+pub const MIN_CHAT_WIDTH: f32 = 360.0;
+/// Default share of the viewport used until the divider is dragged once.
+pub const DEFAULT_FRACTION: f32 = 0.5;
+/// File viewer refuses larger files instead of freezing the UI.
+pub const MAX_VIEW_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkbenchTab {
+    Files,
+    Terminal,
+    Browser,
+    Mobile,
+}
+
+impl WorkbenchTab {
+    pub const ALL: [Self; 4] = [Self::Files, Self::Terminal, Self::Browser, Self::Mobile];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Files => "Files",
+            Self::Terminal => "Terminal",
+            Self::Browser => "Browser",
+            Self::Mobile => "Mobile",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Terminal => "terminal",
+            Self::Browser => "browser",
+            Self::Mobile => "device",
+        }
+    }
+
+    /// Mobile is listed but disabled until the emulator backend lands.
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::Mobile)
+    }
+}
+
+/// Which workbench text field owns typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkbenchInput {
+    Terminal,
+    Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTreeRow {
+    pub path: String,
+    pub name: String,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenFile {
+    pub path: String,
+    pub lines: Vec<String>,
+    pub truncated: bool,
+    pub binary: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct FilesPane {
+    pub files: Vec<String>,
+    pub expanded: HashSet<String>,
+    pub selected: Option<String>,
+    pub recent_files: Vec<String>,
+    pub open: Option<OpenFile>,
+    pub loading_list: bool,
+    pub loading_file: bool,
+    pub loaded_workspace: Option<String>,
+    pub error: Option<String>,
+}
+
+impl FilesPane {
+    pub fn set_files(&mut self, files: Vec<String>) {
+        self.files = files;
+        self.loading_list = false;
+        self.error = None;
+    }
+
+    /// Depth-first visible rows honoring expanded directories.
+    pub fn rows(&self) -> Vec<FileTreeRow> {
+        let mut directories: HashSet<&str> = HashSet::new();
+        for file in &self.files {
+            let mut parent = Path::new(file).parent();
+            while let Some(path) = parent {
+                let text = path.to_string_lossy();
+                if text.is_empty() {
+                    break;
+                }
+                directories.insert(path.to_str().unwrap_or_default());
+                parent = path.parent();
+            }
+        }
+        let mut rows = Vec::new();
+        self.push_rows("", 0, &directories, &mut rows);
+        rows
+    }
+
+    fn push_rows(
+        &self,
+        parent: &str,
+        depth: usize,
+        directories: &HashSet<&str>,
+        rows: &mut Vec<FileTreeRow>,
+    ) {
+        let mut children: Vec<(String, bool)> = Vec::new();
+        for directory in directories {
+            if Path::new(directory)
+                .parent()
+                .and_then(Path::to_str)
+                .unwrap_or("")
+                == parent
+            {
+                children.push(((*directory).to_string(), true));
+            }
+        }
+        for file in &self.files {
+            if Path::new(file)
+                .parent()
+                .and_then(Path::to_str)
+                .unwrap_or("")
+                == parent
+            {
+                children.push((file.clone(), false));
+            }
+        }
+        children.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (path, is_dir) in children {
+            let name = Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone());
+            let expanded = is_dir && self.expanded.contains(&path);
+            rows.push(FileTreeRow {
+                path: path.clone(),
+                name,
+                depth,
+                is_dir,
+                expanded,
+            });
+            if expanded {
+                self.push_rows(&path, depth + 1, directories, rows);
+            }
+        }
+    }
+
+    pub fn toggle_directory(&mut self, path: &str) {
+        if !self.expanded.remove(path) {
+            self.expanded.insert(path.to_string());
+        }
+    }
+
+    pub fn is_expanded(&self, path: &str) -> bool {
+        self.expanded.contains(path)
+    }
+}
+
+/// Reads a workspace file for the viewer, enforcing path and size limits.
+pub fn read_workspace_file(workspace: &Path, relative: &str) -> Result<OpenFile, String> {
+    let root = workspace
+        .canonicalize()
+        .map_err(|error| format!("Workspace unavailable: {error}"))?;
+    let target = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|error| format!("Could not open {relative}: {error}"))?;
+    if !target.starts_with(&root) {
+        return Err("Refusing to read outside the workspace.".to_string());
+    }
+    let metadata = std::fs::metadata(&target)
+        .map_err(|error| format!("Could not read {relative}: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{relative} is not a file."));
+    }
+    let bytes =
+        std::fs::read(&target).map_err(|error| format!("Could not read {relative}: {error}"))?;
+    let truncated = bytes.len() > MAX_VIEW_BYTES;
+    let bytes = &bytes[..bytes.len().min(MAX_VIEW_BYTES)];
+    let binary = bytes.contains(&0);
+    let lines = if binary {
+        Vec::new()
+    } else {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    Ok(OpenFile {
+        path: relative.to_string(),
+        lines,
+        truncated,
+        binary,
+    })
+}
+
+#[derive(Default)]
+pub struct TerminalPane {
+    pub session: Option<TerminalSession>,
+    pub input: String,
+    pub starting: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserTabState {
+    pub url: String,
+    pub title: String,
+    pub history: Vec<String>,
+    pub index: usize,
+    pub loading: bool,
+}
+
+impl Default for BrowserTabState {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            title: "New tab".to_string(),
+            history: Vec::new(),
+            index: 0,
+            loading: false,
+        }
+    }
+}
+
+impl BrowserTabState {
+    pub fn navigate_to(&mut self, url: String) {
+        if url.is_empty() {
+            return;
+        }
+        self.history.truncate(self.index + 1);
+        if self.history.last() != Some(&url) {
+            self.history.push(url.clone());
+        }
+        self.index = self.history.len().saturating_sub(1);
+        self.url = url;
+        self.loading = true;
+    }
+
+    pub fn back(&mut self) -> Option<String> {
+        if self.index == 0 {
+            return None;
+        }
+        self.index -= 1;
+        self.url = self.history[self.index].clone();
+        Some(self.url.clone())
+    }
+
+    pub fn forward(&mut self) -> Option<String> {
+        if self.index + 1 >= self.history.len() {
+            return None;
+        }
+        self.index += 1;
+        self.url = self.history[self.index].clone();
+        Some(self.url.clone())
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.index > 0
+    }
+
+    pub fn can_forward(&self) -> bool {
+        self.index + 1 < self.history.len()
+    }
+}
+
+/// Shared browser model plus the platform webview host.
+pub struct BrowserPane {
+    pub tabs: Vec<BrowserTabState>,
+    pub active: usize,
+    pub address: String,
+    pub error: Option<String>,
+    pub host: Rc<RefCell<Box<dyn BrowserHost>>>,
+    /// Set by the prepaint listener so render-time code knows the surface is visible.
+    pub visible: Rc<Cell<bool>>,
+}
+
+impl BrowserPane {
+    pub fn new() -> Self {
+        Self {
+            tabs: vec![BrowserTabState::default()],
+            active: 0,
+            address: String::new(),
+            error: None,
+            host: Rc::new(RefCell::new(new_host())),
+            visible: Rc::new(Cell::new(false)),
+        }
+    }
+
+    pub fn active_tab(&self) -> Option<&BrowserTabState> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut BrowserTabState> {
+        self.tabs.get_mut(self.active)
+    }
+
+    pub fn new_tab(&mut self) {
+        self.tabs.push(BrowserTabState::default());
+        self.active = self.tabs.len() - 1;
+        self.address.clear();
+    }
+
+    pub fn close_active_tab(&mut self) {
+        if self.tabs.len() <= 1 {
+            self.tabs[0] = BrowserTabState::default();
+            self.active = 0;
+        } else {
+            self.tabs.remove(self.active);
+            self.active = self.active.min(self.tabs.len() - 1);
+        }
+        self.address.clear();
+    }
+
+    /// Normalizes the address box and navigates the shared model + host.
+    pub fn navigate(&mut self, input: &str) {
+        let url = normalize_address(input);
+        if url.is_empty() {
+            return;
+        }
+        self.error = None;
+        self.address = url.clone();
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.navigate_to(url.clone());
+        }
+        if let Err(error) = self.host.borrow_mut().navigate(&url) {
+            self.error = Some(error);
+        }
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some(url) = self
+            .tabs
+            .get_mut(self.active)
+            .and_then(BrowserTabState::back)
+        {
+            self.address = url.clone();
+            let _ = self.host.borrow_mut().navigate(&url);
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        if let Some(url) = self
+            .tabs
+            .get_mut(self.active)
+            .and_then(BrowserTabState::forward)
+        {
+            self.address = url.clone();
+            let _ = self.host.borrow_mut().navigate(&url);
+        }
+    }
+
+    pub fn reload(&mut self) {
+        self.host.borrow_mut().reload();
+    }
+}
+
+impl Default for BrowserPane {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Turns a typed address into an http(s) URL.
+pub fn normalize_address(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((scheme, _)) = trimmed.split_once("://") {
+        return match scheme.to_ascii_lowercase().as_str() {
+            "http" | "https" => trimmed.to_string(),
+            _ => String::new(),
+        };
+    }
+    if trimmed.starts_with("localhost")
+        || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        format!("http://{trimmed}")
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
+/// Right-side workbench panel state.
+pub struct WorkbenchState {
+    pub open: bool,
+    pub tab: WorkbenchTab,
+    pub input: WorkbenchInput,
+    /// Live width after a resize; `None` until the divider is dragged.
+    pub width: Option<f32>,
+    resize: Option<(f32, f32)>,
+    pub files: FilesPane,
+    pub terminal: TerminalPane,
+    pub browser: BrowserPane,
+}
+
+impl Default for WorkbenchState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: WorkbenchTab::Files,
+            input: WorkbenchInput::Terminal,
+            width: None,
+            resize: None,
+            files: FilesPane::default(),
+            terminal: TerminalPane::default(),
+            browser: BrowserPane::default(),
+        }
+    }
+}
+
+impl WorkbenchState {
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+    }
+
+    pub fn open_tab(&mut self, tab: WorkbenchTab) {
+        if !tab.enabled() {
+            return;
+        }
+        self.open = true;
+        self.tab = tab;
+        if tab != WorkbenchTab::Browser {
+            self.browser.host.borrow_mut().set_visible(false);
+            self.browser.visible.set(false);
+        }
+    }
+
+    /// 50% of the viewport until resized once, then the persisted/live width.
+    pub fn effective_width(&self, viewport_width: f32, persisted: Option<u32>) -> f32 {
+        let default = viewport_width * DEFAULT_FRACTION;
+        let desired = self
+            .width
+            .or_else(|| persisted.map(|width| width as f32))
+            .unwrap_or(default);
+        let maximum = (viewport_width - MIN_CHAT_WIDTH).max(MIN_WIDTH);
+        desired.clamp(MIN_WIDTH, maximum)
+    }
+
+    pub fn begin_resize(&mut self, pointer_x: f32, width: f32) {
+        self.resize = Some((pointer_x, width));
+    }
+
+    pub fn drag_resize(&mut self, pointer_x: f32, viewport_width: f32) -> bool {
+        let Some((start_x, start_width)) = self.resize else {
+            return false;
+        };
+        let maximum = (viewport_width - MIN_CHAT_WIDTH).max(MIN_WIDTH);
+        let next = (start_width - (pointer_x - start_x)).clamp(MIN_WIDTH, maximum);
+        if self.width == Some(next) {
+            return false;
+        }
+        self.width = Some(next);
+        true
+    }
+
+    pub fn end_resize(&mut self) -> Option<f32> {
+        self.resize.take()?;
+        self.width
+    }
+
+    pub fn resizing(&self) -> bool {
+        self.resize.is_some()
+    }
+
+    pub fn reset_width(&mut self) {
+        self.width = None;
+        self.resize = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn width_defaults_to_half_the_viewport_then_honors_resize() {
+        let mut state = WorkbenchState::default();
+        assert_eq!(state.effective_width(1600.0, None), 800.0);
+        assert_eq!(state.effective_width(1600.0, Some(700)), 700.0);
+
+        state.begin_resize(1000.0, 800.0);
+        assert!(state.drag_resize(900.0, 1600.0));
+        assert_eq!(state.effective_width(1600.0, None), 900.0);
+        assert_eq!(state.end_resize(), Some(900.0));
+
+        // Live width beats the persisted fallback.
+        assert_eq!(state.effective_width(1600.0, Some(700)), 900.0);
+        state.reset_width();
+        assert_eq!(state.effective_width(1600.0, Some(700)), 700.0);
+    }
+
+    #[test]
+    fn width_is_clamped_to_minimum_and_chat_floor() {
+        let mut state = WorkbenchState::default();
+        assert_eq!(state.effective_width(600.0, None), MIN_WIDTH);
+        state.begin_resize(100.0, 500.0);
+        state.drag_resize(-10_000.0, 1600.0);
+        assert_eq!(state.width, Some(1600.0 - MIN_CHAT_WIDTH));
+        state.begin_resize(100.0, 500.0);
+        state.drag_resize(10_000.0, 1600.0);
+        assert_eq!(state.width, Some(MIN_WIDTH));
+    }
+
+    #[test]
+    fn file_tree_rows_follow_expansion() {
+        let mut pane = FilesPane::default();
+        pane.set_files(vec![
+            "src/main.rs".to_string(),
+            "src/ui/mod.rs".to_string(),
+            "README.md".to_string(),
+        ]);
+        let rows = pane.rows();
+        assert_eq!(
+            rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
+            vec!["src", "README.md"]
+        );
+        assert!(rows[0].is_dir);
+
+        pane.toggle_directory("src");
+        let rows = pane.rows();
+        assert_eq!(
+            rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
+            vec!["src", "src/ui", "src/main.rs", "README.md"]
+        );
+        assert_eq!(rows[2].depth, 1);
+    }
+
+    #[test]
+    fn file_reader_blocks_traversal_and_flags_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ok.txt"), "hello\nworld\n").unwrap();
+        std::fs::write(dir.path().join("bin.dat"), [0u8, 1, 2]).unwrap();
+        let open = read_workspace_file(dir.path(), "ok.txt").unwrap();
+        assert_eq!(open.lines, vec!["hello", "world"]);
+        assert!(!open.binary);
+
+        let binary = read_workspace_file(dir.path(), "bin.dat").unwrap();
+        assert!(binary.binary);
+
+        let escape = read_workspace_file(dir.path(), "../outside.txt").unwrap_err();
+        assert!(escape.contains("outside the workspace") || escape.contains("Could not open"));
+    }
+
+    #[test]
+    fn addresses_normalize_to_http_or_https() {
+        assert_eq!(normalize_address("example.com"), "https://example.com");
+        assert_eq!(normalize_address("localhost:3000"), "http://localhost:3000");
+        assert_eq!(normalize_address("http://a.b/c"), "http://a.b/c");
+        assert_eq!(normalize_address("ftp://a.b"), "");
+        assert_eq!(normalize_address("  "), "");
+    }
+
+    #[test]
+    fn browser_history_truncates_forward_entries() {
+        let mut tab = BrowserTabState::default();
+        tab.navigate_to("https://a".into());
+        tab.navigate_to("https://b".into());
+        tab.navigate_to("https://c".into());
+        assert!(tab.can_back());
+        assert_eq!(tab.back(), Some("https://b".into()));
+        assert_eq!(tab.forward(), Some("https://c".into()));
+        assert_eq!(tab.back(), Some("https://b".into()));
+        tab.navigate_to("https://d".into());
+        assert!(!tab.can_forward());
+        assert_eq!(tab.history, vec!["https://a", "https://b", "https://d"]);
+    }
+}

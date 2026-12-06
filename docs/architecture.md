@@ -96,8 +96,12 @@ Inbound events enter an unbounded lossless bus. The UI pump coalesces adjacent t
 | `ui/payload.rs` | Bounded scrollable payload viewers |
 | `ui/pill.rs` | Shared pill and icon-button primitives |
 | `ui/teams.rs` | Live Teams workspace, action dispatch, task queue, vault controls, peer activity |
+| `ui/right_sidebar.rs` | Context rail: context usage, environment, worktrees, processes, subagents, artifacts |
+| `workbench.rs` + `chat/workbench.rs` | Right workbench dock: Files / Terminal / Browser / Mobile tabs, persisted resize, surface backends |
+| `terminal.rs` | Local PTY shell session and ANSI screen parsing |
+| `browser_host.rs` | Platform webview host behind a `BrowserHost` trait (macOS `WKWebView`; graceful fallback elsewhere) |
 
-Files, Terminal, Browser, Notebook, Automations, and Extensions are not shipping panes. The shell does not render nonfunctional destinations for them.
+Notebooks, Automations, and Extensions remain separate destinations. The workbench covers Files, Terminal, and Browser; Mobile is listed but disabled until an emulator backend exists.
 
 ## 5. Motion Engine
 

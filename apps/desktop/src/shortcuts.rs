@@ -87,6 +87,8 @@ declare_actions!(
     OpenCheckpoints,
     /// Open the background process supervisor (Cmd+Shift+J).
     OpenProcesses,
+    /// Toggle the right workbench panel (Cmd+Shift+R).
+    ToggleWorkbench,
     /// Dismiss active modal or cancel active generation (Esc).
     CancelOrDismiss,
     /// Standard macOS Edit actions
@@ -342,6 +344,7 @@ const FIXED_KEYBINDINGS: &[(&str, &str)] = &[
     ("secondary-shift-g", "Review changes"),
     ("secondary-shift-h", "Checkpoints"),
     ("secondary-shift-j", "Background processes"),
+    ("secondary-shift-r", "Toggle workbench panel"),
     ("secondary-shift-k", "Quick ask"),
     ("secondary-shift-n", "New window"),
     ("secondary-t", "New tab"),
@@ -492,6 +495,7 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-shift-g", ReviewChanges, None),
         KeyBinding::new("secondary-shift-h", OpenCheckpoints, None),
         KeyBinding::new("secondary-shift-j", OpenProcesses, None),
+        KeyBinding::new("secondary-shift-r", ToggleWorkbench, None),
         KeyBinding::new("secondary-shift-k", QuickAsk, None),
         KeyBinding::new("secondary-shift-n", NewWindow, None),
         KeyBinding::new("secondary-t", NewTab, None),

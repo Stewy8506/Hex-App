@@ -2339,6 +2339,237 @@ fn model_choice_routes_through_acp_model_config_option(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn workbench_loads_files_and_starts_a_terminal(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("notes.txt"), "hello workbench\n").unwrap();
+    std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+    std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.toggle_workbench(window, cx);
+            assert!(chat.workbench.open);
+            assert_eq!(chat.workbench.tab, crate::workbench::WorkbenchTab::Files);
+        });
+    });
+
+    let mut loaded = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        loaded = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| !chat.workbench.files.files.is_empty())
+        });
+        if loaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(loaded, "workspace files should load");
+    vc.update(|_window, app| {
+        view.update(app, |chat, _cx| {
+            assert!(chat
+                .workbench
+                .files
+                .files
+                .contains(&"notes.txt".to_string()));
+            assert!(chat
+                .workbench
+                .files
+                .files
+                .contains(&"src/main.rs".to_string()));
+        });
+    });
+
+    // Opening a file fills the viewer.
+    vc.update(|_window, app| {
+        view.update(app, |chat, cx| {
+            chat.open_workbench_file("notes.txt".to_string(), cx);
+        });
+    });
+    let mut opened = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        opened = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                chat.workbench
+                    .files
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.lines.iter().any(|line| line == "hello workbench"))
+            })
+        });
+        if opened {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(opened, "file viewer should load the file");
+
+    // Terminal tab starts a real shell.
+    vc.update(|_window, app| {
+        view.update(app, |chat, cx| {
+            chat.workbench
+                .open_tab(crate::workbench::WorkbenchTab::Terminal);
+            chat.ensure_workbench_terminal(cx);
+        });
+    });
+    let mut terminal = false;
+    for _ in 0..300 {
+        vc.run_until_parked();
+        terminal = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| chat.workbench.terminal.session.is_some())
+        });
+        if terminal {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(terminal, "terminal session should start");
+    vc.update(|_window, app| {
+        view.update(app, |chat, _cx| {
+            let session = chat.workbench.terminal.session.as_mut().unwrap();
+            session.write("printf workbench-ok\n").unwrap();
+        });
+    });
+    let mut output = false;
+    for _ in 0..300 {
+        vc.run_until_parked();
+        output = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                let screen = chat
+                    .workbench
+                    .terminal
+                    .session
+                    .as_ref()
+                    .map(|session| session.screen())
+                    .unwrap();
+                let text = screen.lock().unwrap().text_lines().join("\n");
+                text.contains("workbench-ok")
+            })
+        });
+        if output {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(output, "terminal output should render");
+}
+
+#[gpui::test]
+fn workbench_terminal_input_accumulates_and_submits(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.toggle_workbench(window, cx);
+            chat.workbench
+                .open_tab(crate::workbench::WorkbenchTab::Terminal);
+            chat.ensure_workbench_terminal(cx);
+        });
+    });
+    let mut terminal = false;
+    for _ in 0..300 {
+        vc.run_until_parked();
+        terminal = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| chat.workbench.terminal.session.is_some())
+        });
+        if terminal {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(terminal, "terminal session should start");
+
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.workbench_focus_handle.focus(window);
+            for key in ["l", "s"] {
+                let mut keystroke = Keystroke::parse(key).unwrap();
+                keystroke.key_char = Some(key.to_string());
+                let event = KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                };
+                assert!(chat.handle_workbench_key(&event, cx));
+            }
+            assert_eq!(chat.workbench.terminal.input, "ls");
+            let enter = KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+                is_held: false,
+            };
+            assert!(chat.handle_workbench_key(&enter, cx));
+            assert!(chat.workbench.terminal.input.is_empty());
+        });
+    });
+}
+
+#[gpui::test]
+fn workbench_focus_survives_the_composer(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.toggle_workbench(window, cx);
+            chat.workbench_focus_handle.focus(window);
+            cx.notify();
+        });
+        window.refresh();
+    });
+    vc.run_until_parked();
+    vc.update(|window, app| {
+        view.update(app, |chat, _cx| {
+            assert!(
+                chat.workbench_focus_handle.is_focused(window),
+                "the composer must not steal workbench focus"
+            );
+        });
+    });
+}
+
+#[gpui::test]
 fn worktrees_modal_lists_branches_and_creates_a_worktree(cx: &mut gpui::TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

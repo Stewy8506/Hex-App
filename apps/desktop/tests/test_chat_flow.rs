@@ -6328,6 +6328,42 @@ async fn test_review_changes_pin_and_collapse_controls(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("notes.txt"), "hello\n").unwrap();
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|_window, app| {
+        view.update(app, |chat, cx| chat.set_show_home_for_test(false, cx));
+    });
+    finish_motion(vc, &view);
+
+    vc.simulate_keystrokes("cmd-shift-r");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("workbench_tab_files").is_some());
+    assert!(vc.debug_bounds("workbench_tab_mobile").is_some());
+    assert!(vc.debug_bounds("workbench_resize_handle").is_some());
+
+    click_debug_element(vc, "workbench_tab_terminal");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("workbench_terminal_input").is_some());
+
+    click_debug_element(vc, "workbench_close");
+    finish_motion(vc, &view);
+}
+
+#[gpui::test]
 async fn test_review_changes_stages_and_unstages_files(cx: &mut TestAppContext) {
     cx.update(|cx| {
         init_app(cx);
@@ -6368,22 +6404,25 @@ async fn test_review_changes_stages_and_unstages_files(cx: &mut TestAppContext) 
     finish_motion(vc, &view);
 
     click_debug_element(vc, "changes_stage_file");
-    pump_until(vc, &view, "file staged", |_| {
-        git(&["status", "--porcelain"]).starts_with("A  notes.txt")
-    });
-    pump_until(vc, &view, "stage settled", |view| {
+    pump_until(vc, &view, "file staged", |view| {
         matches!(
             &view.shell.active_modal,
             ActiveModal::Changes(modal)
                 if !modal.busy && modal.entries.iter().any(|entry| entry.staged)
         )
     });
+    assert!(git(&["status", "--porcelain"]).starts_with("A  notes.txt"));
     finish_motion(vc, &view);
 
     click_debug_element(vc, "changes_unstage_file");
-    pump_until(vc, &view, "file unstaged", |_| {
-        git(&["status", "--porcelain"]).starts_with("?? notes.txt")
+    pump_until(vc, &view, "file unstaged", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Changes(modal)
+                if !modal.busy && modal.entries.iter().any(|entry| !entry.staged)
+        )
     });
+    assert!(git(&["status", "--porcelain"]).starts_with("?? notes.txt"));
 }
 
 #[gpui::test]
