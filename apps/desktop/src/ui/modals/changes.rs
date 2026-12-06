@@ -33,6 +33,13 @@ pub enum ChangesInteraction {
     StageSelected,
     /// Unstage the currently selected path from the git index.
     UnstageSelected,
+    /// Stage the currently selected diff hunk.
+    StageHunk,
+    /// Unstage the currently selected diff hunk.
+    UnstageHunk,
+    /// Move hunk selection.
+    NextHunk,
+    PrevHunk,
     /// Open the currently selected file with the OS default handler.
     OpenSelected,
     Commit,
@@ -60,6 +67,7 @@ pub struct ChangesModal {
     pub diff: Option<String>,
     pub diff_for: Option<String>,
     pub diff_loading: bool,
+    pub selected_hunk: usize,
     pub message: String,
     pub cursor: usize,
     pub anchor: usize,
@@ -78,6 +86,7 @@ impl PartialEq for ChangesModal {
             && self.diff == other.diff
             && self.diff_for == other.diff_for
             && self.diff_loading == other.diff_loading
+            && self.selected_hunk == other.selected_hunk
             && self.message == other.message
             && self.cursor == other.cursor
             && self.anchor == other.anchor
@@ -103,6 +112,7 @@ impl ChangesModal {
             diff: None,
             diff_for: None,
             diff_loading: false,
+            selected_hunk: 0,
             message: String::new(),
             cursor: 0,
             anchor: 0,
@@ -183,6 +193,14 @@ impl ChangesModal {
         !self.busy && !self.loading && self.selected_entry().is_some_and(|entry| entry.staged)
     }
 
+    pub fn can_stage_hunk(&self) -> bool {
+        !self.busy && !self.loading && self.selected_hunk_patch().is_some()
+    }
+
+    pub fn can_unstage_hunk(&self) -> bool {
+        !self.busy && !self.loading && self.selected_hunk_patch().is_some()
+    }
+
     pub fn can_open_selected(&self) -> bool {
         !self.busy && !self.loading && self.selected_entry().is_some()
     }
@@ -217,6 +235,7 @@ impl ChangesModal {
         self.diff = None;
         self.diff_for = None;
         self.diff_loading = true;
+        self.selected_hunk = 0;
         true
     }
 
@@ -253,6 +272,44 @@ impl ChangesModal {
             self.diff = Some(diff);
             self.diff_for = Some(path);
             self.diff_loading = false;
+            self.clamp_hunk();
+        }
+    }
+
+    pub fn hunk_count(&self) -> usize {
+        self.diff
+            .as_deref()
+            .map(|d| crate::git_review::split_unified_hunks(d).len())
+            .unwrap_or(0)
+    }
+
+    pub fn selected_hunk_patch(&self) -> Option<String> {
+        let diff = self.diff.as_deref()?;
+        let hunks = crate::git_review::split_unified_hunks(diff);
+        hunks.get(self.selected_hunk).cloned()
+    }
+
+    pub fn select_next_hunk(&mut self) {
+        let count = self.hunk_count();
+        if count == 0 {
+            self.selected_hunk = 0;
+            return;
+        }
+        self.selected_hunk = (self.selected_hunk + 1).min(count - 1);
+    }
+
+    pub fn select_prev_hunk(&mut self) {
+        if self.selected_hunk > 0 {
+            self.selected_hunk -= 1;
+        }
+    }
+
+    fn clamp_hunk(&mut self) {
+        let count = self.hunk_count();
+        if count == 0 {
+            self.selected_hunk = 0;
+        } else {
+            self.selected_hunk = self.selected_hunk.min(count - 1);
         }
     }
 
@@ -540,6 +597,44 @@ impl ChangesModal {
             on_action.clone(),
         );
 
+        let hunk_label = if self.hunk_count() == 0 {
+            "No hunks".to_string()
+        } else {
+            format!("Hunk {}/{}", self.selected_hunk + 1, self.hunk_count())
+        };
+        let prev_hunk = action_button(
+            "changes_prev_hunk",
+            "Prev hunk",
+            "chevron-left",
+            self.hunk_count() > 1,
+            ChangesInteraction::PrevHunk,
+            on_action.clone(),
+        );
+        let next_hunk = action_button(
+            "changes_next_hunk",
+            "Next hunk",
+            "chevron-right",
+            self.hunk_count() > 1,
+            ChangesInteraction::NextHunk,
+            on_action.clone(),
+        );
+        let stage_hunk = action_button(
+            "changes_stage_hunk",
+            "Stage hunk",
+            "plus",
+            self.can_stage_hunk(),
+            ChangesInteraction::StageHunk,
+            on_action.clone(),
+        );
+        let unstage_hunk = action_button(
+            "changes_unstage_hunk",
+            "Unstage hunk",
+            "x",
+            self.can_unstage_hunk(),
+            ChangesInteraction::UnstageHunk,
+            on_action.clone(),
+        );
+
         let footer = div()
             .w_full()
             .flex()
@@ -564,6 +659,24 @@ impl ChangesModal {
                             .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
                             .child("Stage/unstage updates the git index"),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .child(prev_hunk)
+                    .child(next_hunk)
+                    .child(stage_hunk)
+                    .child(unstage_hunk)
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(hunk_label),
                     ),
             )
             .child(
@@ -985,5 +1098,41 @@ mod tests {
         modal.set_entries(vec![]);
         assert!(!modal.can_stage_selected());
         assert!(!modal.can_open_selected());
+    }
+
+    #[test]
+    fn hunk_selection_tracks_diff_and_exposes_patch() {
+        let mut modal = two_files();
+        let diff = "\
+diff --git a/src/a.rs b/src/a.rs
+index 1111111..2222222 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,1 +1,1 @@
+-old
++new
+@@ -10,1 +10,1 @@
+-old2
++new2
+"
+        .to_string();
+        modal.set_diff("src/a.rs".into(), diff);
+        assert_eq!(modal.hunk_count(), 2);
+        assert_eq!(modal.selected_hunk, 0);
+        assert!(modal
+            .selected_hunk_patch()
+            .unwrap()
+            .contains("-old\n+new\n"));
+        modal.select_next_hunk();
+        assert_eq!(modal.selected_hunk, 1);
+        assert!(modal
+            .selected_hunk_patch()
+            .unwrap()
+            .contains("-old2\n+new2\n"));
+        modal.select_next_hunk();
+        assert_eq!(modal.selected_hunk, 1);
+        modal.select_prev_hunk();
+        assert_eq!(modal.selected_hunk, 0);
+        assert!(modal.can_stage_hunk());
     }
 }

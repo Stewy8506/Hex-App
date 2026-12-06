@@ -1,4 +1,4 @@
-//! Editable settings surface spanning 16 sections across ACP `config/get` /
+//! Editable settings surface spanning 17 sections across ACP `config/get` /
 //! `config/set`, live `tools/policy/*`, `/skills` & `/skill`, `providers/*`,
 //! `maintenance/gcPreview`, and local [`DesktopPreferences`].
 
@@ -903,7 +903,7 @@ pub enum SettingsInteraction {
     Activate(&'static str),
     RequestProviderDelete(String),
     EditProviderEndpoint(String),
-    SetConfigOption(String, String),
+    ConfigOption(String, String, bool),
 }
 
 pub type SettingsHandler =
@@ -959,6 +959,10 @@ pub struct SettingsModal {
     pub harness_name: String,
     pub harness_capabilities: Vec<(String, bool)>,
     pub session_config_options: serde_json::Value,
+    pub config_editing: Option<String>,
+    pub config_edit_value: String,
+    pub config_edit_cursor: usize,
+    pub config_edit_anchor: usize,
     scroll_handle: gpui::ScrollHandle,
     dropdown_scroll_handle: gpui::ScrollHandle,
 }
@@ -1009,6 +1013,10 @@ impl PartialEq for SettingsModal {
             && self.harness_name == other.harness_name
             && self.harness_capabilities == other.harness_capabilities
             && self.session_config_options == other.session_config_options
+            && self.config_editing == other.config_editing
+            && self.config_edit_value == other.config_edit_value
+            && self.config_edit_cursor == other.config_edit_cursor
+            && self.config_edit_anchor == other.config_edit_anchor
     }
 }
 
@@ -1024,6 +1032,50 @@ pub struct ConfigOptionRow {
     pub label: String,
     pub current: String,
     pub choices: Vec<ConfigOptionChoice>,
+}
+
+pub fn apply_config_value_to_options(
+    opts: &mut serde_json::Value,
+    config_id: &str,
+    value: &str,
+) -> bool {
+    match opts {
+        serde_json::Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= apply_config_value_to_options(item, config_id, value);
+            }
+            changed
+        }
+        serde_json::Value::Object(map) => {
+            let id = map
+                .get("id")
+                .and_then(|v| v.as_str())
+                .or_else(|| map.get("configId").and_then(|v| v.as_str()))
+                .or_else(|| map.get("name").and_then(|v| v.as_str()));
+            let mut changed = false;
+            if id == Some(config_id) {
+                let val = serde_json::Value::String(value.to_string());
+                if map.contains_key("currentValue") {
+                    map.insert("currentValue".to_string(), val);
+                    changed = true;
+                } else if map.contains_key("value") {
+                    map.insert("value".to_string(), val);
+                    changed = true;
+                } else {
+                    map.insert("currentValue".to_string(), val);
+                    changed = true;
+                }
+            }
+            for k in ["configOptions", "config_options", "options", "items"] {
+                if let Some(inner) = map.get_mut(k) {
+                    changed |= apply_config_value_to_options(inner, config_id, value);
+                }
+            }
+            changed
+        }
+        _ => false,
+    }
 }
 
 pub fn parse_config_option_rows(value: &serde_json::Value) -> Vec<ConfigOptionRow> {
@@ -1077,6 +1129,26 @@ pub fn parse_config_option_rows(value: &serde_json::Value) -> Vec<ConfigOptionRo
                     }
                     _ => {}
                 }
+            }
+        }
+        // Typed control fallback for non-choice schemas.
+        if choices.is_empty() {
+            let schema_type = map.get("type").and_then(|v| v.as_str()).or_else(|| {
+                map.get("schema")
+                    .and_then(|s| s.get("type"))
+                    .and_then(|v| v.as_str())
+            });
+            if matches!(schema_type, Some("boolean" | "bool"))
+                || matches!(current.as_str(), "true" | "false")
+            {
+                choices.push(ConfigOptionChoice {
+                    value: "true".to_string(),
+                    label: "true".to_string(),
+                });
+                choices.push(ConfigOptionChoice {
+                    value: "false".to_string(),
+                    label: "false".to_string(),
+                });
             }
         }
         Some(ConfigOptionRow {
@@ -1196,6 +1268,10 @@ impl Default for SettingsModal {
             harness_name: String::new(),
             harness_capabilities: Vec::new(),
             session_config_options: serde_json::Value::Null,
+            config_editing: None,
+            config_edit_value: String::new(),
+            config_edit_cursor: 0,
+            config_edit_anchor: 0,
             scroll_handle: gpui::ScrollHandle::new(),
             dropdown_scroll_handle: gpui::ScrollHandle::new(),
         }
@@ -2097,7 +2173,7 @@ impl SettingsModal {
     }
 
     pub fn accepts_text_edit(&self) -> bool {
-        !self.busy && (self.searching || self.editing)
+        !self.busy && (self.searching || self.editing || self.config_editing.is_some())
     }
 
     pub fn is_editing_provider(&self) -> bool {
@@ -2258,55 +2334,74 @@ impl SettingsModal {
         self.session_config_options = options;
     }
 
-    pub fn apply_config_option_selection(&mut self, config_id: &str, value: &str) {
-        fn update(opts: &mut serde_json::Value, config_id: &str, value: &str) -> bool {
-            match opts {
-                serde_json::Value::Array(items) => {
-                    let mut changed = false;
-                    for item in items {
-                        changed |= update(item, config_id, value);
-                    }
-                    changed
-                }
-                serde_json::Value::Object(map) => {
-                    let id = map
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| map.get("configId").and_then(|v| v.as_str()))
-                        .or_else(|| map.get("name").and_then(|v| v.as_str()));
-                    let mut changed = false;
-                    if id == Some(config_id) {
-                        if map.contains_key("currentValue") {
-                            map.insert(
-                                "currentValue".to_string(),
-                                serde_json::Value::String(value.to_string()),
-                            );
-                            changed = true;
-                        } else if map.contains_key("value") {
-                            map.insert(
-                                "value".to_string(),
-                                serde_json::Value::String(value.to_string()),
-                            );
-                            changed = true;
-                        } else {
-                            map.insert(
-                                "currentValue".to_string(),
-                                serde_json::Value::String(value.to_string()),
-                            );
-                            changed = true;
-                        }
-                    }
-                    for (k, v) in map.iter_mut() {
-                        if k == "configOptions" || k == "options" || k == "items" {
-                            changed |= update(v, config_id, value);
-                        }
-                    }
-                    changed
-                }
-                _ => false,
-            }
+    pub fn apply_config_option_selection(
+        &mut self,
+        config_id: &str,
+        value: &str,
+    ) -> SettingsAction {
+        let _ = apply_config_value_to_options(&mut self.session_config_options, config_id, value);
+        SettingsAction::SetConfigOption(config_id.to_string(), value.to_string())
+    }
+
+    pub fn apply_config_interaction(
+        &mut self,
+        config_id: &str,
+        value: &str,
+        edit: bool,
+    ) -> Option<SettingsAction> {
+        if edit {
+            self.start_config_edit(config_id.to_string(), value.to_string());
+            None
+        } else {
+            Some(self.apply_config_option_selection(config_id, value))
         }
-        let _ = update(&mut self.session_config_options, config_id, value);
+    }
+
+    pub fn start_config_edit(&mut self, config_id: String, current: String) {
+        self.config_edit_cursor = current.len();
+        self.config_edit_anchor = 0;
+        self.config_edit_value = current;
+        self.config_editing = Some(config_id);
+    }
+
+    pub fn cancel_config_edit(&mut self) {
+        self.config_editing = None;
+        self.config_edit_value.clear();
+        self.config_edit_cursor = 0;
+        self.config_edit_anchor = 0;
+    }
+
+    pub fn config_edit_backspace(&mut self) {
+        if self.config_edit_cursor > 0 && !self.config_edit_value.is_empty() {
+            let prev = self.config_edit_value[..self.config_edit_cursor]
+                .chars()
+                .last()
+                .map(|c| c.len_utf8())
+                .unwrap_or(0);
+            let start = self.config_edit_cursor.saturating_sub(prev);
+            self.config_edit_value
+                .replace_range(start..self.config_edit_cursor, "");
+            self.config_edit_cursor = start;
+            self.config_edit_anchor = start;
+        }
+    }
+
+    pub fn config_edit_push_char(&mut self, ch: char) {
+        if !ch.is_control() {
+            self.config_edit_value.insert(self.config_edit_cursor, ch);
+            self.config_edit_cursor += ch.len_utf8();
+            self.config_edit_anchor = self.config_edit_cursor;
+        }
+    }
+
+    pub fn take_config_edit_submit(&mut self) -> Option<(String, String)> {
+        let id = self.config_editing.clone()?;
+        let value = self.config_edit_value.trim().to_string();
+        if value.is_empty() {
+            return None;
+        }
+        self.cancel_config_edit();
+        Some((id, value))
     }
 
     fn visible_indices(&self) -> Vec<usize> {
@@ -2412,6 +2507,13 @@ impl SettingsModal {
     }
 
     fn active_text_state_mut(&mut self) -> Option<(&mut String, &mut usize, &mut usize)> {
+        if self.config_editing.is_some() {
+            return Some((
+                &mut self.config_edit_value,
+                &mut self.config_edit_cursor,
+                &mut self.config_edit_anchor,
+            ));
+        }
         if self.searching {
             Some((
                 &mut self.search_query,
@@ -2885,6 +2987,42 @@ impl SettingsModal {
         if self.capturing_keybind.is_some() {
             self.capture_keystroke(key);
             return None;
+        }
+        if self.config_editing.is_some() {
+            match key {
+                "escape" => {
+                    self.cancel_config_edit();
+                    return None;
+                }
+                "enter" => {
+                    if let Some((id, value)) = self.take_config_edit_submit() {
+                        let action = self.apply_config_option_selection(&id, &value);
+                        return Some(action);
+                    }
+                    return None;
+                }
+                "backspace" => {
+                    self.config_edit_backspace();
+                    return None;
+                }
+                _ => {
+                    if key.chars().count() == 1 {
+                        if let Some(ch) = key.chars().next() {
+                            self.config_edit_push_char(ch);
+                        }
+                        return None;
+                    }
+                    if key.len() > 1
+                        && !key.contains('-')
+                        && !key.starts_with("arrow")
+                        && key != "tab"
+                        && key != "shift"
+                    {
+                        // ignore named keys
+                    }
+                    return None;
+                }
+            }
         }
         match key {
             "/" if !self.searching && !self.editing => {
@@ -3829,11 +3967,14 @@ impl SettingsModal {
 
         let query = self.search_query.to_lowercase();
         let show_caps = !self.harness_capabilities.is_empty()
-            && (self.active_section == SettingsSection::Model
+            && (self.active_section == SettingsSection::Capabilities
                 || query.contains("capab")
                 || query.contains("harness")
                 || query.contains("support")
                 || query.contains("matrix"));
+        let show_caps_empty = self.harness_capabilities.is_empty()
+            && self.active_section == SettingsSection::Capabilities
+            && !filtering;
         let config_rows = self.parse_session_config_options();
         let show_config = !self.session_config_options.is_null()
             && (self.active_section == SettingsSection::Model
@@ -3841,6 +3982,21 @@ impl SettingsModal {
                 || query.contains("model")
                 || query.contains("option")
                 || query.contains("acp"));
+        if show_caps_empty {
+            content = content.child(
+                div()
+                    .w_full()
+                    .px(theme.space(10.0))
+                    .py(theme.space(8.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .bg(theme.mockup_dock)
+                    .border_1()
+                    .border_color(theme.mockup_border)
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child("No active harness capabilities reported yet."),
+            );
+        }
         if show_caps {
             let supported = self
                 .harness_capabilities
@@ -3941,19 +4097,79 @@ impl SettingsModal {
                 for row in &config_rows {
                     let mut choices_row = div().flex().flex_wrap().gap(theme.space(6.0));
                     if row.choices.is_empty() {
-                        choices_row = choices_row.child(
-                            div()
+                        let is_editing = self.config_editing.as_deref() == Some(row.id.as_str());
+                        if is_editing {
+                            let input = div()
+                                .min_w(px(180.0))
+                                .px(theme.space(8.0))
+                                .py(theme.space(4.0))
+                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                .border_1()
+                                .border_color(theme.accent_blue())
+                                .bg(theme.mockup_canvas)
                                 .text_size(theme.font(11.0))
-                                .text_color(theme.mockup_text_dim)
-                                .child(format!(
-                                    "Current: {}",
-                                    if row.current.is_empty() {
-                                        "(unset)"
-                                    } else {
-                                        &row.current
-                                    }
-                                )),
-                        );
+                                .text_color(theme.mockup_text)
+                                .child(crate::ui::modals::text_input::input_content(
+                                    &self.config_edit_value,
+                                    self.config_edit_cursor,
+                                    self.config_edit_anchor,
+                                    "value…",
+                                    false,
+                                    true,
+                                    theme,
+                                ));
+                            choices_row = choices_row.child(input).child(
+                                div()
+                                    .text_size(theme.font(11.0))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child("Enter to apply · Esc to cancel"),
+                            );
+                        } else {
+                            let current = if row.current.is_empty() {
+                                "(unset)".to_string()
+                            } else {
+                                row.current.clone()
+                            };
+                            let handler = settings_click_handler(
+                                &on_action,
+                                SettingsInteraction::ConfigOption(
+                                    row.id.clone(),
+                                    row.current.clone(),
+                                    true,
+                                ),
+                            );
+                            let selector = format!(
+                                "config_opt_edit_{}",
+                                row.id.replace(['.', ':', '/', ' '], "_")
+                            );
+                            let debug_selector = selector.clone();
+                            choices_row = choices_row
+                                .child(
+                                    div()
+                                        .text_size(theme.font(11.0))
+                                        .text_color(theme.mockup_text_dim)
+                                        .child(format!("Current: {current}")),
+                                )
+                                .child(
+                                    div()
+                                        .id(gpui::SharedString::from(selector))
+                                        .debug_selector(move || debug_selector.clone())
+                                        .px(theme.space(8.0))
+                                        .py(theme.space(4.0))
+                                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                        .border_1()
+                                        .border_color(theme.mockup_border)
+                                        .bg(theme.transparent())
+                                        .text_size(theme.font(11.0))
+                                        .text_color(theme.mockup_text)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(theme.mockup_row_hover))
+                                        .on_click(move |event, window, cx| {
+                                            handler(event, window, cx)
+                                        })
+                                        .child("Edit value"),
+                                );
+                        }
                     } else {
                         for choice in &row.choices {
                             let selected = choice.value == row.current;
@@ -3961,7 +4177,7 @@ impl SettingsModal {
                             let value = choice.value.clone();
                             let handler = settings_click_handler(
                                 &on_action,
-                                SettingsInteraction::SetConfigOption(config_id, value),
+                                SettingsInteraction::ConfigOption(config_id, value, false),
                             );
                             let selector = format!(
                                 "config_opt_{}_{}",

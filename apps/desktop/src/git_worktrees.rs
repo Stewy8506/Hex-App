@@ -75,6 +75,57 @@ pub fn create_worktree(root: &Path, path: &Path, branch: &str) -> Result<Worktre
         .ok_or_else(|| "Worktree was created but could not be read back.".to_string())
 }
 
+/// Creates a worktree for an existing local branch (no `-b`).
+pub fn create_worktree_for_existing_branch(
+    root: &Path,
+    path: &Path,
+    branch: &str,
+) -> Result<WorktreeInfo, String> {
+    let branch = branch.trim();
+    if branch.is_empty() {
+        return Err("Branch name is required.".to_string());
+    }
+    let repo = git_checkpoints::repo_root(root)?;
+    let path_str = path.to_string_lossy().to_string();
+    let output = git(&repo, &["worktree", "add", &path_str, branch])?;
+    if !output.status.success() {
+        return Err(failure(
+            &output,
+            "Could not create git worktree for branch.",
+        ));
+    }
+    let worktrees = list_worktrees(&repo)?;
+    worktrees
+        .into_iter()
+        .find(|wt| same_path(Path::new(&wt.path), path))
+        .ok_or_else(|| "Worktree was created but could not be read back.".to_string())
+}
+
+pub fn list_local_branches(root: &Path) -> Result<Vec<String>, String> {
+    let repo = git_checkpoints::repo_root(root)?;
+    let output = git(
+        &repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )?;
+    if !output.status.success() {
+        return Err(failure(&output, "Could not list git branches."));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect())
+}
+
+pub fn worktree_is_dirty(path: &Path) -> Result<bool, String> {
+    let output = git(path, &["status", "--porcelain"])?;
+    if !output.status.success() {
+        return Err(failure(&output, "Could not read worktree status."));
+    }
+    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
+}
+
 pub fn remove_worktree(root: &Path, path: &Path, force: bool) -> Result<(), String> {
     let repo = git_checkpoints::repo_root(root)?;
     let path_str = path.to_string_lossy().to_string();
@@ -292,6 +343,43 @@ mod tests {
         remove_worktree(&root, &wt_path, false).unwrap();
         let listed = list_worktrees(&root).unwrap();
         assert_eq!(listed.len(), 1);
+        assert!(!wt_path.exists());
+    }
+
+    #[test]
+    fn create_worktree_from_existing_branch_and_dirty_check() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        init_repo(&root);
+
+        // create a branch
+        let out = Command::new("git")
+            .args(["branch", "feature/existing"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+
+        let branches = list_local_branches(&root).unwrap();
+        assert!(branches.iter().any(|b| b == "feature/existing"));
+
+        let wt_path = suggested_worktree_path(&root, "feature/existing").unwrap();
+        let created =
+            create_worktree_for_existing_branch(&root, &wt_path, "feature/existing").unwrap();
+        assert_eq!(created.branch, "feature/existing");
+        assert!(!worktree_is_dirty(&wt_path).unwrap());
+
+        std::fs::write(wt_path.join("dirty.txt"), "x").unwrap();
+        assert!(worktree_is_dirty(&wt_path).unwrap());
+
+        // removal should fail when dirty without force
+        let err = remove_worktree(&root, &wt_path, false).unwrap_err();
+        assert!(!err.is_empty());
+        remove_worktree(&root, &wt_path, true).unwrap();
         assert!(!wt_path.exists());
     }
 }

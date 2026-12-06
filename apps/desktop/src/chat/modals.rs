@@ -2190,6 +2190,20 @@ impl ChatView {
             }
             ChangesInteraction::StageSelected => self.stage_or_unstage_selected_change(true, cx),
             ChangesInteraction::UnstageSelected => self.stage_or_unstage_selected_change(false, cx),
+            ChangesInteraction::StageHunk => self.stage_or_unstage_selected_hunk(true, cx),
+            ChangesInteraction::UnstageHunk => self.stage_or_unstage_selected_hunk(false, cx),
+            ChangesInteraction::NextHunk => {
+                if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+                    modal.select_next_hunk();
+                }
+                cx.notify();
+            }
+            ChangesInteraction::PrevHunk => {
+                if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+                    modal.select_prev_hunk();
+                }
+                cx.notify();
+            }
             ChangesInteraction::OpenSelected => self.open_selected_change_file(cx),
             ChangesInteraction::Commit => self.commit_changes(cx),
             ChangesInteraction::Close => {
@@ -2202,6 +2216,76 @@ impl ChatView {
                 cx.notify();
             }
         }
+    }
+
+    pub(super) fn stage_or_unstage_selected_hunk(&mut self, stage: bool, cx: &mut Context<Self>) {
+        let (path, patch) = match &self.shell.active_modal {
+            ActiveModal::Changes(modal) => (modal.selected_path(), modal.selected_hunk_patch()),
+            _ => (None, None),
+        };
+        let (Some(path), Some(patch)) = (path, patch) else {
+            if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+                modal.error = Some("No diff hunk selected.".to_string());
+            }
+            cx.notify();
+            return;
+        };
+        if let ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+            if modal.busy {
+                return;
+            }
+            modal.busy = true;
+            modal.error = None;
+        }
+        cx.notify();
+        let ws = self.workspace.clone();
+        let rt = self.rt.clone();
+        let action = if stage { "Stage" } else { "Unstage" };
+        cx.spawn(async move |this, cx| {
+            let patch_for_task = patch.clone();
+            let res = rt
+                .spawn_blocking(move || {
+                    if stage {
+                        crate::git_review::stage_patch(&ws, &patch_for_task)
+                    } else {
+                        crate::git_review::unstage_patch(&ws, &patch_for_task)
+                    }
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if !matches!(view.shell.active_modal, ActiveModal::Changes(_)) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(())) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = None;
+                        }
+                        view.shell
+                            .feed
+                            .add_system_notice(format!("{action}d hunk for {path}."));
+                        view.reload_changes(cx);
+                    }
+                    Ok(Err(err)) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = Some(err);
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        if let ActiveModal::Changes(modal) = &mut view.shell.active_modal {
+                            modal.busy = false;
+                            modal.error = Some(format!("git task failed: {err}"));
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn stage_or_unstage_selected_change(&mut self, stage: bool, cx: &mut Context<Self>) {
@@ -2335,12 +2419,20 @@ impl ChatView {
             WorktreesInteraction::Select(index) => {
                 if let ActiveModal::Worktrees(modal) = &mut self.shell.active_modal {
                     modal.selected = index.min(modal.worktrees.len().saturating_sub(1));
+                    modal.clear_remove_confirmation();
+                }
+                cx.notify();
+            }
+            WorktreesInteraction::ToggleCreateMode => {
+                if let ActiveModal::Worktrees(modal) = &mut self.shell.active_modal {
+                    modal.toggle_create_mode();
                 }
                 cx.notify();
             }
             WorktreesInteraction::Create => self.create_worktree_from_modal(cx),
             WorktreesInteraction::OpenSelected => self.open_selected_worktree(cx),
-            WorktreesInteraction::RemoveSelected => self.remove_selected_worktree(cx),
+            WorktreesInteraction::RemoveSelected => self.remove_selected_worktree(false, cx),
+            WorktreesInteraction::ForceRemoveSelected => self.remove_selected_worktree(true, cx),
             WorktreesInteraction::Close => {
                 if matches!(&self.shell.active_modal, ActiveModal::Worktrees(m) if m.busy) {
                     return;
@@ -2352,10 +2444,12 @@ impl ChatView {
     }
 
     fn create_worktree_from_modal(&mut self, cx: &mut Context<Self>) {
-        let (branch, ok) = match &self.shell.active_modal {
-            ActiveModal::Worktrees(modal) => {
-                (modal.branch_name.trim().to_string(), modal.can_create())
-            }
+        let (branch, use_existing, ok) = match &self.shell.active_modal {
+            ActiveModal::Worktrees(modal) => (
+                modal.branch_name.trim().to_string(),
+                modal.use_existing_branch,
+                modal.can_create(),
+            ),
             _ => return,
         };
         if !ok {
@@ -2375,7 +2469,13 @@ impl ChatView {
                 .spawn_blocking(move || {
                     let path =
                         crate::git_worktrees::suggested_worktree_path(&ws, &branch_for_path)?;
-                    let created = crate::git_worktrees::create_worktree(&ws, &path, &branch)?;
+                    let created = if use_existing {
+                        crate::git_worktrees::create_worktree_for_existing_branch(
+                            &ws, &path, &branch,
+                        )?
+                    } else {
+                        crate::git_worktrees::create_worktree(&ws, &path, &branch)?
+                    };
                     Ok::<_, String>(created)
                 })
                 .await;
@@ -2428,7 +2528,7 @@ impl ChatView {
         self.switch_project(path, cx);
     }
 
-    fn remove_selected_worktree(&mut self, cx: &mut Context<Self>) {
+    fn remove_selected_worktree(&mut self, force: bool, cx: &mut Context<Self>) {
         let (path, ok) = match &self.shell.active_modal {
             ActiveModal::Worktrees(modal) => (
                 modal.selected_worktree().map(|wt| wt.path.clone()),
@@ -2442,6 +2542,21 @@ impl ChatView {
         if !ok {
             return;
         }
+        if !force {
+            // Safety prompt: require explicit confirmation for dirty worktrees.
+            let path_buf = std::path::PathBuf::from(&path);
+            let dirty = crate::git_worktrees::worktree_is_dirty(&path_buf).unwrap_or(false);
+            if dirty {
+                if let ActiveModal::Worktrees(modal) = &mut self.shell.active_modal {
+                    modal.arm_remove_confirmation(path.clone());
+                    modal.error = Some(format!(
+                        "Worktree has uncommitted changes: {path}. Click Force remove to confirm."
+                    ));
+                }
+                cx.notify();
+                return;
+            }
+        }
         if let ActiveModal::Worktrees(modal) = &mut self.shell.active_modal {
             modal.busy = true;
             modal.error = None;
@@ -2454,7 +2569,7 @@ impl ChatView {
             let path_buf = std::path::PathBuf::from(&path);
             let res = rt
                 .spawn_blocking(move || {
-                    crate::git_worktrees::remove_worktree(&ws, &path_buf, false)
+                    crate::git_worktrees::remove_worktree(&ws, &path_buf, force)
                 })
                 .await;
             this.update(cx, |view, cx| {
@@ -2465,6 +2580,7 @@ impl ChatView {
                     Ok(Ok(())) => {
                         if let ActiveModal::Worktrees(modal) = &mut view.shell.active_modal {
                             modal.busy = false;
+                            modal.clear_remove_confirmation();
                             modal.status = Some(format!("Removed worktree {path}"));
                         }
                         view.reload_worktrees(cx);
@@ -2485,6 +2601,56 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    pub(super) fn render_docked_changes_panel(
+        &mut self,
+        theme: &crate::theme::HermesTheme,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<gpui::Div> {
+        let modal = match &self.shell.active_modal {
+            crate::ui::ActiveModal::Changes(modal) => modal.clone(),
+            _ => return None,
+        };
+        if !self.is_modal_focused(window) && !self.is_composer_focused(window) {
+            self.modal_focus_handle.focus(window);
+        }
+        let motion = crate::ui::modals::ModalMotion {
+            owner: cx.entity().entity_id(),
+            cx,
+        };
+        let view = cx.entity().downgrade();
+        let on_action: crate::ui::modals::ChangesHandler =
+            std::rc::Rc::new(move |interaction, _event, _window, cx| {
+                view.update(cx, |this, cx| {
+                    if matches!(this.shell.active_modal, crate::ui::ActiveModal::Changes(_)) {
+                        this.execute_changes_interaction(interaction, cx);
+                    }
+                })
+                .ok();
+            });
+        let panel = modal.render(
+            theme,
+            motion,
+            on_action,
+            Some(&self.modal_close_focus_handle),
+        );
+        // Docked panel container (persistent, non-overlay).
+        Some(
+            gpui::div()
+                .track_focus(&self.modal_focus_handle)
+                .w(gpui::px(620.0))
+                .max_w(gpui::px(760.0))
+                .h_full()
+                .min_h_0()
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(theme.mockup_border)
+                .bg(theme.mockup_surface)
+                .overflow_hidden()
+                .child(panel),
+        )
     }
 
     pub(super) fn open_selected_change_file(&mut self, cx: &mut Context<Self>) {

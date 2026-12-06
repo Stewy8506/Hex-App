@@ -12,6 +12,7 @@ pub enum SettingsSection {
     Skills,
     Agents,
     Providers,
+    Capabilities,
     Runtime,
     WebSearch,
     Learning,
@@ -23,7 +24,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Model,
         Self::Context,
         Self::Sessions,
@@ -32,6 +33,7 @@ impl SettingsSection {
         Self::Skills,
         Self::Agents,
         Self::Providers,
+        Self::Capabilities,
         Self::Runtime,
         Self::WebSearch,
         Self::Learning,
@@ -52,6 +54,7 @@ impl SettingsSection {
             Self::Skills => "Skills",
             Self::Agents => "Agents",
             Self::Providers => "Providers",
+            Self::Capabilities => "Capabilities",
             Self::Runtime => "Runtime",
             Self::WebSearch => "Web search",
             Self::Learning => "Learning",
@@ -73,6 +76,7 @@ impl SettingsSection {
             Self::Skills => "Inspect skills registered with the active runtime session.",
             Self::Agents => "Choose the agent backend for new sessions and rescan for installed harnesses.",
             Self::Providers => "Manage provider credentials and inspect connection metadata.",
+            Self::Capabilities => "See what the active harness supports.",
             Self::Runtime => "Control how long an agent turn may run.",
             Self::WebSearch => "Configure the provider used for web lookups.",
             Self::Learning => "Choose when HEX reflects on completed work.",
@@ -96,6 +100,7 @@ impl SettingsSection {
             Self::Skills => "skills",
             Self::Agents => "agents",
             Self::Providers => "providers",
+            Self::Capabilities => "capabilities",
             Self::Runtime => "runtime",
             Self::WebSearch => "web_search",
             Self::Learning => "learning",
@@ -115,6 +120,7 @@ impl SettingsSection {
                 | Self::Appearance
                 | Self::MotionDisplay
                 | Self::Keyboard
+                | Self::Capabilities
                 | Self::Notifications
         )
     }
@@ -186,6 +192,7 @@ impl SettingsNavGroup {
                 SettingsSection::Context,
                 SettingsSection::WebSearch,
                 SettingsSection::Providers,
+                SettingsSection::Capabilities,
             ],
             Self::Agent => &[
                 SettingsSection::Runtime,
@@ -212,7 +219,8 @@ impl SettingsNavGroup {
             SettingsSection::Model
             | SettingsSection::Context
             | SettingsSection::WebSearch
-            | SettingsSection::Providers => Self::Models,
+            | SettingsSection::Providers
+            | SettingsSection::Capabilities => Self::Models,
             SettingsSection::Runtime
             | SettingsSection::Learning
             | SettingsSection::Tools

@@ -121,6 +121,9 @@ pub struct DesktopPreferences {
     pub harness_instance: String,
     /// Per-backend model/mode defaults keyed by harness instance id.
     pub harness_defaults: BTreeMap<String, HarnessDefaults>,
+    /// Last applied ACP session config option values (config_id -> value), persisted across restart.
+    #[serde(default)]
+    pub acp_config_options: BTreeMap<String, String>,
     /// Recently opened HEX project workspace paths (most recent first).
     pub recent_projects: Vec<String>,
     /// Starred/favorite model identifiers pinned to the top of the model selector.
@@ -165,6 +168,7 @@ impl Default for DesktopPreferences {
             active_workspace: String::new(),
             harness_instance: "hex".to_string(),
             harness_defaults: BTreeMap::new(),
+            acp_config_options: BTreeMap::new(),
             recent_projects: Vec::new(),
             favorite_models: Vec::new(),
             cached_models: Vec::new(),
@@ -408,6 +412,7 @@ mod tests {
             update_banners: false,
             team_id: "team-alpha".into(),
             project_session_id: "project-alpha".into(),
+            acp_config_options: BTreeMap::from([("model".into(), "gpt-5-mini".into())]),
             ..DesktopPreferences::default()
         };
 

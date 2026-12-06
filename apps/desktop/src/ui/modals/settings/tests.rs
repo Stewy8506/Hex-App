@@ -149,7 +149,7 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
         .filter(|id| id.available())
         .count();
     assert_eq!(modal.fields.len(), 62 + keyboard_count);
-    assert_eq!(SettingsSection::ALL.len(), 16);
+    assert_eq!(SettingsSection::ALL.len(), 17);
     assert_eq!(modal.fields[2].key(), "model.localModelId");
     assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
     assert_eq!(modal.fields[12].key(), "retention.casTtl");
@@ -1813,4 +1813,40 @@ fn session_config_option_selection_updates_snapshot() {
     modal.apply_config_option_selection("model", "gpt-5-mini");
     let rows = modal.parse_session_config_options();
     assert_eq!(rows[0].current, "gpt-5-mini");
+}
+
+#[test]
+fn session_config_options_boolean_schema_gets_typed_choices() {
+    let options = serde_json::json!({
+        "configOptions": [
+            {"id":"auto_apply","name":"Auto apply","type":"boolean","currentValue":"false"}
+        ]
+    });
+    let rows = super::parse_config_option_rows(&options);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].choices.len(), 2);
+    assert_eq!(rows[0].choices[0].value, "true");
+    assert_eq!(rows[0].choices[1].value, "false");
+}
+
+#[test]
+fn session_config_option_text_edit_applies_value() {
+    let mut modal = SettingsModal::default();
+    modal.set_session_config_options(serde_json::json!({
+        "configOptions": [
+            {"id":"endpoint","name":"Endpoint","type":"string","currentValue":"old"}
+        ]
+    }));
+    modal.start_config_edit("endpoint".to_string(), "old".to_string());
+    modal.config_edit_backspace();
+    modal.config_edit_backspace();
+    modal.config_edit_backspace();
+    modal.config_edit_push_char('n');
+    modal.config_edit_push_char('e');
+    modal.config_edit_push_char('w');
+    let submitted = modal.take_config_edit_submit();
+    assert_eq!(submitted, Some(("endpoint".to_string(), "new".to_string())));
+    modal.apply_config_option_selection("endpoint", "new");
+    let rows = modal.parse_session_config_options();
+    assert_eq!(rows[0].current, "new");
 }

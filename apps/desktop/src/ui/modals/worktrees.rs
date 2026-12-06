@@ -25,6 +25,8 @@ pub enum WorktreesInteraction {
     Create,
     OpenSelected,
     RemoveSelected,
+    ForceRemoveSelected,
+    ToggleCreateMode,
     Close,
 }
 
@@ -47,6 +49,8 @@ pub struct WorktreesModal {
     pub branch_name: String,
     pub cursor: usize,
     pub anchor: usize,
+    pub use_existing_branch: bool,
+    pub remove_confirm_path: Option<String>,
     pub loading: bool,
     pub busy: bool,
     pub error: Option<String>,
@@ -84,6 +88,8 @@ impl WorktreesModal {
             branch_name: String::new(),
             cursor: 0,
             anchor: 0,
+            use_existing_branch: false,
+            remove_confirm_path: None,
             loading: true,
             busy: false,
             error: None,
@@ -121,6 +127,51 @@ impl WorktreesModal {
 
     pub fn can_create(&self) -> bool {
         !self.busy && !self.loading && !self.branch_name.trim().is_empty()
+    }
+
+    pub fn toggle_create_mode(&mut self) {
+        self.use_existing_branch = !self.use_existing_branch;
+        self.error = None;
+        self.status = None;
+    }
+
+    pub fn create_mode_label(&self) -> &'static str {
+        if self.use_existing_branch {
+            "Use existing branch"
+        } else {
+            "Create new branch"
+        }
+    }
+
+    pub fn create_placeholder(&self) -> &'static str {
+        if self.use_existing_branch {
+            "Existing branch name…"
+        } else {
+            "New branch name…"
+        }
+    }
+
+    pub fn create_button_label(&self) -> &'static str {
+        if self.use_existing_branch {
+            "Add worktree"
+        } else {
+            "Create"
+        }
+    }
+
+    pub fn arm_remove_confirmation(&mut self, path: String) {
+        self.remove_confirm_path = Some(path);
+    }
+
+    pub fn clear_remove_confirmation(&mut self) {
+        self.remove_confirm_path = None;
+    }
+
+    pub fn remove_confirmation_for_selected(&self) -> bool {
+        self.selected_worktree()
+            .map(|wt| wt.path.as_str())
+            .zip(self.remove_confirm_path.as_deref())
+            .is_some_and(|(p, armed)| p == armed)
     }
 
     pub fn can_open_selected(&self) -> bool {
@@ -378,14 +429,14 @@ impl WorktreesModal {
                 &self.branch_name,
                 self.cursor,
                 self.anchor,
-                "New branch name…",
+                self.create_placeholder(),
                 false,
                 !self.busy,
                 theme,
             ));
 
         let mk_btn = |id: &'static str,
-                      label: &'static str,
+                      label: String,
                       enabled: bool,
                       action: WorktreesInteraction,
                       handler: WorktreesHandler| {
@@ -416,6 +467,17 @@ impl WorktreesModal {
             modal_press(b, id, motion)
         };
 
+        let remove_label = if self.remove_confirmation_for_selected() {
+            "Force remove".to_string()
+        } else {
+            "Remove".to_string()
+        };
+        let remove_action = if self.remove_confirmation_for_selected() {
+            WorktreesInteraction::ForceRemoveSelected
+        } else {
+            WorktreesInteraction::RemoveSelected
+        };
+
         let footer = div()
             .w_full()
             .flex()
@@ -433,8 +495,15 @@ impl WorktreesModal {
                     .gap(theme.space(8.0))
                     .child(input)
                     .child(mk_btn(
+                        "worktrees_toggle_mode",
+                        self.create_mode_label().to_string(),
+                        !self.busy && !self.loading,
+                        WorktreesInteraction::ToggleCreateMode,
+                        on_action.clone(),
+                    ))
+                    .child(mk_btn(
                         "worktrees_create",
-                        "Create",
+                        self.create_button_label().to_string(),
                         self.can_create(),
                         WorktreesInteraction::Create,
                         on_action.clone(),
@@ -448,16 +517,16 @@ impl WorktreesModal {
                     .gap(theme.space(8.0))
                     .child(mk_btn(
                         "worktrees_open",
-                        "Open",
+                        "Open".to_string(),
                         self.can_open_selected(),
                         WorktreesInteraction::OpenSelected,
                         on_action.clone(),
                     ))
                     .child(mk_btn(
                         "worktrees_remove",
-                        "Remove",
+                        remove_label,
                         self.can_remove_selected(),
-                        WorktreesInteraction::RemoveSelected,
+                        remove_action,
                         on_action.clone(),
                     ))
                     .child(div().flex_1())
@@ -465,7 +534,11 @@ impl WorktreesModal {
                         div()
                             .text_size(theme.font(11.0))
                             .text_color(theme.mockup_text_dim)
-                            .child("Open switches workspace for a parallel session"),
+                            .child(if self.remove_confirmation_for_selected() {
+                                "Dirty worktree: click Force remove to confirm"
+                            } else {
+                                "Open switches workspace for a parallel session"
+                            }),
                     ),
             );
 
@@ -559,5 +632,23 @@ mod tests {
         m.branch_name.clear();
         m.branch_name.push_str("   ");
         assert!(!m.can_create());
+    }
+
+    #[test]
+    fn existing_branch_mode_and_remove_confirmation() {
+        let mut m = sample();
+        assert!(!m.use_existing_branch);
+        assert_eq!(m.create_button_label(), "Create");
+        m.toggle_create_mode();
+        assert!(m.use_existing_branch);
+        assert_eq!(m.create_button_label(), "Add worktree");
+        assert_eq!(m.create_placeholder(), "Existing branch name…");
+
+        m.selected = 1;
+        assert!(!m.remove_confirmation_for_selected());
+        m.arm_remove_confirmation("/repo-feature".to_string());
+        assert!(m.remove_confirmation_for_selected());
+        m.clear_remove_confirmation();
+        assert!(!m.remove_confirmation_for_selected());
     }
 }

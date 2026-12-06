@@ -947,6 +947,12 @@ impl ChatView {
         if !self.bridge.is_connected() {
             return;
         }
+        // Per-worktree/session affinity: remember active session for current workspace.
+        if let Some(active) = self.shell.active_session_id.clone() {
+            self.workspace_last_session
+                .insert(self.workspace.to_string_lossy().to_string(), active);
+        }
+        let requested_workspace = path_or_id.clone();
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -961,9 +967,22 @@ impl ChatView {
                         if view.show_home && view.session_mode == SessionMode::Chat {
                             view.set_session_mode(view.last_project_mode, cx);
                         }
+                        let target_workspace = view.workspace.to_string_lossy().to_string();
                         view.refresh_session_list(cx);
                         view.reload_processes(cx);
                         view.request_model_identity(cx);
+                        if let Some(session_id) = view
+                            .workspace_last_session
+                            .get(&target_workspace)
+                            .cloned()
+                            .or_else(|| {
+                                view.workspace_last_session
+                                    .get(&requested_workspace)
+                                    .cloned()
+                            })
+                        {
+                            view.switch_session(session_id, cx);
+                        }
                     }
                     Ok(Err(err)) => {
                         view.home_connection_error =
@@ -1812,13 +1831,17 @@ impl ChatView {
         } = event
         {
             let is_active = self.shell.active_session_id.as_deref() == Some(session_id.as_str());
+            let reported = options.clone();
+            let mut options = options;
+            self.merge_persisted_config_options(&mut options);
             self.session_config_options
-                .insert(session_id, options.clone());
+                .insert(session_id.clone(), options.clone());
             if is_active {
                 if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
                     modal.set_session_config_options(options);
                 }
             }
+            self.reapply_persisted_config_options(session_id, &reported, cx);
             cx.notify();
             return;
         }

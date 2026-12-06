@@ -98,7 +98,7 @@ OS detection: `NSWorkspace.accessibilityDisplayShouldReduceMotion` on macOS, `SP
 
 ## 5. Settings Modal (⌘,)
 
-The Settings modal organizes **16 sections** with **74 setting descriptors**, all searchable via the Command Palette (⌘K):
+The Settings modal organizes **17 sections** with **74 setting descriptors**, all searchable via the Command Palette (⌘K):
 
 | # | Section | Backend | Key Settings |
 |---:|:---|:---|:---|
@@ -110,14 +110,15 @@ The Settings modal organizes **16 sections** with **74 setting descriptors**, al
 | 6 | **Skills** | ACP commands | Skill inventory with enable/disable toggles |
 | 7 | **Agents** | Local + discovery | Active harness backend, per-harness model/mode defaults, rescan |
 | 8 | **Providers** | ACP providers | Write-only API key entry, custom endpoints |
-| 9 | **Runtime** | ACP config | Max turns (1–1000) |
-| 10 | **Web Search** | ACP config | Provider selection (auto, DuckDuckGo, Tavily, Brave) |
-| 11 | **Learning** | ACP config | Auto-reflect mode (cloud_only, idle, off) |
-| 12 | **Retention** | ACP config + maintenance | TTL settings, auto-vacuum, cleanup preview |
-| 13 | **Appearance** | Local prefs | Theme, follow agent palette, density, and text size |
-| 14 | **Motion & Display** | Local prefs | Motion preference, sidebar state |
-| 15 | **Keyboard** | Local prefs | Shortcut capture with conflict detection |
-| 16 | **Notifications** | Local + ACP | Badge/banner toggles, update channel, telemetry opt-in, webhooks |
+| 9 | **Capabilities** | Local/runtime | Generated active-harness capability matrix (supported / not supported) |
+| 10 | **Runtime** | ACP config | Max turns (1–1000) |
+| 11 | **Web Search** | ACP config | Provider selection (auto, DuckDuckGo, Tavily, Brave) |
+| 12 | **Learning** | ACP config | Auto-reflect mode (cloud_only, idle, off) |
+| 13 | **Retention** | ACP config + maintenance | TTL settings, auto-vacuum, cleanup preview |
+| 14 | **Appearance** | Local prefs | Theme, follow agent palette, density, and text size |
+| 15 | **Motion & Display** | Local prefs | Motion preference, sidebar state |
+| 16 | **Keyboard** | Local prefs | Shortcut capture with conflict detection |
+| 17 | **Notifications** | Local + ACP | Badge/banner toggles, update channel, telemetry opt-in, webhooks |
 
 > [!NOTE]
 > Backend `config/set` requests include the loaded `revision` token. Concurrent edits trigger an explicit conflict notice instead of silently overwriting.

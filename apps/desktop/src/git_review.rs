@@ -283,6 +283,94 @@ fn truncate_diff(mut diff: String) -> String {
     diff
 }
 
+/// Splits a unified diff into per-hunk patches, each including the file header.
+/// Returns an empty vec for empty/binary/unparseable diffs.
+pub fn split_unified_hunks(diff: &str) -> Vec<String> {
+    if diff.trim().is_empty() || diff.contains("Binary files ") {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = diff.lines().collect();
+    let mut header_end = 0usize;
+    while header_end < lines.len() && !lines[header_end].starts_with("@@") {
+        header_end += 1;
+    }
+    if header_end >= lines.len() {
+        return Vec::new();
+    }
+    let header = lines[..header_end].join("\n");
+    let mut hunks = Vec::new();
+    let mut i = header_end;
+    while i < lines.len() {
+        if !lines[i].starts_with("@@") {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < lines.len() && !lines[i].starts_with("@@") && !lines[i].starts_with("diff --git ")
+        {
+            i += 1;
+        }
+        let mut patch = String::new();
+        patch.push_str(&header);
+        patch.push('\n');
+        for line in &lines[start..i] {
+            patch.push_str(line);
+            patch.push('\n');
+        }
+        hunks.push(patch);
+    }
+    hunks
+}
+
+/// Applies a unified patch to the git index (stage selected hunk).
+pub fn stage_patch(root: &Path, patch: &str) -> Result<(), String> {
+    apply_patch(
+        root,
+        patch,
+        &["apply", "--cached", "--whitespace=nowarn", "-"],
+        "git apply --cached failed.",
+    )
+}
+
+/// Reverses a unified patch from the git index (unstage selected hunk).
+pub fn unstage_patch(root: &Path, patch: &str) -> Result<(), String> {
+    apply_patch(
+        root,
+        patch,
+        &["apply", "--cached", "--reverse", "--whitespace=nowarn", "-"],
+        "git apply --cached --reverse failed.",
+    )
+}
+
+fn apply_patch(root: &Path, patch: &str, args: &[&str], fallback: &str) -> Result<(), String> {
+    if patch.trim().is_empty() {
+        return Err("No diff hunk selected.".to_string());
+    }
+    let repo = git_checkpoints::repo_root(root)?;
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(&repo);
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("Could not run git: {err}"))?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        use std::io::Write;
+        stdin
+            .write_all(patch.as_bytes())
+            .map_err(|err| format!("Could not write patch to git: {err}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("Could not run git: {err}"))?;
+    if !output.status.success() {
+        return Err(failure(&output, fallback));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +647,83 @@ mod tests {
             !a.staged,
             "a.txt should be unstaged after restore: {changes:?}"
         );
+    }
+
+    #[test]
+    fn split_unified_hunks_extracts_patch_per_hunk() {
+        let diff = "\
+diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+-fn a() {}
++fn a() { println!(\"a\"); }
+ fn keep() {}
+ fn b() {}
+@@ -10,3 +10,3 @@
+ fn x() {}
+-fn y() {}
++fn y() { println!(\"y\"); }
+ fn z() {}
+";
+        let hunks = split_unified_hunks(diff);
+        assert_eq!(hunks.len(), 2);
+        assert!(hunks[0].contains("diff --git a/src/lib.rs b/src/lib.rs"));
+        assert!(hunks[0].contains("@@ -1,3 +1,3 @@"));
+        assert!(hunks[0].contains("+fn a()"));
+        assert!(!hunks[0].contains("+fn y()"));
+        assert!(hunks[1].contains("@@ -10,3 +10,3 @@"));
+        assert!(hunks[1].contains("+fn y()"));
+    }
+
+    #[test]
+    fn stage_and_unstage_patch_applies_single_hunk() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+        let original = (1..=20).map(|n| format!("line {n}\n")).collect::<String>();
+        std::fs::write(root.join("file.txt"), &original).unwrap();
+        stage_paths(root, &["file.txt".into()]).unwrap();
+        commit(root, "init file", &["file.txt".into()]).unwrap();
+
+        let mut edited: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+        edited[1] = "line 2 changed".to_string(); // hunk 1
+        edited[17] = "line 18 changed".to_string(); // hunk 2
+        std::fs::write(root.join("file.txt"), edited.join("\n") + "\n").unwrap();
+
+        let change = load_changes(root)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.path == "file.txt")
+            .unwrap();
+        let diff = file_diff(root, &change).unwrap();
+        let hunks = split_unified_hunks(&diff);
+        assert_eq!(hunks.len(), 2, "expected two hunks, diff was:\n{diff}");
+
+        stage_patch(root, &hunks[0]).unwrap();
+        let staged = git(root, &["diff", "--cached", "--", "file.txt"]).unwrap();
+        let staged = String::from_utf8_lossy(&staged.stdout);
+        assert!(staged.contains("line 2 changed"), "staged diff: {staged}");
+        assert!(
+            !staged.contains("line 18 changed"),
+            "only first hunk should be staged: {staged}"
+        );
+
+        let unstaged = git(root, &["diff", "--", "file.txt"]).unwrap();
+        let unstaged = String::from_utf8_lossy(&unstaged.stdout);
+        assert!(
+            unstaged.contains("line 18 changed"),
+            "second hunk should remain unstaged: {unstaged}"
+        );
+
+        unstage_patch(root, &hunks[0]).unwrap();
+        let staged_after = git(root, &["diff", "--cached", "--", "file.txt"]).unwrap();
+        assert!(String::from_utf8_lossy(&staged_after.stdout)
+            .trim()
+            .is_empty());
     }
 }

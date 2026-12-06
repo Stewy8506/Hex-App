@@ -1044,6 +1044,8 @@ pub struct ChatView {
     pending_planning: HashMap<String, DeferredPlanning>,
     session_mode_options: HashMap<String, Vec<hex_harness::ModeOption>>,
     session_config_options: HashMap<String, serde_json::Value>,
+    config_reapply_attempted: HashSet<String>,
+    workspace_last_session: HashMap<String, String>,
     harness_diagnostics: HashMap<hex_harness::HarnessKind, Vec<String>>,
     model_id: Option<String>,
     model_catalog: Vec<ModelEntry>,
@@ -1804,6 +1806,8 @@ impl ChatView {
             pending_planning: HashMap::new(),
             session_mode_options: HashMap::new(),
             session_config_options: HashMap::new(),
+            config_reapply_attempted: HashSet::new(),
+            workspace_last_session: HashMap::new(),
             harness_diagnostics: HashMap::new(),
             model_id: None,
             model_catalog: cached_models,
@@ -6114,7 +6118,6 @@ impl ChatView {
         self.settings_generation = self.settings_generation.wrapping_add(1);
         let generation = self.settings_generation;
         let mut modal = SettingsModal::loading_with_preferences(self.preferences.clone());
-        modal.set_model_catalog(self.model_catalog.clone());
         self.populate_settings_harness_context(&mut modal);
         if !self.bridge.is_connected() {
             modal.mark_load_failed("Runtime offline — settings unavailable until HEX connects.");
@@ -9023,6 +9026,7 @@ impl Render for ChatView {
             main_body = main_body.child(self.render_main_pane(&theme, window, cx));
         }
 
+        main_body = main_body.children(self.render_docked_changes_panel(&theme, window, cx));
         let (right_rail, right_resize_handle) = self.render_right_sidebar_slot(&theme, window, cx);
         if let Some(rail) = right_rail {
             main_body = main_body.child(rail);
@@ -10289,10 +10293,9 @@ impl ChatView {
                                             }
                                         }
                                     }
-                                    SettingsInteraction::SetConfigOption(config_id, value) => {
-                                        current.apply_config_option_selection(&config_id, &value);
+                                    SettingsInteraction::ConfigOption(id, v, edit) => {
                                         deferred_action =
-                                            Some(SettingsAction::SetConfigOption(config_id, value));
+                                            current.apply_config_interaction(&id, &v, edit);
                                     }
                                 }
                             }
@@ -10523,7 +10526,9 @@ impl ChatView {
 
         let mut modals = self.outgoing_modals.clone();
         if let Some(active) = self.rendered_modal.clone() {
-            modals.push(active);
+            if !matches!(active.1, ActiveModal::Changes(_)) {
+                modals.push(active);
+            }
         }
         if modals.is_empty() {
             return None;

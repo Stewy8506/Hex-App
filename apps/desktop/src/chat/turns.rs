@@ -254,6 +254,11 @@ impl ChatView {
             hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
         let parsed = serde_json::from_str::<serde_json::Value>(&value)
             .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+        // Persist selection across restart.
+        self.preferences
+            .acp_config_options
+            .insert(config_id.clone(), value.clone());
+        let _ = self.save_desktop_preferences();
         let rt = self.rt.clone();
         self.shell
             .feed
@@ -293,15 +298,71 @@ impl ChatView {
         self.session_config_options.get(session_id).cloned()
     }
 
+    pub(super) fn merge_persisted_config_options(&self, options: &mut serde_json::Value) {
+        for (id, value) in &self.preferences.acp_config_options {
+            let _ = crate::ui::modals::settings::apply_config_value_to_options(options, id, value);
+        }
+    }
+
+    pub(super) fn reapply_persisted_config_options(
+        &mut self,
+        session_id: String,
+        options: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preferences.acp_config_options.is_empty()
+            || !self.config_reapply_attempted.insert(session_id.clone())
+        {
+            return;
+        }
+        let rows = crate::ui::modals::settings::parse_config_option_rows(options);
+        let adapter = self.harness.adapter_for_session(&session_id);
+        let rt = self.rt.clone();
+        for (id, value) in self.preferences.acp_config_options.clone() {
+            let current = rows.iter().find(|r| r.id == id).map(|r| r.current.clone());
+            if current.as_deref() == Some(value.as_str()) {
+                continue;
+            }
+            let target =
+                hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
+            let parsed = serde_json::from_str::<serde_json::Value>(&value)
+                .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+            let adapter = adapter.clone();
+            let id_for_task = id.clone();
+            let rt = rt.clone();
+            cx.spawn(async move |_this, _cx| {
+                let _ = rt
+                    .spawn(async move {
+                        adapter
+                            .set_config_option(&target, &id_for_task, parsed)
+                            .await
+                    })
+                    .await;
+            })
+            .detach();
+        }
+    }
+
     pub(super) fn populate_settings_harness_context(
         &self,
         modal: &mut crate::ui::modals::settings::SettingsModal,
     ) {
+        modal.set_model_catalog(self.model_catalog.clone());
         let caps = self.harness.active_capabilities();
+        let mut options = self.active_session_config_options();
+        if options.is_none() && !self.preferences.acp_config_options.is_empty() {
+            let rows: Vec<serde_json::Value> = self
+                .preferences
+                .acp_config_options
+                .iter()
+                .map(|(id, value)| serde_json::json!({"id": id, "name": id, "currentValue": value}))
+                .collect();
+            options = Some(serde_json::json!({ "configOptions": rows }));
+        }
         modal.set_harness_capabilities(
             self.harness.active_instance_id().to_string(),
             caps.matrix(),
-            self.active_session_config_options(),
+            options,
         );
     }
 
@@ -311,6 +372,10 @@ impl ChatView {
         value: String,
         cx: &mut Context<Self>,
     ) {
+        self.preferences
+            .acp_config_options
+            .insert(config_id.clone(), value.clone());
+        let _ = self.save_desktop_preferences();
         let Some(session_id) = self.shell.active_session_id.clone() else {
             self.shell
                 .feed
