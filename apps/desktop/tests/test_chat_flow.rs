@@ -6328,6 +6328,65 @@ async fn test_review_changes_pin_and_collapse_controls(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn test_review_changes_stages_and_unstages_files(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        init_app(cx);
+        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Hex Test"]);
+    git(&["config", "user.email", "hex@test.local"]);
+    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
+
+    let (view, vc) = cx.add_window_view(|_, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            app_runtime().handle().clone(),
+            repo.path().to_path_buf(),
+            cx,
+        )
+    });
+
+    vc.dispatch_action(ReviewChanges);
+    pump_until(vc, &view, "changes modal loaded", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Changes(modal) if !modal.loading && modal.entries.len() == 1
+        )
+    });
+    finish_motion(vc, &view);
+
+    click_debug_element(vc, "changes_stage_file");
+    pump_until(vc, &view, "file staged", |_| {
+        git(&["status", "--porcelain"]).starts_with("A  notes.txt")
+    });
+    pump_until(vc, &view, "stage settled", |view| {
+        matches!(
+            &view.shell.active_modal,
+            ActiveModal::Changes(modal)
+                if !modal.busy && modal.entries.iter().any(|entry| entry.staged)
+        )
+    });
+    finish_motion(vc, &view);
+
+    click_debug_element(vc, "changes_unstage_file");
+    pump_until(vc, &view, "file unstaged", |_| {
+        git(&["status", "--porcelain"]).starts_with("?? notes.txt")
+    });
+}
+
+#[gpui::test]
 async fn test_checkpoints_capture_and_restore_working_tree(cx: &mut TestAppContext) {
     cx.update(|cx| {
         init_app(cx);
