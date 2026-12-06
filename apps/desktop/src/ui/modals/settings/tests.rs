@@ -1789,7 +1789,7 @@ fn session_config_options_parse_into_selectable_rows() {
             {"id":"mode","name":"Mode","value":"agent","choices":["agent","plan"]}
         ]
     });
-    let rows = super::parse_config_option_rows(&options);
+    let rows = super::provider_option_descriptors(Some(&options), None);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, "model");
     assert_eq!(rows[0].current, "gpt-5");
@@ -1816,37 +1816,40 @@ fn session_config_option_selection_updates_snapshot() {
 }
 
 #[test]
-fn session_config_options_boolean_schema_gets_typed_choices() {
+fn session_config_options_boolean_schema_is_typed() {
     let options = serde_json::json!({
         "configOptions": [
             {"id":"auto_apply","name":"Auto apply","type":"boolean","currentValue":"false"}
         ]
     });
-    let rows = super::parse_config_option_rows(&options);
+    let rows = super::provider_option_descriptors(Some(&options), None);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].choices.len(), 2);
-    assert_eq!(rows[0].choices[0].value, "true");
-    assert_eq!(rows[0].choices[1].value, "false");
+    assert!(rows[0].is_boolean());
+    assert_eq!(rows[0].current, "false");
+    assert!(rows[0].choices.is_empty());
 }
 
 #[test]
-fn session_config_option_text_edit_applies_value() {
+fn session_config_options_synthesize_mode_from_mode_state() {
     let mut modal = SettingsModal::default();
-    modal.set_session_config_options(serde_json::json!({
-        "configOptions": [
-            {"id":"endpoint","name":"Endpoint","type":"string","currentValue":"old"}
-        ]
-    }));
-    modal.start_config_edit("endpoint".to_string(), "old".to_string());
-    modal.config_edit_backspace();
-    modal.config_edit_backspace();
-    modal.config_edit_backspace();
-    modal.config_edit_push_char('n');
-    modal.config_edit_push_char('e');
-    modal.config_edit_push_char('w');
-    let submitted = modal.take_config_edit_submit();
-    assert_eq!(submitted, Some(("endpoint".to_string(), "new".to_string())));
-    modal.apply_config_option_selection("endpoint", "new");
+    modal.set_session_config_options(serde_json::json!([]));
+    modal.set_session_mode_state(
+        vec![
+            super::ConfigOptionMode {
+                id: "safe".into(),
+                name: "Safe".into(),
+                description: None,
+            },
+            super::ConfigOptionMode {
+                id: "yolo".into(),
+                name: "YOLO".into(),
+                description: None,
+            },
+        ],
+        "safe".to_string(),
+    );
     let rows = modal.parse_session_config_options();
-    assert_eq!(rows[0].current, "new");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, super::ACP_SESSION_MODE_OPTION_ID);
+    assert_eq!(rows[0].current, "safe");
 }

@@ -869,8 +869,16 @@ impl ChatView {
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         let request_id = self.model_picker_generation;
         let session_id = self.shell.active_session_id.clone();
+        let config_rows = session_id
+            .as_deref()
+            .and_then(|sid| self.session_config_options.get(sid))
+            .map(|options| {
+                crate::ui::modals::settings::provider_option_descriptors(Some(options), None)
+            })
+            .unwrap_or_default();
         let mut picker =
             ModelPickerModal::loading(selected, instance_name.clone(), request_id, session_id);
+        picker.set_config_rows(config_rows);
         picker.is_refreshing = true;
         self.adapter_model_picker = Some(AdapterModelPicker {
             request_id,
@@ -1075,16 +1083,24 @@ impl ChatView {
                 {
                     return;
                 }
+                let acp_models = view
+                    .shell
+                    .active_session_id
+                    .as_deref()
+                    .and_then(|sid| view.session_config_options.get(sid))
+                    .and_then(crate::ui::modals::settings::model_config_choices)
+                    .map(|(_, choices)| choices)
+                    .unwrap_or_default();
                 let Some(picker) = view.model_picker_mut(request_id) else {
                     cx.notify();
                     return;
                 };
                 match res {
-                    Ok(Ok(models)) if models.is_empty() => {
+                    Ok(Ok(models)) if models.is_empty() && acp_models.is_empty() => {
                         picker.set_error(format!("{model_name} reported no models."));
                     }
                     Ok(Ok(models)) => {
-                        let entries = models
+                        let mut entries = models
                             .into_iter()
                             .map(|model| {
                                 let provider =
@@ -1092,6 +1108,16 @@ impl ChatView {
                                 ModelEntry::new(model.id, model.name, provider, false)
                             })
                             .collect::<Vec<_>>();
+                        for choice in acp_models {
+                            if !entries.iter().any(|entry| entry.id == choice.value) {
+                                entries.push(ModelEntry::new(
+                                    choice.value,
+                                    choice.label,
+                                    model_name.clone(),
+                                    false,
+                                ));
+                            }
+                        }
                         let selected = picker.selected_model_id.clone();
                         picker.set_catalog(entries, selected, model_name.clone(), None);
                     }
@@ -1147,6 +1173,18 @@ impl ChatView {
         selected_provider: String,
         cx: &mut Context<Self>,
     ) {
+        if let Some((config_id, choices)) = self
+            .shell
+            .active_session_id
+            .as_deref()
+            .and_then(|sid| self.session_config_options.get(sid))
+            .and_then(crate::ui::modals::settings::model_config_choices)
+        {
+            if choices.iter().any(|choice| choice.value == model_id) {
+                self.execute_set_config_option(config_id, model_id, cx);
+                return;
+            }
+        }
         if let Some(target) = self
             .adapter_model_picker
             .clone()
@@ -1759,7 +1797,12 @@ impl ChatView {
                     cx.notify();
                     return true;
                 }
-                if let Some(model_id) = picker.handle_key(key) {
+                let picked = picker.handle_key(key);
+                if let Some((config_id, value)) = picker.take_pending_config() {
+                    self.execute_set_config_option(config_id, value, cx);
+                    return true;
+                }
+                if let Some(model_id) = picked {
                     let provider = picker.selected_provider.clone();
                     self.shell.dismiss_modal();
                     self.apply_model_choice(model_id, provider, cx);
@@ -2636,12 +2679,16 @@ impl ChatView {
             on_action,
             Some(&self.modal_close_focus_handle),
         );
-        // Docked panel container (persistent, non-overlay).
+        let width = modal.effective_dock_width(self.preferences.changes_panel_width);
+        let dragging = modal.dock_resizing();
+        let divider = theme.mockup_accent_border;
+        // Docked panel container (persistent, non-overlay) with a draggable
+        // left divider; the width persists like the sidebars.
         Some(
             gpui::div()
                 .track_focus(&self.modal_focus_handle)
-                .w(gpui::px(620.0))
-                .max_w(gpui::px(760.0))
+                .relative()
+                .w(gpui::px(width))
                 .h_full()
                 .min_h_0()
                 .flex_shrink_0()
@@ -2649,8 +2696,83 @@ impl ChatView {
                 .border_color(theme.mockup_border)
                 .bg(theme.mockup_surface)
                 .overflow_hidden()
+                .on_mouse_move(
+                    cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+                        if let crate::ui::ActiveModal::Changes(modal) = &mut this.shell.active_modal
+                        {
+                            if modal.drag_dock_resize(f32::from(event.position.x)) {
+                                cx.notify();
+                            }
+                        }
+                    }),
+                )
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _event: &gpui::MouseUpEvent, _window, cx| {
+                        this.finish_changes_dock_resize(cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _event: &gpui::MouseUpEvent, _window, cx| {
+                        this.finish_changes_dock_resize(cx);
+                    }),
+                )
+                .child(
+                    gpui::div()
+                        .id("changes_dock_resize_handle")
+                        .debug_selector(|| "changes_dock_resize_handle".to_string())
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(theme.space(crate::theme::SpaceTokens::MD))
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .flex()
+                        .justify_center()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                                if event.click_count >= 2 {
+                                    this.preferences.changes_panel_width = None;
+                                    if let crate::ui::ActiveModal::Changes(modal) =
+                                        &mut this.shell.active_modal
+                                    {
+                                        modal.dock_width = None;
+                                    }
+                                    let _ = this.save_desktop_preferences();
+                                } else if let crate::ui::ActiveModal::Changes(modal) =
+                                    &mut this.shell.active_modal
+                                {
+                                    let width = modal
+                                        .effective_dock_width(this.preferences.changes_panel_width);
+                                    modal.begin_dock_resize(f32::from(event.position.x), width);
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            gpui::div()
+                                .w(gpui::px(crate::theme::BorderTokens::EMPHASIS))
+                                .h_full()
+                                .when(dragging, |line| line.bg(divider))
+                                .hover(move |line| line.bg(divider)),
+                        ),
+                )
                 .child(panel),
         )
+    }
+
+    /// Persists the docked Changes panel width after a resize drag.
+    fn finish_changes_dock_resize(&mut self, cx: &mut gpui::Context<Self>) {
+        if let crate::ui::ActiveModal::Changes(modal) = &mut self.shell.active_modal {
+            if let Some(width) = modal.end_dock_resize() {
+                self.preferences.changes_panel_width = Some(width.round() as u32);
+                let _ = self.save_desktop_preferences();
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn open_selected_change_file(&mut self, cx: &mut Context<Self>) {

@@ -192,6 +192,8 @@ impl DiffView {
         visible_lines: usize,
         total_lines: usize,
         theme: &HermesTheme,
+        hunk_selection: Option<usize>,
+        hunk_index: &mut usize,
     ) -> Div {
         let mut rendered_lines = 0usize;
         let mut body = div()
@@ -204,8 +206,17 @@ impl DiffView {
             if rendered_lines >= visible_lines {
                 break;
             }
+            let selected = hunk_selection == Some(*hunk_index);
+            *hunk_index += 1;
+            let mut hunk_body = div().w_full().min_w_0().flex().flex_col();
+            if selected {
+                hunk_body = hunk_body
+                    .border_l(px(crate::theme::BorderTokens::EMPHASIS))
+                    .border_color(theme.accent_blue())
+                    .bg(theme.mockup_row_hover);
+            }
             if let Some(heading) = &hunk.heading {
-                body = body.child(
+                hunk_body = hunk_body.child(
                     div()
                         .w_full()
                         .px(theme.space(DIFF_LINE_PADDING_X))
@@ -213,7 +224,11 @@ impl DiffView {
                         .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
                         .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
                         .whitespace_nowrap()
-                        .text_color(theme.mockup_text_dim)
+                        .text_color(if selected {
+                            theme.accent_blue()
+                        } else {
+                            theme.mockup_text_dim
+                        })
                         .child(format!("@@ {heading}")),
                 );
             }
@@ -221,9 +236,10 @@ impl DiffView {
                 if rendered_lines >= visible_lines {
                     break;
                 }
-                body = body.child(self.render_diff_line(line, theme));
+                hunk_body = hunk_body.child(self.render_diff_line(line, theme));
                 rendered_lines += 1;
             }
+            body = body.child(hunk_body);
         }
         if total_lines > visible_lines {
             body = body.child(preview_notice(theme));
@@ -233,11 +249,23 @@ impl DiffView {
 
     /// Renders diff lines flush without an outer card border or duplicate header.
     pub fn render_flush(&self, theme: &HermesTheme) -> Div {
+        self.render_flush_with_hunk(theme, None)
+    }
+
+    /// Like [`Self::render_flush`], accenting the hunk at `selected_hunk`.
+    pub fn render_flush_with_hunk(&self, theme: &HermesTheme, selected_hunk: Option<usize>) -> Div {
         let mut container = div().w_full().min_w_0().flex().flex_col();
+        let mut hunk_index = 0usize;
         for file in &self.diff.files {
             let total_lines = file.hunks.iter().map(|h| h.lines.len()).sum::<usize>();
-            container =
-                container.child(self.render_file_body(file, total_lines, total_lines, theme));
+            container = container.child(self.render_file_body(
+                file,
+                total_lines,
+                total_lines,
+                theme,
+                selected_hunk,
+                &mut hunk_index,
+            ));
         }
         container
     }
@@ -302,7 +330,7 @@ impl DiffView {
             total_lines
         };
         let body = self
-            .render_file_body(file, visible_lines, total_lines, theme)
+            .render_file_body(file, visible_lines, total_lines, theme, None, &mut 0)
             .max_h(px(PAYLOAD_MAX_HEIGHT))
             .scroll_both(&format!("diff_{id_prefix}_{index}_scroll"));
 
@@ -534,6 +562,16 @@ mod tests {
         let theme = HermesTheme::default();
         let view = DiffView::from_patch(SAMPLE_PATCH);
         let _ = view.render(&theme);
+    }
+
+    #[test]
+    fn test_flush_render_with_hunk_selection_smoke() {
+        let theme = HermesTheme::default();
+        let view = DiffView::from_patch(SAMPLE_PATCH);
+        let hunk_count = view.diff.files.iter().map(|f| f.hunks.len()).sum::<usize>();
+        let _ = view.render_flush_with_hunk(&theme, Some(0));
+        let _ = view.render_flush_with_hunk(&theme, Some(hunk_count.saturating_sub(1)));
+        let _ = view.render_flush_with_hunk(&theme, None);
     }
 
     #[test]

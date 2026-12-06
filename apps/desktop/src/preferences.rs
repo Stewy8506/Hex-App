@@ -81,6 +81,8 @@ pub struct DesktopPreferences {
     pub right_sidebar_collapsed: bool,
     /// Optional user-resized right sidebar width in logical pixels.
     pub right_sidebar_width: Option<u32>,
+    /// Optional user-resized docked Changes panel width in logical pixels.
+    pub changes_panel_width: Option<u32>,
     /// Animation preference (`system`, `reduced`, or `full`), migrating legacy `reduce_motion`.
     #[serde(
         default,
@@ -152,6 +154,7 @@ impl Default for DesktopPreferences {
             sidebar_width: None,
             right_sidebar_collapsed: false,
             right_sidebar_width: None,
+            changes_panel_width: None,
             motion: MotionPreference::default(),
             theme: ThemePreset::default(),
             follow_agent_palette: true,

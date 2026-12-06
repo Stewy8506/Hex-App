@@ -9,11 +9,13 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use serde::{Deserialize, Serialize};
 
-use crate::theme::HermesTheme;
+use crate::theme::{HermesTheme, MockupTypeScale, SpaceTokens};
 use crate::ui::icon_svg;
+use crate::ui::modals::settings::{ConfigOptionKind, ConfigOptionRow};
 use crate::ui::modals::text_input::{
     backspace as text_backspace, delete as text_delete, input_content, insert_text,
     move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
@@ -74,6 +76,8 @@ pub enum ModelPickerStage {
     /// Stage 2: Searchable full model catalog list.
     #[default]
     Models,
+    /// Stage 3: Session config options reported by the active ACP agent.
+    Config,
 }
 
 /// Model entry representation in the picker dialog.
@@ -216,6 +220,10 @@ pub struct ModelPickerModal {
     pub hovered_effort: Option<usize>,
     pub custom_base_url: String,
     pub stage: ModelPickerStage,
+    /// Session config options shown in the Config stage.
+    pub config_rows: Vec<ConfigOptionRow>,
+    pub config_highlight: usize,
+    pending_config: Option<(String, String)>,
     pub is_refreshing: bool,
     scroll_handle: UniformListScrollHandle,
 }
@@ -238,6 +246,9 @@ impl PartialEq for ModelPickerModal {
             && self.hovered_effort == other.hovered_effort
             && self.custom_base_url == other.custom_base_url
             && self.stage == other.stage
+            && self.config_rows == other.config_rows
+            && self.config_highlight == other.config_highlight
+            && self.pending_config == other.pending_config
             && self.is_refreshing == other.is_refreshing
     }
 }
@@ -276,6 +287,9 @@ impl ModelPickerModal {
             hovered_effort: None,
             custom_base_url: String::new(),
             stage: ModelPickerStage::Models,
+            config_rows: Vec::new(),
+            config_highlight: 0,
+            pending_config: None,
             is_refreshing: false,
             scroll_handle: UniformListScrollHandle::new(),
         };
@@ -306,6 +320,9 @@ impl ModelPickerModal {
             hovered_effort: None,
             custom_base_url: String::new(),
             stage: ModelPickerStage::Models,
+            config_rows: Vec::new(),
+            config_highlight: 0,
+            pending_config: None,
             is_refreshing: true,
             scroll_handle: UniformListScrollHandle::new(),
         }
@@ -322,6 +339,53 @@ impl ModelPickerModal {
         if stage == ModelPickerStage::Models {
             self.recompute_highlight();
         }
+    }
+
+    /// Replaces the session config options shown in the Config stage.
+    pub fn set_config_rows(&mut self, rows: Vec<ConfigOptionRow>) {
+        self.config_rows = rows;
+        self.config_highlight = self
+            .config_highlight
+            .min(self.config_rows.len().saturating_sub(1));
+    }
+
+    /// Drains a config change requested from the Config stage.
+    pub fn take_pending_config(&mut self) -> Option<(String, String)> {
+        self.pending_config.take()
+    }
+
+    fn config_values(row: &ConfigOptionRow) -> Vec<String> {
+        if row.kind == ConfigOptionKind::Boolean {
+            vec!["true".to_string(), "false".to_string()]
+        } else {
+            row.choices
+                .iter()
+                .map(|choice| choice.value.clone())
+                .collect()
+        }
+    }
+
+    fn cycle_config_choice(&mut self, delta: isize) {
+        let Some(row) = self.config_rows.get_mut(self.config_highlight) else {
+            return;
+        };
+        let values = Self::config_values(row);
+        if values.is_empty() {
+            return;
+        }
+        let current = values
+            .iter()
+            .position(|value| value == &row.current)
+            .unwrap_or(0);
+        let next = (current as isize + delta).rem_euclid(values.len() as isize) as usize;
+        row.current = values[next].clone();
+    }
+
+    fn apply_highlighted_config(&mut self) {
+        let Some(row) = self.config_rows.get(self.config_highlight) else {
+            return;
+        };
+        self.pending_config = Some((row.id.clone(), row.current.clone()));
     }
 
     /// Resolve the current reasoning effort index in `REASONING_EFFORT_OPTIONS`.
@@ -673,6 +737,24 @@ impl ModelPickerModal {
     /// Handle keyboard input (Up, Down, Home, End, Enter, stage switch).
     pub fn handle_key(&mut self, key: &str) -> Option<String> {
         let lower = key.to_lowercase();
+        if self.stage == ModelPickerStage::Config {
+            match lower.as_str() {
+                "up" | "arrowup" | "k" => {
+                    self.config_highlight = self.config_highlight.saturating_sub(1);
+                }
+                "down" | "arrowdown" | "j"
+                    if self.config_highlight + 1 < self.config_rows.len() =>
+                {
+                    self.config_highlight += 1;
+                }
+                "left" | "arrowleft" | "h" => self.cycle_config_choice(-1),
+                "right" | "arrowright" | "l" => self.cycle_config_choice(1),
+                "enter" | " " | "space" => self.apply_highlighted_config(),
+                "tab" => self.set_stage(ModelPickerStage::Models),
+                _ => {}
+            }
+            return None;
+        }
         if self.stage == ModelPickerStage::Effort {
             match lower.as_str() {
                 "enter" | "up" | "arrowup" | " " | "space" => {
@@ -707,6 +789,10 @@ impl ModelPickerModal {
                 None
             }
             "enter" => self.select_highlighted(),
+            "tab" if !self.config_rows.is_empty() => {
+                self.set_stage(ModelPickerStage::Config);
+                None
+            }
             _ => None,
         }
     }
@@ -741,6 +827,9 @@ impl ModelPickerModal {
     ) -> Div {
         if self.stage == ModelPickerStage::Effort && self.status == ModelPickerStatus::Ready {
             return self.render_effort_card(theme, &actions);
+        }
+        if self.stage == ModelPickerStage::Config {
+            return self.render_config_card(theme);
         }
 
         let filtered = self
@@ -950,6 +1039,132 @@ impl ModelPickerModal {
         };
 
         card.child(body)
+    }
+
+    fn render_config_card(&self, theme: &HermesTheme) -> Div {
+        let mut card = div()
+            .debug_selector(|| "model_picker_config".to_string())
+            .w(px(MODEL_PICKER_CARD_WIDTH))
+            .max_w_full()
+            .rounded(px(crate::theme::RadiusTokens::SHELL))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
+            .p(theme.space(SpaceTokens::XXL))
+            .flex()
+            .flex_col()
+            .gap(theme.space(SpaceTokens::MD));
+
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.mockup_text_bright)
+                        .child("Session options"),
+                )
+                .child(
+                    div()
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .child("Tab to close"),
+                ),
+        );
+
+        if self.config_rows.is_empty() {
+            return card.child(
+                div()
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .text_color(theme.mockup_text_dim)
+                    .child("This agent reports no configurable session options."),
+            );
+        }
+
+        for (index, row) in self.config_rows.iter().enumerate() {
+            let selected = index == self.config_highlight;
+            let mut choices = div().flex().flex_wrap().gap(theme.space(SpaceTokens::XS));
+            for value in Self::config_values(row) {
+                let active = value == row.current;
+                let label = if row.kind == ConfigOptionKind::Boolean {
+                    if value == "true" { "On" } else { "Off" }.to_string()
+                } else {
+                    row.choices
+                        .iter()
+                        .find(|choice| choice.value == value)
+                        .map(|choice| choice.label.clone())
+                        .unwrap_or_else(|| value.clone())
+                };
+                choices = choices.child(
+                    div()
+                        .px(theme.space(SpaceTokens::SM))
+                        .py(theme.space(SpaceTokens::XS))
+                        .rounded(px(crate::theme::RadiusTokens::CHIP))
+                        .border_1()
+                        .border_color(if active {
+                            theme.sage_fg()
+                        } else {
+                            theme.mockup_border
+                        })
+                        .bg(if active {
+                            theme.mockup_pill
+                        } else {
+                            theme.transparent()
+                        })
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                        .text_color(if active {
+                            theme.mockup_text_bright
+                        } else {
+                            theme.mockup_text
+                        })
+                        .child(label),
+                );
+            }
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(SpaceTokens::XS))
+                    .p(theme.space(SpaceTokens::SM))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .when(selected, |row| {
+                        row.border_1()
+                            .border_color(theme.accent_blue())
+                            .bg(theme.mockup_row_hover)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space(SpaceTokens::MD))
+                            .child(
+                                div()
+                                    .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.mockup_text)
+                                    .child(row.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                                    .text_color(theme.mockup_text_dim)
+                                    .child(format!("id: {}", row.id)),
+                            ),
+                    )
+                    .child(choices),
+            );
+        }
+
+        card.child(
+            div()
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .child("Up/Down select · Left/Right change · Enter apply"),
+        )
     }
 
     fn render_effort_card(&self, theme: &HermesTheme, actions: &ModelPickerActions) -> Div {
@@ -1713,5 +1928,58 @@ mod tests {
             assert!(!reasoning_effort_short_label(value).is_empty());
             assert!(!reasoning_effort_description(value).is_empty());
         }
+    }
+
+    #[test]
+    fn config_stage_cycles_choices_and_reports_pending_selection() {
+        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog());
+        let choice = |value: &str, label: &str| crate::ui::modals::settings::ConfigOptionChoice {
+            value: value.to_string(),
+            label: label.to_string(),
+            description: None,
+        };
+        picker.set_config_rows(vec![
+            ConfigOptionRow {
+                id: "model".into(),
+                label: "Model".into(),
+                description: None,
+                current: "a".into(),
+                choices: vec![choice("a", "A"), choice("b", "B")],
+                kind: ConfigOptionKind::Select,
+                role: None,
+            },
+            ConfigOptionRow {
+                id: "auto".into(),
+                label: "Auto".into(),
+                description: None,
+                current: "false".into(),
+                choices: Vec::new(),
+                kind: ConfigOptionKind::Boolean,
+                role: None,
+            },
+        ]);
+
+        picker.handle_key("tab");
+        assert_eq!(picker.stage, ModelPickerStage::Config);
+
+        picker.handle_key("right");
+        assert_eq!(picker.config_rows[0].current, "b");
+        picker.handle_key("enter");
+        assert_eq!(
+            picker.take_pending_config(),
+            Some(("model".to_string(), "b".to_string()))
+        );
+
+        picker.handle_key("down");
+        picker.handle_key("right");
+        assert_eq!(picker.config_rows[1].current, "true");
+        picker.handle_key("enter");
+        assert_eq!(
+            picker.take_pending_config(),
+            Some(("auto".to_string(), "true".to_string()))
+        );
+
+        picker.handle_key("tab");
+        assert_eq!(picker.stage, ModelPickerStage::Models);
     }
 }

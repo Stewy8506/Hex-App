@@ -242,55 +242,10 @@ impl ChatView {
         value: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(session_id) = self.shell.active_session_id.clone() else {
-            self.shell
-                .feed
-                .add_system_notice("Start a session before setting ACP config options.");
-            cx.notify();
-            return;
-        };
-        let adapter = self.harness.adapter_for_session(&session_id);
-        let target =
-            hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
-        let parsed = serde_json::from_str::<serde_json::Value>(&value)
-            .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
-        // Persist selection across restart.
-        self.preferences
-            .acp_config_options
-            .insert(config_id.clone(), value.clone());
-        let _ = self.save_desktop_preferences();
-        let rt = self.rt.clone();
         self.shell
             .feed
             .add_system_notice(format!("Setting ACP config option `{config_id}`..."));
-        cx.notify();
-        let config_id_for_task = config_id.clone();
-        cx.spawn(async move |this, cx| {
-            let result = rt
-                .spawn(async move {
-                    adapter
-                        .set_config_option(&target, &config_id_for_task, parsed)
-                        .await
-                })
-                .await;
-            this.update(cx, |view, cx| {
-                match result {
-                    Ok(Ok(_)) => view
-                        .shell
-                        .feed
-                        .add_system_notice(format!("ACP config option `{config_id}` updated.")),
-                    Ok(Err(err)) => view.shell.feed.add_system_notice(format!(
-                        "ACP config option `{config_id}` failed: {err}"
-                    )),
-                    Err(err) => view.shell.feed.add_system_notice(format!(
-                        "ACP config option `{config_id}` task aborted: {err}"
-                    )),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.execute_set_config_option(config_id, value, cx);
     }
 
     pub(super) fn active_session_config_options(&self) -> Option<serde_json::Value> {
@@ -315,7 +270,7 @@ impl ChatView {
         {
             return;
         }
-        let rows = crate::ui::modals::settings::parse_config_option_rows(options);
+        let rows = crate::ui::modals::settings::provider_option_descriptors(Some(options), None);
         let adapter = self.harness.adapter_for_session(&session_id);
         let rt = self.rt.clone();
         for (id, value) in self.preferences.acp_config_options.clone() {
@@ -325,8 +280,9 @@ impl ChatView {
             }
             let target =
                 hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
-            let parsed = serde_json::from_str::<serde_json::Value>(&value)
-                .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+            let wire_value = crate::ui::modals::settings::decode_config_choice_value(&value);
+            let parsed = serde_json::from_str::<serde_json::Value>(&wire_value)
+                .unwrap_or_else(|_| serde_json::Value::String(wire_value.clone()));
             let adapter = adapter.clone();
             let id_for_task = id.clone();
             let rt = rt.clone();
@@ -355,7 +311,13 @@ impl ChatView {
                 .preferences
                 .acp_config_options
                 .iter()
-                .map(|(id, value)| serde_json::json!({"id": id, "name": id, "currentValue": value}))
+                .map(|(id, value)| {
+                    serde_json::json!({
+                        "id": id,
+                        "name": id,
+                        "currentValue": crate::ui::modals::settings::decode_config_choice_value(value),
+                    })
+                })
                 .collect();
             options = Some(serde_json::json!({ "configOptions": rows }));
         }
@@ -364,6 +326,21 @@ impl ChatView {
             caps.matrix(),
             options,
         );
+        if let Some(session_id) = self.shell.active_session_id.as_deref() {
+            if let Some(modes) = self.session_mode_options.get(session_id) {
+                modal.set_session_mode_state(
+                    modes
+                        .iter()
+                        .map(|mode| crate::ui::modals::settings::ConfigOptionMode {
+                            id: mode.id.clone(),
+                            name: mode.name.clone(),
+                            description: mode.description.clone(),
+                        })
+                        .collect(),
+                    String::new(),
+                );
+            }
+        }
     }
 
     pub(super) fn execute_set_config_option(
@@ -372,10 +349,13 @@ impl ChatView {
         value: String,
         cx: &mut Context<Self>,
     ) {
-        self.preferences
-            .acp_config_options
-            .insert(config_id.clone(), value.clone());
-        let _ = self.save_desktop_preferences();
+        let is_session_mode = config_id == crate::ui::modals::settings::ACP_SESSION_MODE_OPTION_ID;
+        if !is_session_mode {
+            self.preferences
+                .acp_config_options
+                .insert(config_id.clone(), value.clone());
+            let _ = self.save_desktop_preferences();
+        }
         let Some(session_id) = self.shell.active_session_id.clone() else {
             self.shell
                 .feed
@@ -383,61 +363,37 @@ impl ChatView {
             cx.notify();
             return;
         };
+        let wire_value = crate::ui::modals::settings::decode_config_choice_value(&value);
         // Optimistically reflect selection in stored session config options.
         if let Some(opts) = self.session_config_options.get_mut(&session_id) {
-            // best-effort local patch
-            fn patch(v: &mut serde_json::Value, config_id: &str, value: &str) -> bool {
-                match v {
-                    serde_json::Value::Array(items) => {
-                        let mut changed = false;
-                        for item in items {
-                            changed |= patch(item, config_id, value);
-                        }
-                        changed
-                    }
-                    serde_json::Value::Object(map) => {
-                        let id = map
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .or_else(|| map.get("configId").and_then(|v| v.as_str()))
-                            .or_else(|| map.get("name").and_then(|v| v.as_str()));
-                        let mut changed = false;
-                        if id == Some(config_id) {
-                            let val = serde_json::Value::String(value.to_string());
-                            if map.contains_key("currentValue") {
-                                map.insert("currentValue".into(), val);
-                                changed = true;
-                            } else {
-                                map.insert("value".into(), val);
-                                changed = true;
-                            }
-                        }
-                        for k in ["configOptions", "config_options", "options", "items"] {
-                            if let Some(inner) = map.get_mut(k) {
-                                changed |= patch(inner, config_id, value);
-                            }
-                        }
-                        changed
-                    }
-                    _ => false,
-                }
-            }
-            let _ = patch(opts, &config_id, &value);
+            let _ = crate::ui::modals::settings::apply_config_value_to_options(
+                opts,
+                &config_id,
+                &wire_value,
+            );
         }
         let adapter = self.harness.adapter_for_session(&session_id);
         let target =
             hex_harness::SessionRef::new(adapter.instance().id.clone(), session_id.clone());
-        let parsed = serde_json::from_str::<serde_json::Value>(&value)
-            .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+        let parsed = serde_json::from_str::<serde_json::Value>(&wire_value)
+            .unwrap_or_else(|_| serde_json::Value::String(wire_value.clone()));
         let rt = self.rt.clone();
         let config_id_for_task = config_id.clone();
+        let value_for_task = wire_value;
         let session_id_for_task = session_id.clone();
         cx.spawn(async move |this, cx| {
             let result = rt
                 .spawn(async move {
-                    adapter
-                        .set_config_option(&target, &config_id_for_task, parsed)
-                        .await
+                    if is_session_mode {
+                        adapter
+                            .set_mode(&target, &value_for_task)
+                            .await
+                            .map(|_| serde_json::Value::Null)
+                    } else {
+                        adapter
+                            .set_config_option(&target, &config_id_for_task, parsed)
+                            .await
+                    }
                 })
                 .await;
             this.update(cx, |view, cx| {

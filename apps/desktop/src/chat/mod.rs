@@ -10293,9 +10293,9 @@ impl ChatView {
                                             }
                                         }
                                     }
-                                    SettingsInteraction::ConfigOption(id, v, edit) => {
+                                    SettingsInteraction::SetConfigOption(id, v) => {
                                         deferred_action =
-                                            current.apply_config_interaction(&id, &v, edit);
+                                            Some(current.apply_config_option_selection(&id, &v));
                                     }
                                 }
                             }

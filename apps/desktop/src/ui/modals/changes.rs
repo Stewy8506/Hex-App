@@ -21,6 +21,15 @@ const ROW_HEIGHT: f32 = 40.0;
 const LIST_WIDTH: f32 = 300.0;
 const BODY_HEIGHT: f32 = 360.0;
 
+/// Default width of the docked Changes panel in logical pixels.
+pub const DOCK_WIDTH_DEFAULT: f32 = 620.0;
+/// Narrowest the docked Changes panel may be resized to.
+pub const DOCK_WIDTH_MIN: f32 = 420.0;
+/// Widest the docked Changes panel may be resized to.
+pub const DOCK_WIDTH_MAX: f32 = 900.0;
+/// Pointer travel that still counts as a click, not a dock resize.
+const DOCK_RESIZE_SLOP: f32 = 2.0;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangesInteraction {
     /// Highlight a file (and refresh its diff); clicking the already-loaded
@@ -75,6 +84,10 @@ pub struct ChangesModal {
     pub loading: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// Live dock width while the user drags the panel divider.
+    pub dock_width: Option<f32>,
+    /// Pointer x and width captured when a dock resize starts.
+    dock_resize: Option<(f32, f32)>,
     scroll_handle: UniformListScrollHandle,
 }
 
@@ -94,6 +107,7 @@ impl PartialEq for ChangesModal {
             && self.loading == other.loading
             && self.busy == other.busy
             && self.error == other.error
+            && self.dock_width == other.dock_width
     }
 }
 
@@ -120,6 +134,8 @@ impl ChangesModal {
             loading: true,
             busy: false,
             error: None,
+            dock_width: None,
+            dock_resize: None,
             scroll_handle: UniformListScrollHandle::new(),
         }
     }
@@ -311,6 +327,39 @@ impl ChangesModal {
         } else {
             self.selected_hunk = self.selected_hunk.min(count - 1);
         }
+    }
+
+    /// Width used by the docked panel, falling back to the persisted preference.
+    pub fn effective_dock_width(&self, persisted: Option<u32>) -> f32 {
+        self.dock_width
+            .or_else(|| persisted.map(|width| width as f32))
+            .unwrap_or(DOCK_WIDTH_DEFAULT)
+            .clamp(DOCK_WIDTH_MIN, DOCK_WIDTH_MAX)
+    }
+
+    pub fn begin_dock_resize(&mut self, pointer_x: f32, width: f32) {
+        self.dock_resize = Some((pointer_x, width));
+    }
+
+    pub fn drag_dock_resize(&mut self, pointer_x: f32) -> bool {
+        let Some((start_x, start_width)) = self.dock_resize else {
+            return false;
+        };
+        if (pointer_x - start_x).abs() < DOCK_RESIZE_SLOP {
+            return false;
+        }
+        self.dock_width =
+            Some((start_width - (pointer_x - start_x)).clamp(DOCK_WIDTH_MIN, DOCK_WIDTH_MAX));
+        true
+    }
+
+    pub fn end_dock_resize(&mut self) -> Option<f32> {
+        self.dock_resize.take()?;
+        self.dock_width
+    }
+
+    pub fn dock_resizing(&self) -> bool {
+        self.dock_resize.is_some()
     }
 
     pub fn handle_key(&mut self, key: &str) -> ChangesKey {
@@ -822,7 +871,8 @@ impl ChangesModal {
                 .text_color(theme.mockup_text_dim)
                 .child("Loading diff…")
         } else if let Some(diff_view) = parsed_diff {
-            diff_view.render_flush(theme)
+            let selected = (self.hunk_count() > 0).then_some(self.selected_hunk);
+            diff_view.render_flush_with_hunk(theme, selected)
         } else {
             div()
                 .p(theme.space(16.0))
@@ -1134,5 +1184,30 @@ index 1111111..2222222 100644
         modal.select_prev_hunk();
         assert_eq!(modal.selected_hunk, 0);
         assert!(modal.can_stage_hunk());
+    }
+
+    #[test]
+    fn dock_width_resizes_clamps_and_resets() {
+        let mut modal = two_files();
+        assert_eq!(modal.effective_dock_width(None), DOCK_WIDTH_DEFAULT);
+        assert_eq!(modal.effective_dock_width(Some(700)), 700.0);
+
+        modal.begin_dock_resize(1200.0, DOCK_WIDTH_DEFAULT);
+        assert!(modal.dock_resizing());
+        assert!(!modal.drag_dock_resize(1200.5));
+        assert!(modal.drag_dock_resize(1100.0));
+        assert_eq!(modal.dock_width, Some(DOCK_WIDTH_DEFAULT + 100.0));
+        assert_eq!(modal.end_dock_resize(), Some(DOCK_WIDTH_DEFAULT + 100.0));
+        assert!(!modal.dock_resizing());
+
+        modal.begin_dock_resize(0.0, DOCK_WIDTH_DEFAULT);
+        assert!(modal.drag_dock_resize(-1000.0));
+        assert_eq!(modal.dock_width, Some(DOCK_WIDTH_MAX));
+        modal.begin_dock_resize(0.0, DOCK_WIDTH_DEFAULT);
+        assert!(modal.drag_dock_resize(10_000.0));
+        assert_eq!(modal.dock_width, Some(DOCK_WIDTH_MIN));
+
+        modal.dock_width = None;
+        assert_eq!(modal.effective_dock_width(Some(700)), 700.0);
     }
 }

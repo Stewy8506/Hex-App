@@ -10,7 +10,7 @@ use gpui::*;
 use crate::preferences::DesktopPreferences;
 use crate::shortcuts::{self, ShortcutId};
 use crate::theme::{
-    HermesTheme, InterfaceDensity, InterfaceTextSize, MockupTypeScale, ThemePreset,
+    HermesTheme, InterfaceDensity, InterfaceTextSize, MockupTypeScale, SpaceTokens, ThemePreset,
 };
 use crate::ui::modals::text_input::{
     backspace as text_backspace, delete as text_delete, insert_text, move_horizontal,
@@ -28,6 +28,14 @@ use hex_protocol::models::{
 /// Navigation categories displayed in [`SettingsModal`].
 mod descriptors;
 pub use descriptors::*;
+
+/// ACP session config-option normalization (ported from T3 Code).
+mod config_options;
+pub use config_options::{
+    apply_config_value_to_options, decode_config_choice_value, model_config_choices,
+    provider_option_descriptors, ConfigOptionChoice, ConfigOptionKind, ConfigOptionMode,
+    ConfigOptionModeState, ConfigOptionRole, ConfigOptionRow, ACP_SESSION_MODE_OPTION_ID,
+};
 
 /// One of the per-backend defaults edited in the Agents section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -903,7 +911,7 @@ pub enum SettingsInteraction {
     Activate(&'static str),
     RequestProviderDelete(String),
     EditProviderEndpoint(String),
-    ConfigOption(String, String, bool),
+    SetConfigOption(String, String),
 }
 
 pub type SettingsHandler =
@@ -959,10 +967,7 @@ pub struct SettingsModal {
     pub harness_name: String,
     pub harness_capabilities: Vec<(String, bool)>,
     pub session_config_options: serde_json::Value,
-    pub config_editing: Option<String>,
-    pub config_edit_value: String,
-    pub config_edit_cursor: usize,
-    pub config_edit_anchor: usize,
+    pub session_mode_state: Option<ConfigOptionModeState>,
     scroll_handle: gpui::ScrollHandle,
     dropdown_scroll_handle: gpui::ScrollHandle,
 }
@@ -1013,198 +1018,8 @@ impl PartialEq for SettingsModal {
             && self.harness_name == other.harness_name
             && self.harness_capabilities == other.harness_capabilities
             && self.session_config_options == other.session_config_options
-            && self.config_editing == other.config_editing
-            && self.config_edit_value == other.config_edit_value
-            && self.config_edit_cursor == other.config_edit_cursor
-            && self.config_edit_anchor == other.config_edit_anchor
+            && self.session_mode_state == other.session_mode_state
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigOptionChoice {
-    pub value: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigOptionRow {
-    pub id: String,
-    pub label: String,
-    pub current: String,
-    pub choices: Vec<ConfigOptionChoice>,
-}
-
-pub fn apply_config_value_to_options(
-    opts: &mut serde_json::Value,
-    config_id: &str,
-    value: &str,
-) -> bool {
-    match opts {
-        serde_json::Value::Array(items) => {
-            let mut changed = false;
-            for item in items {
-                changed |= apply_config_value_to_options(item, config_id, value);
-            }
-            changed
-        }
-        serde_json::Value::Object(map) => {
-            let id = map
-                .get("id")
-                .and_then(|v| v.as_str())
-                .or_else(|| map.get("configId").and_then(|v| v.as_str()))
-                .or_else(|| map.get("name").and_then(|v| v.as_str()));
-            let mut changed = false;
-            if id == Some(config_id) {
-                let val = serde_json::Value::String(value.to_string());
-                if map.contains_key("currentValue") {
-                    map.insert("currentValue".to_string(), val);
-                    changed = true;
-                } else if map.contains_key("value") {
-                    map.insert("value".to_string(), val);
-                    changed = true;
-                } else {
-                    map.insert("currentValue".to_string(), val);
-                    changed = true;
-                }
-            }
-            for k in ["configOptions", "config_options", "options", "items"] {
-                if let Some(inner) = map.get_mut(k) {
-                    changed |= apply_config_value_to_options(inner, config_id, value);
-                }
-            }
-            changed
-        }
-        _ => false,
-    }
-}
-
-pub fn parse_config_option_rows(value: &serde_json::Value) -> Vec<ConfigOptionRow> {
-    fn value_to_string(v: &serde_json::Value) -> Option<String> {
-        match v {
-            serde_json::Value::String(s) => Some(s.clone()),
-            serde_json::Value::Bool(b) => Some(b.to_string()),
-            serde_json::Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        }
-    }
-
-    fn parse_row(value: &serde_json::Value) -> Option<ConfigOptionRow> {
-        let map = value.as_object()?;
-        let id = map
-            .get("id")
-            .and_then(value_to_string)
-            .or_else(|| map.get("configId").and_then(value_to_string))?;
-        let label = map
-            .get("name")
-            .and_then(value_to_string)
-            .or_else(|| map.get("label").and_then(value_to_string))
-            .unwrap_or_else(|| id.clone());
-        let current = map
-            .get("currentValue")
-            .and_then(value_to_string)
-            .or_else(|| map.get("value").and_then(value_to_string))
-            .unwrap_or_default();
-        let mut choices = Vec::new();
-        let choices_val = map.get("options").or_else(|| map.get("choices"));
-        if let Some(serde_json::Value::Array(items)) = choices_val {
-            for item in items {
-                match item {
-                    serde_json::Value::String(s) => choices.push(ConfigOptionChoice {
-                        value: s.clone(),
-                        label: s.clone(),
-                    }),
-                    serde_json::Value::Object(m) => {
-                        let value = m
-                            .get("value")
-                            .and_then(value_to_string)
-                            .or_else(|| m.get("id").and_then(value_to_string));
-                        let label = m
-                            .get("name")
-                            .and_then(value_to_string)
-                            .or_else(|| m.get("label").and_then(value_to_string))
-                            .or_else(|| value.clone());
-                        if let (Some(value), Some(label)) = (value, label) {
-                            choices.push(ConfigOptionChoice { value, label });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // Typed control fallback for non-choice schemas.
-        if choices.is_empty() {
-            let schema_type = map.get("type").and_then(|v| v.as_str()).or_else(|| {
-                map.get("schema")
-                    .and_then(|s| s.get("type"))
-                    .and_then(|v| v.as_str())
-            });
-            if matches!(schema_type, Some("boolean" | "bool"))
-                || matches!(current.as_str(), "true" | "false")
-            {
-                choices.push(ConfigOptionChoice {
-                    value: "true".to_string(),
-                    label: "true".to_string(),
-                });
-                choices.push(ConfigOptionChoice {
-                    value: "false".to_string(),
-                    label: "false".to_string(),
-                });
-            }
-        }
-        Some(ConfigOptionRow {
-            id,
-            label,
-            current,
-            choices,
-        })
-    }
-
-    fn push_rows(value: &serde_json::Value, out: &mut Vec<ConfigOptionRow>) {
-        match value {
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    let id = item
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| item.get("configId").and_then(|v| v.as_str()));
-                    let has_choices =
-                        item.get("options").is_some() || item.get("choices").is_some();
-                    if id.is_some()
-                        && (has_choices
-                            || item.get("currentValue").is_some()
-                            || item.get("value").is_some())
-                    {
-                        if let Some(row) = parse_row(item) {
-                            if !out.iter().any(|r| r.id == row.id) {
-                                out.push(row);
-                            }
-                        }
-                    } else {
-                        push_rows(item, out);
-                    }
-                }
-            }
-            serde_json::Value::Object(map) => {
-                if map.get("id").is_some() || map.get("configId").is_some() {
-                    if let Some(row) = parse_row(value) {
-                        if !out.iter().any(|r| r.id == row.id) {
-                            out.push(row);
-                        }
-                    }
-                }
-                for key in ["configOptions", "config_options", "options", "items"] {
-                    if let Some(inner) = map.get(key) {
-                        push_rows(inner, out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut out = Vec::new();
-    push_rows(value, &mut out);
-    out
 }
 
 impl Default for SettingsModal {
@@ -1268,10 +1083,7 @@ impl Default for SettingsModal {
             harness_name: String::new(),
             harness_capabilities: Vec::new(),
             session_config_options: serde_json::Value::Null,
-            config_editing: None,
-            config_edit_value: String::new(),
-            config_edit_cursor: 0,
-            config_edit_anchor: 0,
+            session_mode_state: None,
             scroll_handle: gpui::ScrollHandle::new(),
             dropdown_scroll_handle: gpui::ScrollHandle::new(),
         }
@@ -2173,7 +1985,7 @@ impl SettingsModal {
     }
 
     pub fn accepts_text_edit(&self) -> bool {
-        !self.busy && (self.searching || self.editing || self.config_editing.is_some())
+        !self.busy && (self.searching || self.editing)
     }
 
     pub fn is_editing_provider(&self) -> bool {
@@ -2327,7 +2139,17 @@ impl SettingsModal {
     }
 
     pub fn parse_session_config_options(&self) -> Vec<ConfigOptionRow> {
-        parse_config_option_rows(&self.session_config_options)
+        provider_option_descriptors(
+            Some(&self.session_config_options),
+            self.session_mode_state.as_ref(),
+        )
+    }
+
+    pub fn set_session_mode_state(&mut self, modes: Vec<ConfigOptionMode>, current: String) {
+        self.session_mode_state = (!modes.is_empty()).then_some(ConfigOptionModeState {
+            current_mode_id: current,
+            available_modes: modes,
+        });
     }
 
     pub fn set_session_config_options(&mut self, options: serde_json::Value) {
@@ -2341,67 +2163,6 @@ impl SettingsModal {
     ) -> SettingsAction {
         let _ = apply_config_value_to_options(&mut self.session_config_options, config_id, value);
         SettingsAction::SetConfigOption(config_id.to_string(), value.to_string())
-    }
-
-    pub fn apply_config_interaction(
-        &mut self,
-        config_id: &str,
-        value: &str,
-        edit: bool,
-    ) -> Option<SettingsAction> {
-        if edit {
-            self.start_config_edit(config_id.to_string(), value.to_string());
-            None
-        } else {
-            Some(self.apply_config_option_selection(config_id, value))
-        }
-    }
-
-    pub fn start_config_edit(&mut self, config_id: String, current: String) {
-        self.config_edit_cursor = current.len();
-        self.config_edit_anchor = 0;
-        self.config_edit_value = current;
-        self.config_editing = Some(config_id);
-    }
-
-    pub fn cancel_config_edit(&mut self) {
-        self.config_editing = None;
-        self.config_edit_value.clear();
-        self.config_edit_cursor = 0;
-        self.config_edit_anchor = 0;
-    }
-
-    pub fn config_edit_backspace(&mut self) {
-        if self.config_edit_cursor > 0 && !self.config_edit_value.is_empty() {
-            let prev = self.config_edit_value[..self.config_edit_cursor]
-                .chars()
-                .last()
-                .map(|c| c.len_utf8())
-                .unwrap_or(0);
-            let start = self.config_edit_cursor.saturating_sub(prev);
-            self.config_edit_value
-                .replace_range(start..self.config_edit_cursor, "");
-            self.config_edit_cursor = start;
-            self.config_edit_anchor = start;
-        }
-    }
-
-    pub fn config_edit_push_char(&mut self, ch: char) {
-        if !ch.is_control() {
-            self.config_edit_value.insert(self.config_edit_cursor, ch);
-            self.config_edit_cursor += ch.len_utf8();
-            self.config_edit_anchor = self.config_edit_cursor;
-        }
-    }
-
-    pub fn take_config_edit_submit(&mut self) -> Option<(String, String)> {
-        let id = self.config_editing.clone()?;
-        let value = self.config_edit_value.trim().to_string();
-        if value.is_empty() {
-            return None;
-        }
-        self.cancel_config_edit();
-        Some((id, value))
     }
 
     fn visible_indices(&self) -> Vec<usize> {
@@ -2507,13 +2268,6 @@ impl SettingsModal {
     }
 
     fn active_text_state_mut(&mut self) -> Option<(&mut String, &mut usize, &mut usize)> {
-        if self.config_editing.is_some() {
-            return Some((
-                &mut self.config_edit_value,
-                &mut self.config_edit_cursor,
-                &mut self.config_edit_anchor,
-            ));
-        }
         if self.searching {
             Some((
                 &mut self.search_query,
@@ -2987,42 +2741,6 @@ impl SettingsModal {
         if self.capturing_keybind.is_some() {
             self.capture_keystroke(key);
             return None;
-        }
-        if self.config_editing.is_some() {
-            match key {
-                "escape" => {
-                    self.cancel_config_edit();
-                    return None;
-                }
-                "enter" => {
-                    if let Some((id, value)) = self.take_config_edit_submit() {
-                        let action = self.apply_config_option_selection(&id, &value);
-                        return Some(action);
-                    }
-                    return None;
-                }
-                "backspace" => {
-                    self.config_edit_backspace();
-                    return None;
-                }
-                _ => {
-                    if key.chars().count() == 1 {
-                        if let Some(ch) = key.chars().next() {
-                            self.config_edit_push_char(ch);
-                        }
-                        return None;
-                    }
-                    if key.len() > 1
-                        && !key.contains('-')
-                        && !key.starts_with("arrow")
-                        && key != "tab"
-                        && key != "shift"
-                    {
-                        // ignore named keys
-                    }
-                    return None;
-                }
-            }
         }
         match key {
             "/" if !self.searching && !self.editing => {
@@ -4095,152 +3813,94 @@ impl SettingsModal {
                 );
             } else {
                 for row in &config_rows {
-                    let mut choices_row = div().flex().flex_wrap().gap(theme.space(6.0));
-                    if row.choices.is_empty() {
-                        let is_editing = self.config_editing.as_deref() == Some(row.id.as_str());
-                        if is_editing {
-                            let input = div()
-                                .min_w(px(180.0))
-                                .px(theme.space(8.0))
-                                .py(theme.space(4.0))
+                    let choices: Vec<(String, String)> = if row.is_boolean() {
+                        vec![
+                            ("true".to_string(), "On".to_string()),
+                            ("false".to_string(), "Off".to_string()),
+                        ]
+                    } else {
+                        row.choices
+                            .iter()
+                            .map(|choice| (choice.value.clone(), choice.label.clone()))
+                            .collect()
+                    };
+                    let mut choices_row =
+                        div().flex().flex_wrap().gap(theme.space(SpaceTokens::SM));
+                    for (value, label) in choices {
+                        let selected = value == row.current;
+                        let handler = settings_click_handler(
+                            &on_action,
+                            SettingsInteraction::SetConfigOption(row.id.clone(), value.clone()),
+                        );
+                        let selector = format!(
+                            "config_opt_{}_{}",
+                            row.id.replace(['.', ':', '/', ' '], "_"),
+                            value.replace(['.', ':', '/', ' '], "_")
+                        );
+                        let debug_selector = selector.clone();
+                        choices_row = choices_row.child(
+                            div()
+                                .id(gpui::SharedString::from(selector))
+                                .debug_selector(move || debug_selector.clone())
+                                .px(theme.space(SpaceTokens::MD))
+                                .py(theme.space(SpaceTokens::XS))
                                 .rounded(px(crate::theme::RadiusTokens::CONTROL))
                                 .border_1()
-                                .border_color(theme.accent_blue())
-                                .bg(theme.mockup_canvas)
-                                .text_size(theme.font(11.0))
-                                .text_color(theme.mockup_text)
-                                .child(crate::ui::modals::text_input::input_content(
-                                    &self.config_edit_value,
-                                    self.config_edit_cursor,
-                                    self.config_edit_anchor,
-                                    "value…",
-                                    false,
-                                    true,
-                                    theme,
-                                ));
-                            choices_row = choices_row.child(input).child(
-                                div()
-                                    .text_size(theme.font(11.0))
-                                    .text_color(theme.mockup_text_dim)
-                                    .child("Enter to apply · Esc to cancel"),
-                            );
-                        } else {
-                            let current = if row.current.is_empty() {
-                                "(unset)".to_string()
-                            } else {
-                                row.current.clone()
-                            };
-                            let handler = settings_click_handler(
-                                &on_action,
-                                SettingsInteraction::ConfigOption(
-                                    row.id.clone(),
-                                    row.current.clone(),
-                                    true,
-                                ),
-                            );
-                            let selector = format!(
-                                "config_opt_edit_{}",
-                                row.id.replace(['.', ':', '/', ' '], "_")
-                            );
-                            let debug_selector = selector.clone();
-                            choices_row = choices_row
-                                .child(
-                                    div()
-                                        .text_size(theme.font(11.0))
-                                        .text_color(theme.mockup_text_dim)
-                                        .child(format!("Current: {current}")),
-                                )
-                                .child(
-                                    div()
-                                        .id(gpui::SharedString::from(selector))
-                                        .debug_selector(move || debug_selector.clone())
-                                        .px(theme.space(8.0))
-                                        .py(theme.space(4.0))
-                                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                                        .border_1()
-                                        .border_color(theme.mockup_border)
-                                        .bg(theme.transparent())
-                                        .text_size(theme.font(11.0))
-                                        .text_color(theme.mockup_text)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.mockup_row_hover))
-                                        .on_click(move |event, window, cx| {
-                                            handler(event, window, cx)
-                                        })
-                                        .child("Edit value"),
-                                );
-                        }
-                    } else {
-                        for choice in &row.choices {
-                            let selected = choice.value == row.current;
-                            let config_id = row.id.clone();
-                            let value = choice.value.clone();
-                            let handler = settings_click_handler(
-                                &on_action,
-                                SettingsInteraction::ConfigOption(config_id, value, false),
-                            );
-                            let selector = format!(
-                                "config_opt_{}_{}",
-                                row.id.replace(['.', ':', '/', ' '], "_"),
-                                choice.value.replace(['.', ':', '/', ' '], "_")
-                            );
-                            let debug_selector = selector.clone();
-                            choices_row = choices_row.child(
-                                div()
-                                    .id(gpui::SharedString::from(selector))
-                                    .debug_selector(move || debug_selector.clone())
-                                    .px(theme.space(8.0))
-                                    .py(theme.space(4.0))
-                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                                    .border_1()
-                                    .border_color(if selected {
-                                        theme.sage_fg()
-                                    } else {
-                                        theme.mockup_border
-                                    })
-                                    .bg(if selected {
-                                        theme.mockup_pill
-                                    } else {
-                                        theme.transparent()
-                                    })
-                                    .text_size(theme.font(11.0))
-                                    .text_color(if selected {
-                                        theme.mockup_text_bright
-                                    } else {
-                                        theme.mockup_text
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.mockup_row_hover))
-                                    .on_click(move |event, window, cx| handler(event, window, cx))
-                                    .child(choice.label.clone()),
-                            );
-                        }
+                                .border_color(if selected {
+                                    theme.sage_fg()
+                                } else {
+                                    theme.mockup_border
+                                })
+                                .bg(if selected {
+                                    theme.mockup_pill
+                                } else {
+                                    theme.transparent()
+                                })
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                                .text_color(if selected {
+                                    theme.mockup_text_bright
+                                } else {
+                                    theme.mockup_text
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.mockup_row_hover))
+                                .on_click(move |event, window, cx| handler(event, window, cx))
+                                .child(label),
+                        );
                     }
                     section = section.child(
                         div()
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(theme.space(4.0))
+                            .gap(theme.space(SpaceTokens::XS))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(theme.space(8.0))
+                                    .gap(theme.space(SpaceTokens::MD))
                                     .child(
                                         div()
-                                            .text_size(theme.font(12.0))
+                                            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.mockup_text)
                                             .child(row.label.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_size(theme.font(11.0))
+                                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                             .text_color(theme.mockup_text_dim)
                                             .child(format!("id: {}", row.id)),
                                     ),
                             )
+                            .when(row.description.is_some(), |card| {
+                                card.child(
+                                    div()
+                                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                                        .text_color(theme.mockup_text_dim)
+                                        .child(row.description.clone().unwrap_or_default()),
+                                )
+                            })
                             .child(choices_row),
                     );
                 }

@@ -2288,6 +2288,57 @@ fn empty_authoritative_final_is_noop() {
 }
 
 #[gpui::test]
+fn model_choice_routes_through_acp_model_config_option(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = std::env::temp_dir();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(AcpBridge::new(), rt.handle().clone(), workspace.clone(), cx)
+    });
+    vc.update(|_, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.shell.active_session_id = Some("ses_cfg".into());
+            chat.session_config_options.insert(
+                "ses_cfg".into(),
+                serde_json::json!({
+                    "configOptions": [
+                        {"id":"model","name":"Model","category":"model","type":"select",
+                         "currentValue":"a","options":[
+                            {"value":"a","name":"A"},{"value":"b","name":"B"}
+                         ]}
+                    ]
+                }),
+            );
+            chat.model_picker_generation = chat.model_picker_generation.wrapping_add(1);
+            chat.apply_model_choice("b".to_string(), "acp".to_string(), cx);
+            let options = chat
+                .session_config_options
+                .get("ses_cfg")
+                .expect("session options");
+            assert_eq!(
+                options
+                    .pointer("/configOptions/0/currentValue")
+                    .and_then(|value| value.as_str()),
+                Some("b"),
+                "model choice must be written to the ACP model option"
+            );
+            assert_eq!(
+                chat.preferences
+                    .acp_config_options
+                    .get("model")
+                    .map(String::as_str),
+                Some("b")
+            );
+        });
+    });
+}
+
+#[gpui::test]
 fn cached_catalog_opens_model_picker_immediately(cx: &mut gpui::TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
