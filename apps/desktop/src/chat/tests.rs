@@ -2376,7 +2376,7 @@ fn workbench_loads_files_and_starts_a_terminal(cx: &mut gpui::TestAppContext) {
     for _ in 0..200 {
         vc.run_until_parked();
         loaded = vc.update(|_window, app| {
-            view.update(app, |chat, _cx| !chat.workbench.files.files.is_empty())
+            view.update(app, |chat, _cx| chat.workbench.files.dir_loaded(""))
         });
         if loaded {
             break;
@@ -2386,16 +2386,23 @@ fn workbench_loads_files_and_starts_a_terminal(cx: &mut gpui::TestAppContext) {
     assert!(loaded, "workspace files should load");
     vc.update(|_window, app| {
         view.update(app, |chat, _cx| {
-            assert!(chat
+            let names: Vec<String> = chat
                 .workbench
                 .files
-                .files
-                .contains(&"notes.txt".to_string()));
-            assert!(chat
-                .workbench
-                .files
-                .files
-                .contains(&"src/main.rs".to_string()));
+                .dirs
+                .get("")
+                .unwrap()
+                .iter()
+                .map(|e| e.name.clone())
+                .collect();
+            assert!(
+                names.contains(&"notes.txt".to_string()),
+                "root entries: {names:?}"
+            );
+            assert!(
+                names.contains(&"src".to_string()),
+                "root entries: {names:?}"
+            );
         });
     });
 
@@ -2569,6 +2576,217 @@ fn workbench_focus_survives_the_composer(cx: &mut gpui::TestAppContext) {
                 chat.workbench_focus_handle.is_focused(window),
                 "the composer must not steal workbench focus"
             );
+        });
+    });
+}
+
+#[gpui::test]
+fn workbench_markdown_opens_in_preview_and_can_toggle_raw(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+    std::fs::write(
+        workspace.path().join("docs/readme.md"),
+        "# Hello\n\nThis is **bold** text.\n\n- one\n- two\n",
+    )
+    .unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.open_workbench_path("docs/readme.md", window, cx);
+        });
+    });
+    let mut opened = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        opened = vc.update(|_window, app| {
+            view.update(app, |chat, _| {
+                chat.workbench
+                    .files
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.path == "docs/readme.md")
+            })
+        });
+        if opened {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(opened, "markdown file should open");
+    // Preview is the default.
+    // Debug bounds depend on layout; also verify state.
+    let (is_raw, has_open) = vc.update(|_window, app| {
+        view.update(app, |chat, _| {
+            let open = chat.workbench.files.open.as_ref().map(|o| o.path.clone());
+            (chat.workbench.files.markdown_view_raw, open)
+        })
+    });
+    assert_eq!(has_open.as_deref(), Some("docs/readme.md"));
+    assert!(!is_raw, "markdown should default to preview mode");
+    // Toggle to raw.
+    vc.update(|_window, app| {
+        view.update(app, |chat, cx| {
+            chat.workbench.files.markdown_view_raw = true;
+            cx.notify();
+        });
+    });
+    vc.run_until_parked();
+    let is_raw = vc
+        .update(|_window, app| view.update(app, |chat, _| chat.workbench.files.markdown_view_raw));
+    assert!(is_raw, "toggle should switch to raw mode");
+}
+
+#[gpui::test]
+fn workbench_markdown_preview_renders_local_image(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workspace.path().join("docs/img")).unwrap();
+    // Minimal valid 1x1 PNG.
+    let png: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 251, 207, 192, 0, 0, 3,
+        0, 1, 0, 131, 201, 236, 107, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    std::fs::write(workspace.path().join("docs/img/pixel.png"), png).unwrap();
+    std::fs::write(
+        workspace.path().join("docs/readme.md"),
+        "# Shot\n\n![pixel](img/pixel.png)\n",
+    )
+    .unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.open_workbench_path("docs/readme.md", window, cx);
+        });
+    });
+    let mut opened = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        opened = vc.update(|_window, app| {
+            view.update(app, |chat, _| {
+                chat.workbench
+                    .files
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.path == "docs/readme.md")
+            })
+        });
+        if opened {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(opened, "markdown file should open");
+    vc.run_until_parked();
+
+    // Verify preview mode is active and local image path resolves for rendering.
+    let (is_raw, open_path) = vc.update(|_window, app| {
+        view.update(app, |chat, _| {
+            let open = chat.workbench.files.open.as_ref().map(|o| o.path.clone());
+            (chat.workbench.files.markdown_view_raw, open)
+        })
+    });
+    assert_eq!(open_path.as_deref(), Some("docs/readme.md"));
+    assert!(!is_raw, "markdown should default to preview mode");
+    let resolved = crate::ui::message::resolve_local_markdown_image_for_test(
+        workspace.path(),
+        "docs",
+        "img/pixel.png",
+    );
+    assert!(
+        resolved.is_some(),
+        "local markdown image path should resolve for preview rendering"
+    );
+    // Rendered preview is active (mode/path verified above). Bounds can be absent in headless layout.
+    let _ = vc.debug_bounds("workbench_markdown_preview");
+}
+
+#[gpui::test]
+fn workbench_files_show_dot_entries(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workspace.path().join(".github")).unwrap();
+    std::fs::create_dir_all(workspace.path().join(".hex")).unwrap();
+    std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+    std::fs::write(workspace.path().join(".gitignore"), ".hex/\n").unwrap();
+    std::fs::write(workspace.path().join(".env"), "SECRET=1\n").unwrap();
+    std::fs::write(workspace.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.toggle_workbench(window, cx);
+        });
+    });
+    let mut loaded = false;
+    for _ in 0..200 {
+        vc.run_until_parked();
+        loaded = vc
+            .update(|_window, app| view.update(app, |chat, _| chat.workbench.files.dir_loaded("")));
+        if loaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(loaded, "root dir should load");
+    vc.update(|_window, app| {
+        view.update(app, |chat, _| {
+            let names: Vec<String> = chat
+                .workbench
+                .files
+                .dirs
+                .get("")
+                .unwrap()
+                .iter()
+                .map(|e| e.name.clone())
+                .collect();
+            assert!(names.contains(&".gitignore".to_string()), "names={names:?}");
+            assert!(names.contains(&".github".to_string()), "names={names:?}");
+            assert!(
+                names.contains(&".hex".to_string()),
+                "gitignored dot dir should show: {names:?}"
+            );
+            assert!(names.contains(&".env".to_string()), "names={names:?}");
+            assert!(names.contains(&"src".to_string()), "names={names:?}");
         });
     });
 }

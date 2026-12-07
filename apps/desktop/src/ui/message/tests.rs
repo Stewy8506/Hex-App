@@ -548,6 +548,30 @@ fn file_path_candidates_only_match_real_file_shapes() {
 }
 
 #[test]
+fn resolve_local_markdown_image_resolves_workspace_relative_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("docs/img")).unwrap();
+    // minimal png header bytes are enough for path resolution; renderer only checks extension+file existence.
+    std::fs::write(root.join("docs/img/screen.png"), b"fakepng").unwrap();
+    std::fs::write(root.join("docs/readme.md"), "# hi\n").unwrap();
+
+    let resolved =
+        resolve_local_markdown_image(Some(root), Some("docs"), "img/screen.png").unwrap();
+    assert!(resolved.ends_with("docs/img/screen.png"));
+
+    let resolved2 =
+        resolve_local_markdown_image(Some(root), Some("docs/nested"), "../img/screen.png").unwrap();
+    assert!(resolved2.ends_with("docs/img/screen.png"));
+
+    assert!(
+        resolve_local_markdown_image(Some(root), Some("docs"), "https://example.com/x.png")
+            .is_none()
+    );
+    assert!(resolve_local_markdown_image(Some(root), Some("docs"), "../outside.png").is_none());
+}
+
+#[test]
 fn file_path_tokens_force_interactive_rendering_only_with_a_handler() {
     let tokens = crate::ui::markdown::parse_inline("See `apps/desktop/src/assets.rs` now.");
     let handler: FileClickHandler = Rc::new(|_, _, _| {});

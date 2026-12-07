@@ -32,6 +32,8 @@ pub struct MarkdownListItem {
     pub number: u64,
     pub indent: usize,
     pub text: String,
+    /// Task-list marker: Some(false)=`[ ]`, Some(true)=`[x]`.
+    pub checked: Option<bool>,
 }
 
 /// Inline text span produced by [`parse_inline`].
@@ -42,6 +44,7 @@ pub struct InlineToken {
     pub italic: bool,
     pub code: bool,
     pub link: Option<String>,
+    pub image: bool,
 }
 
 /// Parses Markdown source into block-level nodes, handling unclosed streaming code fences.
@@ -152,12 +155,13 @@ pub fn parse_markdown_with_offsets(input: &str) -> (Vec<MarkdownBlock>, Vec<usiz
         if list_marker(line).is_some() {
             let mut items = Vec::new();
             while index < lines.len() {
-                if let Some((ordered, number, indent, text)) = list_marker(lines[index]) {
+                if let Some((ordered, number, indent, text, checked)) = list_marker(lines[index]) {
                     items.push(MarkdownListItem {
                         ordered,
                         number,
                         indent,
                         text,
+                        checked,
                     });
                     index += 1;
                     continue;
@@ -316,14 +320,37 @@ fn is_rule(line: &str) -> bool {
     trimmed.chars().all(|ch| ch == first)
 }
 
-fn list_marker(line: &str) -> Option<(bool, u64, usize, String)> {
+fn parse_task_marker(text: &str) -> (Option<bool>, &str) {
+    let Some(rest) = text.strip_prefix('[') else {
+        return (None, text);
+    };
+    let Some(marker) = rest.chars().next() else {
+        return (None, text);
+    };
+    let checked = match marker {
+        ' ' => Some(false),
+        'x' | 'X' => Some(true),
+        _ => return (None, text),
+    };
+    let Some(after) = rest.get(1..) else {
+        return (None, text);
+    };
+    let Some(after) = after.strip_prefix(']') else {
+        return (None, text);
+    };
+    let after = after.strip_prefix(' ').unwrap_or(after);
+    (checked, after)
+}
+
+fn list_marker(line: &str) -> Option<(bool, u64, usize, String, Option<bool>)> {
     let indent = line.len() - line.trim_start().len();
     let rest = line[indent..]
         .strip_prefix("- ")
         .or_else(|| line[indent..].strip_prefix("* "))
         .or_else(|| line[indent..].strip_prefix("+ "));
     if let Some(text) = rest {
-        return Some((false, 0, indent, text.to_string()));
+        let (checked, text) = parse_task_marker(text);
+        return Some((false, 0, indent, text.to_string(), checked));
     }
     let rest = &line[indent..];
     let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
@@ -335,11 +362,13 @@ fn list_marker(line: &str) -> Option<(bool, u64, usize, String)> {
         return None;
     }
     let text = rest[digits + 1..].strip_prefix(' ')?;
+    let (checked, text) = parse_task_marker(text);
     Some((
         true,
         rest[..digits].parse().unwrap_or(1),
         indent,
         text.to_string(),
+        checked,
     ))
 }
 
@@ -432,6 +461,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                     italic,
                     code: false,
                     link: None,
+                    image: false,
                 });
             }
         };
@@ -465,6 +495,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                     italic,
                     code: true,
                     link: None,
+                    image: false,
                 });
                 index += end + width;
                 continue;
@@ -481,6 +512,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                     italic,
                     code: false,
                     link: None,
+                    image: false,
                 });
                 index += close + 2;
                 continue;
@@ -500,14 +532,38 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
         if rest.starts_with('[') || rest.starts_with("![") {
             if let Some((end, label, url, image)) = link_at(rest) {
                 flush_plain();
-                if image {
-                    tokens.extend(parse_inline_styled(label, bold, italic));
-                } else if safe_link_url(&url).is_some() || safe_citation_url(&url).is_some() {
+                let is_safe_web =
+                    safe_link_url(&url).is_some() || safe_citation_url(&url).is_some();
+                let is_relative_file = !is_safe_web && {
+                    let t = url.trim();
+                    !t.is_empty() && !t.starts_with("mailto:") && !t.starts_with('#')
+                };
+                if is_safe_web || is_relative_file {
                     let mut linked = parse_inline_styled(label, bold, italic);
+                    if linked.is_empty() {
+                        linked.push(InlineToken {
+                            text: label.to_string(),
+                            bold,
+                            italic,
+                            code: false,
+                            link: None,
+                            image: false,
+                        });
+                    }
                     for token in &mut linked {
                         token.link = Some(url.clone());
+                        token.image = image;
+                    }
+                    if image {
+                        if let Some(first) = linked.first_mut() {
+                            if !first.text.starts_with("🖼 ") {
+                                first.text = format!("🖼 {}", first.text);
+                            }
+                        }
                     }
                     tokens.extend(linked);
+                } else if image {
+                    tokens.extend(parse_inline_styled(label, bold, italic));
                 } else {
                     plain.push_str(&rest[..end]);
                 }
@@ -527,6 +583,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                         italic,
                         code: false,
                         link: Some(candidate.to_string()),
+                        image: false,
                     });
                     index += close + 2;
                     continue;
@@ -546,6 +603,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
             italic,
             code: false,
             link: None,
+            image: false,
         });
     }
     tokens
@@ -807,19 +865,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_task_list_items() {
+        let blocks = parse_markdown("- [ ] todo\n- [x] done\n- plain\n");
+        let MarkdownBlock::List { items } = &blocks[0] else {
+            panic!("expected list");
+        };
+        assert_eq!(items[0].checked, Some(false));
+        assert_eq!(items[0].text, "todo");
+        assert_eq!(items[1].checked, Some(true));
+        assert_eq!(items[1].text, "done");
+        assert_eq!(items[2].checked, None);
+        assert_eq!(items[2].text, "plain");
+    }
+
+    #[test]
     fn inline_styles_links_and_images_are_safe() {
         let tokens = parse_inline(
             "**bold `code`** [docs](https://example.com) ![alt](https://example.com/a.png)",
         );
         let rendered_text: String = tokens.iter().map(|t| t.text.as_str()).collect();
-        assert_eq!(rendered_text, "bold code docs alt");
+        assert_eq!(rendered_text, "bold code docs 🖼 alt");
         assert!(tokens.iter().any(|token| token.bold && token.code));
         assert!(tokens
             .iter()
             .any(|token| token.link.as_deref() == Some("https://example.com")));
+        // Image links are preserved as clickable links (web opens URL, relative opens file).
         assert!(tokens
             .iter()
-            .any(|token| token.text == "alt" && token.link.is_none()));
+            .any(|token| token.link.as_deref() == Some("https://example.com/a.png")));
         assert_eq!(safe_link_url("javascript:alert(1)"), None);
         assert_eq!(safe_link_url("file:///tmp/secret"), None);
         assert_eq!(safe_link_url("https://exa mple.com"), None);
@@ -837,6 +910,13 @@ mod tests {
         assert!(cited
             .iter()
             .any(|token| token.link.as_deref() == Some("hex-cite://1")));
+        // Relative file links are kept so the viewer can open them.
+        assert!(parse_inline("[guide](./docs/guide.md)")
+            .iter()
+            .any(|token| token.link.as_deref() == Some("./docs/guide.md")));
+        assert!(parse_inline("![shot](./img/screen.png)")
+            .iter()
+            .any(|token| token.link.as_deref() == Some("./img/screen.png")));
     }
 
     #[test]

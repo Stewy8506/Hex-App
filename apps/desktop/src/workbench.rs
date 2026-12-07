@@ -70,6 +70,7 @@ pub struct FileTreeRow {
     pub depth: usize,
     pub is_dir: bool,
     pub expanded: bool,
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,100 +83,119 @@ pub struct OpenFile {
 
 #[derive(Debug, Default)]
 pub struct FilesPane {
-    pub files: Vec<String>,
+    /// Directory entries keyed by parent path (`""` = workspace root).
+    pub dirs: std::collections::HashMap<String, Vec<crate::workspace_files::WorkspaceEntry>>,
     pub expanded: HashSet<String>,
+    pub loading_dirs: HashSet<String>,
     pub selected: Option<String>,
     pub recent_files: Vec<String>,
     pub open: Option<OpenFile>,
-    pub loading_list: bool,
     pub loading_file: bool,
     pub loaded_workspace: Option<String>,
     pub error: Option<String>,
+    /// "preview" or "raw" for markdown files.
+    pub markdown_view_raw: bool,
 }
 
 impl FilesPane {
-    pub fn set_files(&mut self, files: Vec<String>) {
-        self.files = files;
-        self.loading_list = false;
+    pub fn set_dir_entries(
+        &mut self,
+        dir: String,
+        entries: Vec<crate::workspace_files::WorkspaceEntry>,
+    ) {
+        self.loading_dirs.remove(&dir);
+        self.dirs.insert(dir, entries);
         self.error = None;
+    }
+
+    pub fn mark_dir_loading(&mut self, dir: &str) {
+        self.loading_dirs.insert(dir.to_string());
+    }
+
+    pub fn dir_loaded(&self, dir: &str) -> bool {
+        self.dirs.contains_key(dir)
+    }
+
+    pub fn is_dir_loading(&self, dir: &str) -> bool {
+        self.loading_dirs.contains(dir)
     }
 
     /// Depth-first visible rows honoring expanded directories.
     pub fn rows(&self) -> Vec<FileTreeRow> {
-        let mut directories: HashSet<&str> = HashSet::new();
-        for file in &self.files {
-            let mut parent = Path::new(file).parent();
-            while let Some(path) = parent {
-                let text = path.to_string_lossy();
-                if text.is_empty() {
-                    break;
-                }
-                directories.insert(path.to_str().unwrap_or_default());
-                parent = path.parent();
-            }
-        }
         let mut rows = Vec::new();
-        self.push_rows("", 0, &directories, &mut rows);
+        self.push_rows("", 0, &mut rows);
         rows
     }
 
-    fn push_rows(
-        &self,
-        parent: &str,
-        depth: usize,
-        directories: &HashSet<&str>,
-        rows: &mut Vec<FileTreeRow>,
-    ) {
-        let mut children: Vec<(String, bool)> = Vec::new();
-        for directory in directories {
-            if Path::new(directory)
-                .parent()
-                .and_then(Path::to_str)
-                .unwrap_or("")
-                == parent
-            {
-                children.push(((*directory).to_string(), true));
-            }
-        }
-        for file in &self.files {
-            if Path::new(file)
-                .parent()
-                .and_then(Path::to_str)
-                .unwrap_or("")
-                == parent
-            {
-                children.push((file.clone(), false));
-            }
-        }
-        children.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        for (path, is_dir) in children {
-            let name = Path::new(&path)
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.clone());
-            let expanded = is_dir && self.expanded.contains(&path);
+    fn push_rows(&self, parent: &str, depth: usize, rows: &mut Vec<FileTreeRow>) {
+        let Some(children) = self.dirs.get(parent) else {
+            return;
+        };
+        for entry in children {
+            let expanded = entry.is_dir && self.expanded.contains(&entry.path);
+            let loading = entry.is_dir && self.loading_dirs.contains(&entry.path);
             rows.push(FileTreeRow {
-                path: path.clone(),
-                name,
+                path: entry.path.clone(),
+                name: entry.name.clone(),
                 depth,
-                is_dir,
+                is_dir: entry.is_dir,
                 expanded,
+                loading,
             });
             if expanded {
-                self.push_rows(&path, depth + 1, directories, rows);
+                self.push_rows(&entry.path, depth + 1, rows);
             }
         }
     }
 
-    pub fn toggle_directory(&mut self, path: &str) {
-        if !self.expanded.remove(path) {
-            self.expanded.insert(path.to_string());
+    /// Returns true when the directory was just expanded and needs loading.
+    pub fn toggle_directory(&mut self, path: &str) -> bool {
+        if self.expanded.remove(path) {
+            return false;
         }
+        self.expanded.insert(path.to_string());
+        !self.dir_loaded(path)
     }
 
     pub fn is_expanded(&self, path: &str) -> bool {
         self.expanded.contains(path)
     }
+}
+
+/// Resolve a file link relative to an open file's directory.
+pub fn resolve_relative_path(base_dir: &str, target: &str) -> String {
+    let target = target.trim();
+    if target.is_empty() {
+        return target.to_string();
+    }
+    // absolute-ish or workspace-root links: keep as-is when they don't start with ./
+    if target.starts_with('/') {
+        return target.trim_start_matches('/').to_string();
+    }
+    let base = std::path::Path::new(base_dir);
+    let joined = if base.as_os_str().is_empty() {
+        std::path::PathBuf::from(target)
+    } else {
+        base.join(target)
+    };
+    // normalize . and ..
+    let mut parts: Vec<std::path::Component<'_>> = Vec::new();
+    for comp in joined.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !parts.is_empty() {
+                    parts.pop();
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut out = std::path::PathBuf::new();
+    for p in parts {
+        out.push(p.as_os_str());
+    }
+    out.to_string_lossy().replace('\\', "/")
 }
 
 /// Reads a workspace file for the viewer, enforcing path and size limits.
@@ -558,12 +578,23 @@ mod tests {
 
     #[test]
     fn file_tree_rows_follow_expansion() {
+        use crate::workspace_files::WorkspaceEntry;
         let mut pane = FilesPane::default();
-        pane.set_files(vec![
-            "src/main.rs".to_string(),
-            "src/ui/mod.rs".to_string(),
-            "README.md".to_string(),
-        ]);
+        pane.set_dir_entries(
+            String::new(),
+            vec![
+                WorkspaceEntry {
+                    path: "src".into(),
+                    name: "src".into(),
+                    is_dir: true,
+                },
+                WorkspaceEntry {
+                    path: "README.md".into(),
+                    name: "README.md".into(),
+                    is_dir: false,
+                },
+            ],
+        );
         let rows = pane.rows();
         assert_eq!(
             rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
@@ -571,7 +602,23 @@ mod tests {
         );
         assert!(rows[0].is_dir);
 
-        pane.toggle_directory("src");
+        let needs_load = pane.toggle_directory("src");
+        assert!(needs_load);
+        pane.set_dir_entries(
+            "src".into(),
+            vec![
+                WorkspaceEntry {
+                    path: "src/ui".into(),
+                    name: "ui".into(),
+                    is_dir: true,
+                },
+                WorkspaceEntry {
+                    path: "src/main.rs".into(),
+                    name: "main.rs".into(),
+                    is_dir: false,
+                },
+            ],
+        );
         let rows = pane.rows();
         assert_eq!(
             rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
@@ -603,6 +650,27 @@ mod tests {
         assert_eq!(normalize_address("http://a.b/c"), "http://a.b/c");
         assert_eq!(normalize_address("ftp://a.b"), "");
         assert_eq!(normalize_address("  "), "");
+    }
+
+    #[test]
+    fn resolve_relative_path_handles_common_markdown_links() {
+        assert_eq!(
+            resolve_relative_path("docs/guide", "../README.md"),
+            "docs/README.md"
+        );
+        assert_eq!(
+            resolve_relative_path("docs/guide", "intro.md"),
+            "docs/guide/intro.md"
+        );
+        assert_eq!(
+            resolve_relative_path("", ".github/workflows/ci.yml"),
+            ".github/workflows/ci.yml"
+        );
+        assert_eq!(resolve_relative_path("src", "./main.rs"), "src/main.rs");
+        assert_eq!(
+            resolve_relative_path("src/ui", "../../Cargo.toml"),
+            "Cargo.toml"
+        );
     }
 
     #[test]

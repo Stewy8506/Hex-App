@@ -104,23 +104,38 @@ impl ChatView {
     fn ensure_workbench_files(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
         let key = workspace.to_string_lossy().to_string();
-        if self.workbench.files.loading_list
-            || self.workbench.files.loaded_workspace.as_deref() == Some(key.as_str())
-        {
+        if self.workbench.files.loaded_workspace.as_deref() != Some(key.as_str()) {
+            self.workbench.files = crate::workbench::FilesPane::default();
+            self.workbench.files.loaded_workspace = Some(key);
+        }
+        self.load_workbench_dir(String::new(), cx);
+        // Ensure the selected file's parent dirs are expanded/loaded.
+        if let Some(selected) = self.workbench.files.selected.clone() {
+            self.expand_ancestors_for_path(&selected, cx);
+        }
+    }
+
+    fn load_workbench_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        if self.workbench.files.dir_loaded(&dir) || self.workbench.files.is_dir_loading(&dir) {
             return;
         }
-        self.workbench.files.loading_list = true;
-        self.workbench.files.loaded_workspace = Some(key);
+        self.workbench.files.mark_dir_loading(&dir);
+        let workspace = self.workspace.clone();
         let rt = self.rt.clone();
+        let dir_for_task = dir.clone();
         cx.spawn(async move |this, cx| {
             let result = rt
-                .spawn_blocking(move || crate::workspace_files::scan_visible(&workspace))
+                .spawn_blocking(move || crate::workspace_files::list_dir(&workspace, &dir_for_task))
                 .await;
             this.update(cx, |view, cx| {
                 match result {
-                    Ok(files) => view.workbench.files.set_files(files),
+                    Ok(Ok(entries)) => view.workbench.files.set_dir_entries(dir, entries),
+                    Ok(Err(error)) => {
+                        view.workbench.files.loading_dirs.remove(&dir);
+                        view.workbench.files.error = Some(error);
+                    }
                     Err(error) => {
-                        view.workbench.files.loading_list = false;
+                        view.workbench.files.loading_dirs.remove(&dir);
                         view.workbench.files.error = Some(format!("File scan aborted: {error}"));
                     }
                 }
@@ -129,6 +144,25 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    fn expand_ancestors_for_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let mut parent = std::path::Path::new(path).parent();
+        let mut ancestors = Vec::new();
+        while let Some(p) = parent {
+            let text = p.to_string_lossy().to_string();
+            if text.is_empty() {
+                break;
+            }
+            ancestors.push(text);
+            parent = p.parent();
+        }
+        for dir in ancestors.into_iter().rev() {
+            if !self.workbench.files.expanded.contains(&dir) {
+                self.workbench.files.expanded.insert(dir.clone());
+            }
+            self.load_workbench_dir(dir, cx);
+        }
     }
 
     /// Opens a file path coming from a chat link in the Files surface.
@@ -143,6 +177,7 @@ impl ChatView {
         self.shell.set_sidebar_collapsed(true);
         self.sync_workbench_motion(window, cx);
         self.ensure_workbench_files(cx);
+        self.expand_ancestors_for_path(path, cx);
         self.open_workbench_file(path.to_string(), cx);
         cx.notify();
     }
@@ -153,6 +188,8 @@ impl ChatView {
             self.workbench.files.recent_files.insert(0, path.clone());
             self.workbench.files.recent_files.truncate(6);
         }
+        // Default markdown files to rendered preview when opening a new file.
+        self.workbench.files.markdown_view_raw = false;
         self.workbench.files.loading_file = true;
         let workspace = self.workspace.clone();
         let rt = self.rt.clone();
@@ -575,6 +612,39 @@ impl ChatView {
     // Files
     // ------------------------------------------------------------------
 
+    fn render_md_toggle(
+        &self,
+        label: &'static str,
+        active: bool,
+        theme: &HermesTheme,
+        cx: &mut Context<Self>,
+        raw: bool,
+    ) -> impl IntoElement {
+        let text_color = if active {
+            theme.mockup_text_bright
+        } else {
+            theme.mockup_text_dim
+        };
+        div()
+            .id(SharedString::from(format!("workbench_md_toggle_{label}")))
+            .debug_selector(move || format!("workbench_md_toggle_{label}"))
+            .px(theme.space(SpaceTokens::SM))
+            .py(theme.space(SpaceTokens::XS))
+            .rounded(px(RadiusTokens::XS))
+            .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+            .text_color(text_color)
+            .when(active, |d| d.bg(theme.mockup_pill))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.mockup_row_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.workbench.files.markdown_view_raw = raw;
+                    cx.notify();
+                }),
+            )
+            .child(label)
+    }
     fn render_files_surface(&mut self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
         let rows = self.workbench.files.rows();
         let mut tree = div()
@@ -601,7 +671,9 @@ impl ChatView {
                 .text_color(theme.mockup_text_dim)
                 .child("Workspace"),
         );
-        if self.workbench.files.loading_list {
+        let root_loading = self.workbench.files.is_dir_loading("");
+        let root_loaded = self.workbench.files.dir_loaded("");
+        if root_loading && !root_loaded {
             tree = tree.child(
                 div()
                     .px(theme.space(SpaceTokens::SM))
@@ -614,7 +686,7 @@ impl ChatView {
         for row in rows {
             let path = row.path.clone();
             let is_dir = row.is_dir;
-            let selector = format!("workbench_row_{}", row.path.replace(['/', ' '], "_"));
+            let selector = format!("workbench_row_{}", row.path.replace(['/', '.', ' '], "_"));
             let debug_selector = selector.clone();
             let selected = self.workbench.files.selected.as_deref() == Some(row.path.as_str());
             let mut entry = div()
@@ -638,7 +710,10 @@ impl ChatView {
                 .hover(|style| style.bg(theme.mockup_row_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if is_dir {
-                        this.workbench.files.toggle_directory(&path);
+                        let needs_load = this.workbench.files.toggle_directory(&path);
+                        if needs_load {
+                            this.load_workbench_dir(path.clone(), cx);
+                        }
                         cx.notify();
                     } else {
                         this.open_workbench_file(path.clone(), cx);
@@ -663,11 +738,13 @@ impl ChatView {
                         theme.mockup_text_dim
                     }),
                 )
-                .child(div().min_w_0().truncate().child(row.name));
+                .child(div().min_w_0().truncate().child(row.name.clone()));
             if is_dir {
                 entry = entry.child(div().flex_1()).child(
                     icon_svg(
-                        if row.expanded {
+                        if row.loading {
+                            "ellipsis"
+                        } else if row.expanded {
                             "chevron-down"
                         } else {
                             "chevron-right"
@@ -681,6 +758,14 @@ impl ChatView {
         }
 
         let viewer = if let Some(open) = &self.workbench.files.open {
+            let is_markdown = std::path::Path::new(&open.path)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx")
+                });
+            let show_raw = !is_markdown || self.workbench.files.markdown_view_raw || open.binary;
+            let can_preview = is_markdown && !open.binary;
             let mut body = div()
                 .id("workbench_file_viewer")
                 .flex_1()
@@ -689,34 +774,48 @@ impl ChatView {
                 .overflow_scroll()
                 .flex()
                 .flex_col();
-            body = body.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space(SpaceTokens::SM))
-                    .px(theme.space(SpaceTokens::MD))
-                    .py(theme.space(SpaceTokens::SM))
-                    .border_b_1()
-                    .border_color(theme.mockup_border)
-                    .font_family(theme.font_sans()[0].clone())
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.mockup_text_muted)
-                    .child(div().min_w_0().truncate().child(open.path.clone()))
-                    .child(div().flex_1())
-                    .child(
+            let mut header = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(theme.space(SpaceTokens::SM))
+                .px(theme.space(SpaceTokens::MD))
+                .py(theme.space(SpaceTokens::SM))
+                .border_b_1()
+                .border_color(theme.mockup_border)
+                .font_family(theme.font_sans()[0].clone())
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_muted)
+                .child(div().min_w_0().truncate().child(open.path.clone()))
+                .child(div().flex_1());
+            if can_preview {
+                let raw_active = self.workbench.files.markdown_view_raw;
+                header = header.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.space(SpaceTokens::XS))
+                        .p(px(2.0))
+                        .rounded(px(RadiusTokens::CONTROL))
+                        .bg(theme.mockup_surface)
+                        .child(self.render_md_toggle("Preview", !raw_active, theme, cx, false))
+                        .child(self.render_md_toggle("Raw", raw_active, theme, cx, true)),
+                );
+            }
+            header = header
+                .child(
+                    div()
+                        .text_color(theme.mockup_text_dim)
+                        .child(format!("{} lines", open.lines.len())),
+                )
+                .when(open.truncated, |row| {
+                    row.child(
                         div()
-                            .text_color(theme.mockup_text_dim)
-                            .child(format!("{} lines", open.lines.len())),
+                            .text_color(theme.warning_amber())
+                            .child(format!("truncated at {} KB", MAX_VIEW_BYTES / 1024)),
                     )
-                    .when(open.truncated, |row| {
-                        row.child(
-                            div()
-                                .text_color(theme.warning_amber())
-                                .child(format!("truncated at {} KB", MAX_VIEW_BYTES / 1024)),
-                        )
-                    }),
-            );
+                });
+            body = body.child(header);
             if open.binary {
                 body = body.child(
                     div()
@@ -725,7 +824,7 @@ impl ChatView {
                         .text_color(theme.mockup_text_dim)
                         .child("Binary file — no text preview."),
                 );
-            } else {
+            } else if show_raw {
                 let mut lines = div()
                     .p(theme.space(SpaceTokens::MD))
                     .flex()
@@ -750,6 +849,61 @@ impl ChatView {
                     );
                 }
                 body = body.child(lines);
+            } else {
+                let content = open.lines.join("\n");
+                let base_dir = std::path::Path::new(&open.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let on_file: crate::ui::message::FileClickHandler = {
+                    let weak = cx.entity().downgrade();
+                    let base_dir_for_link = base_dir.clone();
+                    std::rc::Rc::new(move |path: &str, window: &mut Window, cx: &mut gpui::App| {
+                        let resolved =
+                            crate::workbench::resolve_relative_path(&base_dir_for_link, path);
+                        let _ = weak.update(cx, |this, cx| {
+                            this.open_workbench_path(&resolved, window, cx);
+                        });
+                    })
+                };
+                let on_code_menu: crate::ui::message::CodeContextMenuHandler = {
+                    let weak = cx.entity().downgrade();
+                    std::rc::Rc::new(move |code, filename, pos, _window, cx: &mut gpui::App| {
+                        weak.update(cx, |this, cx| {
+                            this.open_code_context_menu(code.clone(), filename.clone(), pos, cx);
+                        })
+                        .ok();
+                    })
+                };
+                let on_error: crate::ui::message::ActionErrorHandler = {
+                    let weak = cx.entity().downgrade();
+                    std::rc::Rc::new(move |message, _window, cx: &mut gpui::App| {
+                        weak.update(cx, |this, cx| this.show_toast_error(message, cx))
+                            .ok();
+                    })
+                };
+                body = body.child(
+                    div()
+                        .id("workbench_markdown_preview")
+                        .debug_selector(|| "workbench_markdown_preview".to_string())
+                        .w_full()
+                        .min_w_0()
+                        .px(theme.space(SpaceTokens::LG))
+                        .py(theme.space(SpaceTokens::MD))
+                        .child(
+                            crate::ui::message::render_markdown_with_code_menu_and_images(
+                                &content,
+                                theme,
+                                "workbench_md_preview",
+                                None,
+                                Some(&on_file),
+                                Some(&on_code_menu),
+                                Some(&on_error),
+                                Some(self.workspace.as_path()),
+                                Some(&base_dir),
+                            ),
+                        ),
+                );
             }
             body
         } else {

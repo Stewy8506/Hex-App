@@ -15,7 +15,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::{InteractiveElement, StatefulInteractiveElement};
+use gpui::prelude::{FluentBuilder, InteractiveElement, StatefulInteractiveElement};
 use gpui::*;
 
 use crate::theme::{HermesTheme, MockupTypeScale};
@@ -274,6 +274,12 @@ const MARKDOWN_CACHE_BYTES: usize = 6 * 1024 * 1024;
 const INLINE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const TEXT_RUNS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Clone, Debug)]
+struct MarkdownImageContext {
+    workspace: std::path::PathBuf,
+    base_dir: String,
+}
+
 thread_local! {
     static MARKDOWN_CACHE: RefCell<ByteBudgetedCache<MarkdownCacheEntry>> =
         const { RefCell::new(ByteBudgetedCache::new(MARKDOWN_CACHE_CAP, MARKDOWN_CACHE_BYTES)) };
@@ -281,6 +287,30 @@ thread_local! {
         const { RefCell::new(ByteBudgetedCache::new(INLINE_CACHE_CAP, INLINE_CACHE_BYTES)) };
     static TEXT_RUNS_CACHE: RefCell<ByteBudgetedCache<TextRunsCacheEntry>> =
         const { RefCell::new(ByteBudgetedCache::new(TEXT_RUNS_CACHE_CAP, TEXT_RUNS_CACHE_BYTES)) };
+    static MARKDOWN_IMAGE_CONTEXT: RefCell<Option<MarkdownImageContext>> = const { RefCell::new(None) };
+}
+
+fn with_markdown_image_context<R>(
+    workspace: Option<&std::path::Path>,
+    base_dir: Option<&str>,
+    f: impl FnOnce() -> R,
+) -> R {
+    MARKDOWN_IMAGE_CONTEXT.with(|cell| {
+        let prev = cell.replace(match (workspace, base_dir) {
+            (Some(workspace), Some(base_dir)) => Some(MarkdownImageContext {
+                workspace: workspace.to_path_buf(),
+                base_dir: base_dir.to_string(),
+            }),
+            _ => None,
+        });
+        let result = f();
+        cell.replace(prev);
+        result
+    })
+}
+
+fn current_markdown_image_context() -> Option<MarkdownImageContext> {
+    MARKDOWN_IMAGE_CONTEXT.with(|cell| cell.borrow().clone())
 }
 
 fn hash_str(text: &str) -> u64 {
@@ -591,6 +621,8 @@ fn render_inline_tokens_styled(
     default_color: Rgba,
     on_link: Option<&LinkClickHandler>,
     on_file: Option<&FileClickHandler>,
+    image_workspace: Option<&std::path::Path>,
+    image_base_dir: Option<&str>,
 ) -> Div {
     if !needs_inline_token_rendering(tokens, on_file) {
         let (full_text, runs) = build_text_runs(tokens, theme, default_bold, default_color);
@@ -626,6 +658,35 @@ fn render_inline_tokens_styled(
             row = row.min_h(px(14.0));
         } else {
             for token in &line_tokens {
+                if token.image {
+                    if let Some(url) = &token.link {
+                        if let Some(path) =
+                            resolve_local_markdown_image(image_workspace, image_base_dir, url)
+                        {
+                            let selector = format!("markdown_image_{id_prefix}_{token_index}");
+                            row = row.child(
+                                div()
+                                    .id(SharedString::from(selector.clone()))
+                                    .debug_selector(move || selector)
+                                    .w_full()
+                                    .max_w(px(720.0))
+                                    .my(theme.space(crate::theme::SpaceTokens::XS))
+                                    .rounded(px(crate::theme::RadiusTokens::PANEL))
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(theme.mockup_border)
+                                    .child(
+                                        img(ImageSource::from(path))
+                                            .w_full()
+                                            .max_h(px(520.0))
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                            );
+                            token_index += 1;
+                            continue;
+                        }
+                    }
+                }
                 if let Some(url) = &token.link {
                     let selector = format!("markdown_link_{id_prefix}_{token_index}");
                     let url_owned = url.clone();
@@ -655,11 +716,30 @@ fn render_inline_tokens_styled(
                             .child(token.text.clone());
                     }
                     let link_handler = on_link.cloned();
+                    let file_handler = on_file.cloned();
+                    let file_target = if !is_citation
+                        && crate::ui::markdown::safe_link_url(&url_owned).is_none()
+                    {
+                        let trimmed = url_owned.trim();
+                        let trimmed = trimmed.split('#').next().unwrap_or(trimmed);
+                        let trimmed = trimmed.split('?').next().unwrap_or(trimmed);
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    } else {
+                        None
+                    };
                     link.interactivity().on_click(move |_, window, cx| {
                         if let Some(handler) = &link_handler {
                             handler(&url_owned, window, cx);
-                        } else if !url_owned.starts_with("hex-cite://") {
-                            cx.open_url(&url_owned);
+                        } else if let Some(url) = crate::ui::markdown::safe_link_url(&url_owned) {
+                            cx.open_url(&url);
+                        } else if let (Some(path), Some(handler)) =
+                            (file_target.as_ref(), &file_handler)
+                        {
+                            handler(path, window, cx);
                         }
                     });
                     row = row.child(link);
@@ -721,6 +801,51 @@ fn render_inline_tokens_styled(
     container
 }
 
+pub fn resolve_local_markdown_image_for_test(
+    image_workspace: &std::path::Path,
+    image_base_dir: &str,
+    url: &str,
+) -> Option<std::path::PathBuf> {
+    resolve_local_markdown_image(Some(image_workspace), Some(image_base_dir), url)
+}
+
+fn resolve_local_markdown_image(
+    image_workspace: Option<&std::path::Path>,
+    image_base_dir: Option<&str>,
+    url: &str,
+) -> Option<std::path::PathBuf> {
+    let workspace = image_workspace?;
+    let url = url.trim();
+    if url.is_empty()
+        || url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("data:")
+        || url.starts_with("mailto:")
+        || url.starts_with('#')
+    {
+        return None;
+    }
+    let rel = crate::workbench::resolve_relative_path(image_base_dir.unwrap_or(""), url);
+    let root = workspace.canonicalize().ok()?;
+    let full = root.join(&rel);
+    let full = full.canonicalize().ok()?;
+    if !full.starts_with(&root) || !full.is_file() {
+        return None;
+    }
+    let ext = full
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"
+    ) {
+        return None;
+    }
+    Some(full)
+}
+
 fn render_inline_markdown_styled(
     raw: &str,
     theme: &HermesTheme,
@@ -731,7 +856,21 @@ fn render_inline_markdown_styled(
     on_file: Option<&FileClickHandler>,
 ) -> Div {
     let tokens = cached_inline_tokens(raw);
-    if !needs_inline_token_rendering(&tokens, on_file) {
+    let image_ctx = current_markdown_image_context();
+    let has_image = image_ctx.as_ref().is_some_and(|ctx| {
+        tokens.iter().any(|t| {
+            t.image
+                && t.link.as_deref().is_some_and(|u| {
+                    resolve_local_markdown_image(
+                        Some(ctx.workspace.as_path()),
+                        Some(&ctx.base_dir),
+                        u,
+                    )
+                    .is_some()
+                })
+        })
+    });
+    if !has_image && !needs_inline_token_rendering(&tokens, on_file) {
         let (full_text, runs) = cached_text_runs(raw, &tokens, theme, default_bold, default_color);
         if full_text.is_empty() {
             return div().w_full().min_w_0();
@@ -754,6 +893,8 @@ fn render_inline_markdown_styled(
         default_color,
         on_link,
         on_file,
+        image_ctx.as_ref().map(|c| c.workspace.as_path()),
+        image_ctx.as_ref().map(|c| c.base_dir.as_str()),
     )
 }
 
@@ -921,9 +1062,17 @@ fn render_markdown_block(
     on_error: Option<&ActionErrorHandler>,
 ) -> Div {
     match block {
-        MarkdownBlock::Paragraph(text) => prose_style(theme, 0).child(render_inline_markdown(
-            text, theme, id_prefix, on_link, on_file,
-        )),
+        MarkdownBlock::Paragraph(text) => {
+            prose_style(theme, 0).child(render_inline_markdown_styled(
+                text,
+                theme,
+                id_prefix,
+                false,
+                theme.mockup_text_base,
+                on_link,
+                on_file,
+            ))
+        }
         MarkdownBlock::Heading { level, text } => {
             let level = (*level).min(4);
             prose_style(theme, level).child(render_inline_markdown_styled(
@@ -950,39 +1099,66 @@ fn render_markdown_block(
                 };
                 let row_sel = format!("md_list_row_{id_prefix}_{index}");
                 let body_sel = format!("md_list_body_{id_prefix}_{index}");
-                list = list.child(
-                    div()
-                        .debug_selector(move || row_sel)
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .items_start()
-                        .gap_2()
-                        .pl(theme.space((item.indent.min(8) as f32) * 16.0))
-                        .child(
-                            div()
-                                .w(px(24.0))
-                                .flex_none()
-                                .text_size(theme.font(MockupTypeScale::BASE_SIZE))
-                                .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
-                                .text_color(theme.mockup_text_dim)
-                                .child(marker),
-                        )
-                        .child(
-                            prose_base(theme, 0)
-                                .debug_selector(move || body_sel)
-                                .flex_1()
-                                .min_w_0()
-                                .child(render_inline_markdown(
-                                    &item.text,
-                                    theme,
-                                    &format!("{id_prefix}_{index}"),
-                                    on_link,
-                                    on_file,
-                                )),
-                        ),
-                );
+                let mut row = div()
+                    .debug_selector(move || row_sel)
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .pl(theme.space((item.indent.min(8) as f32) * 16.0));
+                if let Some(checked) = item.checked {
+                    let box_color = if checked {
+                        theme.accent_blue()
+                    } else {
+                        theme.mockup_text_dim
+                    };
+                    row = row.child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .mt(px(3.0))
+                            .flex_none()
+                            .rounded(px(crate::theme::RadiusTokens::XS))
+                            .border_1()
+                            .border_color(box_color)
+                            .when(checked, |d| d.bg(theme.accent_blue()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                            .text_color(theme.mockup_canvas)
+                            .child(if checked { "✓" } else { "" }),
+                    );
+                } else {
+                    row = row.child(
+                        div()
+                            .w(px(24.0))
+                            .flex_none()
+                            .text_size(theme.font(MockupTypeScale::BASE_SIZE))
+                            .line_height(theme.line_height(MockupTypeScale::BASE_LINE_HEIGHT))
+                            .text_color(theme.mockup_text_dim)
+                            .child(marker),
+                    );
+                }
+                let body = prose_base(theme, 0)
+                    .debug_selector(move || body_sel)
+                    .flex_1()
+                    .min_w_0()
+                    .child(render_inline_markdown(
+                        &item.text,
+                        theme,
+                        &format!("{id_prefix}_{index}"),
+                        on_link,
+                        on_file,
+                    ));
+                let body = if item.checked == Some(true) {
+                    body.text_color(theme.mockup_text_dim)
+                } else {
+                    body
+                };
+                list = list.child(row.child(body));
             }
             list
         }
@@ -1118,17 +1294,44 @@ pub fn render_markdown_with_code_menu(
     on_code_menu: Option<&CodeContextMenuHandler>,
     on_error: Option<&ActionErrorHandler>,
 ) -> Div {
-    let blocks = cached_markdown_blocks(content);
-    render_markdown_blocks(
-        blocks.iter(),
+    render_markdown_with_code_menu_and_images(
+        content,
         theme,
         id_prefix,
         on_copy,
-        None,
         on_file,
         on_code_menu,
         on_error,
+        None,
+        None,
     )
+}
+
+/// Render Markdown with code menu handlers and optional local-image resolution.
+pub fn render_markdown_with_code_menu_and_images(
+    content: &str,
+    theme: &HermesTheme,
+    id_prefix: &str,
+    on_copy: Option<&TextCopyHandler>,
+    on_file: Option<&FileClickHandler>,
+    on_code_menu: Option<&CodeContextMenuHandler>,
+    on_error: Option<&ActionErrorHandler>,
+    image_workspace: Option<&std::path::Path>,
+    image_base_dir: Option<&str>,
+) -> Div {
+    with_markdown_image_context(image_workspace, image_base_dir, || {
+        let blocks = cached_markdown_blocks(content);
+        render_markdown_blocks(
+            blocks.iter(),
+            theme,
+            id_prefix,
+            on_copy,
+            None,
+            on_file,
+            on_code_menu,
+            on_error,
+        )
+    })
 }
 
 fn render_code_block_with_menu(
