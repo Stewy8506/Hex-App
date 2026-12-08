@@ -1,11 +1,25 @@
 //! Platform webview host for the workbench browser surface.
 //!
 //! The browser model (tabs, history, address parsing) is shared and lives in
-//! [`crate::workbench`]; this module only owns the native web view. macOS hosts
-//! a `WKWebView` as a subview of the GPUI window. Other platforms fall back to
-//! the external browser until their native host lands.
+//! [`crate::workbench`]; this module only owns the native web views. macOS
+//! keeps one `WKWebView` per tab (up to [`MAX_LIVE_PAGES`], least recently
+//! used evicted) as subviews of the GPUI window, so switching tabs keeps
+//! scroll position, form state and running pages. Other platforms fall back
+//! to the external browser until their native host lands.
 
 use gpui::{Bounds, Pixels, Window};
+
+/// Web views kept alive at once; switching back to an evicted tab reloads it.
+pub const MAX_LIVE_PAGES: usize = 6;
+
+/// What a find-in-page request reported back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FindUpdate {
+    /// Whether the last search step found (and selected) a match.
+    pub found: Option<bool>,
+    /// How many times the query occurs in the page's text.
+    pub total: Option<usize>,
+}
 
 /// Native web view embedded in the workbench panel.
 pub trait BrowserHost {
@@ -49,6 +63,22 @@ pub trait BrowserHost {
     fn take_new_tab_urls(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// Points the host at the page for tab `key`, creating it if needed.
+    /// Returns whether that page was already live (no reload needed).
+    fn activate(&mut self, _key: u64) -> bool {
+        false
+    }
+    /// Drops the page for a closed tab.
+    fn discard(&mut self, _key: u64) {}
+    /// Selects the next (or previous) match of `query` in the active page;
+    /// `recount` also counts every match. An empty query clears the search.
+    fn find(&mut self, _query: &str, _backwards: bool, _recount: bool) {}
+    /// Results of `find` that arrived since the last call.
+    fn take_find_update(&mut self) -> Option<FindUpdate> {
+        None
+    }
+    /// Page zoom of the active page (1.0 = 100%).
+    fn set_zoom(&mut self, _zoom: f32) {}
 }
 
 /// Creates the host for the current platform.
@@ -97,17 +127,21 @@ impl BrowserHost for FallbackBrowserHost {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
+    use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
     use objc2_app_kit::NSView;
-    use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL};
+    use objc2_foundation::{
+        NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL,
+    };
     use objc2_web_kit::{
-        WKNavigation, WKNavigationAction, WKNavigationDelegate, WKUIDelegate, WKWebView,
-        WKWebViewConfiguration, WKWindowFeatures,
+        WKFindConfiguration, WKFindResult, WKNavigation, WKNavigationAction, WKNavigationDelegate,
+        WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::RefCell;
+    use std::ptr::NonNull;
     use std::rc::Rc;
 
     /// `NSURLErrorCancelled`: a load replaced by a newer one, not a failure.
@@ -120,6 +154,7 @@ mod macos {
     struct PageEvents {
         load_error: Option<String>,
         new_tabs: Vec<String>,
+        find: Option<FindUpdate>,
     }
 
     struct DelegateIvars {
@@ -202,13 +237,28 @@ mod macos {
         }
     }
 
-    /// `WKWebView` hosted as a subview of the GPUI window's `NSView`.
+    /// One tab's `WKWebView` and the delegate that reports its events.
+    struct Page {
+        key: u64,
+        webview: Retained<WKWebView>,
+        /// The web view holds its delegates weakly; this keeps ours alive.
+        _delegate: Retained<PageDelegate>,
+        events: Rc<RefCell<PageEvents>>,
+        /// Last activation, for evicting the least recently used page.
+        used: u64,
+    }
+
+    /// `WKWebView`s hosted as subviews of the GPUI window's `NSView`, one per
+    /// tab; only the active one is shown.
     #[derive(Default)]
     pub struct MacBrowserHost {
-        webview: Option<Retained<WKWebView>>,
-        /// The web view holds its delegates weakly; this keeps ours alive.
-        delegate: Option<Retained<PageDelegate>>,
-        events: Rc<RefCell<PageEvents>>,
+        parent: Option<Retained<NSView>>,
+        pages: Vec<Page>,
+        active: u64,
+        clock: u64,
+        frame: Option<NSRect>,
+        visible: bool,
+        zoom: f64,
     }
 
     fn parent_view(window: &Window) -> Result<&'static NSView, String> {
@@ -223,46 +273,96 @@ mod macos {
         }
     }
 
+    impl MacBrowserHost {
+        fn page(&self) -> Option<&Page> {
+            self.pages.iter().find(|page| page.key == self.active)
+        }
+
+        fn webview(&self) -> Option<&WKWebView> {
+            self.page().map(|page| &*page.webview)
+        }
+
+        /// The active tab's page, created once the window is known.
+        fn ensure_page(&mut self) -> Option<&Page> {
+            if self.page().is_none() {
+                let parent = self.parent.clone()?;
+                let mtm = MainThreadMarker::new()?;
+                let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
+                let frame = self.frame.unwrap_or_else(|| parent.bounds());
+                let webview = unsafe {
+                    WKWebView::initWithFrame_configuration(
+                        WKWebView::alloc(mtm),
+                        frame,
+                        &configuration,
+                    )
+                };
+                let events = Rc::new(RefCell::new(PageEvents::default()));
+                let delegate = PageDelegate::new(mtm, Rc::clone(&events));
+                unsafe {
+                    webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                    webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                    if self.zoom > 0.0 {
+                        webview.setPageZoom(self.zoom);
+                    }
+                }
+                webview.setHidden(!self.visible);
+                parent.addSubview(&webview);
+                self.pages.push(Page {
+                    key: self.active,
+                    webview,
+                    _delegate: delegate,
+                    events,
+                    used: self.clock,
+                });
+                self.evict();
+            }
+            self.page()
+        }
+
+        /// Keeps at most [`MAX_LIVE_PAGES`], dropping the least recently used.
+        fn evict(&mut self) {
+            while self.pages.len() > MAX_LIVE_PAGES {
+                let Some(index) = self
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, page)| page.key != self.active)
+                    .min_by_key(|(_, page)| page.used)
+                    .map(|(index, _)| index)
+                else {
+                    return;
+                };
+                self.pages.remove(index).webview.removeFromSuperview();
+            }
+        }
+    }
+
     impl BrowserHost for MacBrowserHost {
         fn available(&self) -> bool {
             true
         }
 
         fn show(&mut self, window: &mut Window) -> Result<(), String> {
-            if self.webview.is_some() {
-                return Ok(());
+            if self.parent.is_none() {
+                MainThreadMarker::new().ok_or_else(|| {
+                    "The embedded browser must be created on the main thread.".to_string()
+                })?;
+                self.parent = Some(parent_view(window)?.retain());
             }
-            let mtm = MainThreadMarker::new().ok_or_else(|| {
-                "The embedded browser must be created on the main thread.".to_string()
-            })?;
-            let parent = parent_view(window)?;
-            let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
-            let frame = parent.bounds();
-            let webview = unsafe {
-                WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &configuration)
-            };
-            let delegate = PageDelegate::new(mtm, Rc::clone(&self.events));
-            unsafe {
-                webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-                webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            }
-            parent.addSubview(&webview);
-            self.webview = Some(webview);
-            self.delegate = Some(delegate);
+            self.ensure_page();
             Ok(())
         }
 
         fn set_visible(&mut self, visible: bool) {
-            if let Some(webview) = &self.webview {
-                webview.setHidden(!visible);
+            self.visible = visible;
+            for page in &self.pages {
+                page.webview
+                    .setHidden(!(visible && page.key == self.active));
             }
         }
 
         fn set_bounds(&mut self, bounds: Bounds<Pixels>) {
-            let Some(webview) = &self.webview else {
-                return;
-            };
-            let Some(parent) = (unsafe { webview.superview() }) else {
+            let Some(parent) = self.parent.as_ref() else {
                 return;
             };
             let parent_bounds = parent.bounds();
@@ -280,77 +380,179 @@ mod macos {
                     f32::from(bounds.size.height) as f64,
                 ),
             );
-            webview.setFrame(frame);
-            webview.setHidden(false);
+            self.frame = Some(frame);
+            if let Some(webview) = self.webview() {
+                webview.setFrame(frame);
+            }
         }
 
         fn navigate(&mut self, url: &str) -> Result<(), String> {
-            let Some(webview) = &self.webview else {
-                return Err("The embedded browser is not ready.".to_string());
-            };
             let text = NSString::from_str(url);
             let parsed = NSURL::URLWithString(&text)
                 .ok_or_else(|| format!("Invalid browser address: {url}"))?;
+            let Some(page) = self.ensure_page() else {
+                return Err("The embedded browser is not ready.".to_string());
+            };
             let request = NSURLRequest::requestWithURL(&parsed);
-            self.events.borrow_mut().load_error = None;
-            unsafe { webview.loadRequest(&request) };
+            page.events.borrow_mut().load_error = None;
+            unsafe { page.webview.loadRequest(&request) };
             Ok(())
         }
 
         fn go_back(&mut self) {
-            if let Some(webview) = &self.webview {
+            if let Some(webview) = self.webview() {
                 unsafe { webview.goBack() };
             }
         }
 
         fn go_forward(&mut self) {
-            if let Some(webview) = &self.webview {
+            if let Some(webview) = self.webview() {
                 unsafe { webview.goForward() };
             }
         }
 
         fn reload(&mut self) {
-            if let Some(webview) = &self.webview {
+            if let Some(webview) = self.webview() {
                 unsafe { webview.reload() };
             }
         }
 
         fn close(&mut self) {
-            if let Some(webview) = self.webview.take() {
-                webview.removeFromSuperview();
+            for page in self.pages.drain(..) {
+                page.webview.removeFromSuperview();
             }
         }
 
         fn is_loading(&self) -> bool {
-            self.webview
-                .as_ref()
+            self.webview()
                 .is_some_and(|webview| unsafe { webview.isLoading() })
         }
 
         fn page_title(&self) -> Option<String> {
-            let webview = self.webview.as_ref()?;
-            let title = unsafe { webview.title() }?.to_string();
+            let title = unsafe { self.webview()?.title() }?.to_string();
             (!title.trim().is_empty()).then_some(title)
         }
 
         fn current_url(&self) -> Option<String> {
-            let webview = self.webview.as_ref()?;
-            let url = unsafe { webview.URL() }?;
+            let url = unsafe { self.webview()?.URL() }?;
             url.absoluteString().map(|text| text.to_string())
         }
 
         fn progress(&self) -> f32 {
-            self.webview
-                .as_ref()
+            self.webview()
                 .map_or(0.0, |webview| unsafe { webview.estimatedProgress() } as f32)
         }
 
         fn load_error(&self) -> Option<String> {
-            self.events.borrow().load_error.clone()
+            self.page()
+                .and_then(|page| page.events.borrow().load_error.clone())
         }
 
         fn take_new_tab_urls(&mut self) -> Vec<String> {
-            std::mem::take(&mut self.events.borrow_mut().new_tabs)
+            self.pages
+                .iter()
+                .flat_map(|page| std::mem::take(&mut page.events.borrow_mut().new_tabs))
+                .collect()
+        }
+
+        fn activate(&mut self, key: u64) -> bool {
+            self.clock += 1;
+            self.active = key;
+            let clock = self.clock;
+            let warm = match self.pages.iter_mut().find(|page| page.key == key) {
+                Some(page) => {
+                    page.used = clock;
+                    true
+                }
+                None => false,
+            };
+            self.ensure_page();
+            if let (Some(frame), Some(webview)) = (self.frame, self.webview()) {
+                webview.setFrame(frame);
+            }
+            self.set_visible(self.visible);
+            warm
+        }
+
+        fn discard(&mut self, key: u64) {
+            if let Some(index) = self.pages.iter().position(|page| page.key == key) {
+                self.pages.remove(index).webview.removeFromSuperview();
+            }
+        }
+
+        fn find(&mut self, query: &str, backwards: bool, recount: bool) {
+            let Some(page) = self.page() else {
+                return;
+            };
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            if query.is_empty() {
+                let clear = NSString::from_str("window.getSelection().removeAllRanges()");
+                unsafe {
+                    page.webview
+                        .evaluateJavaScript_completionHandler(&clear, None)
+                };
+                page.events.borrow_mut().find = None;
+                return;
+            }
+            let configuration = unsafe { WKFindConfiguration::new(mtm) };
+            unsafe {
+                configuration.setBackwards(backwards);
+                configuration.setCaseSensitive(false);
+                configuration.setWraps(true);
+            }
+            let events = Rc::clone(&page.events);
+            let on_found = RcBlock::new(move |result: NonNull<WKFindResult>| {
+                let found = unsafe { result.as_ref().matchFound() };
+                let mut events = events.borrow_mut();
+                events.find.get_or_insert_with(FindUpdate::default).found = Some(found);
+            });
+            unsafe {
+                page.webview.findString_withConfiguration_completionHandler(
+                    &NSString::from_str(query),
+                    Some(&configuration),
+                    &on_found,
+                );
+            }
+            if !recount {
+                return;
+            }
+            // WebKit's find doesn't count; count case-insensitively in the text.
+            let quoted = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+            let script = format!(
+                "(function(q){{q=q.toLowerCase();var t=((document.body&&document.body.innerText)||'').toLowerCase();var n=0,i=0;while(q&&(i=t.indexOf(q,i))!==-1){{n++;i+=q.length;}}return n;}})({quoted})"
+            );
+            let events = Rc::clone(&page.events);
+            let on_count = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+                // SAFETY: WebKit passes a live object (or null) for the call.
+                let Some(value) = (unsafe { value.as_ref() }) else {
+                    return;
+                };
+                if let Some(number) = value.downcast_ref::<NSNumber>() {
+                    let total = number.integerValue().max(0) as usize;
+                    let mut events = events.borrow_mut();
+                    events.find.get_or_insert_with(FindUpdate::default).total = Some(total);
+                }
+            });
+            unsafe {
+                page.webview.evaluateJavaScript_completionHandler(
+                    &NSString::from_str(&script),
+                    Some(&on_count),
+                );
+            }
+        }
+
+        fn take_find_update(&mut self) -> Option<FindUpdate> {
+            self.page()
+                .and_then(|page| page.events.borrow_mut().find.take())
+        }
+
+        fn set_zoom(&mut self, zoom: f32) {
+            self.zoom = f64::from(zoom);
+            if let Some(webview) = self.webview() {
+                unsafe { webview.setPageZoom(self.zoom) };
+            }
         }
     }
 }

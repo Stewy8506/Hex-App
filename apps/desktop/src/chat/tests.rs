@@ -5653,3 +5653,104 @@ fn workbench_files_tree_works_from_the_keyboard_and_menu(cx: &mut gpui::TestAppC
             .any(|path| path.ends_with("renamed.rs")));
     });
 }
+
+#[gpui::test]
+fn workbench_browser_find_and_zoom_take_their_keys(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.show_home = false;
+            // Test windows have no native view to host a WKWebView in.
+            chat.workbench.browser.host =
+                std::rc::Rc::new(std::cell::RefCell::new(Box::new(StandInBrowserHost)));
+            chat.open_workbench_surface(crate::workbench::WorkbenchTab::Browser, window, cx);
+        });
+    });
+    vc.run_until_parked();
+    vc.simulate_input("example.com");
+    vc.simulate_keystrokes("enter");
+    vc.run_until_parked();
+
+    // ⌘F opens find (not the conversation's find) and typing searches.
+    vc.simulate_keystrokes("cmd-f");
+    vc.run_until_parked();
+    assert!(vc.debug_bounds("workbench_find_bar").is_some());
+    vc.simulate_input("hex");
+    vc.simulate_keystrokes("enter shift-enter");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.workbench.input, crate::workbench::WorkbenchInput::Find);
+        assert_eq!(
+            chat.workbench
+                .browser
+                .find
+                .as_ref()
+                .map(|find| find.query.as_str()),
+            Some("hex")
+        );
+        assert!(chat.composer_text().is_empty());
+    });
+    vc.simulate_keystrokes("escape");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert!(chat.workbench.browser.find.is_none());
+        assert_eq!(
+            chat.workbench.input,
+            crate::workbench::WorkbenchInput::Terminal
+        );
+    });
+
+    // With the page focused, ⌘= / ⌘- / ⌘0 zoom it.
+    vc.simulate_keystrokes("cmd-= cmd-=");
+    vc.update(|_window, app| {
+        assert_eq!(
+            view.read(app).workbench.browser.active_tab().unwrap().zoom,
+            125
+        );
+    });
+    vc.run_until_parked();
+    assert!(vc.debug_bounds("workbench_browser_zoom").is_some());
+    vc.simulate_keystrokes("cmd-0");
+    vc.update(|_window, app| {
+        assert_eq!(
+            view.read(app).workbench.browser.active_tab().unwrap().zoom,
+            100
+        );
+    });
+}
+
+/// An embedded browser that accepts everything and shows nothing.
+struct StandInBrowserHost;
+
+impl crate::browser_host::BrowserHost for StandInBrowserHost {
+    fn available(&self) -> bool {
+        true
+    }
+    fn show(&mut self, _window: &mut Window) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_visible(&mut self, _visible: bool) {}
+    fn set_bounds(&mut self, _bounds: Bounds<Pixels>) {}
+    fn navigate(&mut self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn go_back(&mut self) {}
+    fn go_forward(&mut self) {}
+    fn reload(&mut self) {}
+    fn close(&mut self) {}
+}

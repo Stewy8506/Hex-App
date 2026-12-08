@@ -72,6 +72,8 @@ pub enum WorkbenchInput {
     TreeEdit,
     /// The viewer's "go to line" box.
     GoToLine,
+    /// The browser's find-in-page bar.
+    Find,
 }
 
 /// How far a cursor move or delete reaches.
@@ -853,6 +855,10 @@ pub struct BrowserTabState {
     pub progress: u8,
     /// Why the page failed to load; the error page replaces the web view.
     pub load_error: Option<String>,
+    /// Which native web view shows this tab (see `BrowserHost::activate`).
+    pub id: u64,
+    /// Page zoom in percent.
+    pub zoom: u16,
 }
 
 impl Default for BrowserTabState {
@@ -865,8 +871,41 @@ impl Default for BrowserTabState {
             loading: false,
             progress: 0,
             load_error: None,
+            id: 0,
+            zoom: 100,
         }
     }
+}
+
+/// Zoom steps, as browsers offer them.
+pub const ZOOM_STEPS: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+
+/// The next zoom step up or down from `zoom`.
+pub fn step_zoom(zoom: u16, larger: bool) -> u16 {
+    if larger {
+        ZOOM_STEPS
+            .into_iter()
+            .find(|step| *step > zoom)
+            .unwrap_or(zoom)
+    } else {
+        ZOOM_STEPS
+            .into_iter()
+            .rev()
+            .find(|step| *step < zoom)
+            .unwrap_or(zoom)
+    }
+}
+
+/// Find-in-page state for the active tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FindState {
+    pub query: String,
+    /// Matches in the page, once counted.
+    pub total: Option<usize>,
+    /// 1-based position of the selected match (0 when none).
+    pub index: usize,
+    /// Whether WebKit found the last step's match.
+    pub found: Option<bool>,
 }
 
 impl BrowserTabState {
@@ -954,6 +993,10 @@ pub struct BrowserPane {
     /// with the polls since. Until the view moves on, reports of this URL are
     /// stale and must not be recorded as a link click.
     stale_url: Option<(String, u8)>,
+    /// Hands out tab ids (0 is never used).
+    next_tab_id: u64,
+    /// The find bar, when open.
+    pub find: Option<FindState>,
 }
 
 /// Polls a stale URL is ignored for before it is trusted again.
@@ -971,6 +1014,8 @@ impl BrowserPane {
             closed_tabs: Vec::new(),
             visited: Vec::new(),
             load_generation: 0,
+            next_tab_id: 0,
+            find: None,
             syncing: false,
             covered_right: Rc::new(Cell::new(0.0)),
             stale_url: None,
@@ -986,9 +1031,19 @@ impl BrowserPane {
     }
 
     pub fn new_tab(&mut self) {
-        self.tabs.push(BrowserTabState::default());
+        let tab = BrowserTabState {
+            id: self.issue_tab_id(),
+            ..BrowserTabState::default()
+        };
+        self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.address.clear();
+        self.show_active();
+    }
+
+    fn issue_tab_id(&mut self) -> u64 {
+        self.next_tab_id += 1;
+        self.next_tab_id
     }
 
     pub fn close_active_tab(&mut self) {
@@ -1001,6 +1056,7 @@ impl BrowserPane {
             return;
         }
         let closed = self.tabs.remove(index);
+        self.host.borrow_mut().discard(closed.id);
         if !closed.url.is_empty() {
             self.remember_closed(closed);
         }
@@ -1024,14 +1080,76 @@ impl BrowserPane {
         self.show_active();
     }
 
-    /// The single native web view follows whichever tab is active.
+    /// Shows the active tab's own web view; a tab without a live one (new,
+    /// restored, or evicted for memory) loads its page again.
     fn show_active(&mut self) {
-        let url = self
+        self.close_find();
+        let Some((id, url, zoom)) = self
             .active_tab()
-            .map(|tab| tab.url.clone())
-            .unwrap_or_default();
-        if !url.is_empty() {
+            .map(|tab| (tab.id, tab.url.clone(), tab.zoom))
+        else {
+            return;
+        };
+        let warm = self.host.borrow_mut().activate(id);
+        self.host.borrow_mut().set_zoom(f32::from(zoom) / 100.0);
+        if warm {
+            self.stale_url = None;
+        } else if !url.is_empty() {
             let _ = self.load_in_host(&url);
+        }
+    }
+
+    /// Zooms the active page a step in (`Some(true)`), out, or back to 100%.
+    pub fn zoom(&mut self, larger: Option<bool>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.zoom = match larger {
+            Some(larger) => step_zoom(tab.zoom, larger),
+            None => 100,
+        };
+        let zoom = f32::from(tab.zoom) / 100.0;
+        self.host.borrow_mut().set_zoom(zoom);
+    }
+
+    pub fn open_find(&mut self) {
+        if self.find.is_none() {
+            self.find = Some(FindState::default());
+        }
+    }
+
+    /// Searches the page as the query is typed; the first match is selected.
+    pub fn set_find_query(&mut self, query: &str) {
+        let find = self.find.get_or_insert_with(FindState::default);
+        if find.query == query {
+            return;
+        }
+        *find = FindState {
+            query: query.to_string(),
+            ..FindState::default()
+        };
+        self.host.borrow_mut().find(query, false, true);
+    }
+
+    /// Enter / ⇧Enter in the find bar: the next or previous match.
+    pub fn find_step(&mut self, backwards: bool) {
+        let Some(find) = self.find.as_mut().filter(|find| !find.query.is_empty()) else {
+            return;
+        };
+        if let Some(total) = find.total.filter(|total| *total > 0) {
+            find.index = match (backwards, find.index) {
+                (false, index) => index % total + 1,
+                (true, 0 | 1) => total,
+                (true, index) => index - 1,
+            };
+        }
+        let query = find.query.clone();
+        self.host.borrow_mut().find(&query, backwards, false);
+    }
+
+    pub fn close_find(&mut self) {
+        if self.find.take().is_some() {
+            self.host.borrow_mut().find("", false, false);
         }
     }
 
@@ -1071,6 +1189,8 @@ impl BrowserPane {
             .active_tab()
             .is_some_and(|active| active.url.is_empty())
         {
+            let blank = self.tabs[self.active].id;
+            self.host.borrow_mut().discard(blank);
             self.tabs[self.active] = tab;
         } else {
             self.tabs.push(tab);
@@ -1118,7 +1238,20 @@ impl BrowserPane {
     pub fn sync_from_host(&mut self, editing: bool) -> bool {
         // Links that asked for a new window open as tabs, newest in front.
         let new_tabs = self.host.borrow_mut().take_new_tab_urls();
-        let opened = !new_tabs.is_empty();
+        let mut opened = !new_tabs.is_empty();
+        let find_update = self.host.borrow_mut().take_find_update();
+        if let (Some(update), Some(find)) = (find_update, self.find.as_mut()) {
+            if let Some(total) = update.total {
+                find.total = Some(total);
+                if find.index == 0 && total > 0 {
+                    find.index = 1;
+                }
+            }
+            if update.found.is_some() {
+                find.found = update.found;
+            }
+            opened = true;
+        }
         for url in new_tabs {
             self.new_tab();
             self.navigate(&url);
@@ -1358,6 +1491,16 @@ impl WorkbenchState {
             WorkbenchInput::Address => self.field.set(&self.browser.address, true),
             WorkbenchInput::Filter => self.field.set(&self.files.filter, false),
             WorkbenchInput::GoToLine => self.field.set("", false),
+            WorkbenchInput::Find => {
+                self.browser.open_find();
+                let query = self
+                    .browser
+                    .find
+                    .as_ref()
+                    .map(|find| find.query.clone())
+                    .unwrap_or_default();
+                self.field.set(&query, true);
+            }
             WorkbenchInput::Terminal | WorkbenchInput::TreeEdit => {}
         }
         if input != WorkbenchInput::TreeEdit {
@@ -1395,6 +1538,10 @@ impl WorkbenchState {
         match self.input {
             WorkbenchInput::Address => self.browser.address = self.field.text.clone(),
             WorkbenchInput::Filter => self.files.filter = self.field.text.clone(),
+            WorkbenchInput::Find => {
+                let query = self.field.text.clone();
+                self.browser.set_find_query(&query);
+            }
             WorkbenchInput::Terminal | WorkbenchInput::TreeEdit | WorkbenchInput::GoToLine => {}
         }
     }
@@ -1408,6 +1555,7 @@ impl WorkbenchState {
                     | WorkbenchInput::Filter
                     | WorkbenchInput::TreeEdit
                     | WorkbenchInput::GoToLine
+                    | WorkbenchInput::Find
             )
     }
 
@@ -1833,6 +1981,158 @@ mod tests {
         fn take_new_tab_urls(&mut self) -> Vec<String> {
             std::mem::take(&mut self.events.borrow_mut().1)
         }
+    }
+
+    /// Keeps one "page" per tab like the macOS host, and logs what it's asked.
+    #[derive(Default)]
+    struct FakePool {
+        log: Rc<RefCell<PoolLog>>,
+    }
+
+    #[derive(Default)]
+    struct PoolLog {
+        live: Vec<u64>,
+        active: u64,
+        loads: Vec<(u64, String)>,
+        zoom: f32,
+        finds: Vec<(String, bool, bool)>,
+        update: Option<crate::browser_host::FindUpdate>,
+    }
+
+    impl BrowserHost for FakePool {
+        fn available(&self) -> bool {
+            true
+        }
+        fn show(&mut self, _window: &mut gpui::Window) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_visible(&mut self, _visible: bool) {}
+        fn set_bounds(&mut self, _bounds: gpui::Bounds<gpui::Pixels>) {}
+        fn navigate(&mut self, url: &str) -> Result<(), String> {
+            let mut log = self.log.borrow_mut();
+            let active = log.active;
+            log.loads.push((active, url.to_string()));
+            Ok(())
+        }
+        fn go_back(&mut self) {}
+        fn go_forward(&mut self) {}
+        fn reload(&mut self) {}
+        fn close(&mut self) {}
+        fn activate(&mut self, key: u64) -> bool {
+            let mut log = self.log.borrow_mut();
+            log.active = key;
+            if log.live.contains(&key) {
+                true
+            } else {
+                log.live.push(key);
+                false
+            }
+        }
+        fn discard(&mut self, key: u64) {
+            self.log.borrow_mut().live.retain(|live| *live != key);
+        }
+        fn find(&mut self, query: &str, backwards: bool, recount: bool) {
+            self.log
+                .borrow_mut()
+                .finds
+                .push((query.to_string(), backwards, recount));
+        }
+        fn take_find_update(&mut self) -> Option<crate::browser_host::FindUpdate> {
+            self.log.borrow_mut().update.take()
+        }
+        fn set_zoom(&mut self, zoom: f32) {
+            self.log.borrow_mut().zoom = zoom;
+        }
+    }
+
+    fn pooled_browser() -> (BrowserPane, Rc<RefCell<PoolLog>>) {
+        let pool = FakePool::default();
+        let log = pool.log.clone();
+        let mut browser = BrowserPane::new();
+        browser.host = Rc::new(RefCell::new(Box::new(pool)));
+        (browser, log)
+    }
+
+    #[test]
+    fn each_tab_keeps_its_own_page_and_zoom() {
+        let (mut browser, log) = pooled_browser();
+        browser.new_tab();
+        browser.navigate("a.example");
+        browser.new_tab();
+        browser.navigate("b.example");
+        let (first, second) = (browser.tabs[0].id, browser.tabs[1].id);
+        assert_ne!(first, second);
+        assert_eq!(log.borrow().loads.len(), 2);
+
+        // Switching back finds the page still live: nothing reloads.
+        browser.select_tab(0);
+        assert_eq!(log.borrow().active, first);
+        browser.select_tab(1);
+        assert_eq!(log.borrow().loads.len(), 2, "no reloads when switching");
+
+        // Zoom belongs to the tab.
+        browser.zoom(Some(true));
+        browser.zoom(Some(true));
+        assert_eq!(browser.tabs[1].zoom, 125);
+        assert!((log.borrow().zoom - 1.25).abs() < 1e-6);
+        browser.select_tab(0);
+        assert!((log.borrow().zoom - 1.0).abs() < 1e-6);
+        browser.zoom(Some(false));
+        assert_eq!(browser.tabs[0].zoom, 90);
+        browser.zoom(None);
+        assert_eq!(browser.tabs[0].zoom, 100);
+        assert_eq!(step_zoom(300, true), 300, "zoom stops at the last step");
+
+        // Closing drops the page; restoring it loads the page again.
+        browser.close_tab(1);
+        assert!(!log.borrow().live.contains(&second));
+        browser.restore_closed_tab(0);
+        assert_eq!(browser.tabs.len(), 2);
+        assert_eq!(
+            log.borrow().loads.last(),
+            Some(&(second, "https://b.example".to_string()))
+        );
+    }
+
+    #[test]
+    fn find_counts_matches_and_steps_through_them() {
+        let (mut browser, log) = pooled_browser();
+        browser.new_tab();
+        browser.navigate("a.example");
+        browser.open_find();
+        browser.set_find_query("hex");
+        assert_eq!(
+            log.borrow().finds.last(),
+            Some(&("hex".to_string(), false, true))
+        );
+
+        log.borrow_mut().update = Some(crate::browser_host::FindUpdate {
+            found: Some(true),
+            total: Some(3),
+        });
+        assert!(browser.sync_from_host(false));
+        let index = |browser: &BrowserPane| browser.find.as_ref().unwrap().index;
+        assert_eq!(index(&browser), 1);
+        assert_eq!(browser.find.as_ref().unwrap().total, Some(3));
+        browser.find_step(false);
+        browser.find_step(false);
+        assert_eq!(index(&browser), 3);
+        browser.find_step(false);
+        assert_eq!(index(&browser), 1, "wraps around");
+        browser.find_step(true);
+        assert_eq!(index(&browser), 3);
+        assert_eq!(
+            log.borrow().finds.last(),
+            Some(&("hex".to_string(), true, false))
+        );
+
+        // Switching tabs ends the search and clears the highlight.
+        browser.new_tab();
+        assert!(browser.find.is_none());
+        assert_eq!(
+            log.borrow().finds.last(),
+            Some(&(String::new(), false, false))
+        );
     }
 
     #[test]

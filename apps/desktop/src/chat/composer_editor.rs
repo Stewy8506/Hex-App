@@ -526,6 +526,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_field_action("cmd-f", window, cx) {
+            return;
+        }
         if self.show_home
             || self.show_teams
             || self.show_notebooks

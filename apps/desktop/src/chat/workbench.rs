@@ -495,6 +495,21 @@ impl ChatView {
             combo.push_str(key);
             return self.handle_workbench_tree_key(&combo, typed.as_deref(), window, cx);
         }
+        let browser_page = self.workbench.active_surface() == Some(WorkbenchTab::Browser)
+            && !self.workbench.editing_field();
+        if browser_page && event.keystroke.modifiers.platform {
+            let zoom = match key {
+                "=" | "+" => Some(Some(true)),
+                "-" => Some(Some(false)),
+                "0" => Some(None),
+                _ => None,
+            };
+            if let Some(zoom) = zoom {
+                self.workbench.browser.zoom(zoom);
+                cx.notify();
+                return true;
+            }
+        }
         if command && !self.workbench.editing_field() && !terminal_keys {
             return false;
         }
@@ -566,7 +581,7 @@ impl ChatView {
     pub(super) fn workbench_field_action(
         &mut self,
         key: &str,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.workbench_focus_handle.is_focused(window) {
@@ -576,6 +591,21 @@ impl ChatView {
             && !self.workbench.editing_field()
         {
             return self.workbench_terminal_action(key, cx);
+        }
+        if key == "cmd-f" {
+            match self.workbench.active_surface() {
+                Some(WorkbenchTab::Browser) => {
+                    self.open_workbench_find(window, cx);
+                    return true;
+                }
+                Some(WorkbenchTab::Files) => {
+                    self.workbench.begin_edit(WorkbenchInput::Filter);
+                    self.ensure_workbench_index(cx);
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
         }
         self.workbench.editing_field() && self.handle_workbench_field_key(key, None, cx)
     }
@@ -723,6 +753,21 @@ impl ChatView {
         true
     }
 
+    /// Opens the browser's find bar with its text selected.
+    fn open_workbench_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self
+            .workbench
+            .browser
+            .active_tab()
+            .is_some_and(|tab| !tab.url.is_empty());
+        if !page {
+            return;
+        }
+        self.workbench.begin_edit(WorkbenchInput::Find);
+        self.workbench_focus_handle.focus(window);
+        cx.notify();
+    }
+
     /// Opens the viewer's "go to line" box for the open text file.
     fn begin_workbench_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let text_file = self
@@ -789,6 +834,17 @@ impl ChatView {
                 return true;
             }
             (WorkbenchInput::TreeEdit | WorkbenchInput::GoToLine, "escape") => {
+                self.workbench.begin_edit(WorkbenchInput::Terminal);
+                cx.notify();
+                return true;
+            }
+            (WorkbenchInput::Find, "enter" | "shift-enter") => {
+                self.workbench.browser.find_step(key == "shift-enter");
+                cx.notify();
+                return true;
+            }
+            (WorkbenchInput::Find, "escape") => {
+                self.workbench.browser.close_find();
                 self.workbench.begin_edit(WorkbenchInput::Terminal);
                 cx.notify();
                 return true;
@@ -3319,16 +3375,12 @@ impl ChatView {
                 confirm.process
             )))
             .child(
-                text_button(
-                    theme,
-                    "workbench_terminal_confirm_cancel",
-                    "close",
-                    "Cancel",
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.workbench.terminal.confirm = None;
-                    cx.notify();
-                })),
+                text_button(theme, "workbench_terminal_confirm_cancel", "x", "Cancel").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.workbench.terminal.confirm = None;
+                        cx.notify();
+                    }),
+                ),
             )
             .child(
                 text_button(theme, "workbench_terminal_confirm_ok", "retry", verb).on_click(
@@ -3552,6 +3604,47 @@ impl ChatView {
                     )
                     .child(address_body),
             )
+            .when(tab.zoom != 100 && has_url, |chrome| {
+                chrome.child(
+                    div()
+                        .id("workbench_browser_zoom")
+                        .debug_selector(|| "workbench_browser_zoom".to_string())
+                        .flex_none()
+                        .px(theme.space(SpaceTokens::SM))
+                        .py(theme.space(SpaceTokens::XS / 2.0))
+                        .rounded(px(RadiusTokens::CONTROL))
+                        .bg(theme.mockup_pill)
+                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                        .text_color(theme.mockup_text_muted)
+                        .cursor_pointer()
+                        .hover(|pill| pill.text_color(theme.mockup_text))
+                        .tooltip(crate::ui::pill::text_tooltip("Reset zoom (⌘0)"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workbench.browser.zoom(None);
+                            cx.notify();
+                        }))
+                        .child(format!("{}%", tab.zoom)),
+                )
+            })
+            .child(
+                wb_icon_button(
+                    theme,
+                    "workbench_browser_find",
+                    "search",
+                    self.workbench.browser.find.is_some(),
+                    has_url,
+                )
+                .tooltip(crate::ui::pill::text_tooltip("Find in page (⌘F)"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.workbench.browser.find.is_some() {
+                        this.workbench.browser.close_find();
+                        this.workbench.begin_edit(WorkbenchInput::Terminal);
+                        cx.notify();
+                    } else {
+                        this.open_workbench_find(window, cx);
+                    }
+                })),
+            )
             .child(
                 wb_icon_button(
                     theme,
@@ -3582,6 +3675,13 @@ impl ChatView {
                 )
             });
 
+        let find_bar = self
+            .workbench
+            .browser
+            .find
+            .clone()
+            .filter(|_| has_url)
+            .map(|find| self.render_find_bar(theme, find, window, cx));
         let host_view = std::rc::Rc::clone(&self.workbench.browser.host);
         let visible_flag = std::rc::Rc::clone(&self.workbench.browser.visible);
         let covered_right = std::rc::Rc::clone(&self.workbench.browser.covered_right);
@@ -3619,6 +3719,7 @@ impl ChatView {
             .flex()
             .flex_col()
             .child(chrome)
+            .when_some(find_bar, |surface, bar| surface.child(bar))
             .when(!available, |surface| {
                 surface.child(
                     div()
@@ -3648,6 +3749,135 @@ impl ChatView {
     }
 
     /// Shown in place of the page when it could not be loaded.
+    /// Find-in-page: query, "2 of 7", previous/next, close.
+    fn render_find_bar(
+        &self,
+        theme: &HermesTheme,
+        find: crate::workbench::FindState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let focused = self.workbench_focus_handle.is_focused(window)
+            && self.workbench.input == WorkbenchInput::Find;
+        let text = if focused {
+            field_text(theme, &self.workbench.field, "Find in page")
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if find.query.is_empty() {
+                    theme.mockup_text_dim
+                } else {
+                    theme.mockup_text
+                })
+                .child(if find.query.is_empty() {
+                    "Find in page".to_string()
+                } else {
+                    find.query.clone()
+                })
+        };
+        let status = match (find.query.is_empty(), find.total, find.found) {
+            (true, _, _) => String::new(),
+            (false, Some(0), _) | (false, None, Some(false)) => "No matches".to_string(),
+            (false, Some(total), _) => format!("{} of {total}", find.index.max(1)),
+            (false, None, _) => "…".to_string(),
+        };
+        let missing = status == "No matches";
+        let has_query = !find.query.is_empty();
+        div()
+            .id("workbench_find_bar")
+            .debug_selector(|| "workbench_find_bar".to_string())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space(SpaceTokens::SM))
+            .px(theme.space(SpaceTokens::LG))
+            .py(theme.space(SpaceTokens::XS))
+            .border_b_1()
+            .border_color(theme.mockup_border)
+            .bg(theme.mockup_canvas)
+            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+            .child(
+                div()
+                    .id("workbench_find_field")
+                    .debug_selector(|| "workbench_find_field".to_string())
+                    .track_focus(&self.workbench_focus_handle)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(26.0))
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(SpaceTokens::SM))
+                    .px(theme.space(SpaceTokens::MD))
+                    .rounded(px(RadiusTokens::CONTROL))
+                    .bg(theme.mockup_surface)
+                    .border_1()
+                    .border_color(if missing {
+                        theme.rose_fg()
+                    } else if focused {
+                        theme.mockup_accent_border
+                    } else {
+                        theme.mockup_border
+                    })
+                    .cursor_text()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.workbench.input != WorkbenchInput::Find {
+                            this.workbench.begin_edit(WorkbenchInput::Find);
+                        }
+                        this.workbench_focus_handle.focus(window);
+                        cx.notify();
+                    }))
+                    .child(icon_svg("search", IconSizeTokens::SM).text_color(theme.mockup_text_dim))
+                    .child(text),
+            )
+            .child(
+                div()
+                    .id("workbench_find_status")
+                    .debug_selector(|| "workbench_find_status".to_string())
+                    .flex_none()
+                    .min_w(px(64.0))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .text_color(if missing {
+                        theme.rose_fg()
+                    } else {
+                        theme.mockup_text_dim
+                    })
+                    .child(status),
+            )
+            .child(
+                wb_icon_button(theme, "workbench_find_prev", "chevron-up", false, has_query)
+                    .tooltip(crate::ui::pill::text_tooltip("Previous match (⇧↩)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.workbench.browser.find_step(true);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                wb_icon_button(
+                    theme,
+                    "workbench_find_next",
+                    "chevron-down",
+                    false,
+                    has_query,
+                )
+                .tooltip(crate::ui::pill::text_tooltip("Next match (↩)"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.workbench.browser.find_step(false);
+                    cx.notify();
+                })),
+            )
+            .child(
+                wb_icon_button(theme, "workbench_find_close", "x", false, true)
+                    .tooltip(crate::ui::pill::text_tooltip("Close (esc)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.workbench.browser.close_find();
+                        this.workbench.begin_edit(WorkbenchInput::Terminal);
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn render_load_error(
         &self,
         theme: &HermesTheme,
