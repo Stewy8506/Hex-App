@@ -76,6 +76,8 @@ jobs:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --locked
+      - name: Test full workspace
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Cargo deny check
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -91,3 +93,5 @@ jobs:
           toolchain: "1.95.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --locked
+      - name: Test full workspace
+        run: cargo test --workspace --locked --no-fail-fast
