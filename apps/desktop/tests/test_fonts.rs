@@ -1,6 +1,6 @@
 //! Brand-font embedding proof (parity plan P0.1).
 //!
-//! The mockups are set in Apfel Grotezk (400/700) and Fragment Mono (400).
+//! UI text is set in Inter (400/500/600/700) off macOS, and code in Fragment Mono (400).
 //! GPUI's Windows text system (DirectWrite) only accepts TTF/OTF, so the
 //! woff2 sources are pre-converted to static TTFs and embedded in
 //! `fonts.rs`, then registered in `init_app`.
@@ -95,8 +95,10 @@ async fn test_embedded_brand_fonts_match_mockup_families(cx: &mut TestAppContext
     cx.update(hex_desktop::chat::init_app);
 
     for (file, family, weight) in [
-        ("ApfelGrotezk-Regular.ttf", "Apfel Grotezk", 400),
-        ("ApfelGrotezk-Bold.ttf", "Apfel Grotezk", 700),
+        ("Inter-Regular.ttf", "Inter", 400),
+        ("Inter-Medium.ttf", "Inter", 500),
+        ("Inter-SemiBold.ttf", "Inter", 600),
+        ("Inter-Bold.ttf", "Inter", 700),
         ("FragmentMono-Regular.ttf", "Fragment Mono", 400),
         ("FragmentMono-Italic.ttf", "Fragment Mono", 400),
     ] {

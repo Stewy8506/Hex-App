@@ -568,6 +568,17 @@ impl InterfaceDensity {
     }
 }
 
+/// First family of the sans stack. Like T3 Code: SF Pro (the system font) on
+/// macOS, the embedded Inter everywhere else, since SF Pro may not be shipped
+/// or used off Apple platforms.
+#[cfg(target_os = "macos")]
+pub const SANS_PRIMARY: &str = ".SystemUIFont";
+#[cfg(not(target_os = "macos"))]
+pub const SANS_PRIMARY: &str = "Inter";
+
+/// SF Pro and the embedded Inter both ship a real Semibold.
+const TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+
 /// Typography scale and font family hierarchy for the Hermes Design System.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypographyTokens {
@@ -611,8 +622,9 @@ impl Default for TypographyTokens {
                 "monospace".into(),
             ]),
             font_sans: std::sync::Arc::from([
-                // Mockup (DesktopStart.dc.html) typography: Apfel Grotezk first.
-                "Apfel Grotezk".into(),
+                // GPUI draws with the first family only: see `SANS_PRIMARY`.
+                SANS_PRIMARY.into(),
+                "Segoe UI".into(),
                 "Helvetica Neue".into(),
                 "Arial".into(),
                 "-apple-system".into(),
@@ -636,8 +648,7 @@ impl Default for TypographyTokens {
                 "monospace".into(),
             ]),
             title_size: px(16.0),
-            // Embedded sans (`Apfel Grotezk`) ships Regular + Bold; avoid synthesized Semibold.
-            title_weight: FontWeight::BOLD,
+            title_weight: TITLE_WEIGHT,
             body_size: px(14.0),
             body_weight: FontWeight::NORMAL,
             code_size: px(12.0),
@@ -1519,7 +1530,13 @@ mod tests {
     fn test_typography_hierarchy() {
         let theme = HermesTheme::default();
         assert_eq!(theme.title_size(), px(16.0));
-        assert_eq!(theme.title_weight(), FontWeight::BOLD);
+        assert_eq!(theme.title_weight(), TITLE_WEIGHT);
+        assert_eq!(theme.font_sans()[0].as_ref(), SANS_PRIMARY);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            SANS_PRIMARY, ".SystemUIFont",
+            "macOS draws UI text in SF Pro"
+        );
         assert_eq!(theme.body_size(), px(14.0));
         assert_eq!(theme.body_weight(), FontWeight::NORMAL);
         assert_eq!(theme.code_size(), px(12.0));

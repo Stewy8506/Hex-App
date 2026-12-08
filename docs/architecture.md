@@ -139,7 +139,7 @@ The scheduler runs only while at least one spring in a window is unsettled. Reta
 
 ### Fonts
 
-Apfel Grotezk and Fragment Mono are embedded at compile time for consistent rendering. Font tests validate the embedded SFNT data and weight classes used by platform text systems.
+UI text uses the system font, SF Pro, on macOS and the embedded Inter on Windows and Linux (SF Pro may not be shipped off Apple platforms); Fragment Mono is the embedded code font. Inter and Fragment Mono are SIL OFL and embedded at compile time. Font tests validate the embedded SFNT data and weight classes used by platform text systems.
 
 ### Icons
 

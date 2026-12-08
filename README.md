@@ -128,7 +128,7 @@ HEX Agent (Python / Harness)
 | Layer | Technology | Responsibility |
 | :--- | :--- | :--- |
 | Rendering | GPUI / platform GPU API | UI tree, text shaping, layout, input |
-| Typography | Apfel Grotezk + Fragment Mono | Embedded brand fonts |
+| Typography | SF Pro (macOS) / Inter (Windows, Linux) + Fragment Mono | System font on macOS; Inter and Fragment Mono embedded (SIL OFL) |
 | Motion | Custom spring engine | Interruptible springs, ambient loops, reduced motion |
 | Transport | `hex-protocol` / Tokio | JSON-RPC, typed events, reconnect supervision |
 | Local state | `DesktopPreferences` | Atomic non-secret UI preference persistence |
