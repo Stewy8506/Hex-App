@@ -205,11 +205,7 @@ impl ApprovalCard {
         } else {
             theme.warning_amber()
         };
-        let risk_text = if self.risk_level.trim().is_empty() {
-            "RISK".to_string()
-        } else {
-            self.risk_level.trim().to_ascii_uppercase()
-        };
+        let risk_text = risk_badge_label(&self.risk_level);
         let pending = self.state == ApprovalCardState::Pending;
         let card_border: Rgba = if pending {
             theme.warning_border()
@@ -289,6 +285,25 @@ impl ApprovalCard {
                     .child(self.summary.clone()),
             );
         card
+    }
+}
+
+/// Plain-language risk badge for an approval: `R3` reads "High risk · R3"
+/// so the grade means something without knowing the scale.
+pub fn risk_badge_label(raw: &str) -> String {
+    let code = raw.trim().to_ascii_uppercase();
+    let words = match code.as_str() {
+        "R0" | "R1" => Some("Low risk"),
+        "R2" => Some("Medium risk"),
+        "R3" => Some("High risk"),
+        "R4" => Some("Critical"),
+        "" => return "Risk".to_string(),
+        _ if code.contains("CRITICAL") => return "Critical".to_string(),
+        _ => None,
+    };
+    match words {
+        Some(words) => format!("{words} · {code}"),
+        None => code,
     }
 }
 
@@ -1308,6 +1323,14 @@ pub fn render_empty_state(
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn risk_badge_reads_in_plain_language() {
+        assert_eq!(super::risk_badge_label("r3"), "High risk · R3");
+        assert_eq!(super::risk_badge_label("R4"), "Critical · R4");
+        assert_eq!(super::risk_badge_label(""), "Risk");
+        assert_eq!(super::risk_badge_label("custom"), "CUSTOM");
+    }
+
     use super::*;
     use core::prelude::v1::test;
 

@@ -512,9 +512,30 @@ impl ChatView {
             self.shell.dismiss_modal();
         } else {
             self.shell.open_command_palette();
+            if let ActiveModal::Palette(palette) = &mut self.shell.active_modal {
+                palette.apply_shortcut_hints(&self.preferences);
+            }
             self.inject_harness_palette_items();
         }
         cx.notify();
+    }
+
+    pub(super) fn on_navigate_back(
+        &mut self,
+        _: &shortcuts::NavigateBack,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_back(cx);
+    }
+
+    pub(super) fn on_navigate_forward(
+        &mut self,
+        _: &shortcuts::NavigateForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_forward(cx);
     }
 
     pub(super) fn on_toggle_sidebar(

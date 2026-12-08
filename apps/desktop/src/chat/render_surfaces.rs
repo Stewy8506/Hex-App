@@ -500,58 +500,66 @@ impl ChatView {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&path)
                 .to_string();
+            let chip_selector = selector.clone();
             let mut chip = div()
                 .id(selector.clone())
-                .debug_selector(move || selector.to_string())
+                .debug_selector(move || chip_selector.to_string())
                 .flex()
                 .items_center()
                 .gap(px(4.0))
                 .max_w(px(220.0))
-                .px(px(8.0))
-                .py(px(3.0))
+                .pl(px(8.0))
+                .pr(px(3.0))
+                .py(px(2.0))
                 .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .bg(theme.mockup_chip)
                 .border_1()
                 .border_color(theme.mockup_border)
                 .opacity(values.opacity.clamp(0.0, 1.0));
+            // Only the ✕ removes: a stray click on the name must not drop
+            // the file. The chip shows the full path on hover.
+            let mut remove = div()
+                .id(SharedString::from(format!("{selector}_remove")))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .child("✕");
             if !outgoing {
                 let menu_path = path.clone();
-                chip = chip
+                let remove_path = path.clone();
+                remove = remove
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.mockup_hover))
+                    .hover(|style| style.bg(theme.mockup_hover).text_color(theme.mockup_text))
+                    .tooltip(text_tooltip("Remove attachment"))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.remove_attachment(&path, window, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.open_attachment_context_menu(
-                                menu_path.clone(),
-                                event.position,
-                                cx,
-                            );
-                        }),
-                    );
+                        cx.stop_propagation();
+                        this.remove_attachment(&remove_path, window, cx);
+                    }));
+                chip = chip.tooltip(text_tooltip(path.clone())).on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_attachment_context_menu(menu_path.clone(), event.position, cx);
+                    }),
+                );
             }
             chips_row = chips_row.child(
                 chip.child(
                     div()
                         .font_family(theme.font_sans()[0].clone())
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_muted)
                         .min_w_0()
                         .flex_1()
                         .truncate()
                         .child(name),
                 )
-                .child(
-                    div()
-                        .text_size(px(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .flex_none()
-                        .child("✕"),
-                ),
+                .child(remove),
             );
         }
         let chips_visible = !self.attachments.is_empty() || !self.outgoing_attachments.is_empty();
@@ -600,7 +608,7 @@ impl ChatView {
                     .pb(px(6.0))
                     .child(
                         div()
-                            .text_size(px(MockupTypeScale::HINT_SIZE))
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                             .text_color(theme.mockup_text_dim)
                             .child(if count == 1 {
                                 "1 prompt queued".to_string()
@@ -623,7 +631,7 @@ impl ChatView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                     .text_color(theme.mockup_text_dim)
                                     .child("↳"),
                             )
@@ -632,7 +640,7 @@ impl ChatView {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(MockupTypeScale::HINT_SIZE))
+                                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                     .text_color(theme.mockup_text_muted)
                                     .child(preview),
                             )
@@ -681,8 +689,8 @@ impl ChatView {
         let input_row = div()
             .w_full()
             .min_w_0()
-            .text_size(px(16.0))
-            .line_height(px(20.0))
+            .text_size(theme.font(16.0))
+            .line_height(theme.line_height(20.0))
             .text_color(theme.mockup_text)
             .key_context("Composer")
             .track_focus(&self.focus_handle)
@@ -774,7 +782,12 @@ impl ChatView {
                             div()
                                 .id("composer_mode")
                                 .debug_selector(|| "composer_mode".into())
-                                .tooltip(text_tooltip("Session mode — click or Tab to cycle")),
+                                .when(running, |d| d.opacity(0.55))
+                                .tooltip(text_tooltip(if running {
+                                    "Session mode — locked while the agent is working"
+                                } else {
+                                    "Session mode — click or Tab to cycle"
+                                })),
                             mode_motion,
                             cx,
                         ),
@@ -800,7 +813,7 @@ impl ChatView {
                             .overflow_hidden()
                             .bg(mode_values
                                 .color(theme.transparent().into(), theme.mockup_hover.into()))
-                            .text_size(px(12.5))
+                            .text_size(theme.font(12.5))
                             .line_height(px(17.0))
                             .text_color(if mode == SessionMode::Chat {
                                 theme.mockup_text_dim
@@ -863,7 +876,7 @@ impl ChatView {
                                 } else {
                                     theme.transparent()
                                 })
-                                .text_size(px(13.5))
+                                .text_size(theme.font(13.5))
                                 .line_height(px(18.0))
                                 .text_color(theme.mockup_text)
                                 .bg(if picker_open {
@@ -891,7 +904,7 @@ impl ChatView {
                                         row.child(
                                             div()
                                                 .flex_none()
-                                                .text_size(px(12.5))
+                                                .text_size(theme.font(12.5))
                                                 .text_color(if picker_open {
                                                     theme.accent_blue()
                                                 } else {
@@ -912,9 +925,9 @@ impl ChatView {
                             .id("composer_send")
                             .debug_selector(|| "composer_send".into())
                             .tooltip(text_tooltip(if running {
-                                "Stop turn"
+                                "Stop turn (Esc)"
                             } else if can_send {
-                                "Send message"
+                                "Send message (\u{21b5})"
                             } else {
                                 "Type a message to send"
                             })),
@@ -1022,7 +1035,7 @@ impl ChatView {
                         .child(
                             div()
                                 .font_family(theme.font_sans()[0].clone())
-                                .text_size(px(13.0))
+                                .text_size(theme.font(13.0))
                                 .text_color(if is_selected {
                                     theme.accent_blue()
                                 } else {
@@ -1032,7 +1045,7 @@ impl ChatView {
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(theme.font(11.5))
                                 .text_color(theme.mockup_text_dim)
                                 .child(command.summary),
                         ),
@@ -1114,7 +1127,7 @@ impl ChatView {
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                 .text_color(theme.mockup_text_dim)
                                 .hover(|s| s.bg(theme.mockup_hover).text_color(theme.mockup_text))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1126,13 +1139,13 @@ impl ChatView {
                         )
                         .child(
                             div()
-                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                 .text_color(theme.mockup_text_dim)
                                 .child("/"),
                         )
                         .child(
                             div()
-                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                 .text_color(theme.mockup_text_bright)
                                 .child(scope_label),
                         ),
@@ -1146,7 +1159,7 @@ impl ChatView {
                         .w_full()
                         .px(px(12.0))
                         .py(px(14.0))
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(theme.mockup_text_dim)
                         .child("No matching items"),
                 );
@@ -1162,7 +1175,7 @@ impl ChatView {
                                 .px(px(10.0))
                                 .pt(px(6.0))
                                 .pb(px(3.0))
-                                .text_size(px(MockupTypeScale::HINT_SIZE))
+                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                                 .text_color(theme.mockup_text_dim)
                                 .child(entry.section),
                         );
@@ -1218,7 +1231,7 @@ impl ChatView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(13.0))
+                                    .text_size(theme.font(13.0))
                                     .text_color(theme.mockup_text_bright)
                                     .child(entry.label),
                             )
@@ -1228,7 +1241,7 @@ impl ChatView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.0))
+                                        .text_size(theme.font(12.0))
                                         .text_color(theme.mockup_text_dim)
                                         .child(entry.detail),
                                 )
@@ -1573,7 +1586,7 @@ impl ChatView {
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(theme.font(13.0))
                                 .line_height(px(18.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.mockup_text_bright)
@@ -1582,7 +1595,7 @@ impl ChatView {
                     if !assistant_preview.is_empty() {
                         card = card.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(theme.font(12.0))
                                 .line_height(px(17.0))
                                 .text_color(theme.mockup_text_dim)
                                 .child(assistant_preview.clone()),
@@ -1861,7 +1874,7 @@ impl ChatView {
                             .border_1()
                             .border_color(theme.mockup_border_strong)
                             .shadow_md()
-                            .text_size(px(12.0))
+                            .text_size(theme.font(12.0))
                             .text_color(theme.mockup_text)
                             .hover(|s| s.bg(theme.mockup_hover))
                             .on_click(cx.listener(|this, _, window, cx| {

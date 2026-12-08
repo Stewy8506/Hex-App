@@ -7861,7 +7861,7 @@ impl ChatView {
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(theme.font(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.mockup_text)
                                 .whitespace_nowrap()
@@ -7968,7 +7968,7 @@ impl ChatView {
             .bg(bg)
             .px_3()
             .py(px(6.0))
-            .text_size(px(MockupTypeScale::HINT_SIZE))
+            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
             .text_color(fg)
             .flex()
             .flex_row()
@@ -8024,6 +8024,10 @@ impl ChatView {
     /// slot spinners and the running project dot; pending-approval session
     /// ids drive the "Review" chips (sidebar rows and the Home Continue list).
     fn sync_sidebar_live_state(&mut self) {
+        let new_chat_hint = shortcuts::hint(&self.preferences, shortcuts::ShortcutId::NewChat);
+        if self.shell.sidebar.new_chat_hint != new_chat_hint {
+            self.shell.sidebar.new_chat_hint = new_chat_hint;
+        }
         if self.shell.sidebar.running_sessions != self.running_turns {
             self.shell
                 .sidebar
@@ -8677,6 +8681,8 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_toggle_palette))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_navigate_back))
+            .on_action(cx.listener(Self::on_navigate_forward))
             .on_action(cx.listener(Self::on_toggle_right_sidebar))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_find_in_conversation))
@@ -9202,7 +9208,7 @@ impl Render for ChatView {
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(12.5))
+                .text_size(theme.font(12.5))
                 .text_color(theme.mockup_text)
                 .child(
                     crate::ui::icon_svg(icon, 13.0)
@@ -9223,7 +9229,7 @@ impl Render for ChatView {
                         .bg(theme.mockup_pill)
                         .border_1()
                         .border_color(theme.mockup_border_strong)
-                        .text_size(px(11.5))
+                        .text_size(theme.font(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.accent_blue())
                         .cursor_pointer()

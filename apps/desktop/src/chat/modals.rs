@@ -194,6 +194,20 @@ impl ChatView {
             PaletteAction::SwitchModel => self.request_model_picker(cx),
             PaletteAction::SwitchMode(mode) => self.set_session_mode(mode, cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar_and_save(cx),
+            PaletteAction::ToggleRightSidebar => self.toggle_right_sidebar_and_save(cx),
+            PaletteAction::NewTab => self.open_new_tab(cx),
+            PaletteAction::ReopenClosedTab => self.reopen_closed_tab(cx),
+            // These need the window: run them as the keyboard shortcut would,
+            // once the palette has closed.
+            PaletteAction::ToggleWorkbench => {
+                cx.defer(|cx| cx.dispatch_action(&shortcuts::ToggleWorkbench));
+            }
+            PaletteAction::FindInConversation => {
+                cx.defer(|cx| cx.dispatch_action(&shortcuts::FindInConversation));
+            }
+            PaletteAction::ShowShortcuts => {
+                cx.defer(|cx| cx.dispatch_action(&shortcuts::ShowShortcuts));
+            }
             PaletteAction::ClearHistory => {
                 self.shell.feed.clear();
                 cx.notify();

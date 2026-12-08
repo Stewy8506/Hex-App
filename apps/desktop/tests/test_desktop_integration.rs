@@ -314,9 +314,9 @@ fn test_command_palette_fuzzy_search_and_actions() {
 
     // 4. Keyboard selection and execution
     palette.set_query("");
-    palette.handle_key("down"); // Move to second item (Clear History)
+    palette.handle_key("down"); // Move to second item (New Tab)
     let action = palette.handle_key("enter").unwrap();
-    assert_eq!(action, PaletteAction::ClearHistory);
+    assert_eq!(action, PaletteAction::NewTab);
 }
 
 #[test]

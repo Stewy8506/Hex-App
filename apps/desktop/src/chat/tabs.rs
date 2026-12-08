@@ -17,7 +17,8 @@ struct DraggedTabPreview {
 }
 
 impl Render for DraggedTabPreview {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = HermesTheme::get(cx);
         div()
             .px(px(10.0))
             .py(px(5.0))
@@ -26,7 +27,7 @@ impl Render for DraggedTabPreview {
             .border_1()
             .border_color(self.border)
             .shadow_md()
-            .text_size(px(12.0))
+            .text_size(theme.font(12.0))
             .text_color(self.text)
             .child(self.title.clone())
     }
@@ -561,7 +562,7 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.accent_blue)
                         .child(motion::spinner_frame(Duration::ZERO).to_string())
                         .into_any_element()
@@ -573,7 +574,7 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.accent_blue)
                         .with_animation(
                             SharedString::from(format!("overview_spin_{idx}")),
@@ -765,7 +766,10 @@ impl ChatView {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .tooltip(text_tooltip("New tab (\u{2318}T)"))
+            .tooltip(text_tooltip(crate::shortcuts::with_fixed_hint(
+                "New tab",
+                "secondary-t",
+            )))
             .on_click(cx.listener(|this, _, _, cx| this.open_new_tab(cx)))
             .child(crate::ui::icon_svg("plus", 28.0).text_color(theme.mockup_text_muted));
         grid = grid.child(new_tab_card);
@@ -977,7 +981,7 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.accent_blue)
                         .child(motion::spinner_frame(Duration::ZERO).to_string())
                         .into_any_element()
@@ -989,7 +993,7 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.0))
+                        .text_size(theme.font(11.0))
                         .text_color(theme.accent_blue)
                         .with_animation(
                             SharedString::from(format!("tab_spin_{idx}")),
