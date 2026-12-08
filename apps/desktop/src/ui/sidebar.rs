@@ -1370,6 +1370,20 @@ impl SidebarView {
             .cursor_pointer()
             .when(indented, |s| s.pl(theme.space(16.0)))
             .when(is_active, |s| s.bg(theme.mockup_seg_active))
+            .tooltip(crate::ui::pill::text_tooltip(if session.is_pinned {
+                format!("{} · pinned", session.title)
+            } else {
+                session.title.clone()
+            }))
+            .when(session.is_pinned, |s| {
+                s.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(Self::tinted_icon("star", 11.0, theme.mockup_text_dim)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
