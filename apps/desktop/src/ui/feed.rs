@@ -166,7 +166,7 @@ impl ApprovalCard {
         self.render_card(theme, self.static_label(theme), None)
     }
 
-    /// Like [`render`], with a Review button while the decision is pending.
+    /// Like `render`, with a Review button while the decision is pending.
     pub fn render_with_review(
         &self,
         theme: &HermesTheme,
