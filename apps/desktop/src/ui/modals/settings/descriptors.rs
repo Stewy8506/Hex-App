@@ -459,7 +459,7 @@ const fn notification_setting(
     }
 }
 
-pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
+pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 76] = [
     SettingDescriptor {
         section: SettingsSection::Model,
         key: "model.cloudProvider",
@@ -576,9 +576,11 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::Theme,
         key: "desktop.theme",
         label: "Theme",
-        description: "Base color palette applied to this desktop app (overridden while Follow agent palette is active).",
+        description: "Base palette for the app. Follow agent palette can override it.",
         kind: SettingKind::Choice {
-            fallback: &["hermes", "midnight", "mono", "forest", "ember", "rose", "ocean", "dusk"],
+            fallback: &[
+                "hermes", "midnight", "mono", "forest", "ember", "rose", "ocean", "dusk",
+            ],
         },
     },
     SettingDescriptor {
@@ -603,7 +605,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::TextLayout,
         key: "desktop.appearance.monospace_code",
         label: "Monospace code",
-        description: "Render code blocks and inline code in Fragment Mono. Turn off to use the interface sans font.",
+        description: "Show code in Fragment Mono instead of the interface font.",
         kind: SettingKind::Choice {
             fallback: &["enabled", "disabled"],
         },
@@ -612,7 +614,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::Theme,
         key: "desktop.follow_agent_palette",
         label: "Follow agent palette",
-        description: "Apply the active coding agent's signature palette (Claude warm obsidian, Codex emerald accent). Turn off to enforce the Theme preset everywhere.",
+        description: "Let the active agent tint the app (Claude obsidian, Codex emerald).",
         kind: SettingKind::Choice {
             fallback: &["enabled", "disabled"],
         },
@@ -621,9 +623,18 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::Interface,
         key: "desktop.motion",
         label: "Motion",
-        description: "Animation policy for spatial transitions and ambient effects.",
+        description: "How much the interface animates.",
         kind: SettingKind::Choice {
-            fallback: &["system", "reduced", "full"],
+            fallback: &["full", "subtle", "off"],
+        },
+    },
+    SettingDescriptor {
+        section: SettingsSection::Interface,
+        key: "desktop.motion.follow_system",
+        label: "Respect system Reduce Motion",
+        description: "Turn motion off whenever the system asks for reduced motion.",
+        kind: SettingKind::Choice {
+            fallback: &["enabled", "disabled"],
         },
     },
     SettingDescriptor {
@@ -687,7 +698,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         SettingsSection::InApp,
         "desktop.notifications.update_banners",
         "Update banners",
-        "Show optional update banners above the conversation. Required updates stay visible.",
+        "Show optional update banners. Required updates always show.",
     ),
     SettingDescriptor {
         section: SettingsSection::Updates,
@@ -702,20 +713,20 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         SettingsSection::Privacy,
         "desktop.privacy.telemetry",
         "Share anonymous usage metrics",
-        "Opt in to operational telemetry (cold starts, tool failures, latency). Prompts, code, and paths are never sent.",
+        "Share latency and failure stats. Prompts, code, and paths never leave.",
     ),
     SettingDescriptor {
         section: SettingsSection::Notifications,
         key: "notifications.approvals",
         label: "Approval webhooks",
-        description: "Send approval requests and decisions to configured Telegram or Discord channels.",
+        description: "Send approval requests to your Telegram or Discord channels.",
         kind: SettingKind::Toggle,
     },
     SettingDescriptor {
         section: SettingsSection::Notifications,
         key: "notifications.alerts",
         label: "Alert webhooks",
-        description: "Send scheduler and failure alerts to configured Telegram or Discord channels.",
+        description: "Send scheduler and failure alerts to Telegram or Discord.",
         kind: SettingKind::Toggle,
     },
     SettingDescriptor {
@@ -743,28 +754,28 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::Storage,
         key: "desktop.action.storageScan",
         label: "Inspect disk & build caches",
-        description: "Measure .hex/data storage, free disk space, and git-untracked build caches (such as target/).",
+        description: "Measure .hex/data, free disk space, and untracked build caches.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
         section: SettingsSection::Cleanup,
         key: "desktop.action.gcPreview",
         label: "Preview cleanup sweep",
-        description: "Run a read-only dry-run sweep that reports what a retention cleanup would reclaim. Nothing is deleted.",
+        description: "Dry-run a retention sweep to see what it would reclaim. Deletes nothing.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
         section: SettingsSection::DangerZone,
         key: "desktop.action.gcRun",
         label: "Run HEX retention cleanup",
-        description: "Prune expired task workspaces, CoW snapshots, and unreferenced CAS blobs now (two-step confirm).",
+        description: "Prune expired workspaces, snapshots, and unused CAS blobs (asks twice).",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
         section: SettingsSection::DangerZone,
         key: "desktop.action.cleanArtifacts",
         label: "Clean project build caches",
-        description: "Dry-run then safely remove git-untracked derived build caches (such as Cargo target/).",
+        description: "Dry-run, then remove untracked build caches such as Cargo target/.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
@@ -799,7 +810,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::Tools,
         key: "desktop.info.tools",
         label: "Tool inventory",
-        description: "Live tool names, risk classes, and allow/ask/deny approval policy from tools/policy/get.",
+        description: "Live tool list with risk class and allow / ask / deny policy.",
         kind: SettingKind::Info,
     },
     SettingDescriptor {
@@ -820,7 +831,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::Agents,
         key: "desktop.action.agent.claude-native",
         label: "Claude Code",
-        description: "Use Claude Code natively for new sessions; falls back to ACP automatically if needed.",
+        description: "Claude Code, run natively; falls back to ACP when needed.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
@@ -883,84 +894,84 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.gemini.model",
         label: "Gemini CLI — default model",
-        description: "Model id passed to Gemini CLI for new sessions; empty uses the agent's own default.",
+        description: "Model id for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.gemini.mode",
         label: "Gemini CLI — default mode",
-        description: "Mode or approval policy passed to Gemini CLI for new sessions; empty uses the agent's own default.",
+        description: "Mode or approval policy for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.kiro.model",
         label: "Kiro — default model",
-        description: "Model id passed to Kiro for new sessions; empty uses the agent's own default.",
+        description: "Model id for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.kiro.mode",
         label: "Kiro — default mode",
-        description: "Mode or approval policy passed to Kiro for new sessions; empty uses the agent's own default.",
+        description: "Mode or approval policy for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.opencode.model",
         label: "OpenCode — default model",
-        description: "Model id passed to OpenCode for new sessions; empty uses the agent's own default.",
+        description: "Model id for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.opencode.mode",
         label: "OpenCode — default mode",
-        description: "Mode or approval policy passed to OpenCode for new sessions; empty uses the agent's own default.",
+        description: "Mode or approval policy for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.uvx-agent.model",
         label: "Python ACP agent (uvx) — default model",
-        description: "Model id passed to Python ACP agent (uvx) for new sessions; empty uses the agent's own default.",
+        description: "Model id for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.uvx-agent.mode",
         label: "Python ACP agent (uvx) — default mode",
-        description: "Mode or approval policy passed to Python ACP agent (uvx) for new sessions; empty uses the agent's own default.",
+        description: "Mode or approval policy for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.codex.model",
         label: "Codex — default model",
-        description: "Model id passed to Codex for new sessions; empty uses the agent's own default.",
+        description: "Model id for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.codex.mode",
         label: "Codex — default mode",
-        description: "Mode or approval policy passed to Codex for new sessions; empty uses the agent's own default.",
+        description: "Mode or approval policy for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.claude-native.model",
         label: "Claude Code — default model",
-        description: "Model id passed to Claude Code for new sessions; empty uses its own default.",
+        description: "Model id for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
         section: SettingsSection::AgentDefaults,
         key: "desktop.harness.claude-native.mode",
         label: "Claude Code — default mode",
-        description: "Permission mode (default, acceptEdits, plan, dontAsk, bypassPermissions).",
+        description: "Mode or approval policy for new chats. Empty uses the agent's default.",
         kind: SettingKind::Text { required: false },
     },
 ];

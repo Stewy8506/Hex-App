@@ -168,6 +168,15 @@ impl ShortcutId {
         }
     }
 
+    /// Area the shortcut belongs to, used to group the Keybindings page.
+    pub const fn group(self) -> &'static str {
+        match self {
+            Self::CommandPalette | Self::NewChat | Self::SubmitPrompt => "Chat",
+            Self::ToggleSidebar | Self::ToggleRightSidebar | Self::OpenSettings => "Layout",
+            Self::CloseWindow | Self::Quit | Self::Hide => "Window",
+        }
+    }
+
     pub const fn setting_key(self) -> &'static str {
         match self {
             Self::CommandPalette => "desktop.keybind.command_palette",

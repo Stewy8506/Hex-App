@@ -81,7 +81,15 @@ pub fn spring_easing(preset: SpringPreset, progress: f32) -> f32 {
         return 1.0;
     }
 
-    let elapsed = progress * preset.duration;
+    spring_step(preset, progress * preset.duration)
+}
+
+/// Unit step response of `preset` after `elapsed` seconds, unclamped: an
+/// underdamped preset overshoots past `1.0` before settling.
+pub fn spring_step(preset: SpringPreset, elapsed: f32) -> f32 {
+    if elapsed <= 0.0 {
+        return 0.0;
+    }
     let omega = preset.omega_n();
     let zeta = preset.zeta();
     if zeta >= 1.0 - f32::EPSILON {

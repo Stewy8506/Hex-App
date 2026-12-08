@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::motion::MotionPreference;
 use core::prelude::v1::test;
 
 fn sample_view() -> ConfigGetResponse {
@@ -148,7 +149,7 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
         .into_iter()
         .filter(|id| id.available())
         .count();
-    assert_eq!(modal.fields.len(), 63 + keyboard_count);
+    assert_eq!(modal.fields.len(), 64 + keyboard_count);
     assert_eq!(SettingsSection::ALL.len(), 27);
     assert_eq!(modal.fields[2].key(), "model.localModelId");
     assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
@@ -160,10 +161,11 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
     assert_eq!(modal.fields[19].key(), "desktop.appearance.monospace_code");
     assert_eq!(modal.fields[20].key(), "desktop.follow_agent_palette");
     assert_eq!(modal.fields[21].key(), "desktop.motion");
-    assert_eq!(modal.fields[22].key(), "desktop.sidebar");
-    assert_eq!(modal.fields[23].key(), "desktop.context.warning");
-    assert_eq!(modal.fields[24].key(), "desktop.context.critical");
-    assert_eq!(modal.fields[25].key(), "desktop.context.limit");
+    assert_eq!(modal.fields[22].key(), "desktop.motion.follow_system");
+    assert_eq!(modal.fields[23].key(), "desktop.sidebar");
+    assert_eq!(modal.fields[24].key(), "desktop.context.warning");
+    assert_eq!(modal.fields[25].key(), "desktop.context.critical");
+    assert_eq!(modal.fields[26].key(), "desktop.context.limit");
     let channel = modal
         .fields
         .iter()
@@ -175,7 +177,7 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
         .position(|field| field.key() == "desktop.privacy.telemetry")
         .unwrap();
     assert_eq!(telemetry, channel + 1);
-    assert_eq!(modal.fields[26].key(), "desktop.keybind.command_palette");
+    assert_eq!(modal.fields[27].key(), "desktop.keybind.command_palette");
     assert_eq!(modal.dirty_count(), 0);
 
     // Choice cycling from the set value; dirty count follows.
@@ -1418,7 +1420,7 @@ fn restore_defaults_resets_only_the_active_page() {
         .position(|field| field.key() == "desktop.motion")
         .unwrap();
     // Picking a value moves to that setting's page, so finish on Appearance.
-    modal.set_choice(motion, "reduced".to_string());
+    modal.set_choice(motion, "off".to_string());
     modal.set_choice(density, "compact".to_string());
     assert_eq!(modal.active_group(), SettingsPage::Appearance);
     assert!(modal.can_restore_defaults());
@@ -1427,7 +1429,7 @@ fn restore_defaults_resets_only_the_active_page() {
     assert!(!modal.can_restore_defaults());
     assert_ne!(modal.fields[density].display(), "compact");
     // Motion lives on General, so it keeps its value.
-    assert_eq!(modal.fields[motion].display(), "reduced");
+    assert_eq!(modal.fields[motion].display(), "off");
 }
 
 #[test]
@@ -1670,7 +1672,7 @@ fn test_pending_setting_deep_link_is_applied_after_load() {
 fn test_desktop_settings_stay_out_of_acp_updates() {
     let preferences = DesktopPreferences {
         sidebar_collapsed: true,
-        motion: MotionPreference::Reduced,
+        motion: MotionPreference::new(MotionLevel::Off, true),
         theme: ThemePreset::Midnight,
         density: InterfaceDensity::Compact,
         ..DesktopPreferences::default()
@@ -1697,7 +1699,10 @@ fn test_desktop_settings_stay_out_of_acp_updates() {
         .expect("desktop changes");
     assert_eq!(changed.theme, ThemePreset::Mono);
     assert_eq!(changed.density, InterfaceDensity::Comfortable);
-    assert_eq!(changed.motion, MotionPreference::Full);
+    assert_eq!(
+        changed.motion,
+        MotionPreference::new(MotionLevel::Full, true)
+    );
     assert!(!changed.sidebar_collapsed);
     assert_eq!(modal.dirty_updates(), serde_json::json!({}));
     assert_eq!(modal.desktop_dirty_count(), 4);
@@ -1709,7 +1714,8 @@ fn test_desktop_settings_stay_out_of_acp_updates() {
     assert_eq!(modal.fields[19].display(), "enabled");
     assert_eq!(modal.fields[20].display(), "enabled");
     assert_eq!(modal.fields[21].display(), "full");
-    assert_eq!(modal.fields[22].display(), "expanded");
+    assert_eq!(modal.fields[22].display(), "enabled");
+    assert_eq!(modal.fields[23].display(), "expanded");
     assert_eq!(modal.desktop_dirty_count(), 4);
 
     modal.desktop_preferences = changed;
@@ -1904,4 +1910,74 @@ fn session_config_options_synthesize_mode_from_mode_state() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, super::ACP_SESSION_MODE_OPTION_ID);
     assert_eq!(rows[0].current, "safe");
+}
+
+#[test]
+fn reset_setting_restores_one_default_and_focus_ring_follows_keyboard() {
+    let mut modal = SettingsModal::loading();
+    let density = modal
+        .fields
+        .iter()
+        .position(|field| field.key() == "desktop.density")
+        .unwrap();
+    assert!(!modal.can_reset(density));
+    modal.set_choice(density, "compact".to_string());
+    assert!(modal.can_reset(density));
+    assert!(modal.reset_setting(density));
+    assert_eq!(modal.fields[density].display(), "comfortable");
+    assert!(!modal.can_reset(density));
+    // Runtime rows never offer a device reset.
+    assert!(!modal.can_reset(0));
+
+    assert!(!modal.focus_visible);
+    modal.handle_key("down");
+    assert!(modal.focus_visible);
+}
+
+#[test]
+fn action_results_show_on_their_page_and_saves_stay_quiet() {
+    let mut modal = SettingsModal::loading();
+    modal.select_group(SettingsPage::Maintenance);
+    modal.set_status("Storage scan complete.");
+    assert_eq!(modal.status_page, Some(SettingsPage::Maintenance));
+    modal.set_quiet_status("Desktop preferences saved on this device.");
+    assert_eq!(modal.status_page, None);
+}
+
+#[test]
+fn space_steps_choices_and_search_counts_and_highlights_matches() {
+    let mut modal = SettingsModal::loading();
+    let motion = modal
+        .fields
+        .iter()
+        .position(|field| field.key() == "desktop.motion")
+        .unwrap();
+    modal.selected = motion;
+    let run = modal.motion_preview_run;
+    assert_eq!(modal.handle_key("space"), None);
+    assert_eq!(modal.fields[motion].display(), "subtle");
+    // Changing the level replays the preview ball.
+    assert!(modal.motion_preview_run > run);
+
+    modal.focus_search();
+    modal.push_char("motion");
+    let results = modal.search_results();
+    assert!(results.contains(&motion));
+}
+
+#[test]
+fn backends_and_models_hide_folded_rows() {
+    let mut modal = SettingsModal::loading();
+    modal.select_group(SettingsPage::Agents);
+    let rows = modal.section_indices();
+    assert!(rows
+        .iter()
+        .all(|index| modal.fields[*index].key() != "desktop.action.agent.refresh"));
+    // Rescan stays reachable through search.
+    modal.focus_search();
+    modal.push_char("rescan");
+    assert!(modal
+        .search_results()
+        .iter()
+        .any(|index| modal.fields[*index].key() == "desktop.action.agent.refresh"));
 }

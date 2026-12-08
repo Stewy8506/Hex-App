@@ -26,9 +26,10 @@ pub use interaction::{
     CONTROL_PRESS_OFFSET, CONTROL_PRESS_OPACITY, REVEAL_RISE,
 };
 pub use lerp::{lerp, lerp_hsla, lerp_px};
-pub use presets::{spring_easing, SpringPreset, BOUNCY, SMOOTH, SNAPPY};
+pub use presets::{spring_easing, spring_step, SpringPreset, BOUNCY, SMOOTH, SNAPPY};
 pub use reduced::{
-    reduced_motion, MotionKind, MotionPolicy, MotionPreference, REDUCED_OPACITY_FADE,
+    reduced_motion, MotionKind, MotionLevel, MotionPolicy, MotionPreference, REDUCED_OPACITY_FADE,
+    SUBTLE_DURATION_SCALE,
 };
 pub use spring::{Spring, SETTLE_POSITION_EPSILON, SETTLE_VELOCITY_EPSILON};
-pub use system::{MotionSystem, SpringKey};
+pub use system::{ambient_allowed, MotionSystem, SpringKey};

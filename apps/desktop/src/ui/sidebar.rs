@@ -1102,7 +1102,7 @@ impl SidebarView {
                 .size(px(RUNNING_DOT))
                 .rounded_full()
                 .bg(theme.accent_blue);
-            let indicator = if reduced {
+            let indicator = if reduced || !motion::ambient_allowed() {
                 dot.into_any_element()
             } else {
                 dot.with_animation(
@@ -1216,7 +1216,7 @@ impl SidebarView {
                 .size(px(RUNNING_DOT))
                 .rounded_full()
                 .bg(theme.accent_blue);
-            if reduced {
+            if reduced || !motion::ambient_allowed() {
                 Some(dot.into_any_element())
             } else {
                 Some(

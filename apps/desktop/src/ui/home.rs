@@ -279,7 +279,7 @@ pub fn render_continue_row(
     let chip = continue_chip(row);
     let dot_slot = if row.running {
         let dot = div().size_full().rounded_full().bg(theme.accent_blue);
-        let animated = if reduced {
+        let animated = if reduced || !motion::ambient_allowed() {
             dot.into_any_element()
         } else {
             dot.with_animation(

@@ -40,7 +40,7 @@ fn keycap(theme: &HermesTheme, label: &'static str) -> Div {
 fn card_heading(theme: &HermesTheme, title: &str, note: &str) -> Div {
     div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(theme.space(8.0))
         .px(theme.space(4.0))
         .pb(theme.space(10.0))
@@ -183,7 +183,7 @@ impl SettingsModal {
                 .gap(theme.space(10.0))
                 .px(theme.space(10.0))
                 .rounded(px(RadiusTokens::ROW))
-                .text_size(theme.font(MockupTypeScale::BASE_SIZE))
+                .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
                 .when(selected, |this| {
                     this.bg(theme.mockup_seg_active)
                         .font_weight(FontWeight::MEDIUM)
@@ -272,7 +272,11 @@ impl SettingsModal {
     ) -> Div {
         let filtering = !self.search_query.trim().is_empty();
         let page_title = if filtering {
-            "Search".to_string()
+            let count = self.visible_indices().len();
+            format!(
+                "Search · {count} result{}",
+                if count == 1 { "" } else { "s" }
+            )
         } else {
             self.active_group().title().to_string()
         };
@@ -359,7 +363,7 @@ impl SettingsModal {
                     motion,
                 ));
             }
-        } else if !filtering {
+        } else if !filtering && self.page_has_device_settings() {
             let can_restore = self.can_restore_defaults();
             let restore_handler =
                 settings_click_handler(on_action, SettingsInteraction::RestoreDefaults);
@@ -439,6 +443,40 @@ impl SettingsModal {
             )
             .child(actions)
             .child(close)
+    }
+
+    /// "Rescan" in the Backends card heading.
+    fn render_rescan_button(
+        &self,
+        theme: &HermesTheme,
+        on_action: &SettingsHandler,
+    ) -> Stateful<Div> {
+        let handler = settings_click_handler(
+            on_action,
+            SettingsInteraction::Activate("desktop.action.agent.refresh"),
+        );
+        div()
+            .id("settings_rescan_agents")
+            .debug_selector(|| "settings_rescan_agents".to_string())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(theme.space(4.0))
+            .px(theme.space(8.0))
+            .py(theme.space(2.0))
+            .rounded(px(RadiusTokens::CONTROL))
+            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+            .text_color(theme.mockup_text_muted)
+            .when(!self.busy, |this| {
+                this.cursor_pointer()
+                    .hover(|s| {
+                        s.bg(theme.mockup_row_hover)
+                            .text_color(theme.mockup_text_bright)
+                    })
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+            })
+            .child(crate::ui::icon_svg("refresh", 12.0))
+            .child("Rescan")
     }
 
     fn render_capabilities_card(&self, theme: &HermesTheme) -> Div {
@@ -718,6 +756,38 @@ impl SettingsModal {
             );
         }
 
+        // The result of an action (a scan, a cleanup, a key saved) shows on
+        // the page it was started from.
+        if let Some(notice) = self
+            .status
+            .clone()
+            .filter(|_| !filtering && self.status_page == Some(active_page) && self.error.is_none())
+        {
+            main = main.child(
+                div()
+                    .debug_selector(|| "settings_notice".to_string())
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(8.0))
+                    .px(theme.space(20.0))
+                    .py(theme.space(8.0))
+                    .bg(theme.mockup_dock)
+                    .border_b_1()
+                    .border_color(theme.mockup_border)
+                    .child(crate::ui::icon_svg("info", 12.0).text_color(theme.mockup_text_dim))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                            .text_color(theme.mockup_text_muted)
+                            .child(notice),
+                    ),
+            );
+        }
+
         let visible_indices = self.visible_indices();
         let query = self.search_query.to_lowercase();
         let show_caps = (!filtering && active_page == SettingsPage::Agents)
@@ -811,11 +881,31 @@ impl SettingsModal {
             // A card is a run of rows sharing a section (or, in search, a
             // page).
             let group_of = |index: usize| {
-                let section = setting_descriptor(self.fields[index].key()).section;
+                let field = &self.fields[index];
+                let section = setting_descriptor(field.key()).section;
                 if filtering {
-                    (section.page().title(), section.page().description())
+                    (
+                        section.page().title().to_string(),
+                        section.page().description(),
+                    )
+                } else if section == SettingsSection::Keyboard {
+                    let group = ShortcutId::from_setting_key(field.key())
+                        .map_or("Shortcuts", ShortcutId::group);
+                    let note = if group == "Chat" {
+                        section.description()
+                    } else {
+                        ""
+                    };
+                    (group.to_string(), note)
+                } else if section == SettingsSection::AgentDefaults {
+                    // One card per installed agent ("Codex — default model").
+                    let agent = field
+                        .label()
+                        .split_once(" — ")
+                        .map_or(field.label(), |(agent, _)| agent);
+                    (agent.to_string(), "What new chats on this agent start with")
                 } else {
-                    (section.title(), section.description())
+                    (section.title().to_string(), section.description())
                 }
             };
             for (position, &index) in rows.iter().enumerate() {
@@ -842,7 +932,16 @@ impl SettingsModal {
                     &self.tool_policy_drafts,
                     &self.skill_drafts,
                     self.provider_delete_confirmation.as_deref(),
-                    (first, last),
+                    RowPlacement {
+                        first,
+                        last,
+                        focus_visible: self.focus_visible,
+                        resettable: self.can_reset(index),
+                        error: self.row_error(index),
+                        highlight: filtering.then(|| self.search_query.clone()),
+                    },
+                    self.motion_preview_run,
+                    self.storage_breakdown.as_ref(),
                     theme,
                     motion,
                     on_action.clone(),
@@ -872,7 +971,14 @@ impl SettingsModal {
                         .flex()
                         .flex_col()
                         .when(first, |this| {
-                            this.child(card_heading(theme, group.0, group.1))
+                            let mut heading = card_heading(theme, &group.0, group.1);
+                            let section = setting_descriptor(field.key()).section;
+                            if !filtering && section == SettingsSection::Agents {
+                                heading = heading
+                                    .child(div().flex_1())
+                                    .child(self.render_rescan_button(theme, &on_action));
+                            }
+                            this.child(heading)
                         })
                         .child(piece)
                         .when(last, |this| this.pb(theme.space(28.0))),

@@ -426,7 +426,7 @@ pub fn open_chat_window_with_notice(
         .with_monospace_code(preferences.monospace_code),
     );
     cx.set_global(motion::MotionSystem::with_policy(
-        motion::MotionPolicy::new(preferences.motion.is_reduced(motion::reduced_motion())),
+        preferences.motion.policy(motion::reduced_motion()),
     ));
     configure_keybindings(cx, &preferences);
     let config = WindowConfig::default();
@@ -2056,9 +2056,7 @@ impl ChatView {
             cx.set_global(self.configured_extension_theme());
             motion::MotionSystem::set_policy(
                 cx,
-                motion::MotionPolicy::new(
-                    self.preferences.motion.is_reduced(motion::reduced_motion()),
-                ),
+                self.preferences.motion.policy(motion::reduced_motion()),
             );
             self.shell
                 .set_sidebar_collapsed(self.preferences.sidebar_collapsed);
@@ -6192,7 +6190,7 @@ impl ChatView {
             self.populate_agent_settings_rows();
             if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
                 modal.error = None;
-                modal.status = Some(format!("Rescanned agent backends: {installed} installed."));
+                modal.set_status(format!("Rescanned agent backends: {installed} installed."));
             }
             cx.notify();
             return;
@@ -6205,8 +6203,10 @@ impl ChatView {
                 .map(str::to_string)
         };
         if let Some(resolved_id) = target_id {
+            // Switching is a radio choice in Settings: stay on the page and
+            // move the check to the new backend.
             self.set_active_harness(&resolved_id, cx);
-            self.shell.dismiss_modal();
+            self.populate_agent_settings_rows();
             cx.notify();
             return;
         }
@@ -6218,7 +6218,7 @@ impl ChatView {
             .map(|candidate| candidate.install_hint.clone())
             .unwrap_or_else(|| format!("`{instance_id}` is not installed"));
         if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
-            modal.status = Some(format!("Not installed — {hint}"));
+            modal.set_status(format!("Not installed — {hint}"));
         } else {
             self.shell
                 .feed
@@ -6656,7 +6656,7 @@ impl ChatView {
         let generation = self.settings_generation;
         modal.busy = true;
         modal.error = None;
-        modal.status = Some("Scanning .hex/data and workspace build caches…".to_string());
+        modal.set_status("Scanning .hex/data and workspace build caches…".to_string());
         self.request_storage_breakdown(generation, cx);
         cx.notify();
     }
@@ -6681,7 +6681,7 @@ impl ChatView {
                 .unwrap_or(false);
             modal.busy = true;
             modal.error = None;
-            modal.status = Some(if armed {
+            modal.set_status(if armed {
                 "Running HEX retention cleanup…".to_string()
             } else {
                 "Previewing reclaimable HEX retention data…".to_string()
@@ -6743,7 +6743,7 @@ impl ChatView {
             let armed = modal.clean_confirm_armed;
             modal.busy = true;
             modal.error = None;
-            modal.status = Some(if armed {
+            modal.set_status(if armed {
                 "Removing derived build caches…".to_string()
             } else {
                 "Verifying build caches (dry-run & git-tracked check)…".to_string()
@@ -6851,7 +6851,7 @@ impl ChatView {
                 modal.desktop_preferences = preferences;
                 modal.apply_desktop_saved();
                 modal.error = None;
-                modal.status = Some("Desktop preferences saved on this device.".to_string());
+                modal.set_quiet_status("Desktop preferences saved on this device.".to_string());
             }
         }
         if previous_channel != self.preferences.update_channel
@@ -6906,7 +6906,7 @@ impl ChatView {
                         Ok(Ok(saved)) => {
                             modal.apply_saved(&saved);
                             if desktop_saved {
-                                modal.status = Some(format!(
+                                modal.set_quiet_status(format!(
                                     "Saved {} runtime key{} and desktop preferences.",
                                     saved.changed.len(),
                                     if saved.changed.len() == 1 { "" } else { "s" }
@@ -8592,7 +8592,14 @@ impl Render for ChatView {
             let _ = self.save_desktop_preferences();
         }
         self.sync_nav_history();
+        let was_active = self.window_is_active;
         self.update_window_activation(window.is_window_active());
+        if self.window_is_active && !was_active {
+            // The OS reduce-motion switch may have flipped while we were in
+            // the background; re-read it so "follow system" stays live.
+            let policy = self.preferences.motion.policy(motion::reduced_motion());
+            cx.defer(move |cx| motion::MotionSystem::set_policy(cx, policy));
+        }
         // Phase 3: badge + bell reflect the live approval queue every frame
         // (active modal + queued approval modals).
         {
@@ -10133,6 +10140,8 @@ impl ChatView {
                                 if current.busy {
                                     return;
                                 }
+                                // Pointer input: hide the keyboard focus ring.
+                                current.focus_visible = false;
                                 match interaction {
                                     SettingsInteraction::SelectRow(index) => {
                                         current.select_row(index);
@@ -10179,6 +10188,12 @@ impl ChatView {
                                         // Retry after a failed automatic save.
                                         current.commit_edit();
                                         current.clear_autosave_attempt();
+                                    }
+                                    SettingsInteraction::ResetSetting(index) => {
+                                        current.reset_setting(index);
+                                    }
+                                    SettingsInteraction::ReplayMotionPreview => {
+                                        current.replay_motion_preview();
                                     }
                                     SettingsInteraction::RestoreDefaults => {
                                         current.restore_page_defaults();

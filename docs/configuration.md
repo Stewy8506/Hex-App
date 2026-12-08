@@ -100,7 +100,7 @@ OS detection: `NSWorkspace.accessibilityDisplayShouldReduceMotion` on macOS, `SP
 
 Settings open as a floating panel over the workspace: page navigation on the left, the active page's cards in one scrolling column on the right, and a header with the breadcrumb, **Restore defaults** (resets the page's device settings), and close. Changes save automatically; Esc, the close button, or a click outside the panel closes it. Search (`/`) covers every page, with results grouped by page.
 
-The panel organizes **27 sections** (cards) across 13 pages, with **75 setting descriptors**, all searchable via the Command Palette (⌘K):
+The panel organizes **27 sections** (cards) across 13 pages, with **76 setting descriptors**, all searchable via the Command Palette (⌘K):
 
 | Page | Cards | Backend | Key Settings |
 |:---|:---|:---|:---|

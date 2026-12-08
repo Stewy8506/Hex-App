@@ -33,7 +33,7 @@ use hex_desktop::ui::modals::settings::{
     SKILLS_SESSION_REQUIRED,
 };
 use hex_desktop::ui::modals::{ActiveModal, ModelEntry, ProcessState, QuickAskPhase};
-use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
+use hex_desktop::ui::motion::{MotionLevel, MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::reasoning::ThinkingDisclosure;
 use hex_desktop::ui::session_list::SessionItem;
 use hex_desktop::ui::sidebar::ProviderState;
@@ -2826,7 +2826,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .into_iter()
             .filter(|id| id.available())
             .count();
-        assert_eq!(modal.fields.len(), 47 + keyboard_count);
+        assert_eq!(modal.fields.len(), 48 + keyboard_count);
         assert!(modal
             .fields
             .iter()
@@ -2895,13 +2895,16 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     assert_eq!(theme.density, InterfaceDensity::Compact);
 
     click_debug_element(vc, "settings_group_general");
-    click_debug_element(vc, "settings_row_5");
-    click_debug_element(vc, "settings_row_6");
+    click_debug_element(vc, "settings_seg_desktop.motion_off");
+    click_debug_element(vc, "settings_seg_desktop.sidebar_collapsed");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open after a local save");
         };
-        assert_eq!(modal.desktop_preferences.motion, MotionPreference::Reduced);
+        assert_eq!(
+            modal.desktop_preferences.motion,
+            MotionPreference::new(MotionLevel::Off, true)
+        );
         assert!(modal.desktop_preferences.sidebar_collapsed);
         assert!(view.shell.sidebar_collapsed);
         assert_eq!(modal.dirty_updates(), json!({}));
@@ -2911,7 +2914,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     assert!(vc.read(MotionSystem::is_reduced));
 
     click_debug_element(vc, "settings_group_keybindings");
-    click_debug_element(vc, "settings_row_10");
+    click_debug_element(vc, "settings_row_11");
     vc.simulate_keystrokes("cmd-k");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2920,7 +2923,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert!(modal.capturing_keybind().is_none());
         assert_eq!(modal.desktop_dirty_count(), 0);
     });
-    click_debug_element(vc, "settings_row_10");
+    click_debug_element(vc, "settings_row_11");
     vc.simulate_keystrokes("cmd-alt-p");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -2929,7 +2932,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert!(modal.capturing_keybind().is_none());
         assert!(modal.validation_error().is_none());
         assert!(matches!(
-            &modal.fields[10],
+            &modal.fields[11],
             SettingField::Keybind { value: Some(value), .. }
                 if value == &hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
         ));

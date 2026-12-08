@@ -60,6 +60,23 @@ struct FrameDriver {
     last_tick: Instant,
 }
 
+thread_local! {
+    /// Mirror of the installed policy's [`MotionPolicy::allows_ambient`] for
+    /// render helpers that get no `App` (sidebar rows, home chips). GPUI runs
+    /// an app on a single thread, so a thread-local tracks the policy of the
+    /// app on this thread.
+    static AMBIENT_ALLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether decorative loops may run under the current thread's motion policy.
+pub fn ambient_allowed() -> bool {
+    AMBIENT_ALLOWED.with(std::cell::Cell::get)
+}
+
+fn mirror_policy(policy: MotionPolicy) {
+    AMBIENT_ALLOWED.with(|cell| cell.set(policy.allows_ambient()));
+}
+
 /// GPUI global managing all active Tier B springs and per-window `on_next_frame` drivers.
 pub struct MotionSystem {
     springs: HashMap<SpringKey, SpringEntry>,
@@ -85,6 +102,7 @@ impl Default for MotionSystem {
 impl MotionSystem {
     /// Initializes a `MotionSystem` seeded from the operating system's reduced-motion setting.
     pub fn new() -> Self {
+        mirror_policy(MotionPolicy::new(reduced_motion()));
         Self {
             springs: HashMap::new(),
             active: HashMap::new(),
@@ -97,6 +115,7 @@ impl MotionSystem {
 
     /// Initializes a `MotionSystem` with an explicit [`MotionPolicy`] (used by tests and overrides).
     pub fn with_policy(policy: MotionPolicy) -> Self {
+        mirror_policy(policy);
         Self {
             springs: HashMap::new(),
             active: HashMap::new(),
@@ -126,6 +145,11 @@ impl MotionSystem {
         Self::policy(cx).is_reduced()
     }
 
+    /// Whether decorative loops (breathing glows, pulsing dots) may run.
+    pub fn allows_ambient(cx: &App) -> bool {
+        Self::policy(cx).allows_ambient()
+    }
+
     /// Updates the global [`MotionPolicy`], snapping active springs and notifying their owners.
     pub fn set_policy(cx: &mut App, policy: MotionPolicy) {
         if !cx.has_global::<Self>() {
@@ -143,6 +167,7 @@ impl MotionSystem {
             return Vec::new();
         }
         self.policy = policy;
+        mirror_policy(policy);
         let mut owners = Vec::new();
         for (key, entry) in self.springs.iter_mut() {
             let was_active = !entry.spring.is_settled();

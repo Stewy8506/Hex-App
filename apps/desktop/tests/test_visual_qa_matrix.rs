@@ -14,7 +14,7 @@ use hex_desktop::ui::modals::{
     ActiveModal, AgentPickerModal, ChangesModal, CheckpointsModal, ModelEntry, ModelPickerModal,
     ProjectPickerModal, SettingsModal, ShortcutsModal,
 };
-use hex_desktop::ui::motion::{MotionPolicy, MotionPreference, MotionSystem};
+use hex_desktop::ui::motion::{MotionLevel, MotionPolicy, MotionPreference, MotionSystem};
 use hex_desktop::ui::tool_card::{ToolCallCard, ToolStatus};
 use hex_desktop::ui::DiffView;
 use tokio::runtime::Runtime;
@@ -41,7 +41,7 @@ fn boot_matrix_view<'a>(
             preferences.text_size,
         ));
         app.set_global(MotionSystem::with_policy(MotionPolicy::new(
-            preferences.motion == MotionPreference::Reduced,
+            preferences.motion.level == MotionLevel::Off,
         )));
     });
     let prefs_clone = preferences.clone();
@@ -238,7 +238,7 @@ async fn test_qa_matrix_themes_density_and_large_text_variants(cx: &mut TestAppC
         prefs.theme = preset;
         prefs.density = InterfaceDensity::Compact;
         prefs.text_size = InterfaceTextSize::ExtraLarge;
-        prefs.motion = MotionPreference::Reduced;
+        prefs.motion = MotionPreference::new(MotionLevel::Off, true);
 
         let (view, vc) = boot_matrix_view(cx, &rt, workspace.clone(), prefs);
         vc.simulate_resize(size(px(1280.0), px(800.0)));

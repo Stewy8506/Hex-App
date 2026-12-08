@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::theme::{InterfaceDensity, InterfaceTextSize, ThemePreset};
 use crate::ui::modals::ModelEntry;
@@ -91,12 +91,10 @@ pub struct DesktopPreferences {
     pub changes_panel_pinned: bool,
     /// Show the docked Changes panel collapsed to its header.
     pub changes_panel_collapsed: bool,
-    /// Animation preference (`system`, `reduced`, or `full`), migrating legacy `reduce_motion`.
-    #[serde(
-        default,
-        alias = "reduce_motion",
-        deserialize_with = "deserialize_motion_preference"
-    )]
+    /// Motion level plus whether the OS reduce-motion setting caps it.
+    /// Legacy `reduce_motion` booleans and `system`/`reduced`/`full` strings
+    /// migrate on read.
+    #[serde(default, alias = "reduce_motion")]
     pub motion: MotionPreference,
     /// Selected color palette preset (`hermes`, `midnight`, or `mono`).
     pub theme: ThemePreset,
@@ -230,24 +228,6 @@ pub fn resolve_startup_workspace(
         }
     }
     None
-}
-
-fn deserialize_motion_preference<'de, D>(deserializer: D) -> Result<MotionPreference, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::Null => Ok(MotionPreference::System),
-        serde_json::Value::Bool(true) => Ok(MotionPreference::Reduced),
-        serde_json::Value::Bool(false) => Ok(MotionPreference::Full),
-        value @ serde_json::Value::String(_) => {
-            serde_json::from_value(value).map_err(serde::de::Error::custom)
-        }
-        _ => Err(serde::de::Error::custom(
-            "motion must be system, reduced, full, or a legacy boolean",
-        )),
-    }
 }
 
 impl DesktopPreferences {
@@ -414,6 +394,7 @@ pub(crate) fn default_config_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::motion::MotionLevel;
     use core::prelude::v1::test;
 
     #[test]
@@ -422,7 +403,7 @@ mod tests {
         let path = directory.path().join("nested/preferences.json");
         let preferences = DesktopPreferences {
             sidebar_collapsed: true,
-            motion: MotionPreference::Reduced,
+            motion: MotionPreference::new(MotionLevel::Off, true),
             theme: ThemePreset::Midnight,
             density: InterfaceDensity::Compact,
             approval_badges: false,
@@ -517,9 +498,15 @@ mod tests {
         let directory = tempfile::tempdir().expect("temp directory");
         let path = directory.path().join("preferences.json");
         for (legacy, expected) in [
-            ("true", MotionPreference::Reduced),
-            ("false", MotionPreference::Full),
-            ("null", MotionPreference::System),
+            ("true", MotionPreference::new(MotionLevel::Off, true)),
+            ("false", MotionPreference::new(MotionLevel::Full, false)),
+            ("null", MotionPreference::default()),
+            (
+                r#""reduced""#,
+                MotionPreference::new(MotionLevel::Off, true),
+            ),
+            (r#""full""#, MotionPreference::new(MotionLevel::Full, false)),
+            (r#""system""#, MotionPreference::default()),
         ] {
             fs::write(&path, format!(r#"{{"reduce_motion":{legacy}}}"#).as_bytes())
                 .expect("write legacy preferences");
@@ -537,7 +524,7 @@ mod tests {
         let preferences = DesktopPreferences::read_from(&path).expect("read preferences");
         assert_eq!(preferences.version, PREFERENCES_SCHEMA_VERSION);
         assert!(preferences.sidebar_collapsed);
-        assert_eq!(preferences.motion, MotionPreference::System);
+        assert_eq!(preferences.motion, MotionPreference::default());
         assert_eq!(preferences.theme, ThemePreset::Hermes);
         assert_eq!(preferences.density, InterfaceDensity::Comfortable);
         assert!(preferences.keybindings.is_empty());

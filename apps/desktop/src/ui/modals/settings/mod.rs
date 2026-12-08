@@ -17,7 +17,7 @@ use crate::ui::modals::text_input::{
     move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
-use crate::ui::motion::MotionPreference;
+use crate::ui::motion::MotionLevel;
 use hex_protocol::models::{
     CleanArtifactsResponse, ConfigGetResponse, GcPreviewResponse, ProviderCredentialSource,
     ProviderCredentialStorage, ProviderDescriptor, ProviderEndpointSource, ProvidersListResponse,
@@ -29,7 +29,9 @@ use hex_protocol::models::{
 mod descriptors;
 pub use descriptors::*;
 
+mod motion_preview;
 mod render;
+mod storage_usage;
 
 /// ACP session config-option normalization (ported from T3 Code).
 mod config_options;
@@ -122,9 +124,9 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
         .iter()
         .map(|size| size.id().to_string())
         .collect();
-    let motion_options: Vec<String> = MotionPreference::ALL
+    let motion_options: Vec<String> = MotionLevel::ALL
         .iter()
-        .map(|motion| motion.id().to_string())
+        .map(|level| level.id().to_string())
         .collect();
     let sidebar_options = vec!["expanded".to_string(), "collapsed".to_string()];
     let notification_options = vec!["enabled".to_string(), "disabled".to_string()];
@@ -194,6 +196,7 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
                 "desktop.context.limit" => context_limit_options.clone(),
                 "desktop.updates.channel" => update_channel_options.clone(),
                 "desktop.appearance.monospace_code"
+                | "desktop.motion.follow_system"
                 | "desktop.notifications.approval_badges"
                 | "desktop.follow_agent_palette"
                 | "desktop.notifications.update_badges"
@@ -219,7 +222,14 @@ fn local_setting_fields(preferences: &DesktopPreferences) -> Vec<SettingField> {
                 }
                 "desktop.density" => preferences.density.id().to_string(),
                 "desktop.text_size" => preferences.text_size.id().to_string(),
-                "desktop.motion" => preferences.motion.id().to_string(),
+                "desktop.motion" => preferences.motion.level.id().to_string(),
+                "desktop.motion.follow_system" => {
+                    if preferences.motion.follow_system {
+                        "enabled".to_string()
+                    } else {
+                        "disabled".to_string()
+                    }
+                }
                 "desktop.sidebar" => {
                     if preferences.sidebar_collapsed {
                         "collapsed".to_string()
@@ -488,7 +498,7 @@ fn storage_breakdown_fields(breakdown: Option<&StorageBreakdownResponse>) -> Vec
     };
     vec![SettingField::Info {
         key: "desktop.info.storageBreakdown",
-        label: "Disk usage (.hex/data & caches)".to_string(),
+        label: "Disk usage".to_string(),
         value: format!(
             "{} hex · {} caches · {} free",
             info.total_hex_human, info.total_build_cache_human, info.disk_free_human
@@ -920,6 +930,10 @@ pub enum SettingsInteraction {
     Close,
     /// Reset the active page's device settings to their defaults.
     RestoreDefaults,
+    /// Play the Motion preview ball again.
+    ReplayMotionPreview,
+    /// Put one device setting back to its default.
+    ResetSetting(usize),
     Activate(&'static str),
     RequestProviderDelete(String),
     EditProviderEndpoint(String),
@@ -973,11 +987,18 @@ pub struct SettingsModal {
     selection_anchor: usize,
     edit_snapshot: Option<(String, usize, usize)>,
     pub busy: bool,
+    /// Replays of the Motion preview ball; 0 shows it at rest.
+    pub motion_preview_run: u64,
     /// Fingerprint of the pending changes the last automatic save tried, so a
     /// failed save is not retried on every click; cleared by Retry.
     autosave_attempted: Option<String>,
     pub error: Option<String>,
     pub status: Option<String>,
+    /// Page whose notice strip shows `status`; `None` keeps it out of view.
+    pub status_page: Option<SettingsPage>,
+    /// Draw the selected row's focus ring: only after keyboard navigation,
+    /// so a pointer user never sees a stuck highlight.
+    pub focus_visible: bool,
     pub load_failed: bool,
     pub harness_name: String,
     pub harness_capabilities: Vec<(String, bool)>,
@@ -1070,6 +1091,7 @@ impl Default for SettingsModal {
             storage_breakdown: None,
             clean_report: None,
             gc_confirm_armed: false,
+            motion_preview_run: 0,
             autosave_attempted: None,
             clean_confirm_armed: false,
             provider_drafts: HashMap::new(),
@@ -1095,6 +1117,8 @@ impl Default for SettingsModal {
             busy: false,
             error: None,
             status: None,
+            status_page: None,
+            focus_visible: false,
             load_failed: false,
             harness_name: String::new(),
             harness_capabilities: Vec::new(),
@@ -1457,7 +1481,7 @@ impl SettingsModal {
             .chars()
             .take(120)
             .collect();
-        self.status = Some(if summary.is_empty() {
+        self.set_status(if summary.is_empty() {
             format!("Skill {} updated.", name)
         } else {
             summary
@@ -1477,7 +1501,7 @@ impl SettingsModal {
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
-        self.status = Some("Preview complete — nothing was deleted.".to_string());
+        self.set_status("Preview complete — nothing was deleted.".to_string());
         self.scroll_selected_into_view();
     }
 
@@ -1491,7 +1515,7 @@ impl SettingsModal {
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
-        self.status = Some(format!(
+        self.set_status(format!(
             "Ready to prune {count} item(s) ({summary}). Activate 'Run HEX retention cleanup' again to confirm."
         ));
         self.scroll_selected_into_view();
@@ -1505,7 +1529,7 @@ impl SettingsModal {
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
-        self.status = Some(format!(
+        self.set_status(format!(
             "HEX retention cleanup complete — reclaimed {summary}."
         ));
         self.scroll_selected_into_view();
@@ -1520,7 +1544,7 @@ impl SettingsModal {
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
-        self.status = Some(format!("Storage scan complete: {summary}."));
+        self.set_status(format!("Storage scan complete: {summary}."));
         self.scroll_selected_into_view();
     }
 
@@ -1541,7 +1565,7 @@ impl SettingsModal {
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
-        self.status = Some(summary);
+        self.set_status(summary);
         self.scroll_selected_into_view();
     }
 
@@ -1558,7 +1582,7 @@ impl SettingsModal {
         self.refresh_inventory_fields();
         self.busy = false;
         self.error = None;
-        self.status = Some(summary);
+        self.set_status(summary);
         self.scroll_selected_into_view();
     }
 
@@ -1634,7 +1658,7 @@ impl SettingsModal {
         self.edit_snapshot = None;
         self.busy = false;
         self.error = None;
-        self.status = Some(if removed {
+        let message = if removed {
             if changed {
                 format!(
                     "{} credential removed from {}.",
@@ -1647,7 +1671,8 @@ impl SettingsModal {
             format!("{} credential saved in {}.", provider.name, storage.path)
         } else {
             format!("{} credential is unchanged.", provider.name)
-        });
+        };
+        self.set_status(message);
         self.refresh_inventory_fields();
         true
     }
@@ -1674,7 +1699,7 @@ impl SettingsModal {
         self.edit_snapshot = None;
         self.busy = false;
         self.error = None;
-        self.status = Some(if changed {
+        let message = if changed {
             if removed {
                 format!(
                     "{} endpoint override removed from {}.",
@@ -1685,7 +1710,8 @@ impl SettingsModal {
             }
         } else {
             format!("{} endpoint is unchanged.", provider.name)
-        });
+        };
+        self.set_status(message);
         self.refresh_inventory_fields();
         true
     }
@@ -1989,7 +2015,7 @@ impl SettingsModal {
         }
         if self.provider_delete_confirmation.as_deref() != Some(provider_id) {
             self.provider_delete_confirmation = Some(provider_id.to_string());
-            self.status = Some(format!(
+            self.set_status(format!(
                 "Press Remove or Delete again to confirm removing the {} credential.",
                 provider.name
             ));
@@ -2338,15 +2364,85 @@ impl SettingsModal {
     }
 
     /// Rows of the active page, card by card in the page's card order.
+    /// Rescan lives in the Backends heading, and defaults of agents that are
+    /// not installed stay hidden.
     fn section_indices(&self) -> Vec<usize> {
         let page = self.active_group();
         let mut rows = Vec::new();
         for &section in page.sections() {
             rows.extend(self.fields.iter().enumerate().filter_map(|(index, field)| {
-                (setting_descriptor(field.key()).section == section).then_some(index)
+                (setting_descriptor(field.key()).section == section
+                    && field.key() != "desktop.action.agent.refresh"
+                    // Folded into Model ID's Browse button when that row exists.
+                    && !(field.key() == "desktop.action.models"
+                        && self.fields.iter().any(|f| f.key() == "model.cloudModelId"))
+                    && self.harness_row_agent_installed(field.key())
+                    && (field.key() != "model.cloudBaseUrl" || self.model_endpoint_relevant(index)))
+                .then_some(index)
             }));
         }
         rows
+    }
+
+    /// A problem with the value at `index` (today: a shortcut that clashes
+    /// with another), shown on the row itself.
+    pub fn row_error(&self, index: usize) -> Option<String> {
+        let field = self.fields.get(index)?;
+        if !self.is_dirty(field) {
+            return None;
+        }
+        let SettingField::Keybind {
+            key,
+            value: Some(source),
+            ..
+        } = field
+        else {
+            return None;
+        };
+        let id = ShortcutId::from_setting_key(key)?;
+        shortcuts::validate_keybinding(id, source, &self.keybinding_values()).err()
+    }
+
+    /// The model endpoint override only matters for a custom provider; it
+    /// stays visible when set or being edited.
+    fn model_endpoint_relevant(&self, index: usize) -> bool {
+        let text = |key: &str| {
+            self.fields.iter().find_map(|field| match field {
+                SettingField::Text { key: k, value, .. } if *k == key => Some(value.trim()),
+                _ => None,
+            })
+        };
+        if self.selected == index || !text("model.cloudBaseUrl").unwrap_or_default().is_empty() {
+            return true;
+        }
+        let provider = text("model.cloudProvider").unwrap_or_default();
+        match &self.providers {
+            ProvidersState::Ready(_, providers) => {
+                provider.is_empty()
+                    || provider.eq_ignore_ascii_case("custom")
+                    || !providers
+                        .iter()
+                        .any(|p| p.id.eq_ignore_ascii_case(provider))
+            }
+            _ => provider.eq_ignore_ascii_case("custom"),
+        }
+    }
+
+    /// For a `desktop.harness.<id>.*` row, whether agent `<id>` is installed
+    /// (its backend row is not "Install"). Other rows always pass.
+    fn harness_row_agent_installed(&self, key: &str) -> bool {
+        let Some(id) = key
+            .strip_prefix("desktop.harness.")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .map(|(id, _)| id)
+        else {
+            return true;
+        };
+        let backend = format!("desktop.action.agent.{id}");
+        !self.fields.iter().any(|field| {
+            matches!(field, SettingField::Action { key, value, .. }
+                if *key == backend && value == "Install")
+        })
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -2540,7 +2636,12 @@ impl SettingsModal {
         {
             self.active_section = setting_descriptor(key).section;
             if options.iter().any(|opt| opt == &value) {
+                let changed = current.as_deref() != Some(value.as_str());
+                let is_motion = *key == "desktop.motion";
                 *current = Some(value);
+                if changed && is_motion {
+                    self.motion_preview_run += 1;
+                }
             }
         }
         self.error = None;
@@ -2669,29 +2770,67 @@ impl SettingsModal {
             .unwrap_or(self.fields.len());
         self.error = None;
         self.autosave_attempted = None;
-        self.status = Some("Reverted unsaved changes.".to_string());
+        self.set_quiet_status("Reverted unsaved changes.".to_string());
+    }
+
+    /// The default for the device setting at `index` when its current value
+    /// differs from it.
+    fn default_override(&self, index: usize) -> Option<SettingField> {
+        let field = self.fields.get(index)?;
+        if !is_desktop_setting(field.key())
+            || field.is_action()
+            || matches!(field, SettingField::Info { .. })
+        {
+            return None;
+        }
+        let default = local_setting_fields(&DesktopPreferences::default())
+            .into_iter()
+            .find(|candidate| candidate.key() == field.key())?;
+        (default.display() != field.display()).then_some(default)
+    }
+
+    /// Whether the setting at `index` differs from its default.
+    pub fn can_reset(&self, index: usize) -> bool {
+        !self.busy && self.default_override(index).is_some()
+    }
+
+    /// Puts the setting at `index` back to its default; the regular autosave
+    /// pass saves it. Returns whether anything changed.
+    pub fn reset_setting(&mut self, index: usize) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.commit_edit();
+        self.open_dropdown = None;
+        let Some(default) = self.default_override(index) else {
+            return false;
+        };
+        let is_motion = default.key() == "desktop.motion";
+        self.fields[index] = default;
+        if is_motion {
+            self.replay_motion_preview();
+        }
+        true
+    }
+
+    /// Whether the active page has any device settings Restore defaults covers.
+    pub fn page_has_device_settings(&self) -> bool {
+        let page = self.active_group();
+        self.fields.iter().any(|field| {
+            is_desktop_setting(field.key())
+                && !field.is_action()
+                && !matches!(field, SettingField::Info { .. })
+                && setting_descriptor(field.key()).section.page() == page
+        })
     }
 
     /// Device-setting fields of the active page whose value differs from the
     /// default, paired with the default field to restore.
     fn page_default_overrides(&self) -> Vec<(usize, SettingField)> {
         let page = self.active_group();
-        let defaults = local_setting_fields(&DesktopPreferences::default());
-        self.fields
-            .iter()
-            .enumerate()
-            .filter(|(_, field)| {
-                is_desktop_setting(field.key())
-                    && !field.is_action()
-                    && !matches!(field, SettingField::Info { .. })
-                    && setting_descriptor(field.key()).section.page() == page
-            })
-            .filter_map(|(index, field)| {
-                let default = defaults
-                    .iter()
-                    .find(|candidate| candidate.key() == field.key())?;
-                (default.display() != field.display()).then(|| (index, default.clone()))
-            })
+        (0..self.fields.len())
+            .filter(|index| setting_descriptor(self.fields[*index].key()).section.page() == page)
+            .filter_map(|index| Some((index, self.default_override(index)?)))
             .collect()
     }
 
@@ -2738,7 +2877,30 @@ impl SettingsModal {
             .unwrap_or_else(|| if delta > 0 { -1 } else { 0 });
         let next = (current + delta).rem_euclid(options.len() as isize);
         *value = Some(options[next as usize].clone());
+        let motion_changed = self.fields[self.selected].key() == "desktop.motion";
+        if motion_changed {
+            self.replay_motion_preview();
+        }
         true
+    }
+
+    /// Reports the result of an action on the page the user is on, shown as
+    /// a notice at the top of that page.
+    pub fn set_status(&mut self, message: impl Into<String>) {
+        self.status = Some(message.into());
+        self.status_page = Some(self.active_group());
+    }
+
+    /// Records a routine confirmation (a save went through) that needs no
+    /// notice: the rows already show the new values.
+    pub fn set_quiet_status(&mut self, message: impl Into<String>) {
+        self.status = Some(message.into());
+        self.status_page = None;
+    }
+
+    /// Plays the Motion preview ball once more.
+    pub fn replay_motion_preview(&mut self) {
+        self.motion_preview_run += 1;
     }
 
     fn toggle_selected(&mut self) -> bool {
@@ -2820,6 +2982,12 @@ impl SettingsModal {
             self.capture_keystroke(key);
             return None;
         }
+        if matches!(
+            key,
+            "up" | "arrowup" | "down" | "arrowdown" | "pageup" | "pagedown" | "tab" | "shift-tab"
+        ) {
+            self.focus_visible = true;
+        }
         match key {
             "/" if !self.searching && !self.editing => {
                 self.focus_search();
@@ -2898,6 +3066,23 @@ impl SettingsModal {
                     self.selected_provider().map(|provider| provider.id.clone())
                 {
                     return self.request_provider_delete(&provider_id);
+                }
+                None
+            }
+            // Space flips toggles, steps choices, and runs actions on the
+            // focused row; text entry keeps its spaces.
+            "space" if !self.searching && !self.editing => {
+                match self.fields.get(self.selected) {
+                    Some(SettingField::Action { key, .. }) => {
+                        return Some(SettingsAction::Activate(key));
+                    }
+                    Some(SettingField::Toggle { .. }) => {
+                        self.toggle_selected();
+                    }
+                    Some(SettingField::Choice { .. }) => {
+                        self.cycle_choice(1);
+                    }
+                    _ => {}
                 }
                 None
             }
@@ -3325,13 +3510,14 @@ impl SettingsModal {
                     ("desktop.text_size", Some("extra_large")) => {
                         preferences.text_size = InterfaceTextSize::ExtraLarge
                     }
-                    ("desktop.motion", Some("system")) => {
-                        preferences.motion = MotionPreference::System
+                    ("desktop.motion", Some(value)) => {
+                        if let Some(level) = MotionLevel::from_id(value) {
+                            preferences.motion.level = level;
+                        }
                     }
-                    ("desktop.motion", Some("reduced")) => {
-                        preferences.motion = MotionPreference::Reduced
+                    ("desktop.motion.follow_system", Some(value)) => {
+                        preferences.motion.follow_system = value == "enabled";
                     }
-                    ("desktop.motion", Some("full")) => preferences.motion = MotionPreference::Full,
                     ("desktop.sidebar", Some("expanded")) => preferences.sidebar_collapsed = false,
                     ("desktop.sidebar", Some("collapsed")) => preferences.sidebar_collapsed = true,
                     ("desktop.context.warning", Some(value)) => {
@@ -3467,7 +3653,7 @@ impl SettingsModal {
         self.busy = false;
         self.editing = false;
         self.capturing_keybind = None;
-        self.status = Some(format!(
+        self.set_quiet_status(format!(
             "Saved {} key{} to {}",
             changed,
             if changed == 1 { "" } else { "s" },
@@ -3966,6 +4152,109 @@ fn render_dropdown_menu(
     menu
 }
 
+/// Agent backend rows (`desktop.action.agent.<id>`), excluding Rescan.
+fn is_agent_backend_key(key: &str) -> bool {
+    key.strip_prefix("desktop.action.agent.")
+        .is_some_and(|id| id != "refresh")
+}
+
+/// Badge values the agent rows carry (see `populate_agent_settings_rows`).
+fn agent_badge_is_active(value: &str) -> bool {
+    value.starts_with("Active")
+}
+
+/// The control at the right of an action row: the active agent backend is a
+/// check chip, other installed backends a quiet "Switch" button, missing ones
+/// a dim note; destructive actions are rose; the rest are neutral buttons.
+fn render_action_control(key: &str, value: &str, theme: &HermesTheme) -> Div {
+    let base = div()
+        .h(px(28.0))
+        .px(theme.space(10.0))
+        .flex()
+        .items_center()
+        .gap(theme.space(6.0))
+        .rounded(px(crate::theme::RadiusTokens::CONTROL))
+        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+        .font_weight(FontWeight::MEDIUM);
+    if is_agent_backend_key(key) {
+        let via_acp = value.ends_with("(ACP)");
+        return if agent_badge_is_active(value) {
+            base.bg(theme.mockup_seg_active)
+                .text_color(theme.accent_blue)
+                .child(crate::ui::icon_svg("check", 12.0))
+                .child(if via_acp { "Active · ACP" } else { "Active" })
+        } else if value.starts_with("Use") {
+            base.border_1()
+                .border_color(theme.mockup_border_strong)
+                .bg(theme.mockup_pill)
+                .text_color(theme.mockup_text)
+                .child(if via_acp { "Switch · ACP" } else { "Switch" })
+        } else {
+            base.text_color(theme.mockup_text_dim)
+                .font_weight(FontWeight::NORMAL)
+                .child("Not installed")
+        };
+    }
+    if is_destructive_action(key) {
+        return base
+            .border_1()
+            .border_color(gpui::Hsla::from(theme.rose_fg).opacity(0.45))
+            .bg(theme.rose_bg)
+            .text_color(theme.rose_fg())
+            .child(value.to_string());
+    }
+    base.border_1()
+        .border_color(theme.mockup_border_strong)
+        .bg(theme.mockup_pill)
+        .text_color(theme.mockup_text)
+        .child(value.to_string())
+}
+
+/// `label` with the first case-insensitive match of `query` drawn in the
+/// accent color, so search results show why they matched.
+fn highlighted_label(label: String, query: Option<&str>, theme: &HermesTheme) -> StyledText {
+    let range = query
+        .map(str::trim)
+        .filter(|query| !query.is_empty())
+        .and_then(|query| {
+            // ASCII lowercasing keeps byte offsets aligned with `label`.
+            let start = label
+                .to_ascii_lowercase()
+                .find(&query.to_ascii_lowercase())?;
+            Some(start..start + query.len())
+        });
+    let text = StyledText::new(label);
+    match range {
+        Some(range) => text.with_highlights([(
+            range,
+            HighlightStyle {
+                color: Some(theme.accent_blue.into()),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            },
+        )]),
+        None => text,
+    }
+}
+
+/// Where a row sits in its card and which affordances it shows.
+#[derive(Clone, Default)]
+struct RowPlacement {
+    /// A problem with this row's value (a shortcut conflict), shown in place
+    /// of its description.
+    error: Option<String>,
+    /// Search query to highlight in the label.
+    highlight: Option<String>,
+    /// First row of its card: rounds the top corners.
+    first: bool,
+    /// Last row of its card: rounds the bottom corners.
+    last: bool,
+    /// Keyboard navigation is active, so the selected row shows a focus ring.
+    focus_visible: bool,
+    /// The setting differs from its default, so it shows a reset button.
+    resettable: bool,
+}
+
 fn render_setting_row(
     field: &SettingField,
     index: usize,
@@ -3985,11 +4274,22 @@ fn render_setting_row(
     tool_policy_drafts: &HashMap<String, ToolPolicyMode>,
     skill_drafts: &HashMap<String, bool>,
     provider_delete_confirmation: Option<&str>,
-    (first, last): (bool, bool),
+    placement: RowPlacement,
+    motion_preview_run: u64,
+    storage: Option<&StorageBreakdownResponse>,
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
     on_action: SettingsHandler,
 ) -> Div {
+    let RowPlacement {
+        first,
+        last,
+        focus_visible,
+        resettable,
+        error: row_error,
+        highlight,
+    } = placement;
+    let focused = selected && focus_visible;
     let dirty = !matches!(
         field,
         SettingField::Info { .. }
@@ -4191,6 +4491,42 @@ fn render_setting_row(
             if *key == "desktop.theme" {
                 render_theme_cards(index, value.as_deref(), busy, theme, &on_action)
                     .into_any_element()
+            } else if *key == "desktop.motion" {
+                let level = value
+                    .as_deref()
+                    .and_then(MotionLevel::from_id)
+                    .unwrap_or_default();
+                let pairs: Vec<(String, String)> = MotionLevel::ALL
+                    .iter()
+                    .map(|level| (level.id().to_string(), level.label().to_string()))
+                    .collect();
+                let replay =
+                    settings_click_handler(&on_action, SettingsInteraction::ReplayMotionPreview);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(12.0))
+                    .child(motion_preview::render_motion_preview(
+                        level,
+                        motion_preview_run,
+                        busy,
+                        theme,
+                        move |event, window, cx| replay(event, window, cx),
+                    ))
+                    .child(render_segmented_pills(
+                        &format!("settings_seg_{key}"),
+                        &pairs,
+                        value.as_deref(),
+                        busy,
+                        theme,
+                        |opt| {
+                            settings_click_handler(
+                                &on_action,
+                                SettingsInteraction::SetChoice(index, opt.to_string()),
+                            )
+                        },
+                    ))
+                    .into_any_element()
             } else if is_toggle_choice(options) {
                 let checked = value.as_deref() == Some("enabled");
                 let next_val = if checked { "disabled" } else { "enabled" }.to_string();
@@ -4313,18 +4649,14 @@ fn render_setting_row(
                 })
                 .into_any_element()
         }
-        SettingField::Action { value, .. } => div()
-            .px(theme.space(10.0))
-            .py(theme.space(4.0))
-            .rounded(px(crate::theme::RadiusTokens::CONTROL))
-            .bg(theme.mockup_pill)
-            .border_1()
-            .border_color(theme.mockup_border_strong)
-            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.accent_blue)
-            .child(value.clone())
-            .into_any_element(),
+        SettingField::Action { key, value, .. } => {
+            render_action_control(key, value, theme).into_any_element()
+        }
+        SettingField::Info { key, .. }
+            if *key == "desktop.info.storageBreakdown" && storage.is_some() =>
+        {
+            storage_usage::render_storage_usage(storage.expect("checked"), theme).into_any_element()
+        }
         SettingField::Info { value, .. } => div()
             .px(theme.space(8.0))
             .py(theme.space(3.0))
@@ -4553,6 +4885,85 @@ fn render_setting_row(
         }
     };
 
+    // Text size previews the selected size next to its options.
+    let control: AnyElement = match field {
+        SettingField::Choice {
+            key: "desktop.text_size",
+            value,
+            ..
+        } => {
+            let scale = InterfaceTextSize::ALL
+                .into_iter()
+                .find(|size| Some(size.id()) == value.as_deref())
+                .unwrap_or_default()
+                .scale();
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.space(12.0))
+                .child(
+                    div()
+                        .debug_selector(|| "settings_text_size_preview".to_string())
+                        .w(px(40.0))
+                        .flex()
+                        .justify_center()
+                        // Undo the applied scale so the sample shows the chosen one.
+                        .text_size(
+                            theme
+                                .font(MockupTypeScale::BASE_SIZE * scale / theme.text_size.scale()),
+                        )
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.mockup_text_bright)
+                        .child("Aa"),
+                )
+                .child(control)
+                .into_any_element()
+        }
+        _ => control,
+    };
+
+    // "Choose a model" folds into the Model ID row as a Browse button that
+    // opens the full model picker.
+    let control: AnyElement = if field.key() == "model.cloudModelId" {
+        let browse = settings_click_handler(
+            &on_action,
+            SettingsInteraction::Activate("desktop.action.models"),
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap(theme.space(6.0))
+            .child(control)
+            .child(
+                div()
+                    .id("settings_action_models")
+                    .debug_selector(|| "settings_action_models".to_string())
+                    .h(px(28.0))
+                    .px(theme.space(10.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .border_1()
+                    .border_color(theme.mockup_border_strong)
+                    .bg(theme.mockup_pill)
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text)
+                    .when(!busy, |this| {
+                        this.cursor_pointer()
+                            .hover(|s| s.bg(theme.mockup_pill_hover))
+                            .on_click(move |event, window, cx| {
+                                cx.stop_propagation();
+                                browse(event, window, cx)
+                            })
+                    })
+                    .child("Browse…"),
+            )
+            .into_any_element()
+    } else {
+        control
+    };
+
     let interaction = match field {
         SettingField::Action { key, .. } => SettingsInteraction::Activate(key),
         SettingField::Provider { .. } => SettingsInteraction::SelectRow(index),
@@ -4590,6 +5001,13 @@ fn render_setting_row(
             format!("{risk_class} · {description}")
         }
         SettingField::Skill { description, .. } => description.clone(),
+        SettingField::Choice {
+            key: "desktop.motion.follow_system",
+            value,
+            ..
+        } if value.as_deref() == Some("enabled") && crate::ui::motion::reduced_motion() => {
+            "The system is asking for reduced motion, so motion is off right now.".to_string()
+        }
         _ => descriptor.description.to_string(),
     };
 
@@ -4597,16 +5015,53 @@ fn render_setting_row(
     // card heading right above it; show only its description.
     let repeats_heading =
         first && !filtering && field.label() == setting_descriptor(field.key()).section.title();
-    let mut label_row = div().flex().items_center().gap(theme.space(6.0)).child(
+    // Per-agent defaults sit in a card named after the agent, so the row
+    // drops the "Codex — " prefix.
+    let display_label = match field.label().split_once(" — ") {
+        Some((_, rest)) if !filtering && field.key().starts_with("desktop.harness.") => {
+            choice_label(rest)
+        }
+        _ => field.label().to_string(),
+    };
+    let mut label_row = div().flex().items_center().gap(theme.space(6.0));
+    if let SettingField::Action { key, value, .. } = field {
+        if is_agent_backend_key(key) {
+            let active = agent_badge_is_active(value);
+            label_row = label_row.child(
+                div()
+                    .size(px(14.0))
+                    .mr(theme.space(4.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if active {
+                        theme.accent_blue
+                    } else {
+                        theme.mockup_border_strong
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(active, |this| {
+                        this.child(div().size(px(6.0)).rounded_full().bg(theme.accent_blue))
+                    }),
+            );
+        }
+    }
+    label_row = label_row.child(
         div()
             .text_size(theme.font(MockupTypeScale::BASE_SIZE))
-            .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
-            .text_color(if selected {
+            .when(focused, |this| this.font_weight(FontWeight::MEDIUM))
+            .text_color(if focused {
                 theme.mockup_text_bright
             } else {
                 theme.mockup_text
             })
-            .child(field.label().to_string()),
+            .child(highlighted_label(
+                display_label,
+                highlight.as_deref(),
+                theme,
+            )),
     );
     if dirty {
         label_row = label_row.child(
@@ -4617,9 +5072,38 @@ fn render_setting_row(
                 .bg(theme.accent_blue),
         );
     }
+    if resettable && !busy {
+        let reset = settings_click_handler(&on_action, SettingsInteraction::ResetSetting(index));
+        let reset_id = format!("settings_reset_{}", field.key());
+        let reset_debug = reset_id.clone();
+        label_row = label_row.child(
+            div()
+                .id(SharedString::from(reset_id))
+                .debug_selector(move || reset_debug.clone())
+                .size(px(18.0))
+                .rounded(px(crate::theme::RadiusTokens::SM))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.mockup_text_dim)
+                .hover(|s| {
+                    s.bg(theme.mockup_row_hover)
+                        .text_color(theme.mockup_text_bright)
+                })
+                .cursor_pointer()
+                .tooltip(crate::ui::pill::text_tooltip(
+                    "Reset to default".to_string(),
+                ))
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    reset(event, window, cx)
+                })
+                .child(crate::ui::icon_svg("retry", 12.0)),
+        );
+    }
 
-    let destructive = is_destructive_action(field.key());
-    let stacked = field.key() == "desktop.theme";
+    let stacked = field.key() == "desktop.theme"
+        || (field.key() == "desktop.info.storageBreakdown" && storage.is_some());
     let mut row = div()
         .id(SharedString::from(format!("settings_row_{index}")))
         .debug_selector(move || row_selector.clone())
@@ -4646,13 +5130,17 @@ fn render_setting_row(
                 .justify_between()
                 .gap(theme.space(16.0))
         })
-        .when(selected, |this| this.bg(theme.mockup_row_hover))
-        .when(!selected && !busy, |this| {
+        // The keyboard selection is a focus ring, drawn only after arrow-key
+        // navigation; pointer users just get hover.
+        .border_1()
+        .border_color(if focused {
+            theme.accent_blue
+        } else {
+            theme.transparent()
+        })
+        .when(!busy, |this| {
             this.hover(|this| this.bg(theme.mockup_row_hover))
         })
-        // Destructive maintenance is fenced off visually from ordinary
-        // settings with a rose tint.
-        .when(destructive && !selected, |this| this.bg(theme.rose_bg))
         .when(!busy, |this| {
             this.cursor_pointer()
                 .on_click(move |event, window, cx| handler(event, window, cx))
@@ -4670,8 +5158,14 @@ fn render_setting_row(
                 .child(
                     div()
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child(if filtering {
+                        .text_color(if row_error.is_some() {
+                            theme.rose_fg()
+                        } else {
+                            theme.mockup_text_dim
+                        })
+                        .child(if let Some(error) = row_error {
+                            error
+                        } else if filtering {
                             format!(
                                 "{} › {} · {}",
                                 descriptor.section.page().title(),

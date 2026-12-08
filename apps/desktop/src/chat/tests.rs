@@ -172,7 +172,7 @@ fn stored_preferences_apply_to_the_production_view(cx: &mut TestAppContext) {
     cx.update(init_app);
     let preferences = DesktopPreferences {
         sidebar_collapsed: true,
-        motion: motion::MotionPreference::Reduced,
+        motion: motion::MotionPreference::new(motion::MotionLevel::Off, true),
         theme: crate::theme::ThemePreset::Midnight,
         density: crate::theme::InterfaceDensity::Compact,
         team_id: "team-alpha".into(),
@@ -192,7 +192,10 @@ fn stored_preferences_apply_to_the_production_view(cx: &mut TestAppContext) {
         view.update(app, |view, _| {
             assert!(view.shell.sidebar_collapsed);
             assert!(view.preferences.sidebar_collapsed);
-            assert_eq!(view.preferences.motion, motion::MotionPreference::Reduced);
+            assert_eq!(
+                view.preferences.motion,
+                motion::MotionPreference::new(motion::MotionLevel::Off, true)
+            );
             assert_eq!(view.team_workspace.team_id, "team-alpha");
             assert_eq!(view.team_workspace.project_session_id, "project-alpha");
             assert!(view.persist_preferences);
