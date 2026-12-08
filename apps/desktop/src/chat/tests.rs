@@ -2465,14 +2465,13 @@ fn workbench_loads_files_and_starts_a_terminal(cx: &mut gpui::TestAppContext) {
         vc.run_until_parked();
         output = vc.update(|_window, app| {
             view.update(app, |chat, _cx| {
-                let screen = chat
+                let text = chat
                     .workbench
                     .terminal
                     .session
                     .as_ref()
-                    .map(|session| session.screen())
+                    .map(|session| session.text_lines().join("\n"))
                     .unwrap();
-                let text = screen.lock().unwrap().text_lines().join("\n");
                 text.contains("workbench-ok")
             })
         });
@@ -2485,7 +2484,7 @@ fn workbench_loads_files_and_starts_a_terminal(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn workbench_terminal_input_accumulates_and_submits(cx: &mut gpui::TestAppContext) {
+fn workbench_terminal_sends_keys_to_the_shell(cx: &mut gpui::TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -2526,24 +2525,45 @@ fn workbench_terminal_input_accumulates_and_submits(cx: &mut gpui::TestAppContex
     vc.update(|window, app| {
         view.update(app, |chat, cx| {
             chat.workbench_focus_handle.focus(window);
-            for key in ["l", "s"] {
-                let mut keystroke = Keystroke::parse(key).unwrap();
-                keystroke.key_char = Some(key.to_string());
+            // Keys go straight to the shell, which echoes them itself.
+            let keys = "echo keys-ok"
+                .chars()
+                .map(|c| match c {
+                    ' ' => ("space".to_string(), " ".to_string()),
+                    c => (c.to_string(), c.to_string()),
+                })
+                .chain([("enter".to_string(), "\r".to_string())]);
+            for (key, typed) in keys {
+                let mut keystroke = Keystroke::parse(&key).unwrap();
+                keystroke.key_char = Some(typed);
                 let event = KeyDownEvent {
                     keystroke,
                     is_held: false,
                 };
                 assert!(chat.handle_workbench_key(&event, window, cx));
             }
-            assert_eq!(chat.workbench.terminal.input, "ls");
-            let enter = KeyDownEvent {
-                keystroke: Keystroke::parse("enter").unwrap(),
-                is_held: false,
-            };
-            assert!(chat.handle_workbench_key(&enter, window, cx));
-            assert!(chat.workbench.terminal.input.is_empty());
         });
     });
+    let mut echoed = false;
+    for _ in 0..500 {
+        vc.run_until_parked();
+        echoed = vc.update(|_window, app| {
+            view.update(app, |chat, _cx| {
+                chat.workbench
+                    .terminal
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| {
+                        session.text_lines().iter().any(|line| line == "keys-ok")
+                    })
+            })
+        });
+        if echoed {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(echoed, "typed command should run in the shell");
 }
 
 #[gpui::test]

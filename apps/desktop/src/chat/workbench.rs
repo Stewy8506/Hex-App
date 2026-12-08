@@ -6,8 +6,6 @@ use crate::theme::{IconSizeTokens, RadiusTokens, SpaceTokens};
 use crate::ui::icon_svg;
 use crate::workbench::{WorkbenchInput, WorkbenchTab, MAX_VIEW_BYTES};
 
-/// Rows of parsed terminal output rendered at once.
-const TERMINAL_RENDER_LINES: usize = 400;
 /// Default width of the file tree inside the Files surface.
 const FILES_TREE_WIDTH: f32 = 220.0;
 /// Narrowest the tree may be dragged before the viewer takes over.
@@ -346,13 +344,7 @@ impl ChatView {
                         view.workbench.terminal.session = Some(spawned.session);
                         cx.spawn(async move |this, cx| {
                             while output.recv().await.is_some() {
-                                let alive = this.update(cx, |view, cx| {
-                                    let terminal = &view.workbench.terminal;
-                                    if terminal.pinned_to_bottom() {
-                                        terminal.scroll.scroll_to_bottom();
-                                    }
-                                    cx.notify();
-                                });
+                                let alive = this.update(cx, |_view, cx| cx.notify());
                                 if alive.is_err() {
                                     break;
                                 }
@@ -384,7 +376,9 @@ impl ChatView {
         let key = event.keystroke.key.as_str();
         let typed = event.keystroke.key_char.clone();
         let command = event.keystroke.modifiers.platform || event.keystroke.modifiers.alt;
-        if command && !self.workbench.editing_field() {
+        let terminal_keys = self.workbench.active_surface() == Some(WorkbenchTab::Terminal)
+            && !self.workbench.editing_field();
+        if command && !self.workbench.editing_field() && !terminal_keys {
             return false;
         }
         match self.workbench.active_surface() {
@@ -399,37 +393,30 @@ impl ChatView {
                 true
             }
             Some(WorkbenchTab::Terminal) => {
-                let Some(session) = self.workbench.terminal.session.as_mut() else {
+                // ⌘ shortcuts stay with the app; everything else is the
+                // program's, byte for byte.
+                if event.keystroke.modifiers.platform {
+                    return false;
+                }
+                let terminal = &mut self.workbench.terminal;
+                let Some(session) = terminal.session.as_mut() else {
                     return false;
                 };
-                let ctrl = event.keystroke.modifiers.control;
-                let sequence: Option<String> = match key {
-                    "enter" => {
-                        self.workbench.terminal.scroll.scroll_to_bottom();
-                        let line = std::mem::take(&mut self.workbench.terminal.input);
-                        Some(format!("{line}\n"))
-                    }
-                    "escape" => Some("\u{1b}".to_string()),
-                    "backspace" => {
-                        self.workbench.terminal.input.pop();
-                        None
-                    }
-                    "c" if ctrl => {
-                        self.workbench.terminal.input.clear();
-                        Some("\u{3}".to_string())
-                    }
-                    "l" if ctrl => Some("\u{c}".to_string()),
-                    _ => {
-                        if let Some(text) = &typed {
-                            self.workbench.terminal.input.push_str(text);
-                        }
-                        None
-                    }
+                let modifiers = &event.keystroke.modifiers;
+                let mods = crate::terminal::KeyMods {
+                    shift: modifiers.shift,
+                    ctrl: modifiers.control,
+                    alt: modifiers.alt,
                 };
-                if let Some(sequence) = sequence {
-                    if let Err(error) = session.write(&sequence) {
-                        self.workbench.terminal.error = Some(error);
-                    }
+                let app_cursor = session.modes().app_cursor;
+                let Some(bytes) =
+                    crate::terminal::encode_key(key, typed.as_deref(), mods, app_cursor)
+                else {
+                    return false;
+                };
+                session.clear_selection();
+                if let Err(error) = session.write_bytes(&bytes) {
+                    terminal.error = Some(error);
                 }
                 cx.notify();
                 true
@@ -465,9 +452,58 @@ impl ChatView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.workbench.editing_field()
-            && self.workbench_focus_handle.is_focused(window)
-            && self.handle_workbench_field_key(key, None, cx)
+        if !self.workbench_focus_handle.is_focused(window) {
+            return false;
+        }
+        if self.workbench.active_surface() == Some(WorkbenchTab::Terminal)
+            && !self.workbench.editing_field()
+        {
+            return self.workbench_terminal_action(key, cx);
+        }
+        self.workbench.editing_field() && self.handle_workbench_field_key(key, None, cx)
+    }
+
+    /// App shortcuts that reach the focused terminal as actions: Escape
+    /// belongs to the program, ⌘C/⌘V/⌘A work on the selection and clipboard.
+    fn workbench_terminal_action(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let terminal = &mut self.workbench.terminal;
+        if key == "escape" && terminal.confirm.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        let Some(session) = terminal.session.as_mut() else {
+            return false;
+        };
+        let result = match key {
+            "escape" => {
+                session.clear_selection();
+                session.write_bytes(b"\x1b")
+            }
+            "cmd-c" | "cmd-x" => {
+                if let Some(text) = session.selection_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                Ok(())
+            }
+            "cmd-v" => match cx.read_from_clipboard().and_then(|item| item.text()) {
+                Some(text) => {
+                    session.clear_selection();
+                    session.paste(&text)
+                }
+                None => Ok(()),
+            },
+            "cmd-a" => {
+                session.select_all();
+                Ok(())
+            }
+            // Undo/redo mean nothing to a shell; keep them from the chat.
+            _ => Ok(()),
+        };
+        if let Err(error) = result {
+            terminal.error = Some(error);
+        }
+        cx.notify();
+        true
     }
 
     /// Edits the address bar or the filter box. `key` names the key with
@@ -620,6 +656,23 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if tab == WorkbenchTab::Terminal && browser_index.is_none() {
+            let running = self
+                .workbench
+                .terminal
+                .session
+                .as_ref()
+                .and_then(|session| session.foreground_process());
+            if let Some(process) = running {
+                self.workbench.tab = WorkbenchTab::Terminal;
+                self.workbench.terminal.confirm = Some(crate::workbench::TerminalConfirm {
+                    action: crate::workbench::TerminalAction::Close,
+                    process,
+                });
+                cx.notify();
+                return;
+            }
+        }
         match browser_index {
             Some(index) => self.workbench.close_browser_tab(index),
             None => self.workbench.close_surface(tab),
@@ -2126,14 +2179,50 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let font_size = theme.font(MockupTypeScale::DIFF_SIZE);
+        let line_height = px(WORKBENCH_CODE_LINE_HEIGHT);
+        let mono = theme.font_mono()[0].clone();
+        let cell_width = {
+            let font_id = window.text_system().resolve_font(&gpui::font(mono.clone()));
+            window
+                .text_system()
+                .advance(font_id, font_size, 'm')
+                .map(|size| size.width)
+                .unwrap_or(px(7.5))
+        };
+
+        // Fit the PTY to the space the grid had last frame.
+        let terminal = &mut self.workbench.terminal;
+        let grid_bounds = terminal.grid_bounds.get();
+        if let Some(session) = terminal.session.as_mut() {
+            let width = f32::from(grid_bounds.size.width);
+            let height = f32::from(grid_bounds.size.height);
+            if width > 0.0 && height > 0.0 {
+                let cols = (width / f32::from(cell_width)).floor() as u16;
+                let rows = (height / WORKBENCH_CODE_LINE_HEIGHT).floor() as u16;
+                session.resize(rows, cols);
+            }
+        }
         let terminal = &self.workbench.terminal;
+        let exited = terminal
+            .session
+            .as_ref()
+            .is_some_and(crate::terminal::TerminalSession::exited);
         let (status, dot) = if terminal.error.is_some() {
             ("Stopped", theme.rose_fg())
+        } else if exited {
+            ("Exited", theme.mockup_text_dim)
         } else if terminal.session.is_some() {
             ("Ready", theme.sage_fg())
         } else {
             ("Starting…", theme.warning_amber())
         };
+        let title = terminal
+            .session
+            .as_ref()
+            .and_then(crate::terminal::TerminalSession::title)
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(shell_name);
         let cwd = tilde_path(&self.workspace);
         let header = div()
             .w_full()
@@ -2150,15 +2239,19 @@ impl ChatView {
             .child(icon_svg("terminal", IconSizeTokens::MD).text_color(theme.mockup_text_muted))
             .child(
                 div()
+                    .id("workbench_terminal_title")
+                    .debug_selector(|| "workbench_terminal_title".to_string())
                     .flex_none()
+                    .max_w(px(260.0))
+                    .truncate()
                     .text_color(theme.mockup_text)
-                    .child(shell_name()),
+                    .child(title),
             )
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(theme.font_mono()[0].clone())
+                    .font_family(mono.clone())
                     .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                     .text_color(theme.mockup_text_dim)
                     .child(cwd),
@@ -2182,7 +2275,9 @@ impl ChatView {
                 text_button(theme, "workbench_terminal_clear", "eraser", "Clear").on_click(
                     cx.listener(|this, _, _, cx| {
                         if let Some(session) = this.workbench.terminal.session.as_mut() {
-                            // Ctrl-L: the shell clears and redraws its prompt.
+                            // Ctrl-L: the shell clears and redraws its prompt;
+                            // the scrollback goes too.
+                            session.clear_history();
                             if let Err(error) = session.write("\u{c}") {
                                 this.workbench.terminal.error = Some(error);
                             }
@@ -2194,10 +2289,22 @@ impl ChatView {
             .child(
                 text_button(theme, "workbench_terminal_restart", "retry", "Restart").on_click(
                     cx.listener(|this, _, window, cx| {
-                        this.workbench.terminal = crate::workbench::TerminalPane::default();
-                        this.ensure_workbench_terminal(cx);
-                        this.workbench.input = WorkbenchInput::Terminal;
-                        this.workbench_focus_handle.focus(window);
+                        let running = this
+                            .workbench
+                            .terminal
+                            .session
+                            .as_ref()
+                            .and_then(|session| session.foreground_process());
+                        match running {
+                            Some(process) => {
+                                this.workbench.terminal.confirm =
+                                    Some(crate::workbench::TerminalConfirm {
+                                        action: crate::workbench::TerminalAction::Restart,
+                                        process,
+                                    });
+                            }
+                            None => this.restart_workbench_terminal(window, cx),
+                        }
                         cx.notify();
                     }),
                 ),
@@ -2205,78 +2312,196 @@ impl ChatView {
 
         let focused = self.workbench_focus_handle.is_focused(window)
             && self.workbench.input == WorkbenchInput::Terminal;
-        let mut lines: Vec<String> = match &terminal.session {
-            Some(session) => session
-                .screen()
-                .lock()
-                .map(|screen| {
-                    let all = screen.text_lines();
-                    let start = all.len().saturating_sub(TERMINAL_RENDER_LINES);
-                    all[start..].to_vec()
-                })
-                .unwrap_or_default(),
-            None if terminal.starting => vec!["Starting shell…".to_string()],
-            None => Vec::new(),
-        };
-        // Typing lands on the prompt: the last line the shell drew.
-        while lines.last().is_some_and(|line| line.trim().is_empty()) {
-            lines.pop();
-        }
-        let prompt = lines.pop().unwrap_or_default();
+        let snapshot = terminal
+            .session
+            .as_ref()
+            .map(crate::terminal::TerminalSession::snapshot);
+        let palette = TerminalPalette::new(theme);
 
-        let mut output = div()
+        // The cell grid: rows of absolutely placed runs so every column
+        // lines up whatever the font does with wide or missing glyphs.
+        let mut grid = div().size_full().relative().overflow_hidden();
+        let bounds_cell = terminal.grid_bounds.clone();
+        grid = grid.child(
+            canvas(
+                move |bounds, window, _| {
+                    if bounds_cell.get() != bounds {
+                        bounds_cell.set(bounds);
+                        // Re-render so the PTY takes the new size.
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
+        match &snapshot {
+            Some(snapshot) => {
+                for (row_index, runs) in snapshot.rows.iter().enumerate() {
+                    let top = line_height * row_index as f32;
+                    for run in runs {
+                        grid = grid.child(terminal_run(
+                            theme,
+                            &palette,
+                            run,
+                            top,
+                            cell_width,
+                            line_height,
+                        ));
+                    }
+                }
+                if let Some(cursor) = snapshot.cursor.filter(|_| snapshot.display_offset == 0) {
+                    grid = grid.child(terminal_cursor(
+                        theme,
+                        cursor,
+                        focused,
+                        cell_width,
+                        line_height,
+                    ));
+                }
+            }
+            None => {
+                let message = if terminal.starting {
+                    "Starting shell…"
+                } else {
+                    ""
+                };
+                grid = grid.child(div().text_color(theme.mockup_text_muted).child(message));
+            }
+        }
+        let scrolled_back = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.display_offset)
+            .unwrap_or(0);
+
+        let output = div()
             .id("workbench_terminal_output")
             .debug_selector(|| "workbench_terminal_output".to_string())
             .track_focus(&self.workbench_focus_handle)
             .flex_1()
             .min_h_0()
-            .overflow_scroll()
-            .track_scroll(&self.workbench.terminal.scroll)
+            .relative()
             .px(theme.space(SpaceTokens::XL))
             .py(theme.space(SpaceTokens::LG))
-            .flex()
-            .flex_col()
-            .font_family(theme.font_mono()[0].clone())
-            .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
-            .line_height(px(WORKBENCH_CODE_LINE_HEIGHT))
+            .font_family(mono)
+            .text_size(font_size)
+            .line_height(line_height)
             .text_color(theme.mockup_text)
             .cursor_text()
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.workbench.input = WorkbenchInput::Terminal;
-                this.workbench_focus_handle.focus(window);
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.workbench.input = WorkbenchInput::Terminal;
+                    this.workbench_focus_handle.focus(window);
+                    let terminal = &mut this.workbench.terminal;
+                    let origin = terminal.grid_bounds.get().origin;
+                    let (row, column, right) =
+                        terminal_cell_at(event.position - origin, cell_width, line_height);
+                    if let Some(session) = terminal.session.as_mut() {
+                        if event.modifiers.shift {
+                            session.update_selection(row, column, right);
+                        } else {
+                            let kind = match event.click_count {
+                                2 => crate::terminal::SelectKind::Word,
+                                n if n >= 3 => crate::terminal::SelectKind::Line,
+                                _ => crate::terminal::SelectKind::Simple,
+                            };
+                            session.start_selection(row, column, right, kind);
+                        }
+                        terminal.selecting = true;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let terminal = &mut this.workbench.terminal;
+                if !terminal.selecting || event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let origin = terminal.grid_bounds.get().origin;
+                let (row, column, right) =
+                    terminal_cell_at(event.position - origin, cell_width, line_height);
+                if let Some(session) = terminal.session.as_mut() {
+                    session.update_selection(row, column, right);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    let terminal = &mut this.workbench.terminal;
+                    terminal.selecting = false;
+                    if let Some(session) = terminal.session.as_mut() {
+                        // A plain click leaves an empty selection behind.
+                        if session.selection_text().is_none() {
+                            session.clear_selection();
+                        }
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+                let terminal = &mut this.workbench.terminal;
+                let Some(session) = terminal.session.as_mut() else {
+                    return;
+                };
+                let delta = f32::from(event.delta.pixel_delta(line_height).y);
+                terminal.scroll_remainder += delta;
+                let lines = (terminal.scroll_remainder / WORKBENCH_CODE_LINE_HEIGHT).trunc();
+                terminal.scroll_remainder -= lines * WORKBENCH_CODE_LINE_HEIGHT;
+                let lines = lines as i32;
+                if lines == 0 {
+                    return;
+                }
+                let modes = session.modes();
+                if modes.alt_screen && modes.alternate_scroll {
+                    // Full-screen programs (less, vim) scroll by arrow keys.
+                    let arrow = match (lines > 0, modes.app_cursor) {
+                        (true, true) => "\u{1b}OA",
+                        (true, false) => "\u{1b}[A",
+                        (false, true) => "\u{1b}OB",
+                        (false, false) => "\u{1b}[B",
+                    };
+                    let bytes = arrow.repeat(lines.unsigned_abs().min(50) as usize);
+                    if let Err(error) = session.write(&bytes) {
+                        terminal.error = Some(error);
+                    }
+                } else {
+                    session.scroll(lines);
+                }
+                cx.stop_propagation();
                 cx.notify();
-            }));
-        for line in lines {
-            output = output.child(
-                div()
-                    .w_full()
-                    .whitespace_nowrap()
-                    .child(if line.is_empty() {
-                        " ".to_string()
-                    } else {
-                        line
-                    }),
-            );
-        }
-        let input = self.workbench.terminal.input.clone();
-        output = output.child(
-            div()
-                .id("workbench_terminal_input")
-                .debug_selector(|| "workbench_terminal_input".to_string())
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .child(prompt)
-                .child(input)
-                .child(
+            }))
+            .child(grid)
+            .when(scrolled_back > 0, |output| {
+                output.child(
                     div()
-                        .flex_none()
-                        .w(px(7.0))
-                        .h(px(15.0))
-                        .bg(theme.accent_blue())
-                        .opacity(if focused { 0.85 } else { 0.25 }),
-                ),
-        );
+                        .id("workbench_terminal_jump")
+                        .debug_selector(|| "workbench_terminal_jump".to_string())
+                        .absolute()
+                        .bottom(theme.space(SpaceTokens::LG))
+                        .right(theme.space(SpaceTokens::XL))
+                        .px(theme.space(SpaceTokens::MD))
+                        .py(theme.space(SpaceTokens::XS))
+                        .rounded(px(RadiusTokens::CONTROL))
+                        .bg(theme.mockup_surface)
+                        .border_1()
+                        .border_color(theme.mockup_border)
+                        .font_family(theme.font_sans()[0].clone())
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_muted)
+                        .cursor_pointer()
+                        .child(format!("↓ {scrolled_back} lines below"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(session) = this.workbench.terminal.session.as_mut() {
+                                session.scroll_to_bottom();
+                            }
+                            cx.notify();
+                        })),
+                )
+            });
 
         div()
             .flex_1()
@@ -2285,10 +2510,95 @@ impl ChatView {
             .flex_col()
             .bg(theme.mockup_canvas)
             .child(header)
+            .when_some(terminal.confirm.clone(), |surface, confirm| {
+                surface.child(self.render_terminal_confirm(theme, confirm, cx))
+            })
             .when_some(terminal.error.clone(), |surface, error| {
                 surface.child(error_strip(theme, error))
             })
             .child(output)
+    }
+
+    /// "`cargo` is still running" bar shown before Restart or Close kills it.
+    fn render_terminal_confirm(
+        &self,
+        theme: &HermesTheme,
+        confirm: crate::workbench::TerminalConfirm,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let verb = match confirm.action {
+            crate::workbench::TerminalAction::Restart => "Restart",
+            crate::workbench::TerminalAction::Close => "Close",
+        };
+        div()
+            .id("workbench_terminal_confirm")
+            .debug_selector(|| "workbench_terminal_confirm".to_string())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space(SpaceTokens::MD))
+            .px(theme.space(SpaceTokens::XL))
+            .py(theme.space(SpaceTokens::SM))
+            .bg(Rgba {
+                a: 0.14,
+                ..theme.warning_amber()
+            })
+            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+            .text_color(theme.mockup_text)
+            .child(div().flex_1().min_w_0().truncate().child(format!(
+                "“{}” is still running. {verb} anyway?",
+                confirm.process
+            )))
+            .child(
+                text_button(
+                    theme,
+                    "workbench_terminal_confirm_cancel",
+                    "close",
+                    "Cancel",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.workbench.terminal.confirm = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                text_button(theme, "workbench_terminal_confirm_ok", "retry", verb).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        let confirm = this.workbench.terminal.confirm.take();
+                        match confirm.map(|confirm| confirm.action) {
+                            Some(crate::workbench::TerminalAction::Restart) => {
+                                this.restart_workbench_terminal(window, cx)
+                            }
+                            Some(crate::workbench::TerminalAction::Close) => {
+                                if let Some(session) = this.workbench.terminal.session.as_mut() {
+                                    session.kill();
+                                }
+                                this.workbench.terminal.session = None;
+                                this.close_workbench_surface(
+                                    WorkbenchTab::Terminal,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            None => {}
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+    }
+
+    fn restart_workbench_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let grid_bounds = self.workbench.terminal.grid_bounds.clone();
+        self.workbench.terminal = crate::workbench::TerminalPane {
+            grid_bounds,
+            ..Default::default()
+        };
+        self.ensure_workbench_terminal(cx);
+        self.workbench.input = WorkbenchInput::Terminal;
+        self.workbench_focus_handle.focus(window);
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -2899,6 +3209,143 @@ fn hint_line(theme: &HermesTheme, text: &'static str) -> Div {
         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
         .text_color(theme.mockup_text_dim)
         .child(text)
+}
+
+/// The 16 ANSI colors for the current theme, plus the xterm 256-color cube.
+struct TerminalPalette {
+    ansi: [Rgba; 16],
+    foreground: Rgba,
+    background: Rgba,
+}
+
+impl TerminalPalette {
+    fn new(theme: &HermesTheme) -> Self {
+        let canvas = theme.mockup_canvas;
+        let dark = canvas.r * 0.299 + canvas.g * 0.587 + canvas.b * 0.114 < 0.5;
+        let hex = |value: u32| gpui::rgb(value);
+        let ansi = if dark {
+            [
+                0x1d1f21, 0xe06c75, 0x98c379, 0xd7ba7d, 0x61afef, 0xc678dd, 0x56b6c2, 0xc8ccd4,
+                0x5c6370, 0xff7b86, 0xb5e890, 0xf0d58a, 0x7cc4ff, 0xdc9aef, 0x71d3df, 0xffffff,
+            ]
+        } else {
+            [
+                0x2e3436, 0xc0392b, 0x2e7d32, 0x9a6b00, 0x1f5fbf, 0x8e3fa8, 0x00838f, 0xb8bcc2,
+                0x6b7178, 0xe0443a, 0x3d9a41, 0xb88100, 0x2f74d8, 0xa452c0, 0x0f9aa6, 0x1d1f21,
+            ]
+        }
+        .map(hex);
+        Self {
+            ansi,
+            foreground: theme.mockup_text,
+            background: canvas,
+        }
+    }
+
+    fn resolve(&self, paint: crate::terminal::Paint) -> Rgba {
+        use crate::terminal::Paint;
+        match paint {
+            Paint::Foreground => self.foreground,
+            Paint::Background => self.background,
+            Paint::Rgb(r, g, b) => gpui::rgb(u32::from_be_bytes([0, r, g, b])),
+            Paint::Indexed(index @ 0..=15) => self.ansi[index as usize],
+            Paint::Indexed(index @ 16..=231) => {
+                let index = index - 16;
+                let level = |value: u8| if value == 0 { 0 } else { 55 + value * 40 };
+                let (r, g, b) = (level(index / 36), level(index / 6 % 6), level(index % 6));
+                gpui::rgb(u32::from_be_bytes([0, r, g, b]))
+            }
+            Paint::Indexed(index) => {
+                let gray = 8 + (index - 232) * 10;
+                gpui::rgb(u32::from_be_bytes([0, gray, gray, gray]))
+            }
+        }
+    }
+}
+
+/// One styled run of terminal cells, placed on the cell grid.
+fn terminal_run(
+    theme: &HermesTheme,
+    palette: &TerminalPalette,
+    run: &crate::terminal::Run,
+    top: Pixels,
+    cell_width: Pixels,
+    line_height: Pixels,
+) -> Div {
+    let mut fg = palette.resolve(run.fg);
+    if run.dim {
+        fg.a *= 0.6;
+    }
+    let bg = match run.bg {
+        crate::terminal::Paint::Background => None,
+        paint => Some(palette.resolve(paint)),
+    };
+    div()
+        .absolute()
+        .top(top)
+        .left(cell_width * run.column as f32)
+        .w(cell_width * run.width as f32)
+        .h(line_height)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_color(fg)
+        .when_some(bg, |run, bg| run.bg(bg))
+        .when(run.selected, |run| run.bg(theme.selection_tint()))
+        .when(run.bold, |run| run.font_weight(FontWeight::BOLD))
+        .when(run.italic, |run| run.italic())
+        .when(run.underline, |run| run.underline())
+        .when(run.strikeout, |run| run.line_through())
+        .child(run.text.clone())
+}
+
+fn terminal_cursor(
+    theme: &HermesTheme,
+    cursor: crate::terminal::CursorPos,
+    focused: bool,
+    cell_width: Pixels,
+    line_height: Pixels,
+) -> Div {
+    use crate::terminal::CursorKind;
+    let color = theme.accent_blue();
+    let base = div()
+        .absolute()
+        .top(line_height * cursor.row as f32)
+        .left(cell_width * cursor.column as f32);
+    if !focused || cursor.kind == CursorKind::HollowBlock {
+        return base
+            .w(cell_width)
+            .h(line_height)
+            .border_1()
+            .border_color(color);
+    }
+    match cursor.kind {
+        CursorKind::Beam => base.w(px(2.0)).h(line_height).bg(color),
+        CursorKind::Underline => base
+            .top(line_height * (cursor.row + 1) as f32 - px(2.0))
+            .w(cell_width)
+            .h(px(2.0))
+            .bg(color),
+        _ => base
+            .w(cell_width)
+            .h(line_height)
+            .bg(Rgba { a: 0.55, ..color }),
+    }
+}
+
+/// Cell under a point relative to the grid's origin, and whether it fell
+/// in the cell's right half (selection sides follow it).
+fn terminal_cell_at(
+    position: Point<Pixels>,
+    cell_width: Pixels,
+    line_height: Pixels,
+) -> (usize, usize, bool) {
+    let x = f32::from(position.x).max(0.0);
+    let y = f32::from(position.y).max(0.0);
+    let cell = f32::from(cell_width).max(1.0);
+    let column = (x / cell).floor();
+    let right = x - column * cell > cell / 2.0;
+    let row = (y / f32::from(line_height).max(1.0)).floor();
+    (row as usize, column as usize, right)
 }
 
 fn error_strip(theme: &HermesTheme, error: String) -> Div {

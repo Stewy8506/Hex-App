@@ -6394,7 +6394,7 @@ async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppCo
     click_debug_element(vc, "workbench_menu_terminal");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("workbench_tab_terminal").is_some());
-    assert!(vc.debug_bounds("workbench_terminal_input").is_some());
+    assert!(vc.debug_bounds("workbench_terminal_output").is_some());
 
     click_debug_element(vc, "workbench_maximize");
     finish_motion(vc, &view);

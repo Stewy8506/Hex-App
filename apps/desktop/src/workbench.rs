@@ -566,24 +566,34 @@ pub fn read_workspace_file(workspace: &Path, relative: &str) -> Result<OpenFile,
     })
 }
 
+/// What a confirm bar is asking before it kills a running program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalAction {
+    Restart,
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalConfirm {
+    pub action: TerminalAction,
+    /// The foreground program that would be killed.
+    pub process: String,
+}
+
 #[derive(Default)]
 pub struct TerminalPane {
     pub session: Option<TerminalSession>,
-    pub input: String,
     pub starting: bool,
     pub error: Option<String>,
-    /// Output scroll position; follows new output unless scrolled up.
-    pub scroll: gpui::ScrollHandle,
-}
-
-impl TerminalPane {
-    /// Within a couple of lines of the bottom, where new output should keep
-    /// the prompt in view. Scrolling up to read history unpins it.
-    pub fn pinned_to_bottom(&self) -> bool {
-        let max = f32::from(self.scroll.max_offset().height);
-        let scrolled = -f32::from(self.scroll.offset().y);
-        max <= 1.0 || scrolled >= max - 40.0
-    }
+    /// Screen bounds of the cell grid in the last frame; sizes the PTY and
+    /// maps mouse positions to cells.
+    pub grid_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Sub-line remainder of trackpad scrolling.
+    pub scroll_remainder: f32,
+    /// A mouse drag is extending the selection.
+    pub selecting: bool,
+    /// Restart/Close is waiting for the user because a program is running.
+    pub confirm: Option<TerminalConfirm>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
