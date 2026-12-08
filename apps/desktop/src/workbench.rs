@@ -90,6 +90,17 @@ pub struct OpenFile {
     pub lines: Vec<String>,
     pub truncated: bool,
     pub binary: bool,
+    /// What the file looked like on disk when read, to notice later edits.
+    pub stamp: Option<FileStamp>,
+}
+
+/// Modified time and size: enough to notice an edit on disk.
+pub type FileStamp = (std::time::SystemTime, u64);
+
+/// The file's current stamp, `None` when it is gone or unreadable.
+pub fn file_stamp(workspace: &Path, relative: &str) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(workspace.join(relative)).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
 }
 
 #[derive(Debug, Default)]
@@ -117,6 +128,8 @@ pub struct FilesPane {
     pub wrap: bool,
     /// Tree column width after a drag; `None` keeps the default.
     pub tree_width: Option<f32>,
+    /// Whether the disk refresh loop is running.
+    pub watching: bool,
 }
 
 impl FilesPane {
@@ -128,6 +141,49 @@ impl FilesPane {
         self.loading_dirs.remove(&dir);
         self.dirs.insert(dir, entries);
         self.error = None;
+    }
+
+    /// The root plus every expanded folder already listed: what the refresh
+    /// loop re-reads.
+    pub fn dirs_to_refresh(&self) -> Vec<String> {
+        let mut dirs: Vec<String> = std::iter::once(String::new())
+            .chain(self.expanded.iter().cloned())
+            .filter(|dir| self.dirs.contains_key(dir))
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    /// Applies fresh listings; folders that vanished are dropped. Returns
+    /// whether the tree changed (which also invalidates the filter index).
+    pub fn apply_refresh(
+        &mut self,
+        listings: Vec<(
+            String,
+            Result<Vec<crate::workspace_files::WorkspaceEntry>, String>,
+        )>,
+    ) -> bool {
+        let mut changed = false;
+        for (dir, listing) in listings {
+            match listing {
+                Ok(entries) => {
+                    if self.dirs.get(&dir) != Some(&entries) {
+                        self.dirs.insert(dir, entries);
+                        changed = true;
+                    }
+                }
+                Err(_) if !dir.is_empty() => {
+                    self.dirs.remove(&dir);
+                    self.expanded.remove(&dir);
+                    changed = true;
+                }
+                Err(_) => {}
+            }
+        }
+        if changed {
+            self.index = None;
+        }
+        changed
     }
 
     pub fn mark_dir_loading(&mut self, dir: &str) {
@@ -326,6 +382,7 @@ pub fn read_workspace_file(workspace: &Path, relative: &str) -> Result<OpenFile,
         lines,
         truncated,
         binary,
+        stamp: metadata.modified().ok().map(|time| (time, metadata.len())),
     })
 }
 
@@ -335,6 +392,18 @@ pub struct TerminalPane {
     pub input: String,
     pub starting: bool,
     pub error: Option<String>,
+    /// Output scroll position; follows new output unless scrolled up.
+    pub scroll: gpui::ScrollHandle,
+}
+
+impl TerminalPane {
+    /// Within a couple of lines of the bottom, where new output should keep
+    /// the prompt in view. Scrolling up to read history unpins it.
+    pub fn pinned_to_bottom(&self) -> bool {
+        let max = f32::from(self.scroll.max_offset().height);
+        let scrolled = -f32::from(self.scroll.offset().y);
+        max <= 1.0 || scrolled >= max - 40.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,6 +413,10 @@ pub struct BrowserTabState {
     pub history: Vec<String>,
     pub index: usize,
     pub loading: bool,
+    /// Load progress in percent while `loading`.
+    pub progress: u8,
+    /// Why the page failed to load; the error page replaces the web view.
+    pub load_error: Option<String>,
 }
 
 impl Default for BrowserTabState {
@@ -354,6 +427,8 @@ impl Default for BrowserTabState {
             history: Vec::new(),
             index: 0,
             loading: false,
+            progress: 0,
+            load_error: None,
         }
     }
 }
@@ -436,6 +511,9 @@ pub struct BrowserPane {
     pub load_generation: u64,
     /// Whether the host sync loop is running.
     pub syncing: bool,
+    /// Width of the window's right edge the native page covers (0 when
+    /// hidden), so toasts can sit beside it instead of underneath.
+    pub covered_right: Rc<Cell<f32>>,
     /// The web view's URL just before the app asked it to load another page,
     /// with the polls since. Until the view moves on, reports of this URL are
     /// stale and must not be recorded as a link click.
@@ -458,6 +536,7 @@ impl BrowserPane {
             visited: Vec::new(),
             load_generation: 0,
             syncing: false,
+            covered_right: Rc::new(Cell::new(0.0)),
             stale_url: None,
         }
     }
@@ -601,37 +680,75 @@ impl BrowserPane {
     /// redirects, in-page navigation and the view's own back/forward show up
     /// in the tab and the address bar. Returns whether anything changed.
     pub fn sync_from_host(&mut self, editing: bool) -> bool {
-        let (loading, title, url) = {
+        // Links that asked for a new window open as tabs, newest in front.
+        let new_tabs = self.host.borrow_mut().take_new_tab_urls();
+        let opened = !new_tabs.is_empty();
+        for url in new_tabs {
+            self.new_tab();
+            self.navigate(&url);
+        }
+        let (loading, title, url, progress, load_error) = {
             let host = self.host.borrow();
-            (host.is_loading(), host.page_title(), host.current_url())
+            (
+                host.is_loading(),
+                host.page_title(),
+                host.current_url(),
+                host.progress(),
+                host.load_error(),
+            )
         };
         let url = url.filter(|url| !url.is_empty() && url != "about:blank");
-        if let Some((stale, polls)) = self.stale_url.as_mut() {
-            *polls += 1;
-            let still_stale = url.as_ref().is_none_or(|url| url == stale);
-            if still_stale && *polls < STALE_URL_POLLS {
-                return false;
+        if load_error.is_none() {
+            if let Some((stale, polls)) = self.stale_url.as_mut() {
+                *polls += 1;
+                let still_stale = url.as_ref().is_none_or(|url| url == stale);
+                if still_stale && *polls < STALE_URL_POLLS {
+                    return opened;
+                }
             }
-            self.stale_url = None;
         }
+        self.stale_url = None;
         // A blank tab shows the new-tab page over whatever the view last held.
         let Some(tab) = self
             .tabs
             .get_mut(self.active)
             .filter(|tab| !tab.url.is_empty())
         else {
-            return false;
+            return opened;
         };
-        let before = (tab.url.clone(), tab.title.clone(), tab.loading);
-        if let Some(url) = url.filter(|url| *url != tab.url) {
-            tab.adopt_url(url);
+        let before = (
+            tab.url.clone(),
+            tab.title.clone(),
+            tab.loading,
+            tab.load_error.clone(),
+            tab.progress,
+        );
+        // A failed load leaves the view on the previous page; the tab keeps
+        // the address that failed so "Try again" retries it.
+        if load_error.is_none() {
+            if let Some(url) = url.filter(|url| *url != tab.url) {
+                tab.adopt_url(url);
+            }
+            if let Some(title) = title {
+                tab.title = title;
+            }
         }
-        if let Some(title) = title {
-            tab.title = title;
-        }
-        let finished = tab.loading && !loading;
-        tab.loading = loading;
-        let changed = before != (tab.url.clone(), tab.title.clone(), tab.loading);
+        let finished = tab.loading && !loading && load_error.is_none();
+        tab.loading = loading && load_error.is_none();
+        tab.progress = if tab.loading {
+            (progress.clamp(0.05, 1.0) * 100.0).round() as u8
+        } else {
+            0
+        };
+        tab.load_error = load_error;
+        let after = (
+            tab.url.clone(),
+            tab.title.clone(),
+            tab.loading,
+            tab.load_error.clone(),
+            tab.progress,
+        );
+        let changed = before != after;
         let (url, title) = (tab.url.clone(), tab.title.clone());
         if !editing && self.address != url {
             self.address = url.clone();
@@ -639,7 +756,7 @@ impl BrowserPane {
         if finished {
             self.remember_visit(&url, &title);
         }
-        changed || finished
+        opened || changed || finished
     }
 
     pub fn go_back(&mut self) {
@@ -664,12 +781,22 @@ impl BrowserPane {
         }
     }
 
+    /// Reloads the page; after a failed load the view still shows the
+    /// previous page, so the failed address is requested again instead.
     pub fn reload(&mut self) {
         self.load_generation += 1;
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.loading = true;
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tab.loading = true;
+        if tab.load_error.take().is_some() {
+            let url = tab.url.clone();
+            if let Err(error) = self.load_in_host(&url) {
+                self.error = Some(error);
+            }
+        } else {
+            self.host.borrow_mut().reload();
         }
-        self.host.borrow_mut().reload();
     }
 }
 
@@ -785,6 +912,7 @@ impl WorkbenchState {
     }
 
     pub fn hide_browser(&mut self) {
+        self.browser.covered_right.set(0.0);
         self.browser.host.borrow_mut().set_visible(false);
         self.browser.visible.set(false);
     }
@@ -1129,6 +1257,8 @@ mod tests {
     #[derive(Default)]
     struct FakeView {
         state: Rc<RefCell<(bool, Option<String>, Option<String>)>>,
+        /// Load error and new-window requests the page reports.
+        events: Rc<RefCell<(Option<String>, Vec<String>)>>,
     }
 
     impl BrowserHost for FakeView {
@@ -1159,6 +1289,12 @@ mod tests {
         }
         fn current_url(&self) -> Option<String> {
             self.state.borrow().2.clone()
+        }
+        fn load_error(&self) -> Option<String> {
+            self.events.borrow().0.clone()
+        }
+        fn take_new_tab_urls(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.events.borrow_mut().1)
         }
     }
 
@@ -1237,5 +1373,74 @@ mod tests {
         browser.new_tab();
         assert!(!browser.sync_from_host(false));
         assert!(browser.active_tab().unwrap().url.is_empty());
+    }
+
+    #[test]
+    fn failed_loads_keep_the_address_and_new_window_links_open_tabs() {
+        let view = FakeView::default();
+        let (state, events) = (view.state.clone(), view.events.clone());
+        let mut browser = BrowserPane::new();
+        browser.host = Rc::new(RefCell::new(Box::new(view)));
+        browser.new_tab();
+        *state.borrow_mut() = (false, Some("A".into()), Some("https://a.example/".into()));
+        browser.navigate("https://a.example/");
+        browser.sync_from_host(false);
+
+        // The view stays on the old page when the new one cannot load.
+        browser.navigate("http://localhost:9");
+        state.borrow_mut().0 = false;
+        events.borrow_mut().0 = Some("Could not connect to the server.".into());
+        assert!(browser.sync_from_host(false));
+        let tab = browser.active_tab().unwrap();
+        assert_eq!(tab.url, "http://localhost:9");
+        assert_eq!(tab.title, "A", "the old page's title is not taken");
+        assert!(!tab.loading);
+        assert!(tab.load_error.is_some());
+        browser.reload();
+        assert!(browser.active_tab().unwrap().load_error.is_none());
+
+        // target=_blank: a new tab opens and takes focus.
+        events.borrow_mut().0 = None;
+        events.borrow_mut().1.push("https://b.example/".into());
+        assert!(browser.sync_from_host(false));
+        assert_eq!(browser.tabs.len(), 2);
+        assert_eq!(browser.active, 1);
+        assert_eq!(browser.active_tab().unwrap().url, "https://b.example/");
+    }
+
+    #[test]
+    fn refresh_picks_up_new_files_and_drops_deleted_folders() {
+        use crate::workspace_files::WorkspaceEntry;
+        let entry = |path: &str, is_dir: bool| WorkspaceEntry {
+            path: path.to_string(),
+            name: path.rsplit('/').next().unwrap().to_string(),
+            is_dir,
+            ignored: false,
+        };
+        let mut files = FilesPane::default();
+        files.set_dir_entries(String::new(), vec![entry("src", true)]);
+        files.set_dir_entries("src".into(), vec![entry("src/a.rs", false)]);
+        files.set_dir_entries("old".into(), vec![]);
+        files.expanded.insert("src".into());
+        files.expanded.insert("old".into());
+        files.expanded.insert("never-listed".into());
+        files.index = Some(vec!["src/a.rs".into()]);
+        assert_eq!(files.dirs_to_refresh(), vec!["", "old", "src"]);
+
+        // Nothing changed on disk.
+        assert!(!files.apply_refresh(vec![("src".into(), Ok(vec![entry("src/a.rs", false)]))]));
+        assert!(files.index.is_some());
+
+        // A new file appeared and a folder vanished.
+        assert!(files.apply_refresh(vec![
+            (
+                "src".into(),
+                Ok(vec![entry("src/a.rs", false), entry("src/b.rs", false)])
+            ),
+            ("old".into(), Err("gone".into())),
+        ]));
+        assert_eq!(files.dirs["src"].len(), 2);
+        assert!(!files.dirs.contains_key("old") && !files.expanded.contains("old"));
+        assert!(files.index.is_none(), "the filter index is rebuilt");
     }
 }

@@ -30,6 +30,8 @@ const IGNORED_OPACITY: f32 = 0.6;
 const NEW_TAB_MAX_WIDTH: f32 = 440.0;
 /// How often a loading page is polled for title, URL and progress.
 const BROWSER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+/// How often the Files surface re-reads expanded folders and the open file.
+const FILES_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Poll rate once a page has settled; catches link clicks and in-page
 /// (pushState) navigation.
 const BROWSER_IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(400);
@@ -131,6 +133,96 @@ impl ChatView {
         if let Some(selected) = self.workbench.files.selected.clone() {
             self.expand_ancestors_for_path(&selected, cx);
         }
+        self.watch_workbench_files(cx);
+    }
+
+    /// While Files is on screen, re-reads the expanded folders and the open
+    /// file so edits made by the agent, a build or another editor show up.
+    fn watch_workbench_files(&mut self, cx: &mut Context<Self>) {
+        let files = &mut self.workbench.files;
+        if files.watching {
+            return;
+        }
+        files.watching = true;
+        let workspace_key = files.loaded_workspace.clone();
+        let workspace = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(FILES_REFRESH_INTERVAL).await;
+            let request = this
+                .update(cx, |view, _| {
+                    let on_screen = view.workbench.open
+                        && view.workbench.active_surface() == Some(WorkbenchTab::Files);
+                    let files = &mut view.workbench.files;
+                    if files.loaded_workspace != workspace_key {
+                        return None;
+                    }
+                    if !on_screen {
+                        files.watching = false;
+                        return None;
+                    }
+                    let open = files
+                        .open
+                        .as_ref()
+                        .map(|open| (open.path.clone(), open.stamp));
+                    Some((files.dirs_to_refresh(), open))
+                })
+                .ok()
+                .flatten();
+            let Some((dirs, open)) = request else {
+                break;
+            };
+            let workspace = workspace.clone();
+            let scanned = rt
+                .spawn_blocking(move || {
+                    let listings: Vec<_> = dirs
+                        .into_iter()
+                        .map(|dir| {
+                            let listing = crate::workspace_files::list_dir(&workspace, &dir);
+                            (dir, listing)
+                        })
+                        .collect();
+                    // Re-read the open file only when its stamp moved.
+                    let reread = open.and_then(|(path, stamp)| {
+                        let now = crate::workbench::file_stamp(&workspace, &path);
+                        (now != stamp).then(|| match now {
+                            Some(_) => crate::workbench::read_workspace_file(&workspace, &path),
+                            None => Err(format!("{path} was deleted or moved.")),
+                        })
+                    });
+                    (listings, reread)
+                })
+                .await;
+            let Ok((listings, reread)) = scanned else {
+                continue;
+            };
+            let alive = this.update(cx, |view, cx| {
+                let files = &mut view.workbench.files;
+                let mut changed = files.apply_refresh(listings);
+                match reread {
+                    Some(Ok(open)) => {
+                        files.open = Some(open);
+                        files.error = None;
+                        changed = true;
+                    }
+                    Some(Err(error)) => {
+                        if let Some(open) = files.open.as_mut() {
+                            open.stamp = None;
+                        }
+                        files.error = Some(error);
+                        changed = true;
+                    }
+                    None => {}
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
     }
 
     fn load_workbench_dir(&mut self, dir: String, cx: &mut Context<Self>) {
@@ -253,7 +345,14 @@ impl ChatView {
                         view.workbench.terminal.session = Some(spawned.session);
                         cx.spawn(async move |this, cx| {
                             while output.recv().await.is_some() {
-                                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                                let alive = this.update(cx, |view, cx| {
+                                    let terminal = &view.workbench.terminal;
+                                    if terminal.pinned_to_bottom() {
+                                        terminal.scroll.scroll_to_bottom();
+                                    }
+                                    cx.notify();
+                                });
+                                if alive.is_err() {
                                     break;
                                 }
                             }
@@ -304,6 +403,7 @@ impl ChatView {
                 let ctrl = event.keystroke.modifiers.control;
                 let sequence: Option<String> = match key {
                     "enter" => {
+                        self.workbench.terminal.scroll.scroll_to_bottom();
                         let line = std::mem::take(&mut self.workbench.terminal.input);
                         Some(format!("{line}\n"))
                     }
@@ -535,6 +635,26 @@ impl ChatView {
             cx.background_executor().timer(interval).await;
         })
         .detach();
+    }
+
+    /// Whether an overlay the native web view would paint over is up: menus,
+    /// modals (settings, palette, review…), context menus, the connection
+    /// popup, or a toast while the page fills the window.
+    fn browser_covered(&self) -> bool {
+        self.workbench.menu_open
+            || self.shell.active_modal.is_open()
+            || self.context_menu.is_some()
+            || self.connection_popup_mounted
+            || (self.toast_message.is_some() && self.workbench.covers_chat())
+    }
+
+    /// Toasts move left of a visible web page instead of hiding under it.
+    pub(super) fn toast_right_inset(&self) -> f32 {
+        if self.workbench.covers_chat() {
+            0.0
+        } else {
+            self.workbench.browser.covered_right.get()
+        }
     }
 
     fn navigate_workbench_browser(&mut self, address: &str, cx: &mut Context<Self>) {
@@ -1927,6 +2047,7 @@ impl ChatView {
             .flex_1()
             .min_h_0()
             .overflow_scroll()
+            .track_scroll(&self.workbench.terminal.scroll)
             .px(theme.space(SpaceTokens::XL))
             .py(theme.space(SpaceTokens::LG))
             .flex()
@@ -2192,7 +2313,7 @@ impl ChatView {
                         .left_0()
                         .bottom(px(-1.0))
                         .h(px(2.0))
-                        .w(relative(0.62))
+                        .w(relative(f32::from(tab.progress) / 100.0))
                         .rounded_r(px(RadiusTokens::INDICATOR))
                         .bg(theme.accent_blue()),
                 )
@@ -2200,8 +2321,10 @@ impl ChatView {
 
         let host_view = std::rc::Rc::clone(&self.workbench.browser.host);
         let visible_flag = std::rc::Rc::clone(&self.workbench.browser.visible);
-        // A native view paints above GPUI, so it hides while the menu is open.
-        let show_page = has_url && !self.workbench.menu_open;
+        let covered_right = std::rc::Rc::clone(&self.workbench.browser.covered_right);
+        // A native view paints above GPUI, so it steps aside for overlays.
+        let failed = tab.load_error.clone().filter(|_| has_url);
+        let show_page = has_url && failed.is_none() && !self.browser_covered();
         let placeholder = div()
             .debug_selector(|| "workbench_browser_content".to_string())
             .flex_1()
@@ -2216,13 +2339,15 @@ impl ChatView {
                     let _ = host.show(window);
                     host.set_bounds(bounds);
                     host.set_visible(show_page);
+                    let inset = f32::from(window.viewport_size().width - bounds.origin.x);
+                    covered_right.set(if show_page { inset } else { 0.0 });
                 }
                 visible_flag.set(true);
             })
-            .child(if has_url {
-                div().size_full()
-            } else {
-                self.render_new_tab_page(theme, cx)
+            .child(match (has_url, failed) {
+                (true, None) => div().size_full(),
+                (true, Some(error)) => self.render_load_error(theme, &tab.url, error, cx),
+                (false, _) => self.render_new_tab_page(theme, cx),
             });
 
         div()
@@ -2257,6 +2382,67 @@ impl ChatView {
                 surface.child(error_strip(theme, error))
             })
             .child(placeholder)
+    }
+
+    /// Shown in place of the page when it could not be loaded.
+    fn render_load_error(
+        &self,
+        theme: &HermesTheme,
+        url: &str,
+        error: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (host, _) = split_url(url);
+        let external_url = url.to_string();
+        div()
+            .debug_selector(|| "workbench_browser_load_error".to_string())
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(theme.space(SpaceTokens::MD))
+            .px(theme.space(SpaceTokens::SECTION))
+            .child(icon_svg("info", IconSizeTokens::LG).text_color(theme.mockup_text_dim))
+            .child(
+                div()
+                    .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                    .text_color(theme.mockup_text)
+                    .child(format!("Couldn't open {host}")),
+            )
+            .child(
+                div()
+                    .max_w(px(NEW_TAB_MAX_WIDTH))
+                    .text_center()
+                    .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                    .text_color(theme.mockup_text_muted)
+                    .child(error),
+            )
+            .child(
+                div()
+                    .mt(theme.space(SpaceTokens::SM))
+                    .flex()
+                    .gap(theme.space(SpaceTokens::MD))
+                    .child(
+                        text_button(theme, "workbench_browser_retry", "refresh", "Try again")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.workbench.browser.reload();
+                                this.watch_browser_load(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        text_button(
+                            theme,
+                            "workbench_browser_error_external",
+                            "external",
+                            "Open in browser",
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.open_url(&external_url);
+                        })),
+                    ),
+            )
     }
 
     /// New tabs list what was closed and what was visited this session.

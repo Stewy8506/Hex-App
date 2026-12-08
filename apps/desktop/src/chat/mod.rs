@@ -9177,7 +9177,7 @@ impl Render for ChatView {
                 .debug_selector(|| "toast_banner".to_string())
                 .absolute()
                 .bottom(px(20.0))
-                .right(px(20.0))
+                .right(px(20.0 + self.toast_right_inset()))
                 .max_w(px(440.0))
                 .px(px(12.0))
                 .py(px(8.0))
