@@ -259,6 +259,8 @@ mod macos {
         frame: Option<NSRect>,
         visible: bool,
         zoom: f64,
+        /// A load asked for before the window was known, by tab key.
+        pending: Option<(u64, String)>,
     }
 
     fn parent_view(window: &Window) -> Result<&'static NSView, String> {
@@ -307,6 +309,11 @@ mod macos {
                 }
                 webview.setHidden(!self.visible);
                 parent.addSubview(&webview);
+                if let Some((_, url)) = self.pending.take().filter(|(key, _)| *key == self.active) {
+                    if let Some(parsed) = NSURL::URLWithString(&NSString::from_str(&url)) {
+                        unsafe { webview.loadRequest(&NSURLRequest::requestWithURL(&parsed)) };
+                    }
+                }
                 self.pages.push(Page {
                     key: self.active,
                     webview,
@@ -390,6 +397,11 @@ mod macos {
             let text = NSString::from_str(url);
             let parsed = NSURL::URLWithString(&text)
                 .ok_or_else(|| format!("Invalid browser address: {url}"))?;
+            if self.parent.is_none() {
+                // Loads as soon as the browser is first shown.
+                self.pending = Some((self.active, url.to_string()));
+                return Ok(());
+            }
             let Some(page) = self.ensure_page() else {
                 return Err("The embedded browser is not ready.".to_string());
             };

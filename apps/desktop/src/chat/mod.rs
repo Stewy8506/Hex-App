@@ -1932,6 +1932,10 @@ impl ChatView {
         view.preload_notebooks_store(cx);
         view.refresh_cloud_status(cx);
         view.maybe_trigger_startup_connected_popup(cx);
+        if view.persist_preferences {
+            let saved = view.preferences.workbench.clone();
+            view.workbench.restore(&saved);
+        }
         cx.set_global(KeybindCaptureTarget(Some(cx.entity().downgrade())));
         view
     }

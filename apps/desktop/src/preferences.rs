@@ -66,6 +66,45 @@ pub struct HarnessDefaults {
     pub mode: Option<String>,
 }
 
+/// A browser tab of the workbench, reopened on the next launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedBrowserTab {
+    pub url: String,
+    pub title: String,
+    /// Page zoom in percent.
+    pub zoom: u16,
+}
+
+impl Default for SavedBrowserTab {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            title: String::new(),
+            zoom: 100,
+        }
+    }
+}
+
+/// Workbench layout kept across launches: its surfaces and browser tabs,
+/// maximized mode, and the Files tree's width and expanded folders.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWorkbench {
+    /// Surface shown last: `files`, `terminal` or `browser`.
+    pub surface: Option<String>,
+    pub files_open: bool,
+    pub terminal_open: bool,
+    pub maximized: bool,
+    pub browser_tabs: Vec<SavedBrowserTab>,
+    pub browser_active: usize,
+    pub tree_width: Option<u32>,
+    pub tree_hidden: bool,
+    pub wrap: bool,
+    /// Expanded folders, per workspace path.
+    pub expanded: BTreeMap<String, Vec<String>>,
+}
+
 /// Local user preferences persisted outside the HEX runtime config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,6 +194,8 @@ pub struct DesktopPreferences {
     pub open_tabs: Vec<SavedTab>,
     /// Index of the active tab within `open_tabs`.
     pub active_tab: usize,
+    /// Workbench surfaces, tabs and layout.
+    pub workbench: SavedWorkbench,
 }
 
 impl Default for DesktopPreferences {
@@ -198,6 +239,7 @@ impl Default for DesktopPreferences {
             window_bounds: None,
             open_tabs: Vec::new(),
             active_tab: 0,
+            workbench: SavedWorkbench::default(),
         }
     }
 }

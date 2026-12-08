@@ -119,12 +119,36 @@ impl ChatView {
         }
     }
 
+    /// Saves the workbench layout when it differs from what is on disk.
+    fn persist_workbench(&mut self) {
+        if !self.persist_preferences {
+            return;
+        }
+        let workspace = self.workspace.to_string_lossy().to_string();
+        let mut saved = self.preferences.workbench.clone();
+        self.workbench.save_into(&mut saved, &workspace);
+        if saved != self.preferences.workbench {
+            self.preferences.workbench = saved;
+            if let Err(error) = self.save_desktop_preferences() {
+                log::warn!("failed to save the workbench layout: {error}");
+            }
+        }
+    }
+
     fn ensure_workbench_files(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
         let key = workspace.to_string_lossy().to_string();
         if self.workbench.files.loaded_workspace.as_deref() != Some(key.as_str()) {
             self.workbench.files = crate::workbench::FilesPane::default();
+            let folders = self
+                .workbench
+                .files
+                .restore_layout(&self.preferences.workbench, &key);
             self.workbench.files.loaded_workspace = Some(key);
+            for folder in folders {
+                // A remembered folder that no longer lists is dropped quietly.
+                self.list_workbench_dir(folder, true, cx);
+            }
         }
         self.load_workbench_dir(String::new(), cx);
         // Ensure the selected file's parent dirs are expanded/loaded.
@@ -236,6 +260,10 @@ impl ChatView {
     }
 
     fn load_workbench_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.list_workbench_dir(dir, false, cx);
+    }
+
+    fn list_workbench_dir(&mut self, dir: String, quiet: bool, cx: &mut Context<Self>) {
         if self.workbench.files.dir_loaded(&dir) || self.workbench.files.is_dir_loading(&dir) {
             return;
         }
@@ -250,6 +278,10 @@ impl ChatView {
             this.update(cx, |view, cx| {
                 match result {
                     Ok(Ok(entries)) => view.workbench.files.set_dir_entries(dir, entries),
+                    Ok(Err(_)) if quiet => {
+                        view.workbench.files.loading_dirs.remove(&dir);
+                        view.workbench.files.expanded.remove(&dir);
+                    }
                     Ok(Err(error)) => {
                         view.workbench.files.loading_dirs.remove(&dir);
                         view.workbench.files.error = Some(error);
@@ -963,6 +995,73 @@ impl ChatView {
     // Surfaces: open, select, close
     // ------------------------------------------------------------------
 
+    /// The tab shortcuts (⌘1–3, ⌘T, ⌘⇧T, ⌘W) act on the workbench while it
+    /// has focus; elsewhere they keep acting on chat tabs.
+    pub(super) fn workbench_tab_shortcut(
+        &mut self,
+        shortcut: WorkbenchShortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.workbench.open || !self.workbench_focus_handle.is_focused(window) {
+            return false;
+        }
+        match shortcut {
+            WorkbenchShortcut::Surface(tab) => {
+                if tab == WorkbenchTab::Browser && !self.workbench.browser.tabs.is_empty() {
+                    let active = self.workbench.browser.active;
+                    self.select_workbench_surface(tab, Some(active), window, cx);
+                } else if self.workbench.active_surface() != Some(tab) {
+                    self.open_workbench_surface(tab, window, cx);
+                }
+                self.workbench_focus_handle.focus(window);
+            }
+            WorkbenchShortcut::NewTab => {
+                self.open_workbench_surface(WorkbenchTab::Browser, window, cx);
+            }
+            WorkbenchShortcut::ReopenTab => {
+                let closed = self.workbench.browser.closed_tabs.len();
+                if closed > 0 {
+                    self.workbench.browser.restore_closed_tab(closed - 1);
+                    self.workbench.open_tab(WorkbenchTab::Browser);
+                    self.ensure_workbench_surface(cx);
+                    self.sync_workbench_motion(window, cx);
+                    cx.notify();
+                }
+            }
+            WorkbenchShortcut::Close => match self.workbench.active_surface() {
+                Some(WorkbenchTab::Browser) => {
+                    let active = self.workbench.browser.active;
+                    self.close_workbench_surface(WorkbenchTab::Browser, Some(active), window, cx);
+                }
+                Some(tab) => self.close_workbench_surface(tab, None, window, cx),
+                // Nothing left to close: fold the panel away.
+                None => self.toggle_workbench(window, cx),
+            },
+        }
+        true
+    }
+
+    /// ⌘L: the browser's address bar, opening the browser if needed.
+    pub(super) fn focus_workbench_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench.browser.tabs.is_empty() {
+            self.open_workbench_surface(WorkbenchTab::Browser, window, cx);
+        } else {
+            let active = self.workbench.browser.active;
+            self.select_workbench_surface(WorkbenchTab::Browser, Some(active), window, cx);
+        }
+        let url = self
+            .workbench
+            .browser
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        self.workbench.browser.address = url;
+        self.workbench.begin_edit(WorkbenchInput::Address);
+        self.workbench_focus_handle.focus(window);
+        cx.notify();
+    }
+
     /// Opens a surface from the "+" menu or the launcher. Browser always
     /// starts a fresh tab.
     pub(super) fn open_workbench_surface(
@@ -1167,6 +1266,7 @@ impl ChatView {
             && !self.show_notebooks
             && !self.show_tasks
             && !self.show_tab_overview;
+        self.persist_workbench();
         if !workspace_view {
             self.workbench.hide_browser();
             return None;
@@ -4682,4 +4782,13 @@ mod view_tests {
         assert_eq!(language_label("LICENSE"), "Plain text");
         assert_eq!(extension_of(".gitignore"), "");
     }
+}
+
+/// A chat-tab shortcut the workbench answers while it has focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkbenchShortcut {
+    Surface(WorkbenchTab),
+    NewTab,
+    ReopenTab,
+    Close,
 }

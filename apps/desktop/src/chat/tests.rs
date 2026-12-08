@@ -5655,6 +5655,71 @@ fn workbench_files_tree_works_from_the_keyboard_and_menu(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn workbench_answers_tab_shortcuts_while_focused(cx: &mut gpui::TestAppContext) {
+    use crate::workbench::{WorkbenchInput, WorkbenchTab};
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.show_home = false;
+            chat.workbench.browser.host =
+                std::rc::Rc::new(std::cell::RefCell::new(Box::new(StandInBrowserHost)));
+            chat.open_workbench_surface(WorkbenchTab::Browser, window, cx);
+        });
+    });
+    vc.run_until_parked();
+    let chat_tabs = vc.update(|_window, app| view.read(app).tabs.len());
+
+    // ⌘T and ⌘W open and close browser tabs, not chat tabs.
+    vc.simulate_keystrokes("cmd-t");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.workbench.browser.tabs.len(), 2);
+        assert_eq!(chat.tabs.len(), chat_tabs);
+    });
+    vc.simulate_keystrokes("cmd-w");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.workbench.browser.tabs.len(), 1);
+        assert_eq!(chat.tabs.len(), chat_tabs);
+    });
+
+    // ⌘1 shows Files, ⌘3 goes back to the open browser tab.
+    vc.simulate_keystrokes("cmd-1");
+    vc.update(|_window, app| {
+        assert_eq!(view.read(app).workbench.tab, WorkbenchTab::Files);
+    });
+    vc.simulate_keystrokes("cmd-3");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.workbench.tab, WorkbenchTab::Browser);
+        assert_eq!(chat.workbench.browser.tabs.len(), 1);
+    });
+
+    // ⌘L edits the address from anywhere in the window.
+    vc.simulate_keystrokes("cmd-1 cmd-l");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.workbench.tab, WorkbenchTab::Browser);
+        assert_eq!(chat.workbench.input, WorkbenchInput::Address);
+    });
+}
+
+#[gpui::test]
 fn workbench_browser_find_and_zoom_take_their_keys(cx: &mut gpui::TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

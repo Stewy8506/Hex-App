@@ -719,6 +719,23 @@ impl FilesPane {
     }
 
     /// Returns true when the directory was just expanded and needs loading.
+    /// Applies the saved tree layout for `workspace`; returns the folders to
+    /// list again.
+    pub fn restore_layout(
+        &mut self,
+        saved: &crate::preferences::SavedWorkbench,
+        workspace: &str,
+    ) -> Vec<String> {
+        self.tree_width = saved
+            .tree_width
+            .map(|width| (width as f32).clamp(140.0, 520.0));
+        self.tree_hidden = saved.tree_hidden;
+        self.wrap = saved.wrap;
+        let folders = saved.expanded.get(workspace).cloned().unwrap_or_default();
+        self.expanded.extend(folders.iter().cloned());
+        folders
+    }
+
     pub fn toggle_directory(&mut self, path: &str) -> bool {
         if self.expanded.remove(path) {
             return false;
@@ -1153,6 +1170,36 @@ impl BrowserPane {
         }
     }
 
+    /// Reopens saved tabs; only the active one loads now, the rest when picked.
+    pub fn restore_tabs(&mut self, saved: &[crate::preferences::SavedBrowserTab], active: usize) {
+        for tab in saved.iter().filter(|tab| !tab.url.trim().is_empty()) {
+            let restored = BrowserTabState {
+                url: tab.url.clone(),
+                title: if tab.title.trim().is_empty() {
+                    tab.url.clone()
+                } else {
+                    tab.title.clone()
+                },
+                history: vec![tab.url.clone()],
+                index: 0,
+                id: self.issue_tab_id(),
+                zoom: if ZOOM_STEPS.contains(&tab.zoom) {
+                    tab.zoom
+                } else {
+                    100
+                },
+                ..BrowserTabState::default()
+            };
+            self.tabs.push(restored);
+        }
+        if self.tabs.is_empty() {
+            return;
+        }
+        self.active = active.min(self.tabs.len() - 1);
+        self.address = self.tabs[self.active].url.clone();
+        self.show_active();
+    }
+
     /// Records a finished page load for the new-tab page.
     pub fn remember_visit(&mut self, url: &str, title: &str) {
         if url.is_empty() {
@@ -1446,7 +1493,90 @@ impl Default for WorkbenchState {
     }
 }
 
+/// Folders remembered per workspace, and workspaces remembered.
+const MAX_SAVED_FOLDERS: usize = 200;
+const MAX_SAVED_WORKSPACES: usize = 24;
+
 impl WorkbenchState {
+    /// Writes what should survive a relaunch into `saved`. The Files layout
+    /// is only taken once the tree for `workspace` has loaded, so a session
+    /// that never opened Files keeps the saved one.
+    pub fn save_into(&self, saved: &mut crate::preferences::SavedWorkbench, workspace: &str) {
+        saved.surface = Some(
+            match self.tab {
+                WorkbenchTab::Files => "files",
+                WorkbenchTab::Terminal => "terminal",
+                WorkbenchTab::Browser | WorkbenchTab::Mobile => "browser",
+            }
+            .to_string(),
+        );
+        saved.files_open = self.files_open;
+        saved.terminal_open = self.terminal_open;
+        saved.maximized = self.maximized;
+        saved.browser_tabs = self
+            .browser
+            .tabs
+            .iter()
+            .filter(|tab| !tab.url.is_empty())
+            .map(|tab| crate::preferences::SavedBrowserTab {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                zoom: tab.zoom,
+            })
+            .collect();
+        let blanks_before = self
+            .browser
+            .tabs
+            .iter()
+            .take(self.browser.active)
+            .filter(|tab| tab.url.is_empty())
+            .count();
+        saved.browser_active = self
+            .browser
+            .active
+            .saturating_sub(blanks_before)
+            .min(saved.browser_tabs.len().saturating_sub(1));
+        if self.files.loaded_workspace.as_deref() == Some(workspace) {
+            saved.tree_width = self.files.tree_width.map(|width| width.round() as u32);
+            saved.tree_hidden = self.files.tree_hidden;
+            saved.wrap = self.files.wrap;
+            let mut expanded: Vec<String> = self.files.expanded.iter().cloned().collect();
+            expanded.sort();
+            expanded.truncate(MAX_SAVED_FOLDERS);
+            if expanded.is_empty() {
+                saved.expanded.remove(workspace);
+            } else {
+                saved.expanded.insert(workspace.to_string(), expanded);
+            }
+            while saved.expanded.len() > MAX_SAVED_WORKSPACES {
+                let Some(other) = saved
+                    .expanded
+                    .keys()
+                    .find(|key| key.as_str() != workspace)
+                    .cloned()
+                else {
+                    break;
+                };
+                saved.expanded.remove(&other);
+            }
+        }
+    }
+
+    /// Restores surfaces and browser tabs from a previous launch. Pages
+    /// load when the browser is shown; the panel itself starts closed.
+    pub fn restore(&mut self, saved: &crate::preferences::SavedWorkbench) {
+        self.files_open = saved.files_open;
+        self.terminal_open = saved.terminal_open;
+        self.maximized = saved.maximized;
+        self.tab = match saved.surface.as_deref() {
+            Some("terminal") => WorkbenchTab::Terminal,
+            Some("browser") => WorkbenchTab::Browser,
+            _ => WorkbenchTab::Files,
+        };
+        self.browser
+            .restore_tabs(&saved.browser_tabs, saved.browser_active);
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
     }
@@ -2051,6 +2181,65 @@ mod tests {
         let mut browser = BrowserPane::new();
         browser.host = Rc::new(RefCell::new(Box::new(pool)));
         (browser, log)
+    }
+
+    #[test]
+    fn the_layout_survives_a_relaunch() {
+        let mut state = WorkbenchState::default();
+        let (browser, _) = pooled_browser();
+        state.browser = browser;
+        state.files_open = true;
+        state.terminal_open = true;
+        state.maximized = true;
+        state.browser.new_tab();
+        state.browser.navigate("a.example");
+        state.browser.zoom(Some(true));
+        state.browser.new_tab(); // blank: not worth keeping
+        state.browser.new_tab();
+        state.browser.navigate("b.example");
+        state.tab = WorkbenchTab::Browser;
+
+        // Files never loaded here: the saved tree layout is left alone.
+        let mut saved = crate::preferences::SavedWorkbench {
+            tree_width: Some(300),
+            ..Default::default()
+        };
+        state.save_into(&mut saved, "/ws");
+        assert_eq!(saved.tree_width, Some(300));
+        assert_eq!(saved.browser_tabs.len(), 2);
+        assert_eq!(saved.browser_active, 1);
+        assert_eq!(saved.browser_tabs[0].zoom, 110);
+        assert_eq!(saved.surface.as_deref(), Some("browser"));
+
+        state.files.loaded_workspace = Some("/ws".into());
+        state.files.tree_width = Some(240.4);
+        state
+            .files
+            .expanded
+            .extend(["src".to_string(), "src/a".to_string()]);
+        state.save_into(&mut saved, "/ws");
+        assert_eq!(saved.tree_width, Some(240));
+        assert_eq!(saved.expanded["/ws"], vec!["src", "src/a"]);
+
+        // A fresh launch gets the same surfaces and tabs back, active
+        // page loaded, without the panel opening by itself.
+        let mut next = WorkbenchState::default();
+        let (browser, log) = pooled_browser();
+        next.browser = browser;
+        next.restore(&saved);
+        assert!(!next.open);
+        assert!(next.maximized && next.files_open && next.terminal_open);
+        assert_eq!(next.tab, WorkbenchTab::Browser);
+        assert_eq!(next.browser.tabs.len(), 2);
+        assert_eq!(next.browser.active, 1);
+        assert_eq!(next.browser.tabs[0].zoom, 110);
+        assert_eq!(log.borrow().loads.len(), 1, "only the active tab loads");
+
+        let folders = next.files.restore_layout(&saved, "/ws");
+        assert_eq!(folders, vec!["src", "src/a"]);
+        assert_eq!(next.files.tree_width, Some(240.0));
+        assert!(next.files.expanded.contains("src/a"));
+        assert!(next.files.restore_layout(&saved, "/other").is_empty());
     }
 
     #[test]

@@ -351,9 +351,12 @@ impl ChatView {
     pub(super) fn on_new_tab(
         &mut self,
         _: &shortcuts::NewTab,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_tab_shortcut(super::workbench::WorkbenchShortcut::NewTab, window, cx) {
+            return;
+        }
         self.open_new_tab(cx);
     }
 
@@ -378,36 +381,54 @@ impl ChatView {
     pub(super) fn on_reopen_closed_tab(
         &mut self,
         _: &shortcuts::ReopenClosedTab,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_tab_shortcut(super::workbench::WorkbenchShortcut::ReopenTab, window, cx) {
+            return;
+        }
         self.reopen_closed_tab(cx);
     }
 
     pub(super) fn on_select_tab_1(
         &mut self,
         _: &shortcuts::SelectTab1,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let surface =
+            super::workbench::WorkbenchShortcut::Surface(crate::workbench::WorkbenchTab::Files);
+        if self.workbench_tab_shortcut(surface, window, cx) {
+            return;
+        }
         self.select_tab_slot(0, cx);
     }
 
     pub(super) fn on_select_tab_2(
         &mut self,
         _: &shortcuts::SelectTab2,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let surface =
+            super::workbench::WorkbenchShortcut::Surface(crate::workbench::WorkbenchTab::Terminal);
+        if self.workbench_tab_shortcut(surface, window, cx) {
+            return;
+        }
         self.select_tab_slot(1, cx);
     }
 
     pub(super) fn on_select_tab_3(
         &mut self,
         _: &shortcuts::SelectTab3,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let surface =
+            super::workbench::WorkbenchShortcut::Surface(crate::workbench::WorkbenchTab::Browser);
+        if self.workbench_tab_shortcut(surface, window, cx) {
+            return;
+        }
         self.select_tab_slot(2, cx);
     }
 
@@ -471,6 +492,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_tab_shortcut(super::workbench::WorkbenchShortcut::Close, window, cx) {
+            return;
+        }
         if self.tabs.len() <= 1 {
             self.on_close_window(&CloseWindow, window, cx);
             return;
@@ -1474,6 +1498,19 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let keystroke = &event.keystroke;
+        if self.workbench.open
+            && keystroke.key == "l"
+            && keystroke.modifiers.platform
+            && !keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.control
+            && !self.shell.active_modal.is_open()
+        {
+            self.focus_workbench_address(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.workbench.open
             && self.workbench_focus_handle.is_focused(window)
             && self.handle_workbench_key(event, window, cx)
