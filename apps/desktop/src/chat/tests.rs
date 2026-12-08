@@ -5414,3 +5414,73 @@ fn workbench_builds_only_visible_rows_for_huge_folders_and_files(cx: &mut gpui::
         );
     });
 }
+
+#[gpui::test]
+fn workbench_address_bar_edits_like_a_text_field(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.show_home = false;
+            chat.open_workbench_surface(crate::workbench::WorkbenchTab::Browser, window, cx);
+            assert_eq!(
+                chat.workbench.input,
+                crate::workbench::WorkbenchInput::Address
+            );
+        });
+    });
+    vc.run_until_parked();
+    let field = |vc: &mut gpui::VisualTestContext| {
+        vc.update(|_window, app| view.read(app).workbench.field.clone())
+    };
+
+    vc.simulate_input("docs.rs");
+    assert_eq!(field(vc).text, "docs.rs");
+
+    // ⌘V reaches the field (not the chat composer) and replaces a selection.
+    vc.write_to_clipboard(gpui::ClipboardItem::new_string("localhost:3000\n".into()));
+    vc.simulate_keystrokes("cmd-a cmd-v");
+    assert_eq!(field(vc).text, "localhost:3000 ");
+    vc.simulate_keystrokes("backspace alt-left");
+    let state = field(vc);
+    assert_eq!(&state.text[state.cursor..], "3000");
+    vc.simulate_keystrokes("alt-shift-right cmd-c");
+    assert_eq!(
+        vc.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("3000")
+    );
+    vc.simulate_input("5173");
+    assert_eq!(field(vc).text, "localhost:5173");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.workbench.browser.address, "localhost:5173");
+        assert!(chat.composer_text().is_empty(), "the composer got nothing");
+    });
+
+    // Escape leaves the field and restores the page's address.
+    vc.simulate_keystrokes("escape");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(
+            chat.workbench.input,
+            crate::workbench::WorkbenchInput::Terminal
+        );
+        assert!(chat.workbench.browser.address.is_empty());
+    });
+}

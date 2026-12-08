@@ -792,6 +792,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_field_action("escape", window, cx) {
+            return;
+        }
         if self.shell.sidebar.search_open
             && !self.shell.active_modal.is_open()
             && self.sidebar_search_focus_handle.is_focused(window)
@@ -850,14 +853,20 @@ impl ChatView {
         self.cancel_turn(cx);
     }
 
-    pub(super) fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench_field_action("cmd-z", window, cx) {
+            return;
+        }
         if self.handle_modal_key("cmd-z", cx) || self.shell.active_modal.is_open() {
             return;
         }
         self.undo_composer(cx);
     }
 
-    pub(super) fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench_field_action("cmd-shift-z", window, cx) {
+            return;
+        }
         if self.handle_modal_key("cmd-shift-z", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -870,6 +879,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_field_action("cmd-c", window, cx) {
+            return;
+        }
         if self.handle_modal_key("cmd-c", cx) {
             return;
         }
@@ -938,6 +950,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_field_action("cmd-x", window, cx) {
+            return;
+        }
         if self.handle_modal_key("cmd-x", cx) || self.shell.active_modal.is_open() {
             return;
         }
@@ -990,6 +1005,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_field_action("cmd-v", window, cx) {
+            return;
+        }
         if self.handle_modal_key("cmd-v", cx) {
             return;
         }
@@ -1059,6 +1077,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workbench_field_action("cmd-a", window, cx) {
+            return;
+        }
         if self.handle_modal_key("cmd-a", cx) {
             return;
         }

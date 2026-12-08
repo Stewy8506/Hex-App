@@ -70,6 +70,152 @@ pub enum WorkbenchInput {
     Filter,
 }
 
+/// How far a cursor move or delete reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditUnit {
+    Char,
+    Word,
+    /// To the start or end of the field.
+    Line,
+}
+
+/// A single-line text field: text, a caret, and an optional selection
+/// anchor. Offsets are byte indices on grapheme boundaries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineEdit {
+    pub text: String,
+    pub cursor: usize,
+    pub anchor: Option<usize>,
+}
+
+impl LineEdit {
+    /// Replaces the text with the caret at the end, optionally all selected.
+    pub fn set(&mut self, text: &str, select_all: bool) {
+        self.text = text.to_string();
+        self.cursor = self.text.len();
+        self.anchor = select_all.then_some(0).filter(|_| !self.text.is_empty());
+    }
+
+    pub fn selection(&self) -> std::ops::Range<usize> {
+        match self.anchor {
+            Some(anchor) if anchor != self.cursor => {
+                anchor.min(self.cursor)..anchor.max(self.cursor)
+            }
+            _ => self.cursor..self.cursor,
+        }
+    }
+
+    pub fn selected_text(&self) -> &str {
+        &self.text[self.selection()]
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cursor = self.text.len();
+    }
+
+    /// Types or pastes over the selection; line breaks become spaces.
+    pub fn insert(&mut self, text: &str) {
+        let clean: String = text
+            .chars()
+            .map(|ch| {
+                if ch == '\n' || ch == '\r' || ch == '\t' {
+                    ' '
+                } else {
+                    ch
+                }
+            })
+            .filter(|ch| !ch.is_control())
+            .collect();
+        let range = self.selection();
+        self.text.replace_range(range.clone(), &clean);
+        self.cursor = range.start + clean.len();
+        self.anchor = None;
+    }
+
+    /// Moves the caret; with `select` the selection grows from where it was.
+    pub fn move_by(&mut self, unit: EditUnit, forward: bool, select: bool) {
+        let range = self.selection();
+        let target = if !select && !range.is_empty() && unit == EditUnit::Char {
+            // Arrow keys collapse a selection to its edge first.
+            if forward {
+                range.end
+            } else {
+                range.start
+            }
+        } else {
+            self.boundary(self.cursor, unit, forward)
+        };
+        if select {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = target;
+    }
+
+    /// Backspace (`forward == false`) or Delete; removes the selection when
+    /// there is one.
+    pub fn delete(&mut self, unit: EditUnit, forward: bool) {
+        let mut range = self.selection();
+        if range.is_empty() {
+            let other = self.boundary(self.cursor, unit, forward);
+            range = self.cursor.min(other)..self.cursor.max(other);
+        }
+        self.text.replace_range(range.clone(), "");
+        self.cursor = range.start;
+        self.anchor = None;
+    }
+
+    fn boundary(&self, from: usize, unit: EditUnit, forward: bool) -> usize {
+        use unicode_segmentation::UnicodeSegmentation;
+        match unit {
+            EditUnit::Line => {
+                if forward {
+                    self.text.len()
+                } else {
+                    0
+                }
+            }
+            EditUnit::Char => {
+                if forward {
+                    self.text[from..]
+                        .graphemes(true)
+                        .next()
+                        .map_or(from, |g| from + g.len())
+                } else {
+                    self.text[..from]
+                        .graphemes(true)
+                        .next_back()
+                        .map_or(from, |g| from - g.len())
+                }
+            }
+            EditUnit::Word => {
+                // Skip separators, then the word (letters, digits, `_`).
+                let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+                if forward {
+                    let rest = &self.text[from..];
+                    let start = rest.find(is_word).unwrap_or(rest.len());
+                    let end = rest[start..]
+                        .find(|ch: char| !is_word(ch))
+                        .map_or(rest.len(), |offset| start + offset);
+                    from + end
+                } else {
+                    let before = &self.text[..from];
+                    let end = before.rfind(is_word).map_or(0, |index| {
+                        index + before[index..].chars().next().map_or(1, char::len_utf8)
+                    });
+                    before[..end]
+                        .rfind(|ch: char| !is_word(ch))
+                        .map_or(0, |index| {
+                            index + before[index..].chars().next().map_or(1, char::len_utf8)
+                        })
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTreeRow {
     pub path: String,
@@ -873,6 +1019,8 @@ pub struct WorkbenchState {
     /// The "+" surface menu is showing.
     pub menu_open: bool,
     pub input: WorkbenchInput,
+    /// The address bar or filter box being edited (see `input`).
+    pub field: LineEdit,
     /// Live share of the window width after a resize; `None` until the
     /// divider is dragged, then it scales with the window.
     pub share: Option<f32>,
@@ -897,6 +1045,7 @@ impl Default for WorkbenchState {
             maximized: false,
             menu_open: false,
             input: WorkbenchInput::Terminal,
+            field: LineEdit::default(),
             share: None,
             reserved_left: 0.0,
             resize: None,
@@ -936,13 +1085,38 @@ impl WorkbenchState {
             .tabs
             .get(self.browser.active)
             .is_none_or(|tab| tab.url.is_empty());
-        self.input = match tab {
+        self.begin_edit(match tab {
             WorkbenchTab::Browser if blank_page => WorkbenchInput::Address,
             _ => WorkbenchInput::Terminal,
-        };
+        });
         if tab != WorkbenchTab::Browser {
             self.hide_browser();
         }
+    }
+
+    /// Puts the caret in the address bar (all selected, like a browser) or
+    /// at the end of the filter; `Terminal` leaves both fields.
+    pub fn begin_edit(&mut self, input: WorkbenchInput) {
+        self.input = input;
+        match input {
+            WorkbenchInput::Address => self.field.set(&self.browser.address, true),
+            WorkbenchInput::Filter => self.field.set(&self.files.filter, false),
+            WorkbenchInput::Terminal => {}
+        }
+    }
+
+    /// Copies the edited field back into what it edits.
+    pub fn commit_field(&mut self) {
+        match self.input {
+            WorkbenchInput::Address => self.browser.address = self.field.text.clone(),
+            WorkbenchInput::Filter => self.files.filter = self.field.text.clone(),
+            WorkbenchInput::Terminal => {}
+        }
+    }
+
+    /// Whether a text field (not the terminal) is taking keys.
+    pub fn editing_field(&self) -> bool {
+        self.open && matches!(self.input, WorkbenchInput::Address | WorkbenchInput::Filter)
     }
 
     /// A maximized, open workbench takes the chat card's place.
@@ -1513,5 +1687,52 @@ mod tests {
         assert_eq!(files.dirs["src"].len(), 2);
         assert!(!files.dirs.contains_key("old") && !files.expanded.contains("old"));
         assert!(files.index.is_none(), "the filter index is rebuilt");
+    }
+
+    #[test]
+    fn line_edit_moves_by_grapheme_word_and_line() {
+        let mut field = LineEdit::default();
+        field.set("hello wörld 👍🏽", false);
+        field.move_by(EditUnit::Char, false, false);
+        assert_eq!(
+            &field.text[field.cursor..],
+            "👍🏽",
+            "one grapheme, not one byte"
+        );
+        field.move_by(EditUnit::Word, false, false);
+        assert_eq!(&field.text[field.cursor..], "wörld 👍🏽");
+        field.move_by(EditUnit::Word, false, false);
+        assert_eq!(field.cursor, 0);
+        field.move_by(EditUnit::Word, true, true);
+        assert_eq!(field.selected_text(), "hello");
+        field.move_by(EditUnit::Line, true, true);
+        assert_eq!(field.selected_text(), field.text);
+        // An arrow collapses the selection to its edge.
+        field.move_by(EditUnit::Char, false, false);
+        assert_eq!((field.cursor, field.anchor), (0, None));
+    }
+
+    #[test]
+    fn line_edit_replaces_selections_and_cleans_pastes() {
+        let mut field = LineEdit::default();
+        field.set("https://old.example/path", true);
+        field.insert("localhost:\n3000\t/x");
+        assert_eq!(field.text, "localhost: 3000 /x");
+        assert_eq!(field.cursor, field.text.len());
+
+        field.delete(EditUnit::Word, false);
+        assert_eq!(field.text, "localhost: 3000 /");
+        field.delete(EditUnit::Word, false);
+        assert_eq!(field.text, "localhost: ");
+        field.move_by(EditUnit::Line, false, false);
+        field.delete(EditUnit::Char, true);
+        assert_eq!(field.text, "ocalhost: ");
+        field.delete(EditUnit::Line, true);
+        assert!(field.text.is_empty());
+
+        // Backspace at the start and delete at the end do nothing.
+        field.delete(EditUnit::Char, false);
+        field.delete(EditUnit::Char, true);
+        assert!(field.text.is_empty());
     }
 }

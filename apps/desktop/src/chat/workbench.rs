@@ -382,10 +382,11 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.platform || event.keystroke.modifiers.alt {
+        let typed = event.keystroke.key_char.clone();
+        let command = event.keystroke.modifiers.platform || event.keystroke.modifiers.alt;
+        if command && !self.workbench.editing_field() {
             return false;
         }
-        let typed = event.keystroke.key_char.clone();
         match self.workbench.active_surface() {
             None => {
                 let tab = match key {
@@ -433,72 +434,137 @@ impl ChatView {
                 cx.notify();
                 true
             }
-            Some(WorkbenchTab::Browser) => {
-                if self.workbench.input != WorkbenchInput::Address {
+            Some(WorkbenchTab::Browser | WorkbenchTab::Files) => {
+                if !self.workbench.editing_field() {
                     return false;
                 }
-                match key {
-                    "enter" => {
-                        let address = self.workbench.browser.address.clone();
-                        self.navigate_workbench_browser(&address, cx);
-                    }
-                    "escape" => {
-                        let browser = &mut self.workbench.browser;
-                        browser.address = browser
-                            .tabs
-                            .get(browser.active)
-                            .map(|tab| tab.url.clone())
-                            .unwrap_or_default();
-                        self.workbench.input = WorkbenchInput::Terminal;
-                    }
-                    "backspace" => {
-                        self.workbench.browser.address.pop();
-                    }
-                    _ => match &typed {
-                        Some(text) => self.workbench.browser.address.push_str(text),
-                        None => return false,
-                    },
+                let modifiers = &event.keystroke.modifiers;
+                let mut combo = String::new();
+                if modifiers.platform {
+                    combo.push_str("cmd-");
                 }
-                cx.notify();
-                true
-            }
-            Some(WorkbenchTab::Files) => {
-                if self.workbench.input != WorkbenchInput::Filter {
-                    return false;
+                if modifiers.alt {
+                    combo.push_str("alt-");
                 }
-                match key {
-                    "escape" => {
-                        self.workbench.files.filter.clear();
-                        self.workbench.input = WorkbenchInput::Terminal;
-                    }
-                    "enter" => {
-                        let first = self
-                            .workbench
-                            .files
-                            .filtered_rows()
-                            .into_iter()
-                            .find(|row| !row.is_dir);
-                        if let Some(row) = first {
-                            self.expand_ancestors_for_path(&row.path, cx);
-                            self.open_workbench_file(row.path, cx);
-                        }
-                    }
-                    "backspace" => {
-                        self.workbench.files.filter.pop();
-                    }
-                    _ => match &typed {
-                        Some(text) => {
-                            self.workbench.files.filter.push_str(text);
-                            self.ensure_workbench_index(cx);
-                        }
-                        None => return false,
-                    },
+                if modifiers.shift {
+                    combo.push_str("shift-");
                 }
-                cx.notify();
-                true
+                combo.push_str(key);
+                let typed = typed.filter(|_| !modifiers.platform && !modifiers.control);
+                self.handle_workbench_field_key(&combo, typed.as_deref(), cx)
             }
             Some(WorkbenchTab::Mobile) => false,
         }
+    }
+
+    /// Routes a global edit shortcut (copy, paste, select all, undo,
+    /// Escape) to the workbench field when it has focus.
+    pub(super) fn workbench_field_action(
+        &mut self,
+        key: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.workbench.editing_field()
+            && self.workbench_focus_handle.is_focused(window)
+            && self.handle_workbench_field_key(key, None, cx)
+    }
+
+    /// Edits the address bar or the filter box. `key` names the key with
+    /// its modifiers (`alt-shift-left`, `cmd-v`); `typed` is text to insert.
+    fn handle_workbench_field_key(
+        &mut self,
+        key: &str,
+        typed: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::workbench::EditUnit::{Char, Line, Word};
+        let address = self.workbench.input == WorkbenchInput::Address;
+        let field = &mut self.workbench.field;
+        match key {
+            "enter" => {
+                if address {
+                    let text = field.text.clone();
+                    self.navigate_workbench_browser(&text, cx);
+                } else {
+                    let first = self
+                        .workbench
+                        .files
+                        .filtered_rows()
+                        .into_iter()
+                        .find(|row| !row.is_dir);
+                    if let Some(row) = first {
+                        self.expand_ancestors_for_path(&row.path, cx);
+                        self.workbench.files.reveal = Some(row.path.clone());
+                        self.open_workbench_file(row.path, cx);
+                    }
+                }
+                cx.notify();
+                return true;
+            }
+            "escape" => {
+                if address {
+                    let browser = &mut self.workbench.browser;
+                    browser.address = browser
+                        .active_tab()
+                        .map(|tab| tab.url.clone())
+                        .unwrap_or_default();
+                    self.workbench.begin_edit(WorkbenchInput::Terminal);
+                } else if field.text.is_empty() {
+                    self.workbench.begin_edit(WorkbenchInput::Terminal);
+                } else {
+                    field.set("", false);
+                    self.workbench.commit_field();
+                }
+                cx.notify();
+                return true;
+            }
+            "cmd-c" | "cmd-x" => {
+                let selected = field.selected_text().to_string();
+                if !selected.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                    if key == "cmd-x" {
+                        field.delete(Char, false);
+                    }
+                }
+            }
+            "cmd-v" => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    field.insert(&text);
+                }
+            }
+            "cmd-a" => field.select_all(),
+            "backspace" | "shift-backspace" => field.delete(Char, false),
+            "alt-backspace" => field.delete(Word, false),
+            "cmd-backspace" => field.delete(Line, false),
+            "delete" => field.delete(Char, true),
+            "alt-delete" => field.delete(Word, true),
+            "left" | "right" => field.move_by(Char, key == "right", false),
+            "shift-left" | "shift-right" => field.move_by(Char, key.ends_with("right"), true),
+            "alt-left" | "alt-right" => field.move_by(Word, key.ends_with("right"), false),
+            "alt-shift-left" | "alt-shift-right" => {
+                field.move_by(Word, key.ends_with("right"), true)
+            }
+            "home" | "end" | "cmd-left" | "cmd-right" | "up" | "down" => {
+                let forward = matches!(key, "end" | "cmd-right" | "down");
+                field.move_by(Line, forward, false)
+            }
+            "shift-home" | "shift-end" | "cmd-shift-left" | "cmd-shift-right" => {
+                field.move_by(Line, key.ends_with("end") || key.ends_with("right"), true)
+            }
+            // No history in these fields; keep the keys from reaching the chat.
+            "cmd-z" | "cmd-shift-z" | "tab" | "shift-tab" => return true,
+            _ => match typed {
+                Some(text) if !text.is_empty() => field.insert(text),
+                _ => return false,
+            },
+        }
+        self.workbench.commit_field();
+        if !address {
+            self.ensure_workbench_index(cx);
+        }
+        cx.notify();
+        true
     }
 
     // ------------------------------------------------------------------
@@ -1386,12 +1452,18 @@ impl ChatView {
             .flex()
             .flex_col();
 
-        let filter_text = if files.filter.is_empty() && !filter_focused {
-            "Filter files".to_string()
-        } else if filter_focused {
-            format!("{}▌", files.filter)
+        let filter_text = if filter_focused {
+            field_text(theme, &self.workbench.field, "Filter files")
         } else {
-            files.filter.clone()
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(if files.filter.is_empty() {
+                    "Filter files".to_string()
+                } else {
+                    files.filter.clone()
+                })
         };
         tree = tree.child(
             div()
@@ -1429,7 +1501,9 @@ impl ChatView {
                         })
                         .cursor_text()
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.workbench.input = WorkbenchInput::Filter;
+                            if this.workbench.input != WorkbenchInput::Filter {
+                                this.workbench.begin_edit(WorkbenchInput::Filter);
+                            }
                             this.workbench_focus_handle.focus(window);
                             this.ensure_workbench_index(cx);
                             cx.notify();
@@ -1438,7 +1512,7 @@ impl ChatView {
                             icon_svg("search", IconSizeTokens::SM)
                                 .text_color(theme.mockup_text_dim),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(filter_text)),
+                        .child(filter_text),
                 )
                 .child(
                     wb_icon_button(theme, "workbench_tree_hide", "sidebar", false, true)
@@ -2248,20 +2322,20 @@ impl ChatView {
             "browser"
         };
 
-        let address_body = if editing || !has_url {
+        let address_body = if editing {
+            field_text(theme, &self.workbench.field, "Search or enter address")
+        } else if !has_url {
             let text = &self.workbench.browser.address;
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(if text.is_empty() && !editing {
+                .text_color(if text.is_empty() {
                     theme.mockup_text_dim
                 } else {
                     theme.mockup_text
                 })
-                .child(if editing {
-                    format!("{text}▌")
-                } else if text.is_empty() {
+                .child(if text.is_empty() {
                     "Search or enter address".to_string()
                 } else {
                     text.clone()
@@ -2380,16 +2454,16 @@ impl ChatView {
                     .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
                     .cursor_text()
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let url = this
-                            .workbench
-                            .browser
-                            .active_tab()
-                            .map(|tab| tab.url.clone())
-                            .unwrap_or_default();
                         if this.workbench.input != WorkbenchInput::Address {
+                            let url = this
+                                .workbench
+                                .browser
+                                .active_tab()
+                                .map(|tab| tab.url.clone())
+                                .unwrap_or_default();
                             this.workbench.browser.address = url;
+                            this.workbench.begin_edit(WorkbenchInput::Address);
                         }
-                        this.workbench.input = WorkbenchInput::Address;
                         this.workbench_focus_handle.focus(window);
                         cx.notify();
                     }))
@@ -2924,6 +2998,57 @@ fn language_label(name: &str) -> &'static str {
         "svg" | "html" | "xml" => "Markup",
         "css" => "CSS",
         _ => "Plain text",
+    }
+}
+
+/// A focused single-line field: the text with a caret, or the selection
+/// highlighted. Long text keeps the caret's end of the text in view.
+fn field_text(
+    theme: &HermesTheme,
+    field: &crate::workbench::LineEdit,
+    placeholder: &'static str,
+) -> Div {
+    let range = field.selection();
+    let caret = || {
+        div()
+            .flex_none()
+            .w(px(crate::theme::BorderTokens::EMPHASIS))
+            .h(px(WORKBENCH_CODE_LINE_HEIGHT - 4.0))
+            .bg(theme.accent_blue())
+    };
+    let piece = |text: &str| div().flex_none().child(text.to_string());
+    let row = div()
+        .debug_selector(|| "workbench_field_text".to_string())
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_x_hidden()
+        .whitespace_nowrap()
+        .text_color(theme.mockup_text)
+        // Past the middle, pin the end so the caret stays visible.
+        .when(field.cursor * 2 > field.text.len(), |row| row.justify_end());
+    if field.text.is_empty() {
+        return row.justify_start().child(caret()).child(
+            div()
+                .flex_none()
+                .text_color(theme.mockup_text_dim)
+                .child(placeholder),
+        );
+    }
+    let before = &field.text[..range.start];
+    let selected = &field.text[range.clone()];
+    let after = &field.text[range.end..];
+    if selected.is_empty() {
+        row.child(piece(before)).child(caret()).child(piece(after))
+    } else {
+        row.child(piece(before))
+            .child(
+                piece(selected)
+                    .bg(theme.selection_tint())
+                    .rounded(px(RadiusTokens::XS)),
+            )
+            .child(piece(after))
     }
 }
 
