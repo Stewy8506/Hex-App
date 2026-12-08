@@ -195,6 +195,7 @@ Delivered:
 - Revision-checked settings, provider credentials/endpoints, tool policy, and cloud account controls.
 - Teams, shared task queue, remote approvals, replication controls, and provider-key vault.
 - AN1–AN4 motion and reduced-motion support.
+- Workbench Files, Terminal, Browser, and Changes panes, alongside Notebooks, Extensions, and Cloud Tasks.
 
 Remaining or deferred:
 
@@ -202,7 +203,7 @@ Remaining or deferred:
 - Manual native visual QA and assistive-technology validation.
 - Screen-reader support across custom GPUI elements.
 - Multilingual / i18n resource bundles (all shipped copy is currently English-only).
-- Future Files, Terminal, and Browser panes (Notebooks, Extensions, and Cloud Tasks ship today).
+- The Mobile workbench pane, which is listed but disabled until the emulator backend lands.
 
 ## Repository Layout
 
