@@ -83,11 +83,12 @@ Badges showed raw codes (`R3`). They now read "High risk · R3" (R0–R1 Low,
 R2 Medium, R3 High, R4 Critical), in both the feed card and the approval
 modal.
 
-## Fix plan for open items (not started — awaiting go-ahead)
+## Fix plan for open items — implemented (see status per item)
 
 Sizes: S under 1 hour, M half a day. Ordered by priority.
 
 ### 1. Review button on pending approval cards — M, high
+- **Status:** Done: pending feed cards get a Review button that brings that approval to the front.
 - **Problem:** `ApprovalCard` in the feed (`ui/feed.rs`, `render_card`) says
   "Needs your decision" but has no control. If the approval modal is dismissed,
   the bell is the only way back.
@@ -99,6 +100,7 @@ Sizes: S under 1 hour, M half a day. Ordered by priority.
   Approved/Denied; add a test in `test_chat_flow.rs`.
 
 ### 2. Home "Continue" list — M, medium
+- **Status:** Partly done: full-title tooltips, expanded list capped at 10, "Search all N chats" link. **Not done:** keyboard navigation of rows. The app routes Tab and keys through its own handler with the composer owning focus, so row focus needs a design decision rather than a quick patch.
 - **Problem:** rows aren't keyboard reachable, truncated titles have no
   tooltip, and "+ N more" expands without limit
   (`chat/sessions.rs` ~L1298, `ui/home.rs`).
@@ -108,6 +110,7 @@ Sizes: S under 1 hour, M half a day. Ordered by priority.
 - **Check:** keyboard open; cap respected; toggle label tests in `home.rs`.
 
 ### 3. Sidebar row legibility — S, medium
+- **Status:** Done: row tooltip with the full title, star glyph on pinned chats.
 - **Problem:** truncated titles have no tooltip; pinned chats are marked only
   by font weight (`ui/sidebar.rs`, `render_session_row_inner`).
 - **Plan:** tooltip with the title on the row, and a small `star` glyph
@@ -115,6 +118,7 @@ Sizes: S under 1 hour, M half a day. Ordered by priority.
 - **Check:** row height unchanged; visual QA matrix still passes.
 
 ### 4. Approval summaries in mono font — S, low
+- **Status:** Done for the feed card; the approval modal already used mono.
 - **Problem:** commands in `ApprovalCard` and the approval modal use the sans
   face; tool cards use mono.
 - **Plan:** mono font for the summary block in `ui/feed.rs` and
@@ -122,6 +126,7 @@ Sizes: S under 1 hour, M half a day. Ordered by priority.
 - **Check:** long commands still wrap; text-size scaling intact.
 
 ### 5. Remaining hardcoded ⌘ glyphs in the workbench — S, low
+- **Status:** Done: zoom, find and Review-changes hints use the platform format.
 - **Problem:** `chat/workbench.rs` L1866 (`⇧⌘G`), L3721 (`⌘0`), L3737 (`⌘F`).
 - **Plan:** switch to `shortcuts::with_fixed_hint`. Only matters once the
   browser surface ships off macOS; safe to defer.

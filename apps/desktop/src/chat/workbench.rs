@@ -1790,7 +1790,7 @@ impl ChatView {
         let row = |id: &'static str,
                    icon: &'static str,
                    label: &'static str,
-                   key: &'static str,
+                   key: SharedString,
                    action: LauncherAction| {
             div()
                 .id(id)
@@ -1842,28 +1842,28 @@ impl ChatView {
                         "workbench_launch_files",
                         "folder",
                         "Files",
-                        "F",
+                        "F".into(),
                         LauncherAction::Open(WorkbenchTab::Files),
                     ))
                     .child(row(
                         "workbench_launch_terminal",
                         "terminal",
                         "Terminal",
-                        "T",
+                        "T".into(),
                         LauncherAction::Open(WorkbenchTab::Terminal),
                     ))
                     .child(row(
                         "workbench_launch_browser",
                         "browser",
                         "Browser",
-                        "B",
+                        "B".into(),
                         LauncherAction::Open(WorkbenchTab::Browser),
                     ))
                     .child(row(
                         "workbench_launch_review",
                         "git-branch",
                         "Review changes",
-                        "⇧⌘G",
+                        crate::shortcuts::display_keystroke("secondary-shift-g").into(),
                         LauncherAction::Review,
                     ))
                     .child(
@@ -3718,7 +3718,9 @@ impl ChatView {
                         .text_color(theme.mockup_text_muted)
                         .cursor_pointer()
                         .hover(|pill| pill.text_color(theme.mockup_text))
-                        .tooltip(crate::ui::pill::text_tooltip("Reset zoom (⌘0)"))
+                        .tooltip(crate::ui::pill::text_tooltip(
+                            crate::shortcuts::with_fixed_hint("Reset zoom", "secondary-0"),
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.workbench.browser.zoom(None);
                             cx.notify();
@@ -3734,7 +3736,9 @@ impl ChatView {
                     self.workbench.browser.find.is_some(),
                     has_url,
                 )
-                .tooltip(crate::ui::pill::text_tooltip("Find in page (⌘F)"))
+                .tooltip(crate::ui::pill::text_tooltip(
+                    crate::shortcuts::with_fixed_hint("Find in page", "secondary-f"),
+                ))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if this.workbench.browser.find.is_some() {
                         this.workbench.browser.close_find();
@@ -4288,7 +4292,8 @@ fn text_button(
         .child(label)
 }
 
-fn kbd(theme: &HermesTheme, key: &'static str) -> Div {
+fn kbd(theme: &HermesTheme, key: impl Into<SharedString>) -> Div {
+    let key: SharedString = key.into();
     div()
         .flex_none()
         .px(theme.space(SpaceTokens::SM))

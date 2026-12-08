@@ -328,7 +328,7 @@ impl ApprovalCard {
                     .min_w_0()
                     .max_h(px(140.0))
                     .scroll_y(&format!("approval_{}_summary_scroll", self.approval_id))
-                    .font_family(theme.font_sans()[0].clone())
+                    .font_family(theme.font_mono()[0].clone())
                     .text_size(theme.font(crate::ui::tool_card::TOOL_BODY_SIZE))
                     .line_height(px(crate::ui::tool_card::TOOL_BODY_LINE_HEIGHT))
                     .px(theme.space(16.0))
