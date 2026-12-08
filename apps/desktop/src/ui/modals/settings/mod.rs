@@ -3377,33 +3377,117 @@ impl SettingsModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         on_action: SettingsHandler,
+        close_focus_handle: Option<&gpui::FocusHandle>,
     ) -> Stateful<Div> {
         let filtering = !self.search_query.trim().is_empty();
         let active_group = self.active_group();
+        let close_handler = settings_click_handler(&on_action, SettingsInteraction::Close);
+        let mut back = div()
+            .id("settings_close_button")
+            .debug_selector(|| "settings_close_button".to_string())
+            .h(px(34.0))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(theme.space(8.0))
+            .px(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .text_size(theme.font(MockupTypeScale::BASE_SIZE))
+            .text_color(theme.mockup_text)
+            .hover(|s| {
+                s.bg(theme.mockup_row_hover)
+                    .text_color(theme.mockup_text_bright)
+            })
+            .cursor_pointer()
+            .on_click(move |event, window, cx| close_handler(event, window, cx))
+            .child(crate::ui::icon_svg("arrow-left", 14.0).text_color(theme.mockup_text_muted))
+            .child(div().flex_1().child("Back to chat"))
+            .child(
+                div()
+                    .px(theme.space(6.0))
+                    .py(theme.space(1.0))
+                    .rounded(px(crate::theme::RadiusTokens::SM))
+                    .bg(theme.mockup_pill)
+                    .border_1()
+                    .border_color(theme.mockup_border_strong)
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.mockup_text_muted)
+                    .child("esc"),
+            );
+        if let Some(handle) = close_focus_handle {
+            back = back.track_focus(handle);
+        }
+
+        let search_handler = settings_click_handler(&on_action, SettingsInteraction::FocusSearch);
+        let search = div()
+            .id("settings_search")
+            .debug_selector(|| "settings_search".to_string())
+            .w_full()
+            .h(px(34.0))
+            .flex()
+            .items_center()
+            .gap(theme.space(8.0))
+            .px(theme.space(10.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_canvas)
+            .border_1()
+            .border_color(if self.searching {
+                theme.accent_blue
+            } else {
+                theme.mockup_border_strong
+            })
+            .when(!self.busy, |this| {
+                this.cursor_pointer()
+                    .on_click(move |event, window, cx| search_handler(event, window, cx))
+            })
+            .child(crate::ui::icon_svg("search", 12.0).text_color(theme.mockup_text_dim))
+            .child(
+                crate::ui::modals::text_input::input_content(
+                    &self.search_query,
+                    self.search_cursor,
+                    self.search_anchor,
+                    &format!("Search {} settings", self.fields.len()),
+                    false,
+                    self.searching && !self.busy,
+                    theme,
+                )
+                .flex_1()
+                .min_w_0()
+                .text_size(theme.font(MockupTypeScale::BASE_SIZE)),
+            )
+            .child(
+                div()
+                    .px(theme.space(6.0))
+                    .py(theme.space(1.0))
+                    .rounded(px(crate::theme::RadiusTokens::SM))
+                    .bg(theme.mockup_pill)
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child("/"),
+            );
+
         let mut nav = div()
             .id("settings_navigation")
             .debug_selector(|| "settings_navigation".to_string())
-            .w(px(204.0))
-            .min_w(px(176.0))
+            .w(px(SETTINGS_NAV_WIDTH))
+            .flex_shrink()
+            .min_w(px(SETTINGS_NAV_MIN_WIDTH))
+            .h_full()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(theme.space(3.0))
-            .p(theme.space(12.0))
-            .bg(theme.mockup_sidebar)
-            .border_r_1()
-            .border_color(theme.mockup_border)
-            .child(
-                div()
-                    .px(theme.space(10.0))
-                    .pt(theme.space(4.0))
-                    .pb(theme.space(10.0))
-                    .text_size(theme.font(15.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.mockup_text_bright)
-                    .child("Settings"),
-            );
+            .gap(theme.space(2.0))
+            .pt(theme.space(6.0))
+            .pb(theme.space(12.0))
+            .pl(theme.space(8.0))
+            .pr(theme.space(10.0))
+            .child(back)
+            .child(div().h(theme.space(10.0)))
+            .child(search)
+            .child(div().h(theme.space(14.0)));
 
         for group in SettingsNavGroup::ALL {
             let selected = !filtering && active_group == group;
@@ -3417,13 +3501,13 @@ impl SettingsModal {
             let mut row = div()
                 .id(SharedString::from(selector))
                 .debug_selector(move || debug_selector.clone())
-                .h(px(34.0))
+                .h(px(36.0))
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(theme.space(8.0))
                 .px(theme.space(10.0))
-                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .rounded(px(crate::theme::RadiusTokens::ROW))
                 .when(selected, |this| this.bg(theme.mockup_seg_active))
                 .when(!selected && !self.busy, |this| {
                     this.hover(|this| this.bg(theme.mockup_row_hover))
@@ -3434,6 +3518,15 @@ impl SettingsModal {
                 })
                 .child(
                     div()
+                        .w(px(3.0))
+                        .h(px(16.0))
+                        .ml(theme.space(-6.0))
+                        .rounded(px(crate::theme::RadiusTokens::INDICATOR))
+                        .when(selected, |bar| bar.bg(theme.accent_blue)),
+                )
+                .child(
+                    div()
+                        .flex_1()
                         .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                         .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
                         .text_color(if selected {
@@ -3443,6 +3536,19 @@ impl SettingsModal {
                         })
                         .child(group.title()),
                 );
+            let group_count = self
+                .fields
+                .iter()
+                .filter(|field| setting_descriptor(field.key()).section.group() == group)
+                .count();
+            if group_count > 0 {
+                row = row.child(
+                    div()
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .child(group_count.to_string()),
+                );
+            }
             if group_dirty {
                 row = row.child(
                     div()
@@ -3473,23 +3579,22 @@ impl SettingsModal {
         let active_group = self.active_group();
         let card = div()
             .debug_selector(|| "settings_content".to_string())
-            .w(px(900.0))
-            .max_w_full()
-            .h(px(520.0))
-            .max_h(px(600.0))
+            .size_full()
             .flex()
             .flex_row()
-            .child(self.render_navigation(theme, motion, on_action.clone()));
+            .child(self.render_navigation(theme, motion, on_action.clone(), close_focus_handle));
 
         let mut content = div()
-            .flex_1()
-            .min_w_0()
+            .w_full()
+            .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
+            .h_full()
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(theme.space(12.0))
-            .px(theme.space(24.0))
-            .py(theme.space(18.0));
+            .gap(theme.space(16.0))
+            .px(theme.space(28.0))
+            .pt(theme.space(24.0))
+            .pb(theme.space(18.0));
 
         let visible_indices = self.visible_indices();
         let header_title = if filtering {
@@ -3506,56 +3611,30 @@ impl SettingsModal {
         } else {
             active_group.description().to_string()
         };
-        let close_handler = settings_click_handler(&on_action, SettingsInteraction::Close);
-
         content = content.child(
             div()
                 .flex()
-                .items_start()
-                .justify_between()
-                .gap(theme.space(12.0))
+                .flex_col()
+                .gap(theme.space(4.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(theme.space(2.0))
-                        .child(
-                            div()
-                                .text_size(theme.font(18.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.mockup_text_bright)
-                                .child(header_title),
-                        )
-                        .child(
-                            div()
-                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                .text_color(theme.mockup_text_dim)
-                                .child(header_subtitle),
-                        ),
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_dim)
+                        .child("Settings"),
                 )
-                .child({
-                    let mut close_btn = div()
-                        .id("settings_close_button")
-                        .debug_selector(|| "settings_close_button".to_string())
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(theme.font(16.0))
+                .child(
+                    div()
+                        .text_size(theme.font(26.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.mockup_text_bright)
+                        .child(header_title),
+                )
+                .child(
+                    div()
+                        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
                         .text_color(theme.mockup_text_muted)
-                        .hover(|s| {
-                            s.bg(theme.mockup_row_hover)
-                                .text_color(theme.mockup_text_bright)
-                        })
-                        .cursor_pointer()
-                        .on_click(move |event, window, cx| close_handler(event, window, cx));
-                    if let Some(handle) = close_focus_handle {
-                        close_btn = close_btn.track_focus(handle);
-                    }
-                    close_btn.child("×")
-                }),
+                        .child(header_subtitle),
+                ),
         );
 
         if !filtering && active_group.sections().len() > 1 {
@@ -3581,8 +3660,8 @@ impl SettingsModal {
                 let mut tab = div()
                     .id(SharedString::from(sec_id))
                     .debug_selector(move || sec_debug.clone())
-                    .px(theme.space(10.0))
-                    .py(theme.space(4.0))
+                    .px(theme.space(12.0))
+                    .py(theme.space(6.0))
                     .rounded(px(crate::theme::RadiusTokens::CONTROL))
                     .flex()
                     .items_center()
@@ -3615,57 +3694,8 @@ impl SettingsModal {
                 }
                 subtabs = subtabs.child(tab);
             }
-            content = content.child(subtabs);
+            content = content.child(div().flex().flex_row().child(subtabs));
         }
-
-        let search_handler = settings_click_handler(&on_action, SettingsInteraction::FocusSearch);
-        let search = div()
-            .id("settings_search")
-            .debug_selector(|| "settings_search".to_string())
-            .w_full()
-            .h(px(36.0))
-            .flex()
-            .items_center()
-            .gap(theme.space(10.0))
-            .px(theme.space(12.0))
-            .rounded(px(crate::theme::RadiusTokens::ROW))
-            .bg(theme.mockup_dock)
-            .border_1()
-            .border_color(if self.searching {
-                theme.accent_blue
-            } else {
-                theme.mockup_dock_border
-            })
-            .when(!self.busy, |this| {
-                this.cursor_pointer()
-                    .on_click(move |event, window, cx| search_handler(event, window, cx))
-            })
-            .child(
-                crate::ui::modals::text_input::input_content(
-                    &self.search_query,
-                    self.search_cursor,
-                    self.search_anchor,
-                    "Search settings…",
-                    false,
-                    self.searching && !self.busy,
-                    theme,
-                )
-                .flex_1()
-                .min_w_0()
-                .text_size(theme.font(MockupTypeScale::BASE_SIZE)),
-            )
-            .child(
-                div()
-                    .px(theme.space(6.0))
-                    .py(theme.space(1.0))
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .bg(theme.mockup_pill)
-                    .font_family(theme.font_sans()[0].clone())
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child("/"),
-            );
-        content = content.child(search);
 
         if self.load_failed {
             content = content.child(
@@ -4007,7 +4037,12 @@ impl SettingsModal {
                     .track_scroll(&self.scroll_handle)
                     .flex()
                     .flex_col()
-                    .pr(theme.space(4.0));
+                    .px(theme.space(8.0))
+                    .py(theme.space(4.0))
+                    .rounded(px(crate::theme::RadiusTokens::PANEL))
+                    .bg(theme.mockup_surface)
+                    .border_1()
+                    .border_color(theme.mockup_border);
 
                 let selected_provider = self.fields.iter().find_map(|field| match field {
                     SettingField::Text { key, value, .. } if *key == "model.cloudProvider" => {
@@ -4162,6 +4197,7 @@ impl SettingsModal {
                 .border_t_1()
                 .border_color(theme.mockup_border)
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(theme.space(12.0))
@@ -4178,8 +4214,161 @@ impl SettingsModal {
                 .child(actions),
         );
 
-        card.child(content)
+        card.child(
+            div()
+                .flex_1()
+                .min_w(px(SETTINGS_CONTENT_MIN_WIDTH))
+                .h_full()
+                .pr(theme.space(8.0))
+                .pb(theme.space(8.0))
+                .child(
+                    div()
+                        .debug_selector(|| "settings_page_card".to_string())
+                        .size_full()
+                        .rounded(px(crate::theme::RadiusTokens::CARD))
+                        .bg(theme.mockup_canvas)
+                        .border_1()
+                        .border_color(theme.mockup_border)
+                        .shadow(crate::theme::ElevationTokens::dock_shadow(theme))
+                        .flex()
+                        .justify_center()
+                        .overflow_hidden()
+                        .child(content),
+                ),
+        )
     }
+}
+
+/// Settings page navigation column width: the same as the chat sidebar, so the
+/// settings card lines up with the workspace card and the titlebar tabs.
+const SETTINGS_NAV_WIDTH: f32 = crate::ui::sidebar::SIDEBAR_WIDTH;
+/// Narrow windows shrink the navigation down to this before the content.
+const SETTINGS_NAV_MIN_WIDTH: f32 = 180.0;
+/// The content card never gets narrower than this.
+const SETTINGS_CONTENT_MIN_WIDTH: f32 = 280.0;
+/// Readable measure for the settings content column.
+const SETTINGS_CONTENT_MAX_WIDTH: f32 = 800.0;
+
+/// Maintenance actions that delete data; rendered as a fenced "danger" row.
+fn is_destructive_action(key: &str) -> bool {
+    matches!(
+        key,
+        "desktop.action.gcRun" | "desktop.action.cleanArtifacts"
+    )
+}
+
+/// Human label for a raw choice value (`extra_large` → `Extra large`).
+fn choice_label(value: &str) -> String {
+    let spaced = value.replace(['_', '-'], " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Theme picker: one card per preset with a miniature of its own palette
+/// (sidebar, canvas, raised bubble, accent) so the choice is visual.
+fn render_theme_cards(
+    index: usize,
+    current: Option<&str>,
+    busy: bool,
+    theme: &HermesTheme,
+    on_action: &SettingsHandler,
+) -> Div {
+    use crate::theme::{InterfaceDensity, ThemePreset};
+    let mut row = div().flex().flex_row().gap(theme.space(8.0));
+    for preset in ThemePreset::ALL {
+        let palette = HermesTheme::configured(preset, InterfaceDensity::Comfortable);
+        let selected = current == Some(preset.id());
+        let handler = settings_click_handler(
+            on_action,
+            SettingsInteraction::SetChoice(index, preset.id().to_string()),
+        );
+        let selector = format!("settings_theme_card_{}", preset.id());
+        let debug_sel = selector.clone();
+        let preview = div()
+            .w(px(108.0))
+            .h(px(52.0))
+            .rounded(px(crate::theme::RadiusTokens::CHIP))
+            .bg(palette.mockup_canvas)
+            .p(theme.space(5.0))
+            .flex()
+            .flex_row()
+            .gap(theme.space(5.0))
+            .child(
+                div()
+                    .w(px(30.0))
+                    .h_full()
+                    .rounded(px(crate::theme::RadiusTokens::XS))
+                    .bg(palette.mockup_sidebar),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .gap(theme.space(4.0))
+                    .child(
+                        div()
+                            .w(px(44.0))
+                            .h(px(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::MICRO))
+                            .bg(palette.mockup_surface_raised),
+                    )
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(6.0))
+                            .rounded(px(crate::theme::RadiusTokens::MICRO))
+                            .bg(palette.accent_blue),
+                    ),
+            );
+        let mut card = div()
+            .id(SharedString::from(selector))
+            .debug_selector(move || debug_sel.clone())
+            .p(theme.space(5.0))
+            .rounded(px(crate::theme::RadiusTokens::CARD))
+            .border_2()
+            .border_color(if selected {
+                theme.accent_blue
+            } else {
+                theme.mockup_border
+            })
+            .flex()
+            .flex_col()
+            .gap(theme.space(6.0))
+            .child(preview)
+            .child(
+                div()
+                    .px(theme.space(3.0))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .when(selected, |t| t.font_weight(FontWeight::MEDIUM))
+                    .text_color(if selected {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text_muted
+                    })
+                    .child(preset.label()),
+            );
+        if busy {
+            card = card.opacity(0.5);
+        } else {
+            card = card
+                .cursor_pointer()
+                .when(!selected, |c| {
+                    c.hover(|s| s.border_color(theme.mockup_border_strong))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    handler(event, window, cx);
+                });
+        }
+        row = row.child(card);
+    }
+    row
 }
 
 fn settings_click_handler(
@@ -4836,7 +5025,10 @@ fn render_setting_row(
             value,
             ..
         } => {
-            if is_toggle_choice(options) {
+            if *key == "desktop.theme" {
+                render_theme_cards(index, value.as_deref(), busy, theme, &on_action)
+                    .into_any_element()
+            } else if is_toggle_choice(options) {
                 let checked = value.as_deref() == Some("enabled");
                 let next_val = if checked { "disabled" } else { "enabled" }.to_string();
                 let handler = settings_click_handler(
@@ -4850,8 +5042,10 @@ fn render_setting_row(
                 && options.len() <= 4
                 && options.iter().map(|s| s.len()).sum::<usize>() <= 32
             {
-                let pairs: Vec<(String, String)> =
-                    options.iter().map(|o| (o.clone(), o.clone())).collect();
+                let pairs: Vec<(String, String)> = options
+                    .iter()
+                    .map(|o| (o.clone(), choice_label(o)))
+                    .collect();
                 render_segmented_pills(
                     &format!("settings_seg_{key}"),
                     &pairs,
@@ -5257,6 +5451,7 @@ fn render_setting_row(
         );
     }
 
+    let destructive = is_destructive_action(field.key());
     let mut row = div()
         .id(SharedString::from(format!("settings_row_{index}")))
         .debug_selector(move || row_selector.clone())
@@ -5276,12 +5471,22 @@ fn render_setting_row(
         .when(!selected && !busy, |this| {
             this.hover(|this| this.bg(theme.mockup_row_hover))
         })
+        .when(destructive, |this| {
+            // Destructive maintenance is fenced off visually from ordinary
+            // settings: rose tint and a rose hairline.
+            this.my(theme.space(4.0))
+                .bg(theme.rose_bg)
+                .border_1()
+                .border_color(gpui::Hsla::from(theme.rose_fg).opacity(0.3))
+                .rounded(px(crate::theme::RadiusTokens::ROW))
+        })
         .when(!busy, |this| {
             this.cursor_pointer()
                 .on_click(move |event, window, cx| handler(event, window, cx))
         })
         .child(
             div()
+                .debug_selector(move || format!("settings_row_label_{index}"))
                 .flex_1()
                 .min_w_0()
                 .flex()

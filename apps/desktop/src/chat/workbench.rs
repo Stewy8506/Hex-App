@@ -341,6 +341,7 @@ impl ChatView {
     pub(super) fn render_workbench_panel(
         &mut self,
         theme: &HermesTheme,
+        shell_bg: gpui::Hsla,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -502,11 +503,16 @@ impl ChatView {
                         .border_color(theme.mockup_border)
                         .shadow(crate::theme::ElevationTokens::dock_shadow(theme))
                         .bg(theme.mockup_surface)
+                        .relative()
                         .overflow_hidden()
                         .flex()
                         .flex_col()
                         .child(header)
-                        .child(content),
+                        .child(content)
+                        .children(super::tabs::rounded_corner_masks(
+                            RadiusTokens::PANEL,
+                            shell_bg,
+                        )),
                 ),
         )
     }

@@ -1,5 +1,8 @@
 use super::*;
 
+/// Width of the sidebar toggle + back + forward cluster (3 × 32px, 2px gaps).
+pub(super) const NAV_CLUSTER_WIDTH: f32 = 3.0 * 32.0 + 2.0 * 2.0;
+
 impl ChatView {
     pub(super) fn render_nav_cluster(
         &self,
@@ -125,10 +128,16 @@ impl ChatView {
 
     /// Window-level titlebar: navigation, session tabs, and chrome actions.
     /// It sits above the workspace cards, never inside them.
+    ///
+    /// `card_left` is the x of the workspace card's left edge: the tab strip
+    /// starts there so the active tab can merge into the card below it.
+    /// `shell_bg` is the titlebar fill the active tab's flared corners cut into.
     pub(super) fn render_app_titlebar(
         &self,
         theme: &HermesTheme,
         sidebar_progress: f32,
+        card_left: f32,
+        shell_bg: gpui::Hsla,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut bar = div()
@@ -156,6 +165,18 @@ impl ChatView {
                 .flex_none(),
         );
         bar = bar.child(self.render_nav_cluster(theme, "sidebar_toggle", sidebar_progress, cx));
+        // Push the tab strip right so it begins over the card, never over the
+        // sidebar: the active tab is drawn as the top of that card.
+        let nav_end = crate::ui::shell::TRAFFIC_LIGHT_GUTTER + NAV_CLUSTER_WIDTH;
+        let tab_lead = (card_left - nav_end).max(0.0);
+        if tab_lead > 0.0 {
+            bar = bar.child(
+                platform::titlebar_drag_region("app_titlebar_tab_lead")
+                    .w(px(tab_lead))
+                    .h_full()
+                    .flex_none(),
+            );
+        }
 
         const TITLEBAR_ACTION_ICON: f32 = 17.5;
         let new_tab_button = div()
@@ -342,7 +363,7 @@ impl ChatView {
             );
         }
 
-        bar.child(self.render_tab_strip(theme, "card_top_bar_drag", cx))
+        bar.child(self.render_tab_strip(theme, "card_top_bar_drag", shell_bg, cx))
             .child(new_tab_button)
             .child(tab_overview_button)
             .child(actions)

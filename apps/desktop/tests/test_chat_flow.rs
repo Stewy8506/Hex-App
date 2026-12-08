@@ -2841,7 +2841,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_search");
     vc.simulate_input("theme");
-    click_debug_element(vc, "settings_row_0");
+    click_debug_element(vc, "settings_row_label_0");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open");
@@ -2853,7 +2853,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             hex_desktop::ui::modals::SettingsSection::Appearance
         );
     });
-    click_debug_element(vc, "settings_row_0");
+    click_debug_element(vc, "settings_theme_card_midnight");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open");
@@ -2967,7 +2967,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
     click_debug_element(vc, "settings_group_general");
-    click_debug_element(vc, "settings_row_0");
+    click_debug_element(vc, "settings_theme_card_midnight");
     click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_action_models");
     snap(vc, &view, |view| {
@@ -3768,7 +3768,7 @@ fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut Te
     });
 
     click_debug_element(vc, "settings_group_general");
-    click_debug_element(vc, "settings_row_0");
+    click_debug_element(vc, "settings_theme_card_midnight");
     click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_row_3");
     *state.config_revision.lock().unwrap() = "sha256:external".to_string();
@@ -5399,13 +5399,15 @@ async fn test_tall_modal_stays_inside_viewport_and_scrolls(cx: &mut TestAppConte
     });
     finish_motion(vc, &view);
 
-    let card = vc.debug_bounds("modal_card_scroll").unwrap();
-    let content = vc.debug_bounds("settings_content").unwrap();
-    assert!(card.left() >= px(16.0));
-    assert!(card.top() >= px(16.0));
-    assert!(card.right() <= px(464.0));
-    assert!(card.bottom() <= px(344.0));
-    assert!(content.size.height > card.size.height);
+    // Settings is a full-window page under the titlebar: it never spills past
+    // the viewport, and a long list scrolls inside its card instead.
+    let page = vc.debug_bounds("settings_page").unwrap();
+    let list = vc.debug_bounds("settings_list").unwrap();
+    assert!(page.left() >= px(0.0));
+    assert!(page.right() <= px(480.0));
+    assert!(page.bottom() <= px(360.0));
+    assert!(list.bottom() <= page.bottom());
+    assert!(list.size.height < px(24.0 * 52.0));
     assert!(vc.debug_bounds("settings_save_row").is_some());
 }
 

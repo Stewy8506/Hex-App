@@ -853,6 +853,7 @@ impl ChatView {
         &self,
         theme: &HermesTheme,
         drag_selector: &'static str,
+        shell_bg: gpui::Hsla,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let progress =
@@ -885,9 +886,9 @@ impl ChatView {
             .min_w_0()
             .flex()
             .flex_row()
-            .items_center()
+            .items_end()
             .gap(px(2.0))
-            .pl(px(6.0))
+            .pl(px(TAB_FLARE + 2.0))
             .pr(px(4.0))
             .overflow_hidden()
             .opacity(progress)
@@ -1045,12 +1046,9 @@ impl ChatView {
             let mut tab_el = div()
                 .id(SharedString::from(format!("browser_tab_{idx}")))
                 .debug_selector(move || format!("browser_tab_{idx}"))
-                .flex_1()
-                .min_w(px(72.0))
-                .max_w(px(188.0))
-                .h(px(30.0))
-                .px(px(10.0))
-                .rounded(px(8.0))
+                .size_full()
+                .px(px(12.0))
+                .rounded_t(px(TAB_RADIUS))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1080,7 +1078,8 @@ impl ChatView {
                     this.reorder_tab(dragged.index, idx, cx);
                 }))
                 .when(is_active, |el| {
-                    el.bg(theme.mockup_pill)
+                    // Same fill as the workspace card: the tab is the card's top.
+                    el.bg(theme.mockup_canvas)
                         .text_color(theme.mockup_text_bright)
                 })
                 .when(!is_active, |el| {
@@ -1168,7 +1167,19 @@ impl ChatView {
                 );
             }
 
-            row = row.child(tab_el);
+            let mut slot = div()
+                .relative()
+                .flex_1()
+                .min_w(px(72.0))
+                .max_w(px(200.0))
+                .h(px(TAB_HEIGHT))
+                .child(tab_el);
+            if is_active {
+                slot = slot
+                    .child(tab_flare(theme.mockup_canvas, shell_bg, true))
+                    .child(tab_flare(theme.mockup_canvas, shell_bg, false));
+            }
+            row = row.child(slot);
         }
 
         if self.tabs.len() > 6 {
@@ -1203,4 +1214,90 @@ impl ChatView {
                 .min_w(px(28.0)),
         )
     }
+}
+
+/// Active-tab height; the titlebar is `HEADER_HEIGHT` tall and tabs sit on its
+/// bottom edge so the active one runs straight into the card below.
+const TAB_HEIGHT: f32 = 36.0;
+/// Top-corner radius of a tab.
+const TAB_RADIUS: f32 = 10.0;
+/// Size of the concave flare joining the active tab to the card's top edge.
+const TAB_FLARE: f32 = 10.0;
+
+/// One inverted corner at the active tab's foot: a `card`-filled square with a
+/// `shell`-filled quarter-round cut out, so the tab flares into the card the
+/// way browser tabs do.
+fn tab_flare(card: Rgba, shell: gpui::Hsla, left: bool) -> Div {
+    let notch = div().size_full().bg(shell);
+    let notch = if left {
+        notch.rounded_br(px(TAB_FLARE))
+    } else {
+        notch.rounded_bl(px(TAB_FLARE))
+    };
+    let piece = div()
+        .absolute()
+        .bottom_0()
+        .size(px(TAB_FLARE))
+        .bg(card)
+        .child(notch);
+    if left {
+        piece.left(px(-TAB_FLARE))
+    } else {
+        piece.right(px(-TAB_FLARE))
+    }
+}
+
+/// Masks the four corners of a rounded card so content can't poke past them.
+///
+/// GPUI clips `overflow_hidden` children to a *rectangle*, and paints a div's
+/// border after its children. A child with its own fill (a header bar, a
+/// full-bleed surface) therefore paints square corners over the card's rounded
+/// background, and the border arc then lands on top of that fill: the corners
+/// look notched. Add these as the card's last children (the card must be
+/// `relative`) to repaint `shell` outside each arc, after the content and
+/// before the border.
+pub(super) fn rounded_corner_masks(radius: f32, shell: gpui::Hsla) -> Vec<Div> {
+    if radius < 0.5 {
+        return Vec::new();
+    }
+    // A ring centred on the corner arc's centre: inner radius == `radius`, and
+    // wide enough (>= radius * (sqrt2 - 1)) to reach the box corner.
+    let ring = radius;
+    let size = 2.0 * (radius + ring);
+    [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .map(|(right, bottom)| {
+            let mut cutout = div()
+                .absolute()
+                .size(px(size))
+                .rounded(px(radius + ring))
+                .border(px(ring))
+                .border_color(shell);
+            cutout = if right {
+                cutout.right(px(-ring))
+            } else {
+                cutout.left(px(-ring))
+            };
+            cutout = if bottom {
+                cutout.bottom(px(-ring))
+            } else {
+                cutout.top(px(-ring))
+            };
+            let mut corner = div()
+                .absolute()
+                .size(px(radius))
+                .overflow_hidden()
+                .child(cutout);
+            corner = if right {
+                corner.right_0()
+            } else {
+                corner.left_0()
+            };
+            if bottom {
+                corner.bottom_0()
+            } else {
+                corner.top_0()
+            }
+        })
+        .collect()
 }

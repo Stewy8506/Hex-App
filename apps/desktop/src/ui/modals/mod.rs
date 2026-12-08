@@ -353,6 +353,43 @@ pub fn render_modal_container(
         )
 }
 
+/// Full-window page surface used by Settings: it fills everything under the
+/// titlebar on the shell background (no scrim, no floating card) and fades in
+/// with a small rise, so Settings reads as a destination rather than a dialog.
+pub fn render_page_container(
+    content: Div,
+    theme: &HermesTheme,
+    card_progress: f32,
+    scrim_progress: f32,
+    instance: u64,
+    interactive: bool,
+) -> Div {
+    let card_progress = card_progress.clamp(0.0, 1.0);
+    let scrim_progress = scrim_progress.clamp(0.0, 1.0);
+    let mut page = div()
+        .id(SharedString::from(format!("settings_page_{instance}")))
+        .debug_selector(|| "settings_page".to_string())
+        .size_full()
+        .bg(theme.mockup_sidebar)
+        .opacity(scrim_progress)
+        .pt(theme.space(MODAL_CARD_RISE * (1.0 - card_progress)));
+    // Only the open page swallows input. While it fades out after closing,
+    // clicks fall through to the workspace beneath, so reopening or acting on
+    // the sidebar is never eaten by a disappearing page.
+    if interactive {
+        page = page
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation());
+    }
+    div()
+        .absolute()
+        .top(px(crate::ui::shell::HEADER_HEIGHT))
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .child(page.child(content))
+}
+
 /// Popover geometry anchored right above `anchor_bounds` (typically `model_pill_button`).
 pub fn popover_geometry(
     viewport_size: Size<Pixels>,

@@ -206,35 +206,36 @@ impl ElevationTokens {
         ]
     }
 
-    /// Soft elevation for docked cards: symmetric horizontal and vertical
-    /// falloff so panel edges separate without a hard hairline.
+    /// Barely-there elevation for docked cards (the workspace card, the
+    /// workbench and the settings page).
+    ///
+    /// A docked card already separates from the shell by fill and a hairline,
+    /// so the shadow only adds a hint of lift: a tight contact shadow plus a
+    /// faint ambient falloff that sits *under* the card. Both layers use a
+    /// negative spread at least as large as the offset, so nothing bleeds
+    /// above the card's top edge into the titlebar, where the active tab
+    /// joins the card and any shadow would read as a halo around the tab.
     pub fn dock_shadow(theme: &HermesTheme) -> Vec<BoxShadow> {
-        let umbra = Rgba {
-            a: 0.18,
+        let contact = Rgba {
+            a: 0.12,
             ..theme.scrim_shadow()
         };
-        let penumbra = Rgba {
-            a: 0.09,
+        let ambient = Rgba {
+            a: 0.06,
             ..theme.scrim_shadow()
         };
         vec![
             BoxShadow {
-                color: umbra.into(),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(14.0),
-                spread_radius: px(2.0),
+                color: contact.into(),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(-1.0),
             },
             BoxShadow {
-                color: penumbra.into(),
-                offset: point(px(2.0), px(0.0)),
-                blur_radius: px(14.0),
-                spread_radius: px(2.0),
-            },
-            BoxShadow {
-                color: penumbra.into(),
-                offset: point(px(-2.0), px(0.0)),
-                blur_radius: px(14.0),
-                spread_radius: px(2.0),
+                color: ambient.into(),
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(-8.0),
             },
         ]
     }

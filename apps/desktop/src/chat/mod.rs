@@ -111,13 +111,13 @@ use crate::ui::modals::settings::{
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_close_confirm, render_modal_container,
-    render_popover_container, render_shortcuts_modal, render_top_popover_container,
-    top_left_popover_geometry, AccountModal, ActiveModal, BranchAction, BranchActionHandler,
-    BranchPickerModal, CloseConfirmHandler, CloseConfirmModal, CloseConfirmTarget,
-    CreateProjectAction, CreateProjectActionHandler, CreateProjectModal, ExtensionsHandler,
-    ExtensionsInteraction, ExtensionsModal, ModalMotion, ModelEntry, PaletteAction, ProjectAction,
-    ProjectActionHandler, ProjectPickerModal, ProjectPickerRow, ShortcutsCloseHandler,
-    ToolApprovalModal, PROJECT_PICKER_WIDTH,
+    render_page_container, render_popover_container, render_shortcuts_modal,
+    render_top_popover_container, top_left_popover_geometry, AccountModal, ActiveModal,
+    BranchAction, BranchActionHandler, BranchPickerModal, CloseConfirmHandler, CloseConfirmModal,
+    CloseConfirmTarget, CreateProjectAction, CreateProjectActionHandler, CreateProjectModal,
+    ExtensionsHandler, ExtensionsInteraction, ExtensionsModal, ModalMotion, ModelEntry,
+    PaletteAction, ProjectAction, ProjectActionHandler, ProjectPickerModal, ProjectPickerRow,
+    ShortcutsCloseHandler, ToolApprovalModal, PROJECT_PICKER_WIDTH,
 };
 use crate::ui::model_pill::{render_model_brand_icon, SendButton};
 use crate::ui::motion;
@@ -8854,13 +8854,30 @@ impl Render for ChatView {
         let card_inset = f32::from(theme.space(crate::theme::SpaceTokens::MD)) * card_presence;
         let card_radius = crate::theme::RadiusTokens::CARD * card_presence;
         let card_border_alpha = 0.055 * card_presence;
+        // While the tab strip shows an active tab, that tab is the card's top:
+        // the card butts against the titlebar with no top gap or top border.
+        let tab_merges_card = self.tabs.len() > 1
+            && !self.show_tab_overview
+            && !self.show_teams
+            && !self.show_notebooks
+            && !self.show_extensions
+            && !self.show_tasks;
+        let card_border = gpui::Hsla::from(theme.mockup_text).opacity(card_border_alpha);
         let mut main_surface = div()
             .debug_selector(|| "main_surface_card".to_string())
+            .relative()
             .size_full()
             .rounded(px(card_radius))
-            .when(card_presence > 0.01, |card| {
+            .when(card_presence > 0.01 && !tab_merges_card, |card| {
                 card.border_1()
-                    .border_color(gpui::Hsla::from(theme.mockup_text).opacity(card_border_alpha))
+                    .border_color(card_border)
+                    .shadow(crate::theme::ElevationTokens::dock_shadow(&theme))
+            })
+            .when(card_presence > 0.01 && tab_merges_card, |card| {
+                card.border_l_1()
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(card_border)
                     .shadow(crate::theme::ElevationTokens::dock_shadow(&theme))
             })
             .bg(theme.mockup_canvas)
@@ -8913,23 +8930,26 @@ impl Render for ChatView {
             right_resize_handle = handle;
         }
 
-        main_surface = main_surface.child(main_body);
+        main_surface = main_surface
+            .child(main_body)
+            .children(tabs::rounded_corner_masks(card_radius, shell_bg));
 
         let card_frame = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .min_h_0()
-            .pt(px(card_inset))
+            .pt(px(if tab_merges_card { 0.0 } else { card_inset }))
             .pr(px(card_inset))
             .pb(px(card_inset))
             .child(main_surface);
 
         workspace_row = workspace_row.child(card_frame);
-        workspace_row = workspace_row.children(self.render_workbench_panel(&theme, window, cx));
+        workspace_row =
+            workspace_row.children(self.render_workbench_panel(&theme, shell_bg, window, cx));
 
         root = root.child(
-            self.render_app_titlebar(&theme, drawer_visible, cx)
+            self.render_app_titlebar(&theme, drawer_visible, visible_sidebar, shell_bg, cx)
                 .bg(shell_bg),
         );
         root = root.child(workspace_row);
@@ -10521,6 +10541,19 @@ impl ChatView {
                     left_offset,
                     instance,
                     Some(on_dismiss),
+                ));
+            } else if matches!(active, ActiveModal::Settings(_)) {
+                let interactive = self
+                    .rendered_modal
+                    .as_ref()
+                    .is_some_and(|(open, _)| *open == instance);
+                stack = stack.child(render_page_container(
+                    content,
+                    theme,
+                    card_progress,
+                    scrim_progress,
+                    instance,
+                    interactive,
                 ));
             } else {
                 // Quick ask is a throwaway overlay: clicking the scrim dismisses
