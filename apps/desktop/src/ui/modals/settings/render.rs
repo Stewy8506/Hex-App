@@ -39,12 +39,11 @@ fn keycap(theme: &HermesTheme, label: &'static str) -> Div {
 /// Heading above a card: its title and a short note.
 fn card_heading(theme: &HermesTheme, title: &str, note: &str) -> Div {
     div()
-        .w_full()
         .flex()
         .items_baseline()
         .gap(theme.space(8.0))
         .px(theme.space(4.0))
-        .pb(theme.space(8.0))
+        .pb(theme.space(10.0))
         .child(
             div()
                 .text_size(theme.font(MockupTypeScale::BASE_SIZE))
@@ -72,11 +71,10 @@ fn standalone_card(theme: &HermesTheme, title: &str, note: &str, body: Div) -> D
         .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
         .flex()
         .flex_col()
-        .pb(theme.space(24.0))
+        .pb(theme.space(28.0))
         .child(card_heading(theme, title, note))
         .child(
             div()
-                .w_full()
                 .px(theme.space(16.0))
                 .py(theme.space(12.0))
                 .rounded(px(SETTINGS_CARD_RADIUS))
@@ -300,9 +298,9 @@ impl SettingsModal {
                 theme.mockup_text_muted,
             ))
         } else {
-            self.status
-                .as_ref()
-                .map(|status| (status.clone(), theme.mockup_text_dim))
+            // Routine confirmations ("saved", scan results) stay out of the
+            // header: the rows already show the new values.
+            None
         };
 
         let button = |id: &'static str, label: &'static str, enabled: bool| {
@@ -849,8 +847,14 @@ impl SettingsModal {
                     motion,
                     on_action.clone(),
                 );
+                let piece_selector = format!("settings_card_piece_{index}");
+                // Width comes from flex stretch, not `w_full`: a percentage
+                // under the column's `max_w` would resolve against the
+                // unclamped list width and spill past the card.
                 let piece = div()
-                    .w_full()
+                    .debug_selector(move || piece_selector.clone())
+                    .flex()
+                    .flex_col()
                     .bg(theme.mockup_surface)
                     .border_color(theme.mockup_border)
                     .border_l_1()
@@ -871,7 +875,7 @@ impl SettingsModal {
                             this.child(card_heading(theme, group.0, group.1))
                         })
                         .child(piece)
-                        .when(last, |this| this.pb(theme.space(24.0))),
+                        .when(last, |this| this.pb(theme.space(28.0))),
                 );
             }
 

@@ -4593,6 +4593,10 @@ fn render_setting_row(
         _ => descriptor.description.to_string(),
     };
 
+    // A card's lone headline setting (Theme under "Theme") would repeat the
+    // card heading right above it; show only its description.
+    let repeats_heading =
+        first && !filtering && field.label() == setting_descriptor(field.key()).section.title();
     let mut label_row = div().flex().items_center().gap(theme.space(6.0)).child(
         div()
             .text_size(theme.font(MockupTypeScale::BASE_SIZE))
@@ -4619,7 +4623,6 @@ fn render_setting_row(
     let mut row = div()
         .id(SharedString::from(format!("settings_row_{index}")))
         .debug_selector(move || row_selector.clone())
-        .w_full()
         .min_h(px(56.0))
         .py(theme.space(12.0))
         .px(theme.space(16.0))
@@ -4663,7 +4666,7 @@ fn render_setting_row(
                 .flex()
                 .flex_col()
                 .gap(theme.space(2.0))
-                .child(label_row)
+                .when(!repeats_heading, |this| this.child(label_row))
                 .child(
                     div()
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
@@ -4690,7 +4693,7 @@ fn render_setting_row(
         row = modal_press(row, "settings_selected_press", motion);
     }
 
-    let mut wrapper = div().w_full().flex().flex_col().child(row);
+    let mut wrapper = div().flex().flex_col().child(row);
     if dropdown_open && !dropdown_options.is_empty() {
         let current_val = match field {
             SettingField::Text { value, .. } => (!value.is_empty()).then_some(value.as_str()),

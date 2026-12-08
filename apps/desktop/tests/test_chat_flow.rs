@@ -6815,3 +6815,45 @@ async fn test_sidebar_chatgpt_switcher_bell_search_and_anchored_popover(cx: &mut
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| !v.shell.sidebar.search_open));
 }
+
+#[gpui::test]
+async fn test_settings_rows_stay_inside_their_cards(cx: &mut TestAppContext) {
+    let (_rt, view, vc) = launch_connected_chat(cx);
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    click_debug_element(vc, "sidebar_account_footer_settings");
+    finish_motion(vc, &view);
+    click_debug_element(vc, "settings_group_appearance");
+    let rows = snap(vc, &view, |view| {
+        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
+            panic!("settings should be open");
+        };
+        modal
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| {
+                ["desktop.theme", "desktop.density", "desktop.text_size"].contains(&field.key())
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    });
+    assert!(!rows.is_empty());
+    let list = vc.debug_bounds("settings_list").unwrap();
+    let midnight = vc.debug_bounds("settings_theme_card_midnight").unwrap();
+    for index in rows {
+        let piece_selector: &'static str =
+            Box::leak(format!("settings_card_piece_{index}").into_boxed_str());
+        let label_selector: &'static str =
+            Box::leak(format!("settings_row_label_{index}").into_boxed_str());
+        let piece = vc.debug_bounds(piece_selector).unwrap();
+        let label = vc.debug_bounds(label_selector).unwrap();
+        assert!(piece.left() >= list.left() && piece.right() <= list.right());
+        assert!(label.left() >= piece.left() && label.right() <= piece.right());
+        let row_selector: &'static str =
+            Box::leak(format!("settings_row_{index}").into_boxed_str());
+        if let Some(row) = vc.debug_bounds(row_selector) {
+            assert!(row.right() <= piece.right() + px(0.5));
+        }
+    }
+    assert!(midnight.right() <= list.right());
+}
