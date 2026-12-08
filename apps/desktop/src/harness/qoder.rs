@@ -39,6 +39,10 @@ pub fn parse_qoder_auth_status(raw: &str) -> Option<QoderAuthStatus> {
     })
 }
 
+/// `qodercli status` starts the whole Node CLI and checks in with Qoder's
+/// servers: about 7 s on a warm machine, so 5 s timed out signed-in users.
+const QODER_STATUS_TIMEOUT: Duration = Duration::from_secs(25);
+
 /// Probes local Qoder CLI authentication status (`qodercli status`). The CLI
 /// is a Node binary, so allow a slower cold start than the native probes.
 pub async fn probe_qoder_auth_status(command: &str) -> Result<QoderAuthStatus, String> {
@@ -53,7 +57,7 @@ pub async fn probe_qoder_auth_status(command: &str) -> Result<QoderAuthStatus, S
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+    let output = tokio::time::timeout(QODER_STATUS_TIMEOUT, cmd.output())
         .await
         .map_err(|_| "Timed out checking `qodercli status`".to_string())?
         .map_err(|err| format!("Failed to run `{program} status`: {err}"))?;

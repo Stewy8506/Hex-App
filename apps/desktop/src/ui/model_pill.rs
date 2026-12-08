@@ -38,6 +38,12 @@ pub enum ModelBrand {
     Meta,
     Mistral,
     XAi,
+    MiniMax,
+    Kimi,
+    StepFun,
+    Mimo,
+    /// Qoder's own routing models (`Auto`, `Efficient`).
+    Qoder,
     Local,
     Unknown,
 }
@@ -56,6 +62,11 @@ impl ModelBrand {
             Self::Meta => Some("meta"),
             Self::Mistral => Some("mistral"),
             Self::XAi => Some("xai"),
+            Self::MiniMax => Some("minimax"),
+            Self::Kimi => Some("kimi"),
+            Self::StepFun => Some("stepfun"),
+            Self::Mimo => Some("mimo"),
+            Self::Qoder => Some("qoder"),
             Self::Local | Self::Unknown => None,
         }
     }
@@ -73,6 +84,12 @@ impl ModelBrand {
             Self::Meta => theme.brand_color("meta"),
             Self::Mistral => theme.brand_color("mistral"),
             Self::XAi => theme.brand_color("xai"),
+            Self::MiniMax => theme.brand_color("minimax"),
+            Self::Kimi => theme.brand_color("kimi"),
+            Self::StepFun => theme.brand_color("stepfun"),
+            Self::Mimo => theme.brand_color("mimo"),
+            // Matches the Qoder mark on the agent rail.
+            Self::Qoder => theme.mockup_text_bright,
             Self::Local => theme.sage_fg(),
             Self::Unknown => provider_dot_color(provider_name, theme),
         }
@@ -152,6 +169,18 @@ pub fn resolve_model_brand(provider_name: &str, model_id: &str) -> ModelBrand {
     if lower_id.contains("grok") || has_token("xai") || lower_id.starts_with("x-ai/") {
         return ModelBrand::XAi;
     }
+    if lower_id.contains("minimax") {
+        return ModelBrand::MiniMax;
+    }
+    if lower_id.contains("kimi") || lower_id.contains("moonshot") {
+        return ModelBrand::Kimi;
+    }
+    if lower_id.contains("stepfun") || has_token("step") {
+        return ModelBrand::StepFun;
+    }
+    if has_token("mimo") || lower_id.contains("xiaomi") {
+        return ModelBrand::Mimo;
+    }
     if lower_id.contains("llama")
         || lower_id.starts_with("meta/")
         || lower_id.starts_with("meta-llama/")
@@ -180,6 +209,8 @@ pub fn resolve_model_brand(provider_name: &str, model_id: &str) -> ModelBrand {
         ModelBrand::Meta
     } else if lower_prov.contains("openai") && !lower_prov.contains("custom") {
         ModelBrand::OpenAi
+    } else if lower_prov.contains("qoder") {
+        ModelBrand::Qoder
     } else {
         ModelBrand::Unknown
     }
@@ -972,6 +1003,19 @@ mod tests {
             resolve_model_brand("ollama", "qwen2.5-coder"),
             ModelBrand::Local
         );
+        // Qoder's ids are opaque, so its rows resolve by display name.
+        for (label, brand) in [
+            ("mmodel_latest MiniMax-M4", ModelBrand::MiniMax),
+            ("kmodel_latest Kimi-K3.1-Pro", ModelBrand::Kimi),
+            ("jmodel Step-5", ModelBrand::StepFun),
+            ("xmodel MiMo-V2.6-Pro", ModelBrand::Mimo),
+            ("gmodel_latest GLM-5.4", ModelBrand::Glm),
+            ("dfmodel DeepSeek-Flash", ModelBrand::DeepSeek),
+            ("qmodel_latest Qwen4-Max", ModelBrand::Qwen),
+            ("auto Auto (default)", ModelBrand::Qoder),
+        ] {
+            assert_eq!(resolve_model_brand("Qoder", label), brand, "{label}");
+        }
         assert_eq!(
             resolve_model_brand("Claude Code", "Not signed in"),
             ModelBrand::Anthropic

@@ -186,7 +186,19 @@ impl ChatView {
                 .or_else(|| model.default_effort.clone()),
             None => defaults.effort.clone(),
         };
-        let configured_model = claude_entry.map(|model| model.name).or(configured_model);
+        // Other agents may use opaque ids (Qoder's `kmodel_latest`): show the
+        // name from their last loaded catalog.
+        let cached_name = configured_model.as_deref().and_then(|id| {
+            self.agent_model_cache
+                .get(inst.id.as_str())?
+                .iter()
+                .find(|model| model.id == id)
+                .map(|model| model.display_name.clone())
+        });
+        let configured_model = claude_entry
+            .map(|model| model.name)
+            .or(cached_name)
+            .or(configured_model);
 
         let (pill_label, state) = if !installed {
             ("Not installed".to_string(), ProviderState::Offline)

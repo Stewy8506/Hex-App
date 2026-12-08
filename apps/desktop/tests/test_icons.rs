@@ -112,6 +112,10 @@ fn test_brand_logos_exist_and_parse() {
         "qoder",
         "opencode",
         "kiro",
+        "minimax",
+        "kimi",
+        "stepfun",
+        "mimo",
     ] {
         let path = brands_dir.join(format!("{name}.svg"));
         let text = fs::read_to_string(&path)

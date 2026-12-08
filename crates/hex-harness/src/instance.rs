@@ -309,6 +309,9 @@ pub struct ModelEntry {
     /// The effort the harness uses when none is chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
+    /// The agent's own one-line blurb (Qoder: `Reasoning · Vision · 0.40x Credit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[cfg(test)]

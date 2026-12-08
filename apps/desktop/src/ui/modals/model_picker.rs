@@ -160,6 +160,9 @@ pub struct ModelEntry {
     pub efforts: Vec<String>,
     #[serde(default)]
     pub default_effort: Option<String>,
+    /// Usage cost relative to the agent's base rate, e.g. `0.40x` (Qoder credits).
+    #[serde(default)]
+    pub cost: Option<String>,
 }
 
 /// Instance id of the built-in HEX Agent.
@@ -198,7 +201,14 @@ impl ModelEntry {
             agent: default_agent_id(),
             efforts: Vec::new(),
             default_effort: None,
+            cost: None,
         }
+    }
+
+    /// Show this usage multiplier on the model's row.
+    pub fn with_cost(mut self, cost: Option<String>) -> Self {
+        self.cost = cost;
+        self
     }
 
     /// Give this entry its own reasoning levels.
@@ -1289,6 +1299,8 @@ impl ModelPickerModal {
     fn short_model_name(&self) -> String {
         let raw = match self.focused_model() {
             Some(model) => model.display_label(),
+            // Another agent's empty tab: the current model isn't on show.
+            None if self.rail_agent() != self.current_agent => return String::new(),
             None => model_display_name(
                 &self.selected_model_id,
                 &self.selected_provider,
@@ -2082,13 +2094,13 @@ struct ModelRowState {
     locked: bool,
 }
 
-fn shortcut_label(index: usize) -> Option<String> {
-    (index < 9).then(|| {
-        if cfg!(target_os = "macos") {
-            format!("⌘{}", index + 1)
-        } else {
-            format!("Ctrl {}", index + 1)
-        }
+/// The credit multiplier in an agent's model blurb: `0.40x` from Qoder's
+/// `Reasoning · Vision · New · 0.40x Credit`.
+pub fn credit_multiplier(description: &str) -> Option<String> {
+    description.split(['·', ' ']).find_map(|part| {
+        let number = part.trim().strip_suffix(['x', '×'])?;
+        number.parse::<f64>().ok()?;
+        Some(format!("{number}x"))
     })
 }
 
@@ -2133,9 +2145,10 @@ fn render_model_row(
         .gap(theme.space(9.0))
         .min_w_0()
         .flex_1()
+        // Match on the name too: agents like Qoder use opaque ids (`kmodel`).
         .child(render_model_brand_icon(
             &model.provider,
-            &model.id,
+            &format!("{} {}", model.id, model.display_name),
             theme,
             15.0,
         ))
@@ -2212,19 +2225,23 @@ fn render_model_row(
         .gap(theme.space(6.0))
         .flex_none()
         .child(star_btn);
-    if let Some(shortcut) = shortcut_label(index).filter(|_| !state.locked) {
+    if let Some(cost) = &model.cost {
+        let free = cost.trim_end_matches('x').parse::<f64>() == Ok(0.0);
+        let debug = format!("model_cost_{index}");
         right = right.child(
             div()
-                .min_w(px(26.0))
-                .px(theme.space(4.0))
-                .flex()
-                .justify_center()
-                .rounded(px(crate::theme::RadiusTokens::XS))
-                .border_1()
-                .border_color(theme.mockup_border)
-                .text_size(theme.font(11.0))
-                .text_color(theme.mockup_text_dim)
-                .child(shortcut),
+                .id(SharedString::from(debug.clone()))
+                .debug_selector(move || debug.clone())
+                .text_size(theme.font(12.0))
+                .text_color(if free {
+                    theme.sage_fg()
+                } else {
+                    theme.mockup_text_dim
+                })
+                .child(cost.clone())
+                .tooltip(crate::ui::pill::text_tooltip(format!(
+                    "Uses {cost} credits per request"
+                ))),
         );
     }
 
@@ -2781,6 +2798,7 @@ mod tests {
             "opencode".into(),
         )));
         assert!(picker.reasoning_levels().is_none());
+        assert_eq!(picker.short_model_name(), "");
     }
 
     #[test]
@@ -2794,6 +2812,20 @@ mod tests {
             "claude-native".into(),
         )));
         assert_eq!(picker.reasoning_levels().unwrap().current, "medium");
+    }
+
+    #[test]
+    fn credit_multiplier_reads_qoders_model_blurb() {
+        assert_eq!(
+            credit_multiplier("Reasoning · Vision · New · 0.40x Credit").as_deref(),
+            Some("0.40x")
+        );
+        assert_eq!(
+            credit_multiplier("Vision · 0.00x Credit").as_deref(),
+            Some("0.00x")
+        );
+        assert_eq!(credit_multiplier("Reasoning · Vision"), None);
+        assert_eq!(credit_multiplier("x · Max"), None);
     }
 
     #[test]

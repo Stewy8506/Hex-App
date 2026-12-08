@@ -21,6 +21,14 @@ use hex_harness::{
 use crate::chat::app_runtime;
 
 /// Adapter for one configured ACP agent instance.
+/// Marks a session failure caused by a missing sign-in.
+const AUTH_REQUIRED: &str = "sign-in required";
+
+/// Whether `err` came from an agent that wants the user to sign in first.
+pub fn is_auth_required(err: &HarnessError) -> bool {
+    err.detail().contains(AUTH_REQUIRED)
+}
+
 pub struct AcpAdapter {
     instance: HarnessInstance,
     client: Mutex<Option<AcpClient>>,
@@ -71,6 +79,17 @@ impl AcpAdapter {
         super::util::clone_client(&self.client)
     }
 
+    /// Map a `session/new` failure, naming a missing sign-in plainly.
+    fn session_error(&self, err: acp_client::AcpClientError) -> HarnessError {
+        if err.is_auth_required() {
+            return HarnessError::Transport(format!(
+                "{AUTH_REQUIRED}: {} is not signed in ({err})",
+                self.instance.name
+            ));
+        }
+        HarnessError::Transport(err.to_string())
+    }
+
     fn cwd(&self, requested: Option<String>) -> Result<PathBuf, HarnessError> {
         super::util::resolve_cwd(&self.workspace, requested, "no workspace for ACP session")
     }
@@ -114,6 +133,7 @@ impl AcpAdapter {
                 provider: None,
                 context_limit: None,
                 switchable: false,
+                description: model.description,
                 ..Default::default()
             })
             .collect();
@@ -366,17 +386,10 @@ impl HarnessAdapter for AcpAdapter {
             );
         }
 
-        // Agents that advertise auth methods (Qoder's `qodercli-login`) expect
-        // the client to confirm one right after initialize. Failure is reported,
-        // not fatal: the auth probe and session errors surface sign-in state.
-        if let Some(method) = handshake.auth_methods.first() {
-            if let Err(err) = client.authenticate(&method.id).await {
-                self.bus.send(HarnessEvent::Diagnostic {
-                    kind: self.instance.kind,
-                    line: format!("authenticate `{}` failed: {err}", method.id),
-                });
-            }
-        }
+        // No eager `authenticate`: ACP calls for it only after the agent
+        // answers `auth_required`, and Qoder's `qodercli-login` method opens a
+        // browser sign-in even when the CLI is already signed in. Sessions
+        // report a missing sign-in through `session_error` instead.
 
         // One reader per stream; both feed the shared bus.
         self.forward_updates(client.subscribe_updates());
@@ -424,7 +437,7 @@ impl HarnessAdapter for AcpAdapter {
         let response = client
             .new_session(&cwd)
             .await
-            .map_err(|err| HarnessError::Transport(err.to_string()))?;
+            .map_err(|err| self.session_error(err))?;
         self.record_session_modes(&response.session_id, response.modes);
         self.record_session_models(response.models);
         if let Some(mode) = req.mode.filter(|mode| !mode.trim().is_empty()) {
@@ -611,9 +624,26 @@ impl HarnessAdapter for AcpAdapter {
                 "model catalog (OpenCode has no connected providers; run `opencode auth login`)",
             ));
         }
-        Err(HarnessError::unsupported(
-            "model catalog (agent advertised no models)",
-        ))
+        // Agents like Qoder advertise models only in `session/new`, so open a
+        // session just to read them. It sees no prompt and is never shown.
+        let client = self.client()?;
+        let cwd = self.cwd(None)?;
+        let response = client
+            .new_session(&cwd)
+            .await
+            .map_err(|err| self.session_error(err))?;
+        self.record_session_models(response.models);
+        let models = self
+            .models
+            .lock()
+            .map(|models| models.clone())
+            .unwrap_or_default();
+        if models.is_empty() {
+            return Err(HarnessError::unsupported(
+                "model catalog (agent advertised no models)",
+            ));
+        }
+        Ok(models)
     }
 
     async fn shutdown(&self) -> Result<(), HarnessError> {

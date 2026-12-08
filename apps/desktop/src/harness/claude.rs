@@ -181,6 +181,7 @@ pub fn claude_cli_model_catalog() -> Vec<hex_harness::ModelEntry> {
                 switchable: true,
                 efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
                 default_effort: default_effort.map(str::to_string),
+                ..Default::default()
             },
         )
         .collect()

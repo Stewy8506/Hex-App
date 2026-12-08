@@ -1138,71 +1138,8 @@ impl ChatView {
             return;
         }
 
-        if inst.kind == hex_harness::HarnessKind::Qoder {
-            let cmd = inst
-                .launch_spec()
-                .map(|spec| spec.command.clone())
-                .unwrap_or_else(|_| "qodercli".to_string());
-            let rt = self.rt.clone();
-            let model_name = instance_name.clone();
-            let agent_id = instance_id.clone();
-            let catalog_adapter = adapter.clone();
-            cx.spawn(async move |this, cx| {
-                let auth_res = rt
-                    .spawn(async move {
-                        crate::harness::qoder::probe_qoder_auth_status(&cmd).await
-                    })
-                    .await;
-                this.update(cx, |view, cx| {
-                    if view.model_picker_mut(request_id).is_none() {
-                        return;
-                    }
-                    match auth_res {
-                        Ok(Ok(status)) => {
-                            let logged_in = status.logged_in;
-                            view.qoder_auth_status = Some(status);
-                            view.qoder_auth_probed_at = Some(Instant::now());
-                            view.sync_composer_harness_model_state(cx);
-                            if !logged_in {
-                                if let Some(picker) = view.model_picker_mut(request_id) {
-                                    picker.set_agent_notice(&agent_id,
-                                        format!("{model_name} needs sign-in"),
-                                        format!(
-                                            "{model_name} is installed, but not signed in yet.\nRun `qodercli login` in your terminal, then check again."
-                                        ),
-                                        "Check sign-in again",
-                                    );
-                                }
-                            } else {
-                                view.load_adapter_model_catalog(request_id, catalog_adapter, cx);
-                            }
-                        }
-                        Ok(Err(err)) => {
-                            if let Some(picker) = view.model_picker_mut(request_id) {
-                                picker.set_agent_notice(&agent_id,
-                                    format!("{model_name} setup incomplete"),
-                                    format!(
-                                        "Could not verify authentication (`{err}`).\nRun `qodercli login` in your terminal, then check again."
-                                    ),
-                                    "Check sign-in again",
-                                );
-                            }
-                        }
-                        Err(err) => {
-                            if let Some(picker) = view.model_picker_mut(request_id) {
-                                picker.set_agent_error(&agent_id, format!("Auth check aborted: {err}"));
-                            }
-                        }
-                    }
-                    view.cache_agent_models(request_id, &agent_id);
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-            return;
-        }
-
+        // Qoder needs no separate `qodercli status` round trip (~7 s) first:
+        // its session reports a missing sign-in itself.
         self.load_adapter_model_catalog(request_id, adapter, cx);
     }
 
@@ -1260,6 +1197,12 @@ impl ChatView {
                                     model.provider.clone().unwrap_or_else(|| model_name.clone());
                                 ModelEntry::new(model.id, model.name, provider, false)
                                     .with_efforts(model.efforts, model.default_effort)
+                                    .with_cost(
+                                        model
+                                            .description
+                                            .as_deref()
+                                            .and_then(crate::ui::modals::model_picker::credit_multiplier),
+                                    )
                             })
                             .collect::<Vec<_>>();
                         for choice in acp_models {
@@ -1273,6 +1216,20 @@ impl ChatView {
                             }
                         }
                         picker.set_agent_catalog(&agent_id, entries, None);
+                    }
+                    Ok(Err(err)) if crate::harness::acp::is_auth_required(&err) => {
+                        let login = match agent_id.as_str() {
+                            "qoder" => "`qodercli login`".to_string(),
+                            _ => format!("{model_name}'s sign-in command"),
+                        };
+                        picker.set_agent_notice(
+                            &agent_id,
+                            format!("{model_name} needs sign-in"),
+                            format!(
+                                "{model_name} is installed, but not signed in yet.\nRun {login} in your terminal, then check again."
+                            ),
+                            "Check sign-in again",
+                        );
                     }
                     Ok(Err(err)) => picker.set_agent_error(
                         &agent_id,
