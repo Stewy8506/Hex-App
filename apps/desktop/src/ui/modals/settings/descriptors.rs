@@ -2,208 +2,360 @@
 
 use crate::shortcuts::ShortcutId;
 
+/// One titled card on a settings page. Every setting belongs to exactly one
+/// card, and every card to exactly one [`SettingsPage`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
+    Interface,
+    Updates,
+    Privacy,
+    Theme,
+    TextLayout,
     Model,
+    Reasoning,
     Context,
-    Sessions,
-    Cloud,
+    Keyboard,
+    InApp,
+    Notifications,
+    Agents,
+    AgentDefaults,
+    Capabilities,
+    Providers,
+    Extensions,
     Tools,
     Skills,
-    Agents,
-    Providers,
-    Capabilities,
     Runtime,
     WebSearch,
-    Learning,
+    Sessions,
     Retention,
-    Appearance,
-    MotionDisplay,
-    Keyboard,
-    Notifications,
+    Storage,
+    Cleanup,
+    DangerZone,
+    Cloud,
+    About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 27] = [
+        Self::Interface,
+        Self::Updates,
+        Self::Privacy,
+        Self::Theme,
+        Self::TextLayout,
         Self::Model,
+        Self::Reasoning,
         Self::Context,
-        Self::Sessions,
-        Self::Cloud,
+        Self::Keyboard,
+        Self::InApp,
+        Self::Notifications,
+        Self::Agents,
+        Self::AgentDefaults,
+        Self::Capabilities,
+        Self::Providers,
+        Self::Extensions,
         Self::Tools,
         Self::Skills,
-        Self::Agents,
-        Self::Providers,
-        Self::Capabilities,
         Self::Runtime,
         Self::WebSearch,
-        Self::Learning,
+        Self::Sessions,
         Self::Retention,
-        Self::Appearance,
-        Self::MotionDisplay,
-        Self::Keyboard,
-        Self::Notifications,
+        Self::Storage,
+        Self::Cleanup,
+        Self::DangerZone,
+        Self::Cloud,
+        Self::About,
     ];
 
+    /// Card heading.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Model => "Models",
-            Self::Context => "Context",
-            Self::Sessions => "Sessions",
-            Self::Cloud => "Cloud",
-            Self::Tools => "Tools",
-            Self::Skills => "Skills",
-            Self::Agents => "Agents",
-            Self::Providers => "Providers",
+            Self::Interface => "Interface",
+            Self::Updates => "Updates",
+            Self::Privacy => "Privacy",
+            Self::Theme => "Theme",
+            Self::TextLayout => "Text & layout",
+            Self::Model => "Default model",
+            Self::Reasoning => "Reasoning",
+            Self::Context => "Context window",
+            Self::Keyboard => "Shortcuts",
+            Self::InApp => "In-app",
+            Self::Notifications => "Webhooks",
+            Self::Agents => "Backends",
+            Self::AgentDefaults => "Defaults per agent",
             Self::Capabilities => "Capabilities",
-            Self::Runtime => "Runtime",
-            Self::WebSearch => "Web search",
-            Self::Learning => "Learning",
+            Self::Providers => "Connections",
+            Self::Extensions => "Extensions",
+            Self::Tools => "Tool approvals",
+            Self::Skills => "Skills",
+            Self::Runtime => "Runs",
+            Self::WebSearch => "Web",
+            Self::Sessions => "Sessions",
             Self::Retention => "Retention",
-            Self::Appearance => "Appearance",
-            Self::MotionDisplay => "Motion & display",
-            Self::Keyboard => "Keyboard",
-            Self::Notifications => "Notifications",
+            Self::Storage => "Storage",
+            Self::Cleanup => "Cleanup",
+            Self::DangerZone => "Danger zone",
+            Self::Cloud => "Account",
+            Self::About => "HEX Desktop",
         }
     }
 
+    /// Short note shown beside the card heading.
     pub fn description(self) -> &'static str {
         match self {
-            Self::Model => "Choose the provider, model, and execution behavior.",
-            Self::Context => "Control when the context gauge warns and the window assumed when the runtime reports none.",
-            Self::Sessions => "Find, resume, rename, pin, archive, or delete sessions.",
-            Self::Cloud => "Manage the HEX cloud account and enrolled devices.",
-            Self::Tools => "Inspect live tools and choose whether each may run, asks for approval, or is denied.",
-            Self::Skills => "Inspect skills registered with the active runtime session.",
-            Self::Agents => "Choose the agent backend for new sessions and rescan for installed harnesses.",
-            Self::Providers => "Manage provider credentials and inspect connection metadata.",
-            Self::Capabilities => "See what the active harness supports.",
-            Self::Runtime => "Control how long an agent turn may run.",
-            Self::WebSearch => "Configure the provider used for web lookups.",
-            Self::Learning => "Choose when HEX reflects on completed work.",
-            Self::Retention => "Control how long stored workspaces and content data are kept. A workspace config overrides these values.",
-            Self::Appearance => "Personalize the desktop theme and interface density.",
-            Self::MotionDisplay => "Control animation policy and sidebar visibility.",
-            Self::Keyboard => {
-                "Rebind global shortcuts; native text editing stays protected. Esc cancels, Delete clears, and Cmd/Ctrl+R resets."
-            }
-            Self::Notifications => "Control in-app badges and update notices, and webhook delivery of approvals and alerts. No sound is played.",
+            Self::Theme => "Applies instantly on this device",
+            Self::Context => "When the context gauge warns",
+            Self::Keyboard => "Click a shortcut to record a new one",
+            Self::Notifications => "Telegram or Discord channels from your HEX config",
+            Self::AgentDefaults => "Model and mode new chats start with",
+            Self::Capabilities => "What the active agent supports",
+            Self::Providers => "Keys are write-only and stay on this device",
+            Self::Tools => "Live policy from the runtime",
+            Self::Retention => "A workspace config overrides these values",
+            Self::DangerZone => "These delete data",
+            _ => "",
         }
     }
 
     pub fn id(self) -> &'static str {
         match self {
+            Self::Interface => "interface",
+            Self::Updates => "updates",
+            Self::Privacy => "privacy",
+            Self::Theme => "theme",
+            Self::TextLayout => "text_layout",
             Self::Model => "models",
+            Self::Reasoning => "reasoning",
             Self::Context => "context",
-            Self::Sessions => "sessions",
-            Self::Cloud => "cloud",
+            Self::Keyboard => "keyboard",
+            Self::InApp => "in_app",
+            Self::Notifications => "notifications",
+            Self::Agents => "agents",
+            Self::AgentDefaults => "agent_defaults",
+            Self::Capabilities => "capabilities",
+            Self::Providers => "providers",
+            Self::Extensions => "extensions",
             Self::Tools => "tools",
             Self::Skills => "skills",
-            Self::Agents => "agents",
-            Self::Providers => "providers",
-            Self::Capabilities => "capabilities",
             Self::Runtime => "runtime",
             Self::WebSearch => "web_search",
-            Self::Learning => "learning",
+            Self::Sessions => "sessions",
             Self::Retention => "retention",
-            Self::Appearance => "appearance",
-            Self::MotionDisplay => "motion_display",
-            Self::Keyboard => "keyboard",
-            Self::Notifications => "notifications",
+            Self::Storage => "storage",
+            Self::Cleanup => "cleanup",
+            Self::DangerZone => "danger_zone",
+            Self::Cloud => "cloud",
+            Self::About => "about",
         }
     }
 
+    /// Cards whose settings live on this device and show while the runtime is offline.
     pub fn is_local(self) -> bool {
         matches!(
             self,
-            Self::Context
-                | Self::Agents
-                | Self::Appearance
-                | Self::MotionDisplay
+            Self::Interface
+                | Self::Updates
+                | Self::Privacy
+                | Self::Theme
+                | Self::TextLayout
+                | Self::Context
                 | Self::Keyboard
+                | Self::InApp
+                | Self::Agents
+                | Self::AgentDefaults
                 | Self::Capabilities
-                | Self::Notifications
+                | Self::About
         )
+    }
+
+    pub const fn page(self) -> SettingsPage {
+        SettingsPage::from_section(self)
+    }
+
+    /// Kept for callers that think in terms of the old navigation groups.
+    pub const fn group(self) -> SettingsPage {
+        self.page()
     }
 }
 
-/// Consolidated 6-group left-rail navigation for Settings.
+/// Heading a page sits under in the settings navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsNavGroup {
-    General,
-    Models,
-    Agent,
-    Storage,
-    Cloud,
-    Shortcuts,
+pub enum SettingsNavHeading {
+    Agents,
+    Data,
+    Connections,
 }
 
-impl SettingsNavGroup {
-    pub const ALL: [Self; 6] = [
+impl SettingsNavHeading {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Agents => "Agents",
+            Self::Data => "Data",
+            Self::Connections => "Connections",
+        }
+    }
+}
+
+/// One page of the settings panel: a navigation entry whose cards scroll as
+/// one column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPage {
+    General,
+    Appearance,
+    Models,
+    Keybindings,
+    Notifications,
+    Agents,
+    Providers,
+    Tools,
+    Behaviour,
+    Sessions,
+    Maintenance,
+    Cloud,
+    About,
+}
+
+/// Old name for [`SettingsPage`].
+pub type SettingsNavGroup = SettingsPage;
+
+impl SettingsPage {
+    pub const ALL: [Self; 13] = [
         Self::General,
+        Self::Appearance,
         Self::Models,
-        Self::Agent,
-        Self::Storage,
+        Self::Keybindings,
+        Self::Notifications,
+        Self::Agents,
+        Self::Providers,
+        Self::Tools,
+        Self::Behaviour,
+        Self::Sessions,
+        Self::Maintenance,
         Self::Cloud,
-        Self::Shortcuts,
+        Self::About,
     ];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::General => "general",
+            Self::Appearance => "appearance",
             Self::Models => "models",
-            Self::Agent => "agent",
-            Self::Storage => "storage",
+            Self::Keybindings => "keybindings",
+            Self::Notifications => "notifications",
+            Self::Agents => "agents",
+            Self::Providers => "providers",
+            Self::Tools => "tools",
+            Self::Behaviour => "behaviour",
+            Self::Sessions => "sessions",
+            Self::Maintenance => "maintenance",
             Self::Cloud => "cloud",
-            Self::Shortcuts => "shortcuts",
+            Self::About => "about",
         }
     }
 
     pub const fn title(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::Models => "Models & Providers",
-            Self::Agent => "Agent & Tools",
-            Self::Storage => "Data & Storage",
-            Self::Cloud => "Cloud",
-            Self::Shortcuts => "Shortcuts",
+            Self::Appearance => "Appearance",
+            Self::Models => "Models",
+            Self::Keybindings => "Keybindings",
+            Self::Notifications => "Notifications",
+            Self::Agents => "Agents",
+            Self::Providers => "Providers",
+            Self::Tools => "Tools & skills",
+            Self::Behaviour => "Behaviour",
+            Self::Sessions => "Sessions",
+            Self::Maintenance => "Maintenance",
+            Self::Cloud => "HEX Cloud",
+            Self::About => "About",
         }
     }
 
+    /// Icon name from the shared icon set.
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::General => "sliders",
+            Self::Appearance => "palette",
+            Self::Models => "sparkles",
+            Self::Keybindings => "keyboard",
+            Self::Notifications => "bell",
+            Self::Agents => "bot",
+            Self::Providers => "key",
+            Self::Tools => "wrench",
+            Self::Behaviour => "workflow",
+            Self::Sessions => "chat",
+            Self::Maintenance => "trash",
+            Self::Cloud => "cloud",
+            Self::About => "info",
+        }
+    }
+
+    /// The heading this page is listed under; `None` for the top-level pages.
+    pub const fn heading(self) -> Option<SettingsNavHeading> {
+        match self {
+            Self::Agents | Self::Providers | Self::Tools | Self::Behaviour => {
+                Some(SettingsNavHeading::Agents)
+            }
+            Self::Sessions | Self::Maintenance => Some(SettingsNavHeading::Data),
+            Self::Cloud => Some(SettingsNavHeading::Connections),
+            _ => None,
+        }
+    }
+
+    /// Kept as a one-line summary for search results and tooltips.
     pub const fn description(self) -> &'static str {
         match self {
-            Self::General => "Theme, layout, motion, updates, and notifications.",
-            Self::Models => "Default models, context limits, web search, and API providers.",
-            Self::Agent => "Execution profile, session learning, tool approvals, and skills.",
-            Self::Storage => "Retention policies, cleanup tools, sessions, and local paths.",
-            Self::Cloud => "HEX Cloud sign-in, sync, and enrolled devices.",
-            Self::Shortcuts => "Customize keyboard shortcuts across the workspace.",
+            Self::General => "Sidebar, motion, updates, and privacy.",
+            Self::Appearance => "Theme, text size, and density.",
+            Self::Models => "Default model, reasoning, and context window.",
+            Self::Keybindings => "Keyboard shortcuts across the workspace.",
+            Self::Notifications => "Badges, banners, and webhooks.",
+            Self::Agents => "Installed agent backends and their defaults.",
+            Self::Providers => "API keys and endpoints.",
+            Self::Tools => "Tool approvals, skills, and extensions.",
+            Self::Behaviour => "Run limits, learning, and web search.",
+            Self::Sessions => "Saved sessions and how long data is kept.",
+            Self::Maintenance => "Disk usage and cleanup.",
+            Self::Cloud => "HEX Cloud sign-in and enrolled devices.",
+            Self::About => "Version and local paths.",
         }
     }
 
+    /// Cards on this page, top to bottom.
     pub const fn sections(self) -> &'static [SettingsSection] {
         match self {
             Self::General => &[
-                SettingsSection::Appearance,
-                SettingsSection::MotionDisplay,
-                SettingsSection::Notifications,
+                SettingsSection::Interface,
+                SettingsSection::Updates,
+                SettingsSection::Privacy,
             ],
+            Self::Appearance => &[SettingsSection::Theme, SettingsSection::TextLayout],
             Self::Models => &[
                 SettingsSection::Model,
+                SettingsSection::Reasoning,
                 SettingsSection::Context,
-                SettingsSection::WebSearch,
-                SettingsSection::Providers,
+            ],
+            Self::Keybindings => &[SettingsSection::Keyboard],
+            Self::Notifications => &[SettingsSection::InApp, SettingsSection::Notifications],
+            Self::Agents => &[
+                SettingsSection::Agents,
+                SettingsSection::AgentDefaults,
                 SettingsSection::Capabilities,
             ],
-            Self::Agent => &[
-                SettingsSection::Runtime,
-                SettingsSection::Learning,
+            Self::Providers => &[SettingsSection::Providers],
+            Self::Tools => &[
+                SettingsSection::Extensions,
                 SettingsSection::Tools,
                 SettingsSection::Skills,
-                SettingsSection::Agents,
             ],
-            Self::Storage => &[SettingsSection::Retention, SettingsSection::Sessions],
+            Self::Behaviour => &[SettingsSection::Runtime, SettingsSection::WebSearch],
+            Self::Sessions => &[SettingsSection::Sessions, SettingsSection::Retention],
+            Self::Maintenance => &[
+                SettingsSection::Storage,
+                SettingsSection::Cleanup,
+                SettingsSection::DangerZone,
+            ],
             Self::Cloud => &[SettingsSection::Cloud],
-            Self::Shortcuts => &[SettingsSection::Keyboard],
+            Self::About => &[SettingsSection::About],
         }
     }
 
@@ -213,44 +365,51 @@ impl SettingsNavGroup {
 
     pub const fn from_section(section: SettingsSection) -> Self {
         match section {
-            SettingsSection::Appearance
-            | SettingsSection::MotionDisplay
-            | SettingsSection::Notifications => Self::General,
-            SettingsSection::Model
-            | SettingsSection::Context
-            | SettingsSection::WebSearch
-            | SettingsSection::Providers
-            | SettingsSection::Capabilities => Self::Models,
-            SettingsSection::Runtime
-            | SettingsSection::Learning
-            | SettingsSection::Tools
-            | SettingsSection::Skills
-            | SettingsSection::Agents => Self::Agent,
-            SettingsSection::Retention | SettingsSection::Sessions => Self::Storage,
+            SettingsSection::Interface | SettingsSection::Updates | SettingsSection::Privacy => {
+                Self::General
+            }
+            SettingsSection::Theme | SettingsSection::TextLayout => Self::Appearance,
+            SettingsSection::Model | SettingsSection::Reasoning | SettingsSection::Context => {
+                Self::Models
+            }
+            SettingsSection::Keyboard => Self::Keybindings,
+            SettingsSection::InApp | SettingsSection::Notifications => Self::Notifications,
+            SettingsSection::Agents
+            | SettingsSection::AgentDefaults
+            | SettingsSection::Capabilities => Self::Agents,
+            SettingsSection::Providers => Self::Providers,
+            SettingsSection::Extensions | SettingsSection::Tools | SettingsSection::Skills => {
+                Self::Tools
+            }
+            SettingsSection::Runtime | SettingsSection::WebSearch => Self::Behaviour,
+            SettingsSection::Sessions | SettingsSection::Retention => Self::Sessions,
+            SettingsSection::Storage | SettingsSection::Cleanup | SettingsSection::DangerZone => {
+                Self::Maintenance
+            }
             SettingsSection::Cloud => Self::Cloud,
-            SettingsSection::Keyboard => Self::Shortcuts,
+            SettingsSection::About => Self::About,
         }
     }
 
+    /// Pages that keep working while the runtime is offline.
     pub const fn has_local_settings(self) -> bool {
         matches!(
             self,
-            Self::General | Self::Models | Self::Agent | Self::Storage | Self::Shortcuts
+            Self::General
+                | Self::Appearance
+                | Self::Models
+                | Self::Keybindings
+                | Self::Notifications
+                | Self::Agents
+                | Self::Sessions
+                | Self::Maintenance
+                | Self::About
         )
     }
 
     pub(super) fn adjacent(self, delta: isize) -> Self {
-        let current = Self::ALL
-            .iter()
-            .position(|group| *group == self)
-            .unwrap_or(0) as isize;
+        let current = Self::ALL.iter().position(|page| *page == self).unwrap_or(0) as isize;
         Self::ALL[(current + delta).rem_euclid(Self::ALL.len() as isize) as usize]
-    }
-}
-
-impl SettingsSection {
-    pub const fn group(self) -> SettingsNavGroup {
-        SettingsNavGroup::from_section(self)
     }
 }
 
@@ -284,12 +443,13 @@ const fn keybind_setting(id: ShortcutId) -> SettingDescriptor {
 }
 
 const fn notification_setting(
+    section: SettingsSection,
     key: &'static str,
     label: &'static str,
     description: &'static str,
 ) -> SettingDescriptor {
     SettingDescriptor {
-        section: SettingsSection::Notifications,
+        section,
         key,
         label,
         description,
@@ -322,7 +482,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Model,
+        section: SettingsSection::Reasoning,
         key: "model.reasoningEffort",
         label: "Reasoning effort",
         description: "How much reasoning the model should use.",
@@ -331,7 +491,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::Model,
+        section: SettingsSection::Reasoning,
         key: "model.profile",
         label: "Execution profile",
         description: "Where HEX runs tools and model requests.",
@@ -340,7 +500,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::Model,
+        section: SettingsSection::Reasoning,
         key: "model.compressorMode",
         label: "Log compression",
         description: "How large tool output is compressed.",
@@ -379,7 +539,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Learning,
+        section: SettingsSection::Runtime,
         key: "learning.autoReflect",
         label: "Auto-reflect",
         description: "When HEX should learn from completed sessions.",
@@ -413,7 +573,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         kind: SettingKind::Toggle,
     },
     SettingDescriptor {
-        section: SettingsSection::Appearance,
+        section: SettingsSection::Theme,
         key: "desktop.theme",
         label: "Theme",
         description: "Base color palette applied to this desktop app (overridden while Follow agent palette is active).",
@@ -422,7 +582,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::Appearance,
+        section: SettingsSection::TextLayout,
         key: "desktop.density",
         label: "Interface density",
         description: "Spacing used by navigation, messages, and controls.",
@@ -431,7 +591,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::Appearance,
+        section: SettingsSection::TextLayout,
         key: "desktop.text_size",
         label: "Text size",
         description: "Interface text scaling across navigation, chat, and controls.",
@@ -440,7 +600,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::Appearance,
+        section: SettingsSection::TextLayout,
         key: "desktop.appearance.monospace_code",
         label: "Monospace code",
         description: "Render code blocks and inline code in Fragment Mono. Turn off to use the interface sans font.",
@@ -449,7 +609,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::Appearance,
+        section: SettingsSection::Theme,
         key: "desktop.follow_agent_palette",
         label: "Follow agent palette",
         description: "Apply the active coding agent's signature palette (Claude warm obsidian, Codex emerald accent). Turn off to enforce the Theme preset everywhere.",
@@ -458,7 +618,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::MotionDisplay,
+        section: SettingsSection::Interface,
         key: "desktop.motion",
         label: "Motion",
         description: "Animation policy for spatial transitions and ambient effects.",
@@ -467,7 +627,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     SettingDescriptor {
-        section: SettingsSection::MotionDisplay,
+        section: SettingsSection::Interface,
         key: "desktop.sidebar",
         label: "Sidebar",
         description: "Whether the navigation sidebar is expanded.",
@@ -512,22 +672,25 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
     keybind_setting(ShortcutId::Quit),
     keybind_setting(ShortcutId::Hide),
     notification_setting(
+        SettingsSection::InApp,
         "desktop.notifications.approval_badges",
         "Approval badges",
         "Show pending approval counts on the header bell and in the sidebar.",
     ),
     notification_setting(
+        SettingsSection::InApp,
         "desktop.notifications.update_badges",
         "Update badges",
         "Include available updates in the header notification badge.",
     ),
     notification_setting(
+        SettingsSection::InApp,
         "desktop.notifications.update_banners",
         "Update banners",
         "Show optional update banners above the conversation. Required updates stay visible.",
     ),
     SettingDescriptor {
-        section: SettingsSection::Notifications,
+        section: SettingsSection::Updates,
         key: "desktop.updates.channel",
         label: "Update channel",
         description: "Check the stable, beta, or nightly signed release channel.",
@@ -536,6 +699,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         },
     },
     notification_setting(
+        SettingsSection::Privacy,
         "desktop.privacy.telemetry",
         "Share anonymous usage metrics",
         "Opt in to operational telemetry (cold starts, tool failures, latency). Prompts, code, and paths are never sent.",
@@ -576,56 +740,56 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         kind: SettingKind::Action,
     },
     SettingDescriptor {
-        section: SettingsSection::Retention,
+        section: SettingsSection::Storage,
         key: "desktop.action.storageScan",
         label: "Inspect disk & build caches",
         description: "Measure .hex/data storage, free disk space, and git-untracked build caches (such as target/).",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
-        section: SettingsSection::Retention,
+        section: SettingsSection::Cleanup,
         key: "desktop.action.gcPreview",
         label: "Preview cleanup sweep",
         description: "Run a read-only dry-run sweep that reports what a retention cleanup would reclaim. Nothing is deleted.",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
-        section: SettingsSection::Retention,
+        section: SettingsSection::DangerZone,
         key: "desktop.action.gcRun",
         label: "Run HEX retention cleanup",
         description: "Prune expired task workspaces, CoW snapshots, and unreferenced CAS blobs now (two-step confirm).",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
-        section: SettingsSection::Retention,
+        section: SettingsSection::DangerZone,
         key: "desktop.action.cleanArtifacts",
         label: "Clean project build caches",
         description: "Dry-run then safely remove git-untracked derived build caches (such as Cargo target/).",
         kind: SettingKind::Action,
     },
     SettingDescriptor {
-        section: SettingsSection::Retention,
+        section: SettingsSection::Storage,
         key: "desktop.info.storageBreakdown",
         label: "Storage & cache inventory",
         description: "Disk usage across .hex/data and derived project build caches.",
         kind: SettingKind::Info,
     },
     SettingDescriptor {
-        section: SettingsSection::Retention,
+        section: SettingsSection::Cleanup,
         key: "desktop.info.gcPreview",
         label: "Cleanup preview",
         description: "Last retention sweep report for this runtime's data directory.",
         kind: SettingKind::Info,
     },
     SettingDescriptor {
-        section: SettingsSection::Retention,
+        section: SettingsSection::DangerZone,
         key: "desktop.info.cleanArtifacts",
         label: "Build cache cleanup",
         description: "Dry-run inspection or cleanup report for derived project build caches.",
         kind: SettingKind::Info,
     },
     SettingDescriptor {
-        section: SettingsSection::Tools,
+        section: SettingsSection::Extensions,
         key: "desktop.action.extensions",
         label: "Manage extensions",
         description: "Discover, install, approve, and manage skill packs and MCP connectors.",
@@ -716,84 +880,84 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         kind: SettingKind::Action,
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.gemini.model",
         label: "Gemini CLI — default model",
         description: "Model id passed to Gemini CLI for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.gemini.mode",
         label: "Gemini CLI — default mode",
         description: "Mode or approval policy passed to Gemini CLI for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.kiro.model",
         label: "Kiro — default model",
         description: "Model id passed to Kiro for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.kiro.mode",
         label: "Kiro — default mode",
         description: "Mode or approval policy passed to Kiro for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.opencode.model",
         label: "OpenCode — default model",
         description: "Model id passed to OpenCode for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.opencode.mode",
         label: "OpenCode — default mode",
         description: "Mode or approval policy passed to OpenCode for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.uvx-agent.model",
         label: "Python ACP agent (uvx) — default model",
         description: "Model id passed to Python ACP agent (uvx) for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.uvx-agent.mode",
         label: "Python ACP agent (uvx) — default mode",
         description: "Mode or approval policy passed to Python ACP agent (uvx) for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.codex.model",
         label: "Codex — default model",
         description: "Model id passed to Codex for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.codex.mode",
         label: "Codex — default mode",
         description: "Mode or approval policy passed to Codex for new sessions; empty uses the agent's own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.claude-native.model",
         label: "Claude Code — default model",
         description: "Model id passed to Claude Code for new sessions; empty uses its own default.",
         kind: SettingKind::Text { required: false },
     },
     SettingDescriptor {
-        section: SettingsSection::Agents,
+        section: SettingsSection::AgentDefaults,
         key: "desktop.harness.claude-native.mode",
         label: "Claude Code — default mode",
         description: "Permission mode (default, acceptEdits, plan, dontAsk, bypassPermissions).",

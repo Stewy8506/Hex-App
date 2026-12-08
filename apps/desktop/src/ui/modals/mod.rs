@@ -63,7 +63,7 @@ pub use session_actions::{
 };
 pub use settings::{
     SettingsAction, SettingsHandler, SettingsInteraction, SettingsModal, SettingsNavGroup,
-    SettingsSection,
+    SettingsPage, SettingsSection,
 };
 pub use worktrees::{WorktreesHandler, WorktreesInteraction, WorktreesKey, WorktreesModal};
 
@@ -353,41 +353,92 @@ pub fn render_modal_container(
         )
 }
 
-/// Full-window page surface used by Settings: it fills everything under the
-/// titlebar on the shell background (no scrim, no floating card) and fades in
-/// with a small rise, so Settings reads as a destination rather than a dialog.
-pub fn render_page_container(
+/// Largest size of the floating settings panel.
+pub const SETTINGS_PANEL_MAX_WIDTH: f32 = 1120.0;
+pub const SETTINGS_PANEL_MAX_HEIGHT: f32 = 820.0;
+/// Space kept between the settings panel and the window edges.
+pub const SETTINGS_PANEL_MARGIN: f32 = 32.0;
+
+/// One side of the floating settings panel for a window side of `extent`.
+fn settings_panel_extent(extent: Pixels, max: f32) -> Pixels {
+    // Small windows trade margin for panel space.
+    let margin = if extent < px(640.0) {
+        MODAL_VIEWPORT_GUTTER
+    } else {
+        SETTINGS_PANEL_MARGIN
+    };
+    (extent - px(margin * 2.0)).min(px(max)).max(px(1.0))
+}
+
+/// Width of the floating settings panel in a window `viewport_width` wide.
+pub fn settings_panel_width(viewport_width: Pixels) -> Pixels {
+    settings_panel_extent(viewport_width, SETTINGS_PANEL_MAX_WIDTH)
+}
+
+/// Size of the floating settings panel for a window of `viewport` size.
+pub fn settings_panel_size(viewport: Size<Pixels>) -> Size<Pixels> {
+    size(
+        settings_panel_width(viewport.width),
+        settings_panel_extent(viewport.height, SETTINGS_PANEL_MAX_HEIGHT),
+    )
+}
+
+/// Floating settings panel: a fixed-size rounded card centred over a dim
+/// scrim. Clicking the scrim runs `on_dismiss`; while the panel fades out
+/// after closing (`interactive == false`) input falls through to the
+/// workspace beneath.
+pub fn render_settings_panel_container(
     content: Div,
     theme: &HermesTheme,
     card_progress: f32,
     scrim_progress: f32,
+    viewport: Size<Pixels>,
     instance: u64,
     interactive: bool,
+    on_dismiss: std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
 ) -> Div {
     let card_progress = card_progress.clamp(0.0, 1.0);
     let scrim_progress = scrim_progress.clamp(0.0, 1.0);
-    let mut page = div()
+    let mut scrim = MODAL_SCRIM;
+    scrim.a *= scrim_progress * 0.75;
+    let panel_size = settings_panel_size(viewport);
+
+    let mut backdrop = div()
+        .id(SharedString::from(format!("settings_scrim_{instance}")))
+        .debug_selector(|| "settings_scrim".to_string())
+        .absolute()
+        .inset_0()
+        .bg(scrim);
+    let mut panel = div()
         .id(SharedString::from(format!("settings_page_{instance}")))
         .debug_selector(|| "settings_page".to_string())
-        .size_full()
-        .bg(theme.mockup_sidebar)
+        .w(panel_size.width)
+        .h(panel_size.height)
+        .mt(theme.space(MODAL_CARD_RISE * (1.0 - card_progress)))
         .opacity(scrim_progress)
-        .pt(theme.space(MODAL_CARD_RISE * (1.0 - card_progress)));
-    // Only the open page swallows input. While it fades out after closing,
-    // clicks fall through to the workspace beneath, so reopening or acting on
-    // the sidebar is never eaten by a disappearing page.
+        .rounded(px(MODAL_CARD_RADIUS))
+        .bg(theme.mockup_canvas)
+        .border_1()
+        .border_color(theme.mockup_border_strong)
+        .shadow(crate::theme::ElevationTokens::modal_shadow(theme))
+        .overflow_hidden();
+    let mut root = div().absolute().inset_0();
     if interactive {
-        page = page
+        backdrop = backdrop.on_click(move |event, window, cx| on_dismiss(event, window, cx));
+        panel = panel
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation());
+        root = root.on_scroll_wheel(|_, _, cx| cx.stop_propagation());
     }
-    div()
-        .absolute()
-        .top(px(crate::ui::shell::HEADER_HEIGHT))
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .child(page.child(content))
+    root.when(interactive, |this| this.child(backdrop)).child(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel.child(content)),
+    )
 }
 
 /// Popover geometry anchored right above `anchor_bounds` (typically `model_pill_button`).

@@ -149,7 +149,7 @@ fn test_apply_view_builds_fields_and_dirty_tracking() {
         .filter(|id| id.available())
         .count();
     assert_eq!(modal.fields.len(), 63 + keyboard_count);
-    assert_eq!(SettingsSection::ALL.len(), 17);
+    assert_eq!(SettingsSection::ALL.len(), 27);
     assert_eq!(modal.fields[2].key(), "model.localModelId");
     assert_eq!(modal.fields[11].key(), "retention.workspaceTtl");
     assert_eq!(modal.fields[12].key(), "retention.casTtl");
@@ -345,7 +345,7 @@ fn test_settings_actions_are_searchable_and_deep_linkable() {
 fn test_tool_inventory_is_live_searchable_and_read_only() {
     let mut modal = SettingsModal::loading();
     modal.apply_view(&sample_view());
-    modal.select_section(SettingsSection::Tools);
+    modal.select_group(SettingsPage::Tools);
     assert_eq!(modal.tools, InventoryState::Loading);
     assert_eq!(modal.selected_action(), Some("desktop.action.extensions"));
 
@@ -1008,8 +1008,8 @@ fn test_gc_preview_renders_read_only_info_row() {
     );
     assert_eq!(modal.dirty_count(), 0);
 
-    // The preview row joins Retention section navigation.
-    modal.select_section(SettingsSection::Retention);
+    // The preview row joins the Cleanup card on the Maintenance page.
+    modal.select_section(SettingsSection::Cleanup);
     assert!(modal.section_indices().contains(&(modal.fields.len() - 1)));
 
     modal.set_gc_preview(GcPreviewResponse {
@@ -1343,41 +1343,91 @@ fn test_explicitly_unbound_shortcut_stays_unbound_when_reloaded() {
 }
 
 #[test]
-fn test_split_navigation_scopes_rows_to_the_active_section() {
+fn test_split_navigation_scopes_rows_to_the_active_page() {
     let mut modal = SettingsModal::loading();
     modal.apply_view(&sample_view());
+    let page_of = |modal: &SettingsModal, index: usize| {
+        setting_descriptor(modal.fields[index].key()).section.page()
+    };
+    // Rows of a page are listed card by card, in the page's card order.
+    let assert_page_rows = |modal: &SettingsModal, page: SettingsPage| {
+        let rows = modal.section_indices();
+        assert!(!rows.is_empty(), "{page:?} has rows");
+        assert!(rows.iter().all(|index| page_of(modal, *index) == page));
+        let card_order = rows
+            .iter()
+            .map(|index| {
+                let section = setting_descriptor(modal.fields[*index].key()).section;
+                page.sections().iter().position(|s| *s == section).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert!(card_order.windows(2).all(|pair| pair[0] <= pair[1]));
+    };
 
-    assert_eq!(modal.active_section, SettingsSection::Appearance);
-    assert_eq!(modal.active_group(), SettingsNavGroup::General);
-    assert_eq!(modal.section_indices(), vec![16, 17, 18, 19, 20]);
+    assert_eq!(modal.active_section, SettingsSection::Interface);
+    assert_eq!(modal.active_group(), SettingsPage::General);
+    assert_page_rows(&modal, SettingsPage::General);
+    let rows = modal.section_indices();
+    modal.selected = rows[0];
     modal.handle_key("down");
-    assert_eq!(modal.selected, 17);
+    assert_eq!(modal.selected, rows[1]);
 
     modal.handle_key("pageup");
-    assert_eq!(modal.active_group(), SettingsNavGroup::Shortcuts);
-    assert_eq!(modal.active_section, SettingsSection::Keyboard);
-    assert_eq!(modal.section_indices().first(), Some(&26));
-
+    assert_eq!(modal.active_group(), SettingsPage::About);
     modal.handle_key("pageup");
-    assert_eq!(modal.active_group(), SettingsNavGroup::Cloud);
+    assert_eq!(modal.active_group(), SettingsPage::Cloud);
     assert_eq!(modal.active_section, SettingsSection::Cloud);
 
-    modal.select_group(SettingsNavGroup::Models);
+    modal.select_group(SettingsPage::Models);
     assert_eq!(modal.active_section, SettingsSection::Model);
-    assert_eq!(modal.section_indices(), vec![0, 1, 2, 3, 4, 5, 6, 40]);
-    modal.handle_key("down");
-    assert_eq!(modal.selected, 1);
+    assert_page_rows(&modal, SettingsPage::Models);
+    assert_eq!(modal.selected, modal.section_indices()[0]);
 
     modal.select_section(SettingsSection::Runtime);
     assert_eq!(modal.active_section, SettingsSection::Runtime);
-    assert_eq!(modal.active_group(), SettingsNavGroup::Agent);
-    assert_eq!(modal.section_indices(), vec![7]);
-    assert_eq!(modal.selected, 7);
+    assert_eq!(modal.active_group(), SettingsPage::Behaviour);
+    let first_runtime = modal
+        .fields
+        .iter()
+        .position(|field| setting_descriptor(field.key()).section == SettingsSection::Runtime)
+        .unwrap();
+    assert_eq!(modal.selected, first_runtime);
 
     modal.select_row(0);
-    assert_eq!(modal.active_section, SettingsSection::Model);
-    assert_eq!(modal.active_group(), SettingsNavGroup::Models);
+    assert_eq!(
+        modal.active_section,
+        setting_descriptor(modal.fields[0].key()).section
+    );
+    assert_eq!(modal.active_group(), page_of(&modal, 0));
     assert_eq!(modal.selected, 0);
+}
+
+#[test]
+fn restore_defaults_resets_only_the_active_page() {
+    let mut modal = SettingsModal::loading();
+    modal.select_group(SettingsPage::Appearance);
+    assert!(!modal.can_restore_defaults());
+    let density = modal
+        .fields
+        .iter()
+        .position(|field| field.key() == "desktop.density")
+        .unwrap();
+    let motion = modal
+        .fields
+        .iter()
+        .position(|field| field.key() == "desktop.motion")
+        .unwrap();
+    // Picking a value moves to that setting's page, so finish on Appearance.
+    modal.set_choice(motion, "reduced".to_string());
+    modal.set_choice(density, "compact".to_string());
+    assert_eq!(modal.active_group(), SettingsPage::Appearance);
+    assert!(modal.can_restore_defaults());
+
+    assert!(modal.restore_page_defaults());
+    assert!(!modal.can_restore_defaults());
+    assert_ne!(modal.fields[density].display(), "compact");
+    // Motion lives on General, so it keeps its value.
+    assert_eq!(modal.fields[motion].display(), "reduced");
 }
 
 #[test]
@@ -1567,7 +1617,7 @@ fn test_search_ranks_matches_and_reveals_across_sections() {
     assert_eq!(modal.search_results(), vec![10]);
     assert_eq!(modal.selected, 10);
     modal.handle_key("enter");
-    assert_eq!(modal.active_section, SettingsSection::Learning);
+    assert_eq!(modal.active_section, SettingsSection::Runtime);
     assert_eq!(modal.selected, 10);
     assert!(!modal.editing);
     assert_eq!(modal.fields[10].display(), "off");
@@ -1672,7 +1722,7 @@ fn test_desktop_settings_stay_out_of_acp_updates() {
 fn test_save_row_requires_changes_and_is_last() {
     let mut modal = SettingsModal::loading();
     modal.apply_view(&sample_view());
-    assert_eq!(modal.selected, 16);
+    assert_eq!(modal.selected, modal.section_indices()[0]);
     // Navigate to the Save row (last index) with nothing changed.
     modal.selected = modal.fields.len();
     assert_eq!(modal.handle_key("enter"), None);
@@ -1730,10 +1780,10 @@ fn test_model_dropdown_selection_and_discard() {
 
 #[test]
 fn agent_nav_group_exposes_agents_section_and_local_settings() {
-    let sections = SettingsNavGroup::Agent.sections();
+    let sections = SettingsPage::Agents.sections();
     assert!(sections.contains(&SettingsSection::Agents));
     assert!(SettingsSection::Agents.is_local());
-    assert!(SettingsNavGroup::Agent.has_local_settings());
+    assert!(SettingsPage::Agents.has_local_settings());
     let modal = SettingsModal::loading();
     assert!(modal
         .fields

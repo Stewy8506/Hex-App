@@ -2720,7 +2720,7 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         assert!(modal.editing);
         assert_eq!(modal.selected, 0);
     });
-    click_debug_element(vc, "settings_group_agent");
+    click_debug_element(vc, "settings_group_behaviour");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open");
@@ -2833,8 +2833,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             .all(|field| field.key().starts_with("desktop.")));
     });
 
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_tools");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_info_tools");
     vc.simulate_keystrokes("enter");
     finish_motion(vc, &view);
@@ -2859,7 +2858,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert!(modal.search_query.is_empty());
         assert_eq!(
             modal.active_section,
-            hex_desktop::ui::modals::SettingsSection::Appearance
+            hex_desktop::ui::modals::SettingsSection::Theme
         );
     });
     click_debug_element(vc, "settings_theme_card_midnight");
@@ -2896,7 +2895,6 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     assert_eq!(theme.density, InterfaceDensity::Compact);
 
     click_debug_element(vc, "settings_group_general");
-    click_debug_element(vc, "settings_section_motion_display");
     click_debug_element(vc, "settings_row_5");
     click_debug_element(vc, "settings_row_6");
     snap(vc, &view, |view| {
@@ -2912,7 +2910,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     });
     assert!(vc.read(MotionSystem::is_reduced));
 
-    click_debug_element(vc, "settings_group_shortcuts");
+    click_debug_element(vc, "settings_group_keybindings");
     click_debug_element(vc, "settings_row_10");
     vc.simulate_keystrokes("cmd-k");
     snap(vc, &view, |view| {
@@ -2977,7 +2975,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
 
     click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
-    click_debug_element(vc, "settings_group_general");
+    click_debug_element(vc, "settings_group_appearance");
     click_debug_element(vc, "settings_theme_card_midnight");
     click_debug_element(vc, "settings_group_models");
     // The theme change saved as soon as it was picked, so nothing blocks
@@ -2998,8 +2996,7 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     finish_motion(vc, &view);
     click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
-    click_debug_element(vc, "settings_group_storage");
-    click_debug_element(vc, "settings_section_sessions");
+    click_debug_element(vc, "settings_group_sessions");
     click_debug_element(vc, "settings_action_sessions");
     snap(vc, &view, |view| {
         assert!(matches!(
@@ -3087,8 +3084,7 @@ fn test_connected_settings_load_runtime_config_and_tool_inventory(cx: &mut TestA
         );
     });
 
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_tools");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_info_tools");
     vc.simulate_keystrokes("enter");
     finish_motion(vc, &view);
@@ -3129,8 +3125,7 @@ fn test_connected_tool_policy_loads_and_saves_with_the_shared_revision(cx: &mut 
         assert_eq!(modal.dirty_updates(), json!({}));
     });
 
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_tools");
+    click_debug_element(vc, "settings_group_tools");
     assert!(
         vc.debug_bounds("settings_tool_policy_write_file")
             .is_some_and(|bounds| bounds.size.width > px(0.0)),
@@ -3196,8 +3191,7 @@ fn test_tool_policy_failure_preserves_the_draft_for_retry(cx: &mut TestAppContex
                     && modal.revision.as_deref() == Some("sha256:policy-v1")
         )
     });
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_tools");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_tool_policy_write_file");
     vc.simulate_keystrokes("right enter");
     pump_until(vc, &view, "tool policy failure", |view| {
@@ -3279,7 +3273,7 @@ fn test_connected_provider_credentials_save_and_confirm_removal(cx: &mut TestApp
     });
 
     click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_section_providers");
+    click_debug_element(vc, "settings_group_providers");
     click_debug_element(vc, "settings_provider_anthropic");
     assert_eq!(focus_state(vc, &view), (false, true));
     vc.simulate_input("sk-test-only");
@@ -3432,7 +3426,7 @@ fn test_provider_credential_failure_preserves_the_masked_draft_for_retry(cx: &mu
         )
     });
     click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_section_providers");
+    click_debug_element(vc, "settings_group_providers");
     click_debug_element(vc, "settings_provider_anthropic");
     vc.simulate_input("sk-retry-only");
     vc.simulate_keystrokes("enter");
@@ -3497,7 +3491,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
         )
     });
     click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_section_providers");
+    click_debug_element(vc, "settings_group_providers");
     let endpoint_bounds = vc
         .debug_bounds("settings_provider_endpoint_anthropic")
         .expect("rendered provider endpoint control");
@@ -3583,7 +3577,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
         )
     });
     click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_section_providers");
+    click_debug_element(vc, "settings_group_providers");
     click_debug_element(vc, "settings_provider_endpoint_anthropic");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3614,7 +3608,7 @@ fn test_provider_endpoint_failure_preserves_the_draft_for_retry(cx: &mut TestApp
         )
     });
     click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_section_providers");
+    click_debug_element(vc, "settings_group_providers");
     click_debug_element(vc, "settings_provider_endpoint_openai");
     vc.simulate_keystrokes("cmd-a");
     vc.simulate_input("https://retry-proxy.invalid/v1");
@@ -3676,7 +3670,7 @@ fn test_late_config_load_preserves_provider_credential_draft(cx: &mut TestAppCon
         )
     });
     click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_section_providers");
+    click_debug_element(vc, "settings_group_providers");
     click_debug_element(vc, "settings_provider_anthropic");
     vc.simulate_input("sk-late-config");
     snap(vc, &view, |view| {
@@ -3758,7 +3752,7 @@ fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut Te
             if !modal.load_failed && modal.revision.is_some())
     });
 
-    click_debug_element(vc, "settings_group_general");
+    click_debug_element(vc, "settings_group_appearance");
     click_debug_element(vc, "settings_theme_card_midnight");
     *state.config_revision.lock().unwrap() = "sha256:external".to_string();
     click_debug_element(vc, "settings_group_models");
@@ -3829,8 +3823,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
                         && message.contains("provider registry denied")
             )
     });
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_tools");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_info_tools");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3851,7 +3844,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
     });
 
     click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_section_providers");
+    click_debug_element(vc, "settings_group_providers");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("provider error should render independently of config and tools");
@@ -3913,8 +3906,7 @@ fn test_tool_inventory_failures_and_empty_results_are_independent(cx: &mut TestA
                 if !modal.load_failed && modal.tools == InventoryState::Empty
         )
     });
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_tools");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_info_tools");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -3961,8 +3953,7 @@ fn test_skills_settings_require_a_real_session(cx: &mut TestAppContext) {
         );
         assert_eq!(state.skill_requests.load(Ordering::SeqCst), 0);
     });
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_skills");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_info_skills");
     vc.simulate_keystrokes("enter");
     finish_motion(vc, &view);
@@ -4065,8 +4056,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(cx: &mut T
         assert_eq!(modal.dirty_count(), 0);
         assert_eq!(modal.dirty_updates(), json!({}));
     });
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_skills");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_info_skills");
     vc.simulate_keystrokes("enter");
     finish_motion(vc, &view);
@@ -4118,8 +4108,7 @@ fn test_skills_settings_use_active_or_known_sessions_and_parse_output(cx: &mut T
                 if !modal.load_failed && modal.skills == InventoryState::Empty
         )
     });
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_skills");
+    click_debug_element(vc, "settings_group_tools");
     click_debug_element(vc, "settings_info_skills");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
@@ -4180,8 +4169,7 @@ fn test_skill_toggle_dispatches_runtime_command_and_refreshes(cx: &mut TestAppCo
                 if matches!(modal.skills, InventoryState::Ready(_))
         )
     });
-    click_debug_element(vc, "settings_group_agent");
-    click_debug_element(vc, "settings_section_skills");
+    click_debug_element(vc, "settings_group_tools");
     vc.update(|_, app| {
         view.update(app, |view, _| {
             let ActiveModal::Settings(modal) = &mut view.shell.active_modal else {
@@ -4294,7 +4282,7 @@ fn test_gc_preview_runs_dry_run_and_surfaces_failures(cx: &mut TestAppContext) {
             ActiveModal::Settings(modal) if !modal.busy
         )
     });
-    click_debug_element(vc, "settings_group_storage");
+    click_debug_element(vc, "settings_group_maintenance");
     vc.update(|_, app| {
         view.update(app, |view, _| {
             let ActiveModal::Settings(modal) = &mut view.shell.active_modal else {
@@ -5379,23 +5367,28 @@ async fn test_tall_modal_stays_inside_viewport_and_scrolls(cx: &mut TestAppConte
                     required: true,
                 });
             }
+            settings.select_group(hex_desktop::ui::modals::SettingsPage::Models);
             view.shell.active_modal = ActiveModal::Settings(settings);
             cx.notify();
         });
     });
     finish_motion(vc, &view);
 
-    // Settings is a full-window page under the titlebar: it never spills past
-    // the viewport, and a long list scrolls inside its card instead.
+    // Settings floats as a panel inside the window: it never spills past the
+    // viewport, and a long page scrolls inside the panel instead.
     let page = vc.debug_bounds("settings_page").unwrap();
     let list = vc.debug_bounds("settings_list").unwrap();
-    assert!(page.left() >= px(0.0));
-    assert!(page.right() <= px(480.0));
-    assert!(page.bottom() <= px(360.0));
+    assert!(page.left() > px(0.0));
+    assert!(page.top() > px(0.0));
+    assert!(page.right() < px(480.0));
+    assert!(page.bottom() < px(360.0));
     assert!(list.bottom() <= page.bottom());
     assert!(list.size.height < px(24.0 * 52.0));
-    let footer = vc.debug_bounds("settings_footer").unwrap();
-    assert!(footer.bottom() <= page.bottom());
+    let header = vc.debug_bounds("settings_header").unwrap();
+    assert!(header.top() >= page.top());
+    // Too narrow for labels: the navigation collapses to icons.
+    let nav = vc.debug_bounds("settings_navigation").unwrap();
+    assert!(nav.size.width < px(80.0));
 }
 
 #[gpui::test]

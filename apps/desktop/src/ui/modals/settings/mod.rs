@@ -29,6 +29,8 @@ use hex_protocol::models::{
 mod descriptors;
 pub use descriptors::*;
 
+mod render;
+
 /// ACP session config-option normalization (ported from T3 Code).
 mod config_options;
 pub use config_options::{
@@ -916,6 +918,8 @@ pub enum SettingsInteraction {
     Discard,
     Save,
     Close,
+    /// Reset the active page's device settings to their defaults.
+    RestoreDefaults,
     Activate(&'static str),
     RequestProviderDelete(String),
     EditProviderEndpoint(String),
@@ -1073,7 +1077,7 @@ impl Default for SettingsModal {
             tool_policy_active: false,
             skill_drafts: HashMap::new(),
             provider_delete_confirmation: None,
-            active_section: SettingsSection::Appearance,
+            active_section: SettingsSection::Interface,
             model_catalog: Vec::new(),
             open_dropdown: None,
             last_view: None,
@@ -2121,6 +2125,12 @@ impl SettingsModal {
                     || tool_metadata.contains(&query)
                     || provider_metadata.contains(&query)
                     || descriptor.section.title().to_lowercase().contains(&query)
+                    || descriptor
+                        .section
+                        .page()
+                        .title()
+                        .to_lowercase()
+                        .contains(&query)
                 {
                     Some(2)
                 } else {
@@ -2129,7 +2139,16 @@ impl SettingsModal {
                 score.map(|score| (score, index))
             })
             .collect::<Vec<_>>();
-        scored.sort_by_key(|(score, index)| (*score, *index));
+        // Results are grouped by page (in navigation order), best match first
+        // within each page.
+        let page_rank = |index: usize| {
+            let page = setting_descriptor(self.fields[index].key()).section.page();
+            SettingsPage::ALL
+                .iter()
+                .position(|candidate| *candidate == page)
+                .unwrap_or(usize::MAX)
+        };
+        scored.sort_by_key(|(score, index)| (page_rank(*index), *score, *index));
         scored.into_iter().map(|(_, index)| index).collect()
     }
 
@@ -2318,14 +2337,16 @@ impl SettingsModal {
         self.dropdown_scroll_handle.offset()
     }
 
+    /// Rows of the active page, card by card in the page's card order.
     fn section_indices(&self) -> Vec<usize> {
-        self.fields
-            .iter()
-            .enumerate()
-            .filter_map(|(index, field)| {
-                (setting_descriptor(field.key()).section == self.active_section).then_some(index)
-            })
-            .collect()
+        let page = self.active_group();
+        let mut rows = Vec::new();
+        for &section in page.sections() {
+            rows.extend(self.fields.iter().enumerate().filter_map(|(index, field)| {
+                (setting_descriptor(field.key()).section == section).then_some(index)
+            }));
+        }
+        rows
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -2386,9 +2407,9 @@ impl SettingsModal {
         self.open_dropdown = None;
         self.active_section = section;
         self.selected = self
-            .fields
-            .iter()
-            .position(|field| setting_descriptor(field.key()).section == section)
+            .section_indices()
+            .into_iter()
+            .find(|index| setting_descriptor(self.fields[*index].key()).section == section)
             .unwrap_or(self.fields.len());
         self.gc_confirm_armed = false;
         self.clean_confirm_armed = false;
@@ -2649,6 +2670,50 @@ impl SettingsModal {
         self.error = None;
         self.autosave_attempted = None;
         self.status = Some("Reverted unsaved changes.".to_string());
+    }
+
+    /// Device-setting fields of the active page whose value differs from the
+    /// default, paired with the default field to restore.
+    fn page_default_overrides(&self) -> Vec<(usize, SettingField)> {
+        let page = self.active_group();
+        let defaults = local_setting_fields(&DesktopPreferences::default());
+        self.fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| {
+                is_desktop_setting(field.key())
+                    && !field.is_action()
+                    && !matches!(field, SettingField::Info { .. })
+                    && setting_descriptor(field.key()).section.page() == page
+            })
+            .filter_map(|(index, field)| {
+                let default = defaults
+                    .iter()
+                    .find(|candidate| candidate.key() == field.key())?;
+                (default.display() != field.display()).then(|| (index, default.clone()))
+            })
+            .collect()
+    }
+
+    /// Whether "Restore defaults" would change anything on the active page.
+    pub fn can_restore_defaults(&self) -> bool {
+        !self.busy && !self.page_default_overrides().is_empty()
+    }
+
+    /// Resets the active page's device settings to their defaults. The change
+    /// is saved by the regular autosave pass. Returns whether anything changed.
+    pub fn restore_page_defaults(&mut self) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.commit_edit();
+        self.open_dropdown = None;
+        self.capturing_keybind = None;
+        let overrides = self.page_default_overrides();
+        for (index, default) in &overrides {
+            self.fields[*index] = default.clone();
+        }
+        !overrides.is_empty()
     }
 
     pub fn selected_action(&self) -> Option<&'static str> {
@@ -3410,878 +3475,8 @@ impl SettingsModal {
         ));
         changed
     }
-
-    fn render_navigation(
-        &self,
-        theme: &HermesTheme,
-        motion: ModalMotion<'_>,
-        on_action: SettingsHandler,
-        close_focus_handle: Option<&gpui::FocusHandle>,
-    ) -> Stateful<Div> {
-        let filtering = !self.search_query.trim().is_empty();
-        let active_group = self.active_group();
-        let close_handler = settings_click_handler(&on_action, SettingsInteraction::Close);
-        let mut back = div()
-            .id("settings_close_button")
-            .debug_selector(|| "settings_close_button".to_string())
-            .h(px(34.0))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(theme.space(8.0))
-            .px(theme.space(10.0))
-            .rounded(px(crate::theme::RadiusTokens::ROW))
-            .text_size(theme.font(MockupTypeScale::BASE_SIZE))
-            .text_color(theme.mockup_text)
-            .hover(|s| {
-                s.bg(theme.mockup_row_hover)
-                    .text_color(theme.mockup_text_bright)
-            })
-            .cursor_pointer()
-            .on_click(move |event, window, cx| close_handler(event, window, cx))
-            .child(crate::ui::icon_svg("arrow-left", 14.0).text_color(theme.mockup_text_muted))
-            .child(div().flex_1().child("Back to chat"))
-            .child(
-                div()
-                    .px(theme.space(6.0))
-                    .py(theme.space(1.0))
-                    .rounded(px(crate::theme::RadiusTokens::SM))
-                    .bg(theme.mockup_pill)
-                    .border_1()
-                    .border_color(theme.mockup_border_strong)
-                    .font_family(theme.font_mono()[0].clone())
-                    .text_size(theme.font(11.0))
-                    .text_color(theme.mockup_text_muted)
-                    .child("esc"),
-            );
-        if let Some(handle) = close_focus_handle {
-            back = back.track_focus(handle);
-        }
-
-        let search_handler = settings_click_handler(&on_action, SettingsInteraction::FocusSearch);
-        let search = div()
-            .id("settings_search")
-            .debug_selector(|| "settings_search".to_string())
-            .w_full()
-            .h(px(34.0))
-            .flex()
-            .items_center()
-            .gap(theme.space(8.0))
-            .px(theme.space(10.0))
-            .rounded(px(crate::theme::RadiusTokens::ROW))
-            .bg(theme.mockup_canvas)
-            .border_1()
-            .border_color(if self.searching {
-                theme.accent_blue
-            } else {
-                theme.mockup_border_strong
-            })
-            .when(!self.busy, |this| {
-                this.cursor_pointer()
-                    .on_click(move |event, window, cx| search_handler(event, window, cx))
-            })
-            .child(crate::ui::icon_svg("search", 12.0).text_color(theme.mockup_text_dim))
-            .child(
-                crate::ui::modals::text_input::input_content(
-                    &self.search_query,
-                    self.search_cursor,
-                    self.search_anchor,
-                    &format!("Search {} settings", self.fields.len()),
-                    false,
-                    self.searching && !self.busy,
-                    theme,
-                )
-                .flex_1()
-                .min_w_0()
-                .text_size(theme.font(MockupTypeScale::BASE_SIZE)),
-            )
-            .child(
-                div()
-                    .px(theme.space(6.0))
-                    .py(theme.space(1.0))
-                    .rounded(px(crate::theme::RadiusTokens::SM))
-                    .bg(theme.mockup_pill)
-                    .font_family(theme.font_mono()[0].clone())
-                    .text_size(theme.font(11.0))
-                    .text_color(theme.mockup_text_dim)
-                    .child("/"),
-            );
-
-        let mut nav = div()
-            .id("settings_navigation")
-            .debug_selector(|| "settings_navigation".to_string())
-            .w(px(SETTINGS_NAV_WIDTH))
-            .flex_shrink()
-            .min_w(px(SETTINGS_NAV_MIN_WIDTH))
-            .h_full()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(theme.space(2.0))
-            .pt(theme.space(6.0))
-            .pb(theme.space(12.0))
-            .pl(theme.space(8.0))
-            .pr(theme.space(10.0))
-            .child(back)
-            .child(div().h(theme.space(10.0)))
-            .child(search)
-            .child(div().h(theme.space(14.0)));
-
-        for group in SettingsNavGroup::ALL {
-            let selected = !filtering && active_group == group;
-            let group_dirty = self.fields.iter().any(|field| {
-                setting_descriptor(field.key()).section.group() == group && self.is_dirty(field)
-            });
-            let handler =
-                settings_click_handler(&on_action, SettingsInteraction::SelectGroup(group));
-            let selector = format!("settings_group_{}", group.id());
-            let debug_selector = selector.clone();
-            let mut row = div()
-                .id(SharedString::from(selector))
-                .debug_selector(move || debug_selector.clone())
-                .h(px(36.0))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(theme.space(8.0))
-                .px(theme.space(10.0))
-                .rounded(px(crate::theme::RadiusTokens::ROW))
-                .when(selected, |this| this.bg(theme.mockup_seg_active))
-                .when(!selected && !self.busy, |this| {
-                    this.hover(|this| this.bg(theme.mockup_row_hover))
-                })
-                .when(!self.busy, |this| {
-                    this.cursor_pointer()
-                        .on_click(move |event, window, cx| handler(event, window, cx))
-                })
-                .child(
-                    div()
-                        .w(px(3.0))
-                        .h(px(16.0))
-                        .ml(theme.space(-6.0))
-                        .rounded(px(crate::theme::RadiusTokens::INDICATOR))
-                        .when(selected, |bar| bar.bg(theme.accent_blue)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
-                        .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
-                        .text_color(if selected {
-                            theme.mockup_text_bright
-                        } else {
-                            theme.mockup_text_muted
-                        })
-                        .child(group.title()),
-                );
-            let group_count = self
-                .fields
-                .iter()
-                .filter(|field| setting_descriptor(field.key()).section.group() == group)
-                .count();
-            if group_count > 0 {
-                row = row.child(
-                    div()
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child(group_count.to_string()),
-                );
-            }
-            if group_dirty {
-                row = row.child(
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(theme.accent_blue),
-                );
-            }
-            if selected {
-                row = modal_press(row, group.id(), motion);
-            }
-            nav = nav.child(row);
-        }
-
-        nav
-    }
-
-    /// Renders the split settings shell.
-    pub fn render(
-        &self,
-        theme: &HermesTheme,
-        motion: ModalMotion<'_>,
-        on_action: SettingsHandler,
-        close_focus_handle: Option<&gpui::FocusHandle>,
-    ) -> Div {
-        let filtering = !self.search_query.trim().is_empty();
-        let active_group = self.active_group();
-        let card = div()
-            .debug_selector(|| "settings_content".to_string())
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(self.render_navigation(theme, motion, on_action.clone(), close_focus_handle));
-
-        let mut content = div()
-            .w_full()
-            .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
-            .h_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(theme.space(16.0))
-            .px(theme.space(28.0))
-            .pt(theme.space(24.0))
-            .pb(theme.space(18.0));
-
-        let visible_indices = self.visible_indices();
-        let header_title = if filtering {
-            "Search results"
-        } else {
-            active_group.title()
-        };
-        let header_subtitle = if filtering {
-            format!(
-                "{} matching setting{}",
-                visible_indices.len(),
-                if visible_indices.len() == 1 { "" } else { "s" }
-            )
-        } else {
-            active_group.description().to_string()
-        };
-        content = content.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(theme.space(4.0))
-                .child(
-                    div()
-                        .text_size(theme.font(12.0))
-                        .text_color(theme.mockup_text_dim)
-                        .child("Settings"),
-                )
-                .child(
-                    div()
-                        .text_size(theme.font(26.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.mockup_text_bright)
-                        .child(header_title),
-                )
-                .child(
-                    div()
-                        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
-                        .text_color(theme.mockup_text_muted)
-                        .child(header_subtitle),
-                ),
-        );
-
-        if !filtering && active_group.sections().len() > 1 {
-            let mut subtabs = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(theme.space(4.0))
-                .p(theme.space(3.0))
-                .rounded(px(crate::theme::RadiusTokens::ROW))
-                .bg(theme.mockup_dock)
-                .border_1()
-                .border_color(theme.mockup_dock_border);
-            for &section in active_group.sections() {
-                let is_active = self.active_section == section;
-                let section_dirty = self.fields.iter().any(|field| {
-                    setting_descriptor(field.key()).section == section && self.is_dirty(field)
-                });
-                let handler =
-                    settings_click_handler(&on_action, SettingsInteraction::SelectSection(section));
-                let sec_id = format!("settings_section_{}", section.id());
-                let sec_debug = sec_id.clone();
-                let mut tab = div()
-                    .id(SharedString::from(sec_id))
-                    .debug_selector(move || sec_debug.clone())
-                    .px(theme.space(12.0))
-                    .py(theme.space(6.0))
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .flex()
-                    .items_center()
-                    .gap(theme.space(6.0))
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .when(is_active, |this| {
-                        this.bg(theme.mockup_seg_active)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.mockup_text_bright)
-                    })
-                    .when(!is_active, |this| {
-                        this.text_color(theme.mockup_text_muted)
-                            .when(!self.busy, |this| {
-                                this.hover(|s| s.bg(theme.mockup_row_hover))
-                            })
-                    })
-                    .when(!self.busy, |this| {
-                        this.cursor_pointer()
-                            .on_click(move |event, window, cx| handler(event, window, cx))
-                    })
-                    .child(section.title());
-                if section_dirty {
-                    tab = tab.child(
-                        div()
-                            .w(px(5.0))
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(theme.accent_blue),
-                    );
-                }
-                subtabs = subtabs.child(tab);
-            }
-            content = content.child(div().flex().flex_row().child(subtabs));
-        }
-
-        if self.load_failed {
-            content = content.child(
-                div()
-                    .px(theme.space(12.0))
-                    .py(theme.space(8.0))
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .bg(theme.mockup_dock)
-                    .border_1()
-                    .border_color(theme.mockup_border_strong)
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space(2.0))
-                    .child(
-                        div()
-                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.mockup_text)
-                            .child("Runtime offline — showing local device settings only."),
-                    )
-                    .when(self.error.is_some(), |this| {
-                        this.child(
-                            div()
-                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                .text_color(theme.rose_fg())
-                                .child(self.error.clone().unwrap_or_default()),
-                        )
-                    }),
-            );
-        }
-
-        let query = self.search_query.to_lowercase();
-        let show_caps = !self.harness_capabilities.is_empty()
-            && (self.active_section == SettingsSection::Capabilities
-                || query.contains("capab")
-                || query.contains("harness")
-                || query.contains("support")
-                || query.contains("matrix"));
-        let show_caps_empty = self.harness_capabilities.is_empty()
-            && self.active_section == SettingsSection::Capabilities
-            && !filtering;
-        let config_rows = self.parse_session_config_options();
-        let show_config = !self.session_config_options.is_null()
-            && (self.active_section == SettingsSection::Model
-                || query.contains("config")
-                || query.contains("model")
-                || query.contains("option")
-                || query.contains("acp"));
-        if show_caps_empty {
-            content = content.child(
-                div()
-                    .w_full()
-                    .px(theme.space(10.0))
-                    .py(theme.space(8.0))
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .bg(theme.mockup_dock)
-                    .border_1()
-                    .border_color(theme.mockup_border)
-                    .text_size(theme.font(11.0))
-                    .text_color(theme.mockup_text_dim)
-                    .child("No active harness capabilities reported yet."),
-            );
-        }
-        if show_caps {
-            let supported = self
-                .harness_capabilities
-                .iter()
-                .filter(|(_, on)| *on)
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let unsupported = self
-                .harness_capabilities
-                .iter()
-                .filter(|(_, on)| !*on)
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let title = if self.harness_name.is_empty() {
-                "Active harness capabilities".to_string()
-            } else {
-                format!("Active harness capabilities — {}", self.harness_name)
-            };
-            content = content.child(
-                div()
-                    .w_full()
-                    .px(theme.space(10.0))
-                    .py(theme.space(6.0))
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .bg(theme.mockup_dock)
-                    .border_1()
-                    .border_color(theme.mockup_border)
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space(2.0))
-                    .child(
-                        div()
-                            .text_size(theme.font(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.mockup_text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.font(11.0))
-                            .text_color(theme.sage_fg())
-                            .child(format!("Supported: {supported}")),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.font(11.0))
-                            .text_color(theme.mockup_text_dim)
-                            .child(format!("Not supported: {unsupported}")),
-                    ),
-            );
-        }
-
-        if show_config {
-            let mut section = div()
-                .w_full()
-                .px(theme.space(10.0))
-                .py(theme.space(8.0))
-                .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                .bg(theme.mockup_dock)
-                .border_1()
-                .border_color(theme.mockup_border)
-                .flex()
-                .flex_col()
-                .gap(theme.space(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(theme.space(2.0))
-                        .child(
-                            div()
-                                .text_size(theme.font(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.mockup_text)
-                                .child("Session config options (ACP)"),
-                        )
-                        .child(
-                            div()
-                                .text_size(theme.font(11.0))
-                                .text_color(theme.mockup_text_dim)
-                                .child("Select a value to apply it to the active session."),
-                        ),
-                );
-
-            if config_rows.is_empty() {
-                let pretty = serde_json::to_string_pretty(&self.session_config_options)
-                    .unwrap_or_else(|_| self.session_config_options.to_string());
-                section = section.child(
-                    div()
-                        .text_size(theme.font(11.0))
-                        .font_family(theme.font_sans()[0].clone())
-                        .text_color(theme.mockup_text_dim)
-                        .child(pretty),
-                );
-            } else {
-                for row in &config_rows {
-                    let choices: Vec<(String, String)> = if row.is_boolean() {
-                        vec![
-                            ("true".to_string(), "On".to_string()),
-                            ("false".to_string(), "Off".to_string()),
-                        ]
-                    } else {
-                        row.choices
-                            .iter()
-                            .map(|choice| (choice.value.clone(), choice.label.clone()))
-                            .collect()
-                    };
-                    let mut choices_row =
-                        div().flex().flex_wrap().gap(theme.space(SpaceTokens::SM));
-                    for (value, label) in choices {
-                        let selected = value == row.current;
-                        let handler = settings_click_handler(
-                            &on_action,
-                            SettingsInteraction::SetConfigOption(row.id.clone(), value.clone()),
-                        );
-                        let selector = format!(
-                            "config_opt_{}_{}",
-                            row.id.replace(['.', ':', '/', ' '], "_"),
-                            value.replace(['.', ':', '/', ' '], "_")
-                        );
-                        let debug_selector = selector.clone();
-                        let description = row
-                            .choices
-                            .iter()
-                            .find(|choice| choice.value == value)
-                            .and_then(|choice| choice.description.clone());
-                        let mut chip = div()
-                            .id(gpui::SharedString::from(selector))
-                            .debug_selector(move || debug_selector.clone())
-                            .px(theme.space(SpaceTokens::MD))
-                            .py(theme.space(SpaceTokens::XS))
-                            .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                            .border_1()
-                            .border_color(if selected {
-                                theme.sage_fg()
-                            } else {
-                                theme.mockup_border
-                            })
-                            .bg(if selected {
-                                theme.mockup_pill
-                            } else {
-                                theme.transparent()
-                            })
-                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                            .text_color(if selected {
-                                theme.mockup_text_bright
-                            } else {
-                                theme.mockup_text
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.mockup_row_hover))
-                            .on_click(move |event, window, cx| handler(event, window, cx))
-                            .child(label);
-                        if let Some(description) = description {
-                            chip = chip.tooltip(crate::ui::pill::text_tooltip(description));
-                        }
-                        choices_row = choices_row.child(chip);
-                    }
-                    section = section.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(theme.space(SpaceTokens::XS))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme.space(SpaceTokens::MD))
-                                    .child(
-                                        div()
-                                            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.mockup_text)
-                                            .child(row.label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                            .text_color(theme.mockup_text_dim)
-                                            .child(format!("id: {}", row.id)),
-                                    )
-                                    .when(row.role.is_some(), |line| {
-                                        line.child(
-                                            div()
-                                                .px(theme.space(SpaceTokens::SM))
-                                                .py(theme.space(SpaceTokens::XS))
-                                                .rounded(px(crate::theme::RadiusTokens::CHIP))
-                                                .bg(theme.mockup_pill)
-                                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                                .text_color(theme.accent_blue())
-                                                .child(match row.role {
-                                                    Some(ConfigOptionRole::Reasoning) => {
-                                                        "reasoning"
-                                                    }
-                                                    Some(ConfigOptionRole::Mode) => "mode",
-                                                    None => "",
-                                                }),
-                                        )
-                                    }),
-                            )
-                            .when(row.description.is_some(), |card| {
-                                card.child(
-                                    div()
-                                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                        .text_color(theme.mockup_text_dim)
-                                        .child(row.description.clone().unwrap_or_default()),
-                                )
-                            })
-                            .child(choices_row),
-                    );
-                }
-            }
-            content = content.child(section);
-        }
-
-        if !self.active_section.is_local()
-            && self
-                .fields
-                .iter()
-                .all(|field| is_desktop_setting(field.key()))
-            && !self.load_failed
-        {
-            content = content.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(theme.font(MockupTypeScale::BASE_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child("Loading settings…"),
-            );
-        }
-
-        let has_visible_runtime_row = visible_indices.iter().any(|index| {
-            self.fields[*index].is_action()
-                || matches!(self.fields[*index], SettingField::Info { .. })
-        });
-        let can_show_rows = !self.fields.is_empty()
-            && (!self.load_failed
-                || self.active_section.is_local()
-                || active_group.has_local_settings()
-                || filtering
-                || has_visible_runtime_row);
-        if can_show_rows {
-            if visible_indices.is_empty()
-                && (filtering || active_group != SettingsNavGroup::Storage)
-            {
-                let message = if filtering {
-                    format!("No settings match “{}”", self.search_query.trim())
-                } else {
-                    "No items are available in this section.".to_string()
-                };
-                content = content.child(
-                    div()
-                        .debug_selector(|| "settings_no_results".to_string())
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(theme.font(MockupTypeScale::BASE_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child(message),
-                );
-            } else {
-                let mut list = div()
-                    .id("settings_list")
-                    .debug_selector(|| "settings_list".to_string())
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .flex()
-                    .flex_col()
-                    .px(theme.space(8.0))
-                    .py(theme.space(4.0))
-                    .rounded(px(crate::theme::RadiusTokens::PANEL))
-                    .bg(theme.mockup_surface)
-                    .border_1()
-                    .border_color(theme.mockup_border);
-
-                let selected_provider = self.fields.iter().find_map(|field| match field {
-                    SettingField::Text { key, value, .. } if *key == "model.cloudProvider" => {
-                        Some(value.as_str())
-                    }
-                    _ => None,
-                });
-
-                for &index in &visible_indices {
-                    let field = &self.fields[index];
-                    let row_el = render_setting_row(
-                        field,
-                        index,
-                        index == self.selected,
-                        self.editing && !self.searching,
-                        self.capturing_keybind,
-                        self.selection_anchor,
-                        self.busy,
-                        filtering,
-                        self.open_dropdown.as_deref() == Some(field.key()),
-                        &self.dropdown_scroll_handle,
-                        &self.model_catalog,
-                        &self.providers,
-                        selected_provider,
-                        &self.originals,
-                        &self.provider_drafts,
-                        &self.tool_policy_drafts,
-                        &self.skill_drafts,
-                        self.provider_delete_confirmation.as_deref(),
-                        theme,
-                        motion,
-                        on_action.clone(),
-                    );
-                    list = list.child(row_el);
-                }
-
-                if !filtering && self.active_section == SettingsSection::Retention {
-                    list = list.child(render_storage_paths_block(
-                        &self.path,
-                        &self.workspace,
-                        &self.data_dir,
-                        theme,
-                    ));
-                }
-
-                content = content.child(list);
-            }
-        }
-
-        // Settings apply as soon as they change; the footer only reports
-        // progress, and offers Retry / Revert when a save did not go through.
-        let dirty = self.dirty_count();
-        let validation_error = self.validation_error();
-        let stuck = dirty > 0
-            && !self.busy
-            && !self.editing
-            && self.capturing_keybind.is_none()
-            && (self.error.is_some() || validation_error.is_some());
-        let footer_note = if let Some(err) = &validation_error {
-            (err.clone(), theme.rose_fg())
-        } else if let Some(err) = &self.error {
-            (err.clone(), theme.rose_fg())
-        } else if self.busy {
-            ("Saving…".to_string(), theme.mockup_text_muted)
-        } else if self.editing && dirty > 0 {
-            (
-                "Press Enter to apply, Esc to cancel".to_string(),
-                theme.mockup_text_muted,
-            )
-        } else if let Some(status) = &self.status {
-            (status.clone(), theme.mockup_text_dim)
-        } else {
-            (
-                "Changes save automatically".to_string(),
-                theme.mockup_text_dim,
-            )
-        };
-
-        let mut actions = div()
-            .flex()
-            .items_center()
-            .gap(theme.space(8.0))
-            .flex_shrink_0();
-        if stuck {
-            let discard_handler = settings_click_handler(&on_action, SettingsInteraction::Discard);
-            actions = actions.child(modal_press(
-                div()
-                    .id("settings_discard_button")
-                    .debug_selector(|| "settings_discard_button".into())
-                    .h(px(30.0))
-                    .px(theme.space(12.0))
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .bg(theme.mockup_pill)
-                    .border_1()
-                    .border_color(theme.mockup_border_strong)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.mockup_text_muted)
-                    .hover(|s| {
-                        s.bg(theme.mockup_pill_hover)
-                            .text_color(theme.mockup_text_bright)
-                    })
-                    .cursor_pointer()
-                    .on_click(move |event, window, cx| discard_handler(event, window, cx))
-                    .child("Revert"),
-                "settings_discard_press",
-                motion,
-            ));
-            if validation_error.is_none() {
-                actions = actions.child(modal_press(
-                    div()
-                        .id("settings_save_row")
-                        .debug_selector(|| "settings_save_row".into())
-                        .h(px(30.0))
-                        .px(theme.space(14.0))
-                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .bg(theme.accent_blue)
-                        .border_1()
-                        .border_color(theme.accent_blue)
-                        .text_color(theme.accent_contrast_fg())
-                        .cursor_pointer()
-                        .on_click(move |event, window, cx| {
-                            on_action(SettingsInteraction::Save, event, window, cx)
-                        })
-                        .child("Retry"),
-                    "settings_save_press",
-                    motion,
-                ));
-            }
-        }
-
-        content = content.child(
-            div()
-                .debug_selector(|| "settings_footer".into())
-                .w_full()
-                .pt(theme.space(12.0))
-                .border_t_1()
-                .border_color(theme.mockup_border)
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(theme.space(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(footer_note.1)
-                        .child(footer_note.0),
-                )
-                .child(actions),
-        );
-
-        card.child(
-            div()
-                .flex_1()
-                .min_w(px(SETTINGS_CONTENT_MIN_WIDTH))
-                .h_full()
-                .pr(theme.space(8.0))
-                .pb(theme.space(8.0))
-                .child(
-                    div()
-                        .debug_selector(|| "settings_page_card".to_string())
-                        .size_full()
-                        .rounded(px(crate::theme::RadiusTokens::CARD))
-                        .bg(theme.mockup_canvas)
-                        .border_1()
-                        .border_color(theme.mockup_border)
-                        .shadow(crate::theme::ElevationTokens::dock_shadow(theme))
-                        .flex()
-                        .justify_center()
-                        .overflow_hidden()
-                        .child(content),
-                ),
-        )
-    }
 }
 
-/// Settings page navigation column width: the same as the chat sidebar, so the
-/// settings card lines up with the workspace card and the titlebar tabs.
-const SETTINGS_NAV_WIDTH: f32 = crate::ui::sidebar::SIDEBAR_WIDTH;
-/// Narrow windows shrink the navigation down to this before the content.
-const SETTINGS_NAV_MIN_WIDTH: f32 = 180.0;
-/// The content card never gets narrower than this.
-const SETTINGS_CONTENT_MIN_WIDTH: f32 = 280.0;
-/// Readable measure for the settings content column.
-const SETTINGS_CONTENT_MAX_WIDTH: f32 = 800.0;
-
-/// Maintenance actions that delete data; rendered as a fenced "danger" row.
 fn is_destructive_action(key: &str) -> bool {
     matches!(
         key,
@@ -4771,71 +3966,6 @@ fn render_dropdown_menu(
     menu
 }
 
-fn render_storage_paths_block(
-    path: &str,
-    workspace: &str,
-    data_dir: &str,
-    theme: &HermesTheme,
-) -> Div {
-    let mut block = div()
-        .w_full()
-        .pt(theme.space(16.0))
-        .pb(theme.space(8.0))
-        .flex()
-        .flex_col()
-        .gap(theme.space(6.0))
-        .child(
-            div()
-                .pb(theme.space(6.0))
-                .px(theme.space(6.0))
-                .border_b_1()
-                .border_color(theme.mockup_border)
-                .text_size(theme.font(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.mockup_text_dim)
-                .child("PATHS"),
-        );
-
-    for (label, val) in [
-        ("Config file", path),
-        ("Workspace", workspace),
-        ("Data directory", data_dir),
-    ] {
-        let display = if val.trim().is_empty() { "—" } else { val };
-        block = block.child(
-            div()
-                .w_full()
-                .px(theme.space(8.0))
-                .py(theme.space(6.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(theme.space(12.0))
-                .border_b_1()
-                .border_color(theme.mockup_border)
-                .child(
-                    div()
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_right()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .font_family(theme.font_sans()[0].clone())
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child(display.to_string()),
-                ),
-        );
-    }
-    block
-}
-
 fn render_setting_row(
     field: &SettingField,
     index: usize,
@@ -4855,6 +3985,7 @@ fn render_setting_row(
     tool_policy_drafts: &HashMap<String, ToolPolicyMode>,
     skill_drafts: &HashMap<String, bool>,
     provider_delete_confirmation: Option<&str>,
+    (first, last): (bool, bool),
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
     on_action: SettingsHandler,
@@ -5489,12 +4620,17 @@ fn render_setting_row(
         .id(SharedString::from(format!("settings_row_{index}")))
         .debug_selector(move || row_selector.clone())
         .w_full()
-        .min_h(px(52.0))
-        .py(theme.space(10.0))
-        .px(theme.space(8.0))
-        .rounded(px(crate::theme::RadiusTokens::CONTROL))
-        .border_b_1()
-        .border_color(theme.mockup_border)
+        .min_h(px(56.0))
+        .py(theme.space(12.0))
+        .px(theme.space(16.0))
+        // Rows sit inside a card; the first and last follow its corners so
+        // the hover and selection fill never pokes past them.
+        .when(first, |this| {
+            this.rounded_t(px(crate::theme::RadiusTokens::CARD - 1.0))
+        })
+        .when(last, |this| {
+            this.rounded_b(px(crate::theme::RadiusTokens::CARD - 1.0))
+        })
         .flex()
         // The theme picker is a wrapping grid of cards: it gets its own
         // full-width line under the label instead of a fixed side column.
@@ -5511,15 +4647,9 @@ fn render_setting_row(
         .when(!selected && !busy, |this| {
             this.hover(|this| this.bg(theme.mockup_row_hover))
         })
-        .when(destructive, |this| {
-            // Destructive maintenance is fenced off visually from ordinary
-            // settings: rose tint and a rose hairline.
-            this.my(theme.space(4.0))
-                .bg(theme.rose_bg)
-                .border_1()
-                .border_color(gpui::Hsla::from(theme.rose_fg).opacity(0.3))
-                .rounded(px(crate::theme::RadiusTokens::ROW))
-        })
+        // Destructive maintenance is fenced off visually from ordinary
+        // settings with a rose tint.
+        .when(destructive && !selected, |this| this.bg(theme.rose_bg))
         .when(!busy, |this| {
             this.cursor_pointer()
                 .on_click(move |event, window, cx| handler(event, window, cx))
@@ -5539,7 +4669,12 @@ fn render_setting_row(
                         .text_size(theme.font(MockupTypeScale::HINT_SIZE))
                         .text_color(theme.mockup_text_dim)
                         .child(if filtering {
-                            format!("{} · {}", descriptor.section.title(), description)
+                            format!(
+                                "{} › {} · {}",
+                                descriptor.section.page().title(),
+                                descriptor.section.title(),
+                                description
+                            )
                         } else {
                             description
                         }),

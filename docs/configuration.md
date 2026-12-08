@@ -96,29 +96,27 @@ OS detection: `NSWorkspace.accessibilityDisplayShouldReduceMotion` on macOS, `SP
 
 ---
 
-## 5. Settings Modal (⌘,)
+## 5. Settings Panel (⌘,)
 
-The Settings modal organizes **17 sections** with **75 setting descriptors**, all searchable via the Command Palette (⌘K):
+Settings open as a floating panel over the workspace: page navigation on the left, the active page's cards in one scrolling column on the right, and a header with the breadcrumb, **Restore defaults** (resets the page's device settings), and close. Changes save automatically; Esc, the close button, or a click outside the panel closes it. Search (`/`) covers every page, with results grouped by page.
 
-| # | Section | Backend | Key Settings |
-|---:|:---|:---|:---|
-| 1 | **Models** | ACP config | Cloud provider, model ID, local model ID, reasoning effort, profile, compressor mode |
-| 2 | **Context** | Local prefs | Warning/critical gauge thresholds and fallback context window |
-| 3 | **Sessions** | Action | Search, resume, rename, pin, archive, delete sessions |
-| 4 | **Cloud** | ACP config | Base URL, account & devices management |
-| 5 | **Tools** | ACP tools API | Per-tool risk class and policy (allow / ask / deny) |
-| 6 | **Skills** | ACP commands | Skill inventory with enable/disable toggles |
-| 7 | **Agents** | Local + discovery | Active harness backend, per-harness model/mode defaults, rescan |
-| 8 | **Providers** | ACP providers | Write-only API key entry, custom endpoints |
-| 9 | **Capabilities** | Local/runtime | Generated active-harness capability matrix (supported / not supported) |
-| 10 | **Runtime** | ACP config | Max turns (1–1000) |
-| 11 | **Web Search** | ACP config | Provider selection (auto, DuckDuckGo, Tavily, Brave) |
-| 12 | **Learning** | ACP config | Auto-reflect mode (cloud_only, idle, off) |
-| 13 | **Retention** | ACP config + maintenance | TTL settings, auto-vacuum, cleanup preview |
-| 14 | **Appearance** | Local prefs | Theme, follow agent palette, density, and text size |
-| 15 | **Motion & Display** | Local prefs | Motion preference, sidebar state |
-| 16 | **Keyboard** | Local prefs | Shortcut capture with conflict detection |
-| 17 | **Notifications** | Local + ACP | Badge/banner toggles, update channel, telemetry opt-in, webhooks |
+The panel organizes **27 sections** (cards) across 13 pages, with **75 setting descriptors**, all searchable via the Command Palette (⌘K):
+
+| Page | Cards | Backend | Key Settings |
+|:---|:---|:---|:---|
+| **General** | Interface · Updates · Privacy | Local prefs + ACP | Motion, sidebar state, update channel, telemetry opt-in |
+| **Appearance** | Theme · Text & layout | Local prefs | Theme, follow agent palette, density, text size, monospace |
+| **Models** | Default model · Reasoning · Context window | ACP config + local prefs | Cloud provider, model ID, local model, reasoning effort, profile, compressor mode, gauge thresholds |
+| **Keybindings** | Shortcuts | Local prefs | Shortcut capture with conflict detection |
+| **Notifications** | In-app · Webhooks | Local + ACP | Badge/banner toggles, Telegram/Discord webhooks |
+| **Agents** | Backends · Defaults per agent · Capabilities | Local + discovery | Active harness, per-harness model/mode defaults, rescan, capability matrix |
+| **Providers** | Connections | ACP providers | Write-only API key entry, custom endpoints |
+| **Tools & skills** | Extensions · Tool approvals · Skills | ACP tools API + commands | Extensions, per-tool policy (allow / ask / deny), skill toggles |
+| **Behaviour** | Runs · Web | ACP config | Max turns (1–1000), auto-reflect, web search provider |
+| **Sessions** | Sessions · Retention | Action + ACP config | Session management, TTLs, auto-vacuum |
+| **Maintenance** | Storage · Cleanup · Danger zone | Maintenance API | Disk usage, cleanup preview, prune and clean artifacts |
+| **HEX Cloud** | Account | ACP config | Base URL, account & devices |
+| **About** | HEX Desktop | Local | Version, config file, workspace, data directory |
 
 > [!NOTE]
 > Backend `config/set` requests include the loaded `revision` token. Concurrent edits trigger an explicit conflict notice instead of silently overwriting.

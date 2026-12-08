@@ -2034,8 +2034,7 @@ impl ChatView {
                 self.shell.dismiss_modal();
                 self.open_settings_modal(cx);
                 if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
-                    modal.select_group(crate::ui::modals::SettingsNavGroup::Agent);
-                    modal.select_section(crate::ui::modals::SettingsSection::Agents);
+                    modal.select_group(crate::ui::modals::SettingsPage::Agents);
                 }
                 self.populate_agent_settings_rows();
                 cx.notify();

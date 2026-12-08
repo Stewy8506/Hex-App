@@ -111,7 +111,7 @@ use crate::ui::modals::settings::{
 use crate::ui::modals::text_input::{delete_target, move_target, TextUnit};
 use crate::ui::modals::{
     popover_geometry, render_about_with_context, render_close_confirm, render_modal_container,
-    render_page_container, render_popover_container, render_shortcuts_modal,
+    render_popover_container, render_settings_panel_container, render_shortcuts_modal,
     render_top_popover_container, top_left_popover_geometry, AccountModal, ActiveModal,
     BranchAction, BranchActionHandler, BranchPickerModal, CloseConfirmHandler, CloseConfirmModal,
     CloseConfirmTarget, CreateProjectAction, CreateProjectActionHandler, CreateProjectModal,
@@ -10180,6 +10180,9 @@ impl ChatView {
                                         current.commit_edit();
                                         current.clear_autosave_attempt();
                                     }
+                                    SettingsInteraction::RestoreDefaults => {
+                                        current.restore_page_defaults();
+                                    }
                                     SettingsInteraction::Close => {
                                         // Apply a half-typed value before leaving.
                                         current.commit_edit();
@@ -10238,6 +10241,7 @@ impl ChatView {
                     motion,
                     on_action,
                     Some(&self.modal_close_focus_handle),
+                    crate::ui::modals::settings_panel_width(px(viewport_width)),
                 )
             }
             ActiveModal::Changes(modal) => {
@@ -10568,13 +10572,35 @@ impl ChatView {
                     .rendered_modal
                     .as_ref()
                     .is_some_and(|(open, _)| *open == instance);
-                stack = stack.child(render_page_container(
+                // Clicking outside the panel closes it, exactly like Esc or
+                // the close button: a half-typed value is applied first.
+                let dismiss_view = cx.entity().downgrade();
+                let on_dismiss =
+                    std::rc::Rc::new(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                        dismiss_view
+                            .update(cx, |this, cx| {
+                                if let ActiveModal::Settings(current) = &mut this.shell.active_modal
+                                {
+                                    if current.busy {
+                                        return;
+                                    }
+                                    current.commit_edit();
+                                    this.autosave_settings(cx);
+                                    this.shell.dismiss_modal();
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    });
+                stack = stack.child(render_settings_panel_container(
                     content,
                     theme,
                     card_progress,
                     scrim_progress,
+                    window.viewport_size(),
                     instance,
                     interactive,
+                    on_dismiss,
                 ));
             } else {
                 // Quick ask is a throwaway overlay: clicking the scrim dismisses
