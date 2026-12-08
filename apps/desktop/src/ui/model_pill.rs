@@ -261,8 +261,11 @@ pub fn render_agent_brand_icon(
     if lower_id.contains("qoder") || lower_name.contains("qoder") {
         return brand_icon_svg("qoder", size).text_color(tint(theme.mockup_text_bright));
     }
-    if lower_id.contains("opencode") || lower_id.contains("kiro") {
-        return icon_svg("terminal", size).text_color(tint(theme.mockup_text));
+    if lower_id.contains("opencode") || lower_name.contains("opencode") {
+        return brand_icon_svg("opencode", size).text_color(tint(theme.mockup_text_bright));
+    }
+    if lower_id.contains("kiro") || lower_name.contains("kiro") {
+        return brand_icon_svg("kiro", size).text_color(tint(theme.brand_color("kiro")));
     }
     icon_svg("bolt", size).text_color(tint(theme.mockup_text))
 }

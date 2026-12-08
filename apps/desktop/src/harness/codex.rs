@@ -491,6 +491,7 @@ impl HarnessAdapter for CodexAdapter {
                     context_limit: model.get("contextWindow").and_then(|limit| limit.as_u64()),
                     provider: Some("codex".to_string()),
                     id,
+                    ..Default::default()
                 })
             })
             .collect())

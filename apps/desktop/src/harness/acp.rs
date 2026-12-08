@@ -114,6 +114,7 @@ impl AcpAdapter {
                 provider: None,
                 context_limit: None,
                 switchable: false,
+                ..Default::default()
             })
             .collect();
         self.capabilities.lock().unwrap().model_listing = true;
@@ -587,12 +588,32 @@ impl HarnessAdapter for AcpAdapter {
         // ACP v1 has no catalog RPC; agents like Qoder advertise models in the
         // session response, so the catalog exists once a session has started.
         let models = self.models.lock().unwrap().clone();
-        if models.is_empty() {
+        if !models.is_empty() {
+            return Ok(models);
+        }
+        // OpenCode lists its models on the command line before any session.
+        if let Some(command) = crate::harness::opencode::opencode_command(&self.instance) {
+            let env: Vec<(String, String)> = self
+                .instance
+                .launch_spec()
+                .map(|spec| {
+                    spec.env
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let models = crate::harness::opencode::opencode_model_catalog(&command, &env).await?;
+            if !models.is_empty() {
+                return Ok(models);
+            }
             return Err(HarnessError::unsupported(
-                "model catalog (agent advertised no models)",
+                "model catalog (OpenCode has no connected providers; run `opencode auth login`)",
             ));
         }
-        Ok(models)
+        Err(HarnessError::unsupported(
+            "model catalog (agent advertised no models)",
+        ))
     }
 
     async fn shutdown(&self) -> Result<(), HarnessError> {

@@ -1550,6 +1550,7 @@ impl ChatView {
             if matches!(
                 self.shell.active_modal,
                 crate::ui::modals::ActiveModal::Extensions(_)
+                    | crate::ui::modals::ActiveModal::ModelPicker(_)
             ) {
                 self.handle_modal_key(key, cx);
             } else {
@@ -1557,6 +1558,26 @@ impl ChatView {
             }
             cx.stop_propagation();
             return;
+        }
+        // ⌘1–⌘9 (Ctrl elsewhere) pick the Nth model in the open picker.
+        if matches!(
+            self.shell.active_modal,
+            crate::ui::modals::ActiveModal::ModelPicker(_)
+        ) && event.keystroke.modifiers.secondary()
+            && !event.keystroke.modifiers.shift
+            && !event.keystroke.modifiers.alt
+        {
+            if let Some(digit) = event
+                .keystroke
+                .key
+                .parse::<u8>()
+                .ok()
+                .filter(|d| (1..=9).contains(d))
+            {
+                self.handle_modal_key(&format!("cmd-{digit}"), cx);
+                cx.stop_propagation();
+                return;
+            }
         }
         if self.shell.sidebar.search_open
             && !self.shell.active_modal.is_open()
@@ -2158,7 +2179,7 @@ impl ChatView {
 
     pub(super) fn modal_accepts_text_edit(&self) -> bool {
         match &self.shell.active_modal {
-            ActiveModal::ModelPicker(picker) => picker.stage == ModelPickerStage::Models,
+            ActiveModal::ModelPicker(_) => true,
             ActiveModal::Palette(_)
             | ActiveModal::BranchPicker(_)
             | ActiveModal::SessionSearch(_) => true,
@@ -2437,6 +2458,7 @@ impl ChatView {
             let range = delete_target(&value, cursor, anchor, unit, forward);
             self.record_modal_edit(TextEditKind::Delete);
             self.modal_replace_range(range, "");
+            self.sync_model_picker_loads(cx);
             cx.notify();
             return;
         }
@@ -2486,6 +2508,7 @@ impl ChatView {
             ActiveModal::Shortcuts(modal) => modal.push_char(text),
             _ => {}
         }
+        self.sync_model_picker_loads(cx);
         cx.notify();
     }
 
@@ -3105,6 +3128,7 @@ impl EntityInputHandler for ChatView {
             self.modal_replace_range(range, new_text);
             self.modal_marked_range = None;
             self.modal_ime_snapshot = None;
+            self.sync_model_picker_loads(cx);
             cx.notify();
             return;
         }

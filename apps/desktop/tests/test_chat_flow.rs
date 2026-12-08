@@ -26,7 +26,7 @@ use hex_desktop::ui::composer::{GlowCardPaint, GlowCardProbe};
 use hex_desktop::ui::feed::{ApprovalCard, FeedPaintProbe, MessageItem};
 use hex_desktop::ui::message::AssistantMessageView;
 use hex_desktop::ui::modals::approval::{ToolApprovalChoice, ToolApprovalModal};
-use hex_desktop::ui::modals::model_picker::{ModelPickerModal, ModelPickerStage};
+use hex_desktop::ui::modals::model_picker::{ModelPickerModal, PickerRail};
 use hex_desktop::ui::modals::session_actions::{SessionActionModal, SessionActionMode};
 use hex_desktop::ui::modals::settings::{
     InventoryState, ProvidersState, SettingField, SettingsModal, SettingsSection,
@@ -4564,6 +4564,7 @@ async fn test_model_picker_virtualizes_catalog_and_scrolls_keyboard_selection(
         "offscreen catalog rows must not be mounted"
     );
 
+    // The agent tab lists the whole catalog, so End reaches the last model.
     vc.simulate_keystrokes("end");
     finish_motion(vc, &view);
     snap(vc, &view, |view| {
@@ -5503,19 +5504,18 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
         picker.is_favorite("gpt-6-luna")
     }));
 
-    // Codex two-stage flow: Models header back-button returns to the Effort selector;
-    // clicking an effort updates reasoning_effort cleanly while keeping Effort open;
-    // clicking the model name inside Effort returns to the Models list.
-    assert!(vc.debug_bounds("model_effort_0").is_none());
-    click_debug_element(vc, "model_picker_back_effort");
-    finish_motion(vc, &view);
-    assert!(snap(vc, &view, |v| matches!(
-        &v.shell.active_modal,
-        ActiveModal::ModelPicker(picker) if picker.stage == ModelPickerStage::Effort
-    )));
-    assert!(vc.debug_bounds("model_effort_submenu").is_some());
-    assert!(vc.debug_bounds("effort_opt_high").is_some());
+    // One card: provider rail, model list, and the reasoning column side by side.
+    assert!(vc.debug_bounds("model_picker_rail").is_some());
+    assert!(vc.debug_bounds("model_picker_list").is_some());
+    assert!(vc.debug_bounds("model_picker_side_reasoning").is_some());
+    let list_bounds = vc.debug_bounds("model_picker_list").unwrap();
+    let side_bounds = vc.debug_bounds("model_picker_side_reasoning").unwrap();
+    assert!(
+        side_bounds.left() >= list_bounds.right(),
+        "reasoning column {side_bounds:?} sits right of the list {list_bounds:?}"
+    );
 
+    // Picking a reasoning level stores it and keeps the picker open.
     click_debug_element(vc, "effort_opt_high");
     finish_motion(vc, &view);
     assert_eq!(
@@ -5527,33 +5527,28 @@ async fn test_nav_history_and_hermes_model_popover(cx: &mut TestAppContext) {
             .clone()),
         "high"
     );
-
-    // Drag and drop the slider from High onto Low: wherever dropped becomes the effort level.
-    let high_center = vc.debug_bounds("effort_opt_high").unwrap().center();
-    let low_center = vc.debug_bounds("effort_opt_low").unwrap().center();
-    vc.simulate_mouse_down(high_center, MouseButton::Left, Modifiers::none());
-    vc.run_until_parked();
-    vc.simulate_mouse_move(low_center, Some(MouseButton::Left), Modifiers::none());
-    vc.run_until_parked();
-    vc.simulate_mouse_up(low_center, MouseButton::Left, Modifiers::none());
-    finish_motion(vc, &view);
-    assert_eq!(
-        snap(vc, &view, |v| v
-            .shell
-            .composer
-            .model_pill
-            .reasoning_effort
-            .clone()),
-        "low"
-    );
-
-    click_debug_element(vc, "model_picker_switch_model");
-    finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| matches!(
         &v.shell.active_modal,
-        ActiveModal::ModelPicker(picker) if picker.stage == ModelPickerStage::Models
+        ActiveModal::ModelPicker(_)
     )));
-    assert!(vc.debug_bounds("model_picker_list").is_some());
+
+    // The Favorites tab lists the starred model; the provider tab lists all.
+    click_debug_element(vc, "model_rail_favorites");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| {
+        let ActiveModal::ModelPicker(picker) = &v.shell.active_modal else {
+            return false;
+        };
+        picker.rail == PickerRail::Favorites && picker.filtered_models().len() == 1
+    }));
+    click_debug_element(vc, "model_rail_hex");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| {
+        let ActiveModal::ModelPicker(picker) = &v.shell.active_modal else {
+            return false;
+        };
+        picker.filtered_models().len() == 2
+    }));
 
     // 3. Scrolling inside the model picker list must never scroll the chat feed behind it.
     vc.update(|_window, app| {

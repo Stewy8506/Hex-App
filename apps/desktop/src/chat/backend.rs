@@ -158,13 +158,35 @@ impl ChatView {
         let inst = adapter.instance();
         let name = inst.name.clone();
         let installed = self.harness.contains(inst.id.as_str());
-        let configured_model = self
+        let defaults = self
             .preferences
             .harness_defaults
             .get(inst.id.as_str())
-            .and_then(|defaults| defaults.model.clone())
+            .cloned()
+            .unwrap_or_default();
+        let configured_model = defaults
+            .model
+            .clone()
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
+        // Claude's catalog is static: show its name and the level it will run at.
+        let claude_entry = (inst.kind == hex_harness::HarnessKind::Claude)
+            .then(|| {
+                let id = configured_model.as_deref()?;
+                crate::harness::claude::claude_cli_model_catalog()
+                    .into_iter()
+                    .find(|model| model.id == id)
+            })
+            .flatten();
+        let effort = match &claude_entry {
+            Some(model) => defaults
+                .effort
+                .clone()
+                .filter(|effort| model.efforts.contains(effort))
+                .or_else(|| model.default_effort.clone()),
+            None => defaults.effort.clone(),
+        };
+        let configured_model = claude_entry.map(|model| model.name).or(configured_model);
 
         let (pill_label, state) = if !installed {
             ("Not installed".to_string(), ProviderState::Offline)
@@ -207,6 +229,12 @@ impl ChatView {
             .composer
             .model_pill
             .set_model(name.clone(), pill_label.clone());
+        if state == ProviderState::Connected {
+            self.shell
+                .composer
+                .model_pill
+                .set_reasoning_effort(effort.unwrap_or_default());
+        }
         self.shell.sidebar.provider_status.provider_name = name;
         self.shell.sidebar.provider_status.state = state;
         self.shell.sidebar.provider_status.model_name = pill_label;

@@ -292,7 +292,7 @@ impl HarnessInstance {
 }
 
 /// One model advertised by a harness.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelEntry {
     pub id: String,
     pub name: String,
@@ -303,6 +303,12 @@ pub struct ModelEntry {
     /// The harness will accept a live switch to this model.
     #[serde(default)]
     pub switchable: bool,
+    /// Reasoning effort ids the model accepts, lowest first; empty when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// The effort the harness uses when none is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
 }
 
 #[cfg(test)]

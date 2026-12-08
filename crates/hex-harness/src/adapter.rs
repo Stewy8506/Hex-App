@@ -37,6 +37,8 @@ pub struct NewSession {
     /// Harness-specific mode id (HEX `SessionMode`, ACP mode id, Codex `read-only`, …).
     pub mode: Option<String>,
     pub title: Option<String>,
+    /// Reasoning effort id (`low` … `max`) for harnesses that take one at launch.
+    pub effort: Option<String>,
 }
 
 /// One prompt turn.

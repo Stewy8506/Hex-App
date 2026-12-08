@@ -1179,6 +1179,7 @@ impl HermesTheme {
             "gemini" => rgb(0x5c9aff),
             "anthropic" | "claude-brand" => rgb(0xd97706),
             "claude" => rgb(0xd97757),
+            "kiro" => rgb(0x9046ff),
             "glm" => rgb(0x5b6cff),
             "qwen" => rgb(0x7c7cff),
             "deepseek" => rgb(0x4d6bfe),

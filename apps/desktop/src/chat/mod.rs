@@ -86,10 +86,9 @@ use crate::ui::modals::approval::{
 };
 use crate::ui::modals::checkpoints::{CheckpointsInteraction, CheckpointsKey, CheckpointsModal};
 use crate::ui::modals::model_picker::{
-    model_display_name, ModelEffortDragStartHandler, ModelEffortHoverHandler, ModelPickerActions,
-    ModelPickerModal, ModelPickerStage, ModelRetryHandler, ModelSelectHandler,
-    ModelStageSwitchHandler, EFFORT_CARD_WIDTH, MODEL_PICKER_CARD_WIDTH, MODEL_PICKER_LIST_HEIGHT,
-    REASONING_EFFORT_OPTIONS,
+    agent_display_name, model_display_name, ModelPickerActions, ModelPickerInteractHandler,
+    ModelPickerModal, ModelPickerStatus, ModelRetryHandler, PickerAgent, PickerEffect,
+    HEX_AGENT_ID, MODEL_PICKER_CARD_WIDTH, MODEL_PICKER_LIST_HEIGHT,
 };
 use crate::ui::modals::palette::PaletteActionHandler;
 use crate::ui::modals::processes::{
@@ -907,12 +906,6 @@ struct MentionEntry {
 }
 
 /// The interactive desktop root: sidebar + feed + composer wired to ACP.
-/// The backend whose model catalog an open picker is showing.
-#[derive(Debug, Clone)]
-struct AdapterModelPicker {
-    request_id: u64,
-    instance_id: String,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BrowserTab {
@@ -987,7 +980,8 @@ pub struct ChatView {
     model_picker_generation: u64,
     /// Set while the open model picker belongs to a non-HEX backend, so a
     /// selection updates that backend's default instead of the HEX session.
-    adapter_model_picker: Option<AdapterModelPicker>,
+    /// Model catalogs already loaded from non-HEX agents, by instance id.
+    agent_model_cache: HashMap<String, Vec<ModelEntry>>,
     claude_auth_status: Option<crate::harness::claude::ClaudeAuthStatus>,
     /// When the cached auth status was captured; older than
     /// `CLAUDE_AUTH_PROBE_TTL` triggers a fresh probe.
@@ -1233,12 +1227,6 @@ pub struct ChatView {
     project_pill_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Pre-built sidebar click callbacks reused across frames without per-render Rc allocations.
     cached_sidebar_handlers: SidebarHandlers,
-    /// Latest painted bounds of the effort scrubber tray for pointer drag-to-scrub.
-    effort_track_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    /// True while dragging along the reasoning effort scrubber tray.
-    effort_drag_active: bool,
-    /// Continuous normalized position `[0.0..1.0]` along the slider while dragging.
-    effort_drag_t: Option<f32>,
     /// Whether the startup "Connected" top popup is actively targeting visible.
     connection_popup_visible: bool,
     /// Keeps the startup "Connected" popup mounted while its exit springs settle.
@@ -1767,7 +1755,7 @@ impl ChatView {
             session_load_generation: 0,
             session_list_generation: 0,
             model_picker_generation: 0,
-            adapter_model_picker: None,
+            agent_model_cache: HashMap::new(),
             claude_auth_status: None,
             claude_auth_probed_at: None,
             claude_auth_probe_in_flight: false,
@@ -1887,9 +1875,6 @@ impl ChatView {
             agent_pill_bounds,
             project_pill_bounds: Rc::new(std::cell::Cell::new(None)),
             cached_sidebar_handlers,
-            effort_track_bounds: Rc::new(std::cell::Cell::new(None)),
-            effort_drag_active: false,
-            effort_drag_t: None,
             connection_popup_visible: false,
             connection_popup_mounted: false,
             connection_popup_shown_once: false,
@@ -8740,10 +8725,9 @@ impl Render for ChatView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                cx.listener(|this, _event: &MouseUpEvent, window, cx| {
                     this.finish_sidebar_resize(window, cx);
                     this.finish_right_sidebar_resize(window, cx);
-                    this.finish_effort_drag(Some(f32::from(event.position.x)), cx);
                 }),
             )
             .on_mouse_up_out(
@@ -8751,7 +8735,6 @@ impl Render for ChatView {
                 cx.listener(|this, _, window, cx| {
                     this.finish_sidebar_resize(window, cx);
                     this.finish_right_sidebar_resize(window, cx);
-                    this.finish_effort_drag(None, cx);
                 }),
             )
             .group("chat_drop_zone")
@@ -9929,30 +9912,8 @@ impl ChatView {
                 let retry_view = view.clone();
                 let refresh_view = view.clone();
                 let fav_view = view.clone();
-                let effort_menu_view = view.clone();
-                let effort_select_view = view.clone();
-                let effort_hover_view = view.clone();
-                let effort_drag_view = view.clone();
-                let effort_track_bounds = Rc::clone(&self.effort_track_bounds);
+                let interact_view = view;
                 let retry_session_id = session_id.clone();
-                let on_select: ModelSelectHandler =
-                    std::rc::Rc::new(move |model_id, provider, _event, _window, cx| {
-                        view.update(cx, |this, cx| {
-                            let current = match &this.shell.active_modal {
-                                ActiveModal::ModelPicker(picker) => picker,
-                                _ => return,
-                            };
-                            if current.request_id != request_id
-                                || current.session_id != session_id
-                                || !current.is_ready()
-                            {
-                                return;
-                            }
-                            this.shell.dismiss_modal();
-                            this.apply_model_choice(model_id, provider, cx);
-                        })
-                        .ok();
-                    });
                 let on_retry: ModelRetryHandler = std::rc::Rc::new(move |_event, _window, cx| {
                     retry_view
                         .update(cx, |this, cx| {
@@ -9989,88 +9950,33 @@ impl ChatView {
                             .ok();
                     },
                 );
-                let on_switch_stage: ModelStageSwitchHandler = std::rc::Rc::new(
-                    move |stage: ModelPickerStage,
-                          _event: &ClickEvent,
-                          _window: &mut Window,
-                          cx: &mut App| {
-                        effort_menu_view
+                let on_interact: ModelPickerInteractHandler =
+                    std::rc::Rc::new(move |interaction, _window: &mut Window, cx: &mut App| {
+                        interact_view
                             .update(cx, |this, cx| {
-                                if let ActiveModal::ModelPicker(current) =
-                                    &mut this.shell.active_modal
-                                {
-                                    current.set_stage(stage);
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                    },
-                );
-                let on_select_effort = std::rc::Rc::new(
-                    move |model_id: String,
-                          provider: String,
-                          effort: String,
-                          _event: &ClickEvent,
-                          _window: &mut Window,
-                          cx: &mut App| {
-                        effort_select_view
-                            .update(cx, |this, cx| {
-                                this.apply_reasoning_effort_choice(model_id, provider, effort, cx);
-                            })
-                            .ok();
-                    },
-                );
-                let on_hover_effort: ModelEffortHoverHandler = std::rc::Rc::new(
-                    move |hovered: Option<usize>, _window: &mut Window, cx: &mut App| {
-                        effort_hover_view
-                            .update(cx, |this, cx| {
-                                if this.effort_drag_active {
-                                    return;
-                                }
-                                if let ActiveModal::ModelPicker(current) =
-                                    &mut this.shell.active_modal
-                                {
-                                    if current.hovered_effort != hovered {
-                                        current.hovered_effort = hovered;
-                                        cx.notify();
+                                let effect = match &mut this.shell.active_modal {
+                                    ActiveModal::ModelPicker(current)
+                                        if current.request_id == request_id =>
+                                    {
+                                        current.interact(interaction)
                                     }
-                                }
-                            })
-                            .ok();
-                    },
-                );
-                let on_effort_drag_start: ModelEffortDragStartHandler = std::rc::Rc::new(
-                    move |event: &MouseDownEvent, _window: &mut Window, cx: &mut App| {
-                        effort_drag_view
-                            .update(cx, |this, cx| {
-                                this.effort_drag_active = true;
-                                this.effort_drag_t =
-                                    this.effort_t_at_x(f32::from(event.position.x));
-                                if let ActiveModal::ModelPicker(current) =
-                                    &mut this.shell.active_modal
-                                {
-                                    current.hovered_effort = None;
-                                }
+                                    _ => return,
+                                };
+                                this.apply_model_picker_effect(effect, cx);
+                                this.sync_model_picker_loads(cx);
                                 cx.notify();
                             })
                             .ok();
-                    },
-                );
-                let drag_effort_t = self.effort_drag_t;
+                    });
                 picker.render_with_actions(
                     theme,
                     motion,
                     ModelPickerActions {
-                        on_select: Some(on_select),
+                        on_select: None,
                         on_retry: Some(on_retry),
                         on_refresh: Some(on_refresh),
                         on_toggle_favorite: Some(on_toggle_favorite),
-                        on_switch_stage: Some(on_switch_stage),
-                        on_select_effort: Some(on_select_effort),
-                        on_hover_effort: Some(on_hover_effort),
-                        on_effort_drag_start: Some(on_effort_drag_start),
-                        effort_track_bounds: Some(effort_track_bounds),
-                        drag_effort_t,
+                        on_interact: Some(on_interact),
                         max_list_height: max_picker_list_height,
                         input_focus_handle: Some(self.modal_focus_handle.clone()),
                     },
@@ -10478,13 +10384,9 @@ impl ChatView {
 
         let mut stack = div().absolute().inset_0();
         for (instance, active) in modals {
-            let picker_width = match &active {
-                ActiveModal::ModelPicker(picker)
-                    if picker.stage == ModelPickerStage::Effort && picker.is_ready() =>
-                {
-                    EFFORT_CARD_WIDTH
-                }
-                _ => MODEL_PICKER_CARD_WIDTH,
+            let (picker_width, picker_chrome) = match &active {
+                ActiveModal::ModelPicker(picker) => (picker.card_width(), picker.chrome_height()),
+                _ => (MODEL_PICKER_CARD_WIDTH, 64.0),
             };
             let (bottom_offset, right_offset, max_popover_height) = popover_geometry(
                 window.viewport_size(),
@@ -10493,7 +10395,7 @@ impl ChatView {
                 picker_width,
             );
             let max_picker_list_height =
-                Some((max_popover_height - 64.0).clamp(140.0, MODEL_PICKER_LIST_HEIGHT));
+                Some((max_popover_height - picker_chrome).clamp(140.0, MODEL_PICKER_LIST_HEIGHT));
             let content = self.render_modal_content(
                 &active,
                 theme,
@@ -10662,26 +10564,6 @@ impl ChatView {
         }
         overlay
             .track_focus(&self.modal_focus_handle)
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if this.effort_drag_active {
-                    if let Some(t) = this.effort_t_at_x(f32::from(event.position.x)) {
-                        this.effort_drag_t = Some(t);
-                        cx.notify();
-                    }
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                    this.finish_effort_drag(Some(f32::from(event.position.x)), cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _event, _window, cx| {
-                    this.finish_effort_drag(None, cx);
-                }),
-            )
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_left))

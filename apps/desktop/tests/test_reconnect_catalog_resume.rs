@@ -933,7 +933,7 @@ async fn test_model_catalog_fetch_and_confirmed_switch(cx: &mut TestAppContext) 
             panic!("picker should be open");
         };
         // Partial discovery failure is surfaced inline, not hidden behind a notice.
-        assert_eq!(p.warning.as_deref(), Some("Local probe timed out"));
+        assert_eq!(p.warning(), Some("Local probe timed out"));
         assert!(!has_notice(v, "Some providers could not be queried"));
         // Entries come from the backend catalog, including the local origin tag.
         assert_eq!(p.models.len(), 3);

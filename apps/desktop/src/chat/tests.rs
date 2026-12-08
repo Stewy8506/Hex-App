@@ -3089,18 +3089,17 @@ fn cached_catalog_opens_model_picker_immediately(cx: &mut gpui::TestAppContext) 
                 picker.is_ready(),
                 "cached catalog must open ready without loading state"
             );
-            assert_eq!(picker.stage, ModelPickerStage::Models);
             assert_eq!(picker.models.len(), 1);
+            assert!(picker.shows_side(), "HEX shows its reasoning column");
 
-            // First effort click toggles off an already-open picker; next opens Effort stage first.
-            chat.request_model_picker_effort(cx);
+            // The model pill toggles the picker shut and open again.
+            chat.toggle_model_picker(cx);
             assert!(matches!(chat.shell.active_modal, ActiveModal::None));
-            chat.request_model_picker_effort(cx);
+            chat.toggle_model_picker(cx);
             let ActiveModal::ModelPicker(picker) = &chat.shell.active_modal else {
-                panic!("expected ready effort selector");
+                panic!("expected ready model picker");
             };
             assert!(picker.is_ready());
-            assert_eq!(picker.stage, ModelPickerStage::Effort);
         });
     });
 }

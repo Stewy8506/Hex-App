@@ -367,16 +367,84 @@ impl ChatView {
     /// B32: open the picker immediately from the cached catalog (instant),
     /// while refreshing in the background when connected.
     pub(super) fn request_model_picker(&mut self, cx: &mut Context<Self>) {
-        self.request_model_picker_with_stage(false, ModelPickerStage::Models, cx);
+        self.request_model_picker_with_refresh(false, cx);
     }
 
-    pub(super) fn request_model_picker_effort(&mut self, cx: &mut Context<Self>) {
+    /// The composer's model pill toggles the picker open and shut.
+    pub(super) fn toggle_model_picker(&mut self, cx: &mut Context<Self>) {
         if matches!(self.shell.active_modal, ActiveModal::ModelPicker(_)) {
             self.shell.dismiss_modal();
             cx.notify();
             return;
         }
-        self.request_model_picker_with_stage(false, ModelPickerStage::Effort, cx);
+        self.request_model_picker(cx);
+    }
+
+    /// The agent the open chat runs on, or the one new chats will use.
+    pub(super) fn current_model_agent(&self) -> String {
+        match self.shell.active_session_id.as_deref() {
+            Some(sid) => self
+                .harness
+                .adapter_for_session(sid)
+                .instance()
+                .id
+                .as_str()
+                .to_string(),
+            None => self.harness.active_id().as_str().to_string(),
+        }
+    }
+
+    /// Rail entries for the model picker: HEX, every installed agent, then
+    /// known agents that aren't installed (greyed, with an install hint).
+    /// Inside a chat, other agents are listed but locked: a chat can't move
+    /// to another agent mid-conversation.
+    fn model_picker_agents(&self, current_agent: &str) -> Vec<PickerAgent> {
+        const KNOWN_AGENTS: [&str; 6] = [
+            "claude-native",
+            "codex",
+            "qoder",
+            "opencode",
+            "gemini",
+            "kiro",
+        ];
+        let in_session = self.shell.active_session_id.is_some();
+        let current_name = self
+            .harness
+            .adapter_for_instance(&hex_harness::HarnessInstanceId::new(current_agent))
+            .map(|adapter| adapter.instance().name.clone())
+            .unwrap_or_else(|| agent_display_name(current_agent));
+        let lock = |agent: &mut PickerAgent| {
+            if in_session && agent.id != current_agent {
+                agent.locked_reason = Some(format!(
+                    "This chat runs on {current_name}. Start a new chat to use {}.",
+                    agent.name
+                ));
+            }
+        };
+        let mut agents = vec![PickerAgent::new(HEX_AGENT_ID, "HEX Agent")];
+        for (instance, _) in self.harness.picker_rows() {
+            let id = instance.id.as_str();
+            if id == HEX_AGENT_ID || agents.iter().any(|a| a.id == id) {
+                continue;
+            }
+            agents.push(PickerAgent::new(id, instance.name.clone()));
+        }
+        for candidate in self.harness.visible_candidates() {
+            if agents.iter().any(|a| a.id == candidate.id)
+                || !KNOWN_AGENTS.contains(&candidate.id.as_str())
+            {
+                continue;
+            }
+            let mut agent = PickerAgent::new(candidate.id.clone(), candidate.name.clone());
+            agent.installed = false;
+            agent.install_hint = candidate.install_hint.clone();
+            agent.status = ModelPickerStatus::Ready;
+            agents.push(agent);
+        }
+        for agent in &mut agents {
+            lock(agent);
+        }
+        agents
     }
 
     pub(super) fn request_model_picker_with_refresh(
@@ -384,88 +452,145 @@ impl ChatView {
         force_refresh: bool,
         cx: &mut Context<Self>,
     ) {
-        let stage = match &self.shell.active_modal {
-            ActiveModal::ModelPicker(picker) => picker.stage,
-            _ => ModelPickerStage::Models,
-        };
-        self.request_model_picker_with_stage(force_refresh, stage, cx);
-    }
-
-    pub(super) fn request_model_picker_with_stage(
-        &mut self,
-        force_refresh: bool,
-        stage: ModelPickerStage,
-        cx: &mut Context<Self>,
-    ) {
-        // Non-HEX backends publish their own catalogs; HEX keeps its picker.
-        let adapter = self.harness.active_adapter();
-        if adapter.kind() != hex_harness::HarnessKind::Hex {
-            self.request_adapter_model_picker(adapter, cx);
-            return;
-        }
-        self.adapter_model_picker = None;
-        let search_query = match &self.shell.active_modal {
-            ActiveModal::ModelPicker(picker) => picker.search_query.clone(),
-            _ => String::new(),
+        let (search_query, previous_rail) = match &self.shell.active_modal {
+            ActiveModal::ModelPicker(picker) => {
+                (picker.search_query.clone(), Some(picker.rail.clone()))
+            }
+            _ => (String::new(), None),
         };
         let session_id = self.shell.active_session_id.clone();
-        let sid = session_id.clone().unwrap_or_else(|| "default".to_string());
         self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
         let request_id = self.model_picker_generation;
         let favorites: HashSet<String> = self.preferences.favorite_models.iter().cloned().collect();
-        let selected_model = self.model_id.clone().unwrap_or_default();
-        let selected_provider = self.current_provider.clone();
-
-        let mut picker = if !force_refresh && !self.model_catalog.is_empty() {
-            let mut cached = ModelPickerModal::new(
-                selected_model,
-                selected_provider,
-                self.model_catalog.clone(),
+        let current_agent = self.current_model_agent();
+        let (selected_model, selected_provider) = if current_agent == HEX_AGENT_ID {
+            (
+                self.model_id.clone().unwrap_or_default(),
+                self.current_provider.clone(),
             )
-            .with_preferences(
-                favorites,
-                self.reasoning_effort.clone(),
-                self.custom_base_url.clone(),
-            )
-            .with_stage(stage);
-            cached.request_id = request_id;
-            cached.session_id = session_id.clone();
-            cached.is_refreshing = self.bridge.is_connected();
-            cached
         } else {
-            ModelPickerModal::loading(
-                selected_model,
-                selected_provider,
-                request_id,
-                session_id.clone(),
+            (
+                self.preferences
+                    .harness_defaults
+                    .get(&current_agent)
+                    .and_then(|defaults| defaults.model.clone())
+                    .unwrap_or_default(),
+                String::new(),
             )
-            .with_preferences(
-                favorites,
-                self.reasoning_effort.clone(),
-                self.custom_base_url.clone(),
-            )
-            .with_stage(stage)
         };
+        let agents = self.model_picker_agents(&current_agent);
+        let mut picker = ModelPickerModal::for_agents(
+            agents.clone(),
+            current_agent.clone(),
+            selected_model,
+            selected_provider,
+        )
+        .with_preferences(
+            favorites,
+            self.reasoning_effort.clone(),
+            self.custom_base_url.clone(),
+        )
+        .with_agent_efforts(
+            self.preferences
+                .harness_defaults
+                .iter()
+                .filter_map(|(agent, defaults)| Some((agent.clone(), defaults.effort.clone()?)))
+                .collect(),
+        );
+        picker.request_id = request_id;
+        picker.session_id = session_id.clone();
+        if current_agent != HEX_AGENT_ID {
+            let config_rows = session_id
+                .as_deref()
+                .and_then(|sid| self.session_config_options.get(sid))
+                .map(|options| {
+                    crate::ui::modals::settings::provider_option_descriptors(Some(options), None)
+                })
+                .unwrap_or_default();
+            picker.set_config_rows(config_rows);
+        }
+        if !force_refresh {
+            if !self.model_catalog.is_empty() {
+                picker.set_agent_catalog(HEX_AGENT_ID, self.model_catalog.clone(), None);
+            }
+            for (agent, models) in &self.agent_model_cache {
+                if agents.iter().any(|a| &a.id == agent && a.installed) {
+                    picker.set_agent_catalog(agent, models.clone(), None);
+                }
+            }
+        }
+        if let Some(rail) = previous_rail {
+            picker = picker.with_rail(rail);
+        }
         if !search_query.is_empty() {
             picker.set_search(search_query);
         }
-        let opened_from_cache = picker.is_ready();
+        picker.is_refreshing = true;
         self.shell.show_model_picker(picker);
 
+        // HEX and the current agent load now; other agents load when their tab
+        // is opened or a search starts (see `sync_model_picker_loads`).
+        if let Some(picker) = self.model_picker_mut(request_id) {
+            picker.mark_requested(HEX_AGENT_ID);
+        }
+        self.load_hex_models(request_id, session_id, cx);
+        if current_agent != HEX_AGENT_ID
+            && (force_refresh || !self.agent_model_cache.contains_key(&current_agent))
+        {
+            if let Some(picker) = self.model_picker_mut(request_id) {
+                picker.mark_requested(&current_agent);
+            }
+            if let Some(adapter) = self
+                .harness
+                .adapter_for_instance(&hex_harness::HarnessInstanceId::new(&current_agent))
+            {
+                self.load_agent_models(request_id, adapter, cx);
+            }
+        }
+        self.sync_model_picker_loads(cx);
+    }
+
+    /// Start loading catalogs the open picker now needs (its tab, or every
+    /// agent while searching).
+    pub(super) fn sync_model_picker_loads(&mut self, cx: &mut Context<Self>) {
+        let (request_id, agents) = match &mut self.shell.active_modal {
+            ActiveModal::ModelPicker(picker) => (picker.request_id, picker.take_agents_to_load()),
+            _ => return,
+        };
+        for agent in agents {
+            if agent == HEX_AGENT_ID {
+                continue;
+            }
+            if let Some(adapter) = self
+                .harness
+                .adapter_for_instance(&hex_harness::HarnessInstanceId::new(&agent))
+            {
+                self.load_agent_models(request_id, adapter, cx);
+            }
+        }
+    }
+
+    /// Ask the HEX runtime for its catalog and fill the HEX tab.
+    fn load_hex_models(
+        &mut self,
+        request_id: u64,
+        session_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.bridge.is_connected() {
-            if !opened_from_cache {
-                if let Some(picker) = self.model_picker_mut(request_id) {
-                    picker.set_error(
+            if let Some(picker) = self.model_picker_mut(request_id) {
+                picker.is_refreshing = false;
+                if !picker.agent_ready(HEX_AGENT_ID) {
+                    picker.set_agent_error(
+                        HEX_AGENT_ID,
                         "Not connected to the HEX runtime — cannot load the model catalog.",
                     );
                 }
-            } else if let Some(picker) = self.model_picker_mut(request_id) {
-                picker.is_refreshing = false;
             }
             cx.notify();
             return;
         }
-
+        let sid = session_id.clone().unwrap_or_else(|| "default".to_string());
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -515,30 +640,43 @@ impl ChatView {
                         };
                         if let Some(picker) = view.model_picker_mut(request_id) {
                             picker.is_refreshing = false;
-                            if !picker.is_ready() || catalog_changed || picker.warning != warning {
+                            let stale = !picker.agent_ready(HEX_AGENT_ID)
+                                || catalog_changed
+                                || picker
+                                    .agent(HEX_AGENT_ID)
+                                    .and_then(|agent| agent.warning.clone())
+                                    != warning;
+                            if stale && picker.current_agent == HEX_AGENT_ID {
                                 picker.set_catalog(
                                     entries,
                                     selected_model,
                                     selected_provider,
                                     warning,
                                 );
+                            } else if stale {
+                                picker.set_agent_catalog(HEX_AGENT_ID, entries, warning);
                             }
                         }
                     }
                     Ok(Err(err)) => {
                         if let Some(picker) = view.model_picker_mut(request_id) {
                             picker.is_refreshing = false;
-                            if !picker.is_ready() {
-                                picker
-                                    .set_error(format!("Could not load the model catalog: {err}"));
+                            if !picker.agent_ready(HEX_AGENT_ID) {
+                                picker.set_agent_error(
+                                    HEX_AGENT_ID,
+                                    format!("Could not load the model catalog: {err}"),
+                                );
                             }
                         }
                     }
                     Err(err) => {
                         if let Some(picker) = view.model_picker_mut(request_id) {
                             picker.is_refreshing = false;
-                            if !picker.is_ready() {
-                                picker.set_error(format!("Model catalog task aborted: {err}"));
+                            if !picker.agent_ready(HEX_AGENT_ID) {
+                                picker.set_agent_error(
+                                    HEX_AGENT_ID,
+                                    format!("Model catalog task aborted: {err}"),
+                                );
                             }
                         }
                     }
@@ -581,7 +719,6 @@ impl ChatView {
             .set_reasoning_effort(normalized.clone());
         if let ActiveModal::ModelPicker(picker) = &mut self.shell.active_modal {
             picker.reasoning_effort = normalized.clone();
-            picker.hovered_effort = None;
         }
         normalized
     }
@@ -609,52 +746,47 @@ impl ChatView {
         }
     }
 
-    pub(super) fn apply_reasoning_effort_choice(
+    /// Carry out what a key press or click in the model picker asked for.
+    pub(super) fn apply_model_picker_effect(
         &mut self,
-        _model_id: String,
-        _provider: String,
-        effort: String,
+        effect: PickerEffect,
         cx: &mut Context<Self>,
     ) {
-        let normalized = self.set_reasoning_effort_local(&effort);
-        self.persist_reasoning_effort(normalized, cx);
-        cx.notify();
-    }
-
-    pub(super) fn effort_t_at_x(&self, x: f32) -> Option<f32> {
-        let bounds = self.effort_track_bounds.get()?;
-        let width = f32::from(bounds.size.width);
-        if width <= 1.0 {
-            return None;
+        match effect {
+            PickerEffect::None => {}
+            PickerEffect::Select {
+                agent,
+                model_id,
+                provider,
+            } => {
+                self.shell.dismiss_modal();
+                // Only reachable outside a chat: other agents are locked inside one.
+                if agent != self.current_model_agent() {
+                    self.set_active_harness(&agent, cx);
+                }
+                self.apply_model_choice(model_id, provider, cx);
+            }
+            PickerEffect::Effort(effort) => {
+                let normalized = self.set_reasoning_effort_local(&effort);
+                self.persist_reasoning_effort(normalized, cx);
+            }
+            PickerEffect::AgentEffort { agent, value } => {
+                self.preferences
+                    .harness_defaults
+                    .entry(agent)
+                    .or_default()
+                    .effort = Some(value);
+                if let Err(err) = self.save_desktop_preferences() {
+                    self.shell
+                        .feed
+                        .add_system_notice(format!("Could not save the reasoning level: {err}"));
+                }
+                self.populate_agent_settings_rows();
+                self.sync_composer_harness_model_state(cx);
+                cx.notify();
+            }
+            PickerEffect::Config { id, value } => self.execute_set_config_option(id, value, cx),
         }
-        let n = REASONING_EFFORT_OPTIONS.len() as f32;
-        let first_center = f32::from(bounds.left()) + width * (0.5 / n);
-        let last_center = f32::from(bounds.right()) - width * (0.5 / n);
-        let span = (last_center - first_center).max(1.0);
-        Some(((x - first_center) / span).clamp(0.0, 1.0))
-    }
-
-    pub(super) fn effort_index_from_t(t: f32) -> usize {
-        let max_idx = (REASONING_EFFORT_OPTIONS.len() - 1) as f32;
-        ((t.clamp(0.0, 1.0) * max_idx).round() as usize).min(REASONING_EFFORT_OPTIONS.len() - 1)
-    }
-
-    pub(super) fn finish_effort_drag(&mut self, drop_x: Option<f32>, cx: &mut Context<Self>) {
-        if !self.effort_drag_active {
-            return;
-        }
-        self.effort_drag_active = false;
-        let drop_t = drop_x
-            .and_then(|x| self.effort_t_at_x(x))
-            .or(self.effort_drag_t);
-        self.effort_drag_t = None;
-        if let Some(t) = drop_t {
-            let idx = Self::effort_index_from_t(t);
-            let next = REASONING_EFFORT_OPTIONS[idx].0;
-            let normalized = self.set_reasoning_effort_local(next);
-            self.persist_reasoning_effort(normalized, cx);
-        }
-        cx.notify();
     }
 
     pub(super) fn model_picker_mut(&mut self, request_id: u64) -> Option<&mut ModelPickerModal> {
@@ -901,57 +1033,35 @@ impl ChatView {
         }
     }
 
-    /// Open the model picker for a non-HEX backend, showing that adapter's own
-    /// catalog. Selecting a model stores it as the backend's default, since
-    /// these agents bind a model when a session (or turn) starts.
-    pub(super) fn request_adapter_model_picker(
+    /// Load one agent's model catalog into the open picker (and the cache),
+    /// checking sign-in first for agents that need it.
+    /// Remember an agent's freshly loaded catalog so the next picker opens instantly.
+    fn cache_agent_models(&mut self, request_id: u64, agent_id: &str) {
+        let loaded = self
+            .model_picker_mut(request_id)
+            .filter(|picker| picker.agent_ready(agent_id))
+            .map(|picker| {
+                picker
+                    .models
+                    .iter()
+                    .filter(|m| m.agent == agent_id)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+        if let Some(models) = loaded {
+            self.agent_model_cache.insert(agent_id.to_string(), models);
+        }
+    }
+
+    pub(super) fn load_agent_models(
         &mut self,
+        request_id: u64,
         adapter: std::sync::Arc<dyn hex_harness::HarnessAdapter>,
         cx: &mut Context<Self>,
     ) {
         let instance_id = adapter.instance().id.as_str().to_string();
         let instance_name = adapter.instance().name.clone();
-        let selected = self
-            .preferences
-            .harness_defaults
-            .get(&instance_id)
-            .and_then(|defaults| defaults.model.clone())
-            .unwrap_or_default();
-        self.model_picker_generation = self.model_picker_generation.wrapping_add(1);
-        let request_id = self.model_picker_generation;
-        let session_id = self.shell.active_session_id.clone();
-        let config_rows = session_id
-            .as_deref()
-            .and_then(|sid| self.session_config_options.get(sid))
-            .map(|options| {
-                crate::ui::modals::settings::provider_option_descriptors(Some(options), None)
-            })
-            .unwrap_or_default();
-        let mut picker =
-            ModelPickerModal::loading(selected, instance_name.clone(), request_id, session_id);
-        picker.set_config_rows(config_rows);
-        picker.is_refreshing = true;
-        self.adapter_model_picker = Some(AdapterModelPicker {
-            request_id,
-            instance_id: instance_id.clone(),
-        });
-        self.shell.show_model_picker(picker);
-
         let inst = adapter.instance().clone();
-        if !self.harness.contains(&instance_id) {
-            if let Some(picker) = self.model_picker_mut(request_id) {
-                picker.set_notice(
-                    format!("{instance_name} is not installed"),
-                    format!(
-                        "{instance_name} could not be found in PATH. Install it first to configure models."
-                    ),
-                    "Check again",
-                );
-            }
-            cx.notify();
-            return;
-        }
-
         if inst.kind == hex_harness::HarnessKind::Claude {
             let cmd = inst
                 .launch_spec()
@@ -959,6 +1069,7 @@ impl ChatView {
                 .unwrap_or_else(|_| "claude".to_string());
             let rt = self.rt.clone();
             let model_name = instance_name.clone();
+            let agent_id = instance_id.clone();
             cx.spawn(async move |this, cx| {
                 let auth_res = rt
                     .spawn(async move {
@@ -966,12 +1077,7 @@ impl ChatView {
                     })
                     .await;
                 this.update(cx, |view, cx| {
-                    if view
-                        .adapter_model_picker
-                        .as_ref()
-                        .map(|target| target.request_id)
-                        != Some(request_id)
-                    {
+                    if view.model_picker_mut(request_id).is_none() {
                         return;
                     }
                     match auth_res {
@@ -982,7 +1088,7 @@ impl ChatView {
                             view.sync_composer_harness_model_state(cx);
                             if let Some(picker) = view.model_picker_mut(request_id) {
                                 if !logged_in {
-                                    picker.set_notice(
+                                    picker.set_agent_notice(&agent_id,
                                         format!("{model_name} needs sign-in"),
                                         format!(
                                             "{model_name} is installed, but not signed in or configured yet (authMethod: {auth_method}).\nRun `claude auth login` in your terminal (or set ANTHROPIC_API_KEY), then check again."
@@ -999,20 +1105,16 @@ impl ChatView {
                                                 model_name.clone(),
                                                 false,
                                             )
+                                            .with_efforts(m.efforts, m.default_effort)
                                         })
                                         .collect::<Vec<_>>();
-                                    let selected = if picker.selected_model_id.is_empty() {
-                                        "default".to_string()
-                                    } else {
-                                        picker.selected_model_id.clone()
-                                    };
-                                    picker.set_catalog(entries, selected, model_name.clone(), None);
+                                    picker.set_agent_catalog(&agent_id, entries, None);
                                 }
                             }
                         }
                         Ok(Err(err)) => {
                             if let Some(picker) = view.model_picker_mut(request_id) {
-                                picker.set_notice(
+                                picker.set_agent_notice(&agent_id,
                                     format!("{model_name} setup incomplete"),
                                     format!(
                                         "Could not verify authentication (`{err}`).\nRun `claude auth login` in your terminal, then check again."
@@ -1023,10 +1125,11 @@ impl ChatView {
                         }
                         Err(err) => {
                             if let Some(picker) = view.model_picker_mut(request_id) {
-                                picker.set_error(format!("Auth check aborted: {err}"));
+                                picker.set_agent_error(&agent_id, format!("Auth check aborted: {err}"));
                             }
                         }
                     }
+                    view.cache_agent_models(request_id, &agent_id);
                     cx.notify();
                 })
                 .ok();
@@ -1042,6 +1145,7 @@ impl ChatView {
                 .unwrap_or_else(|_| "qodercli".to_string());
             let rt = self.rt.clone();
             let model_name = instance_name.clone();
+            let agent_id = instance_id.clone();
             let catalog_adapter = adapter.clone();
             cx.spawn(async move |this, cx| {
                 let auth_res = rt
@@ -1050,12 +1154,7 @@ impl ChatView {
                     })
                     .await;
                 this.update(cx, |view, cx| {
-                    if view
-                        .adapter_model_picker
-                        .as_ref()
-                        .map(|target| target.request_id)
-                        != Some(request_id)
-                    {
+                    if view.model_picker_mut(request_id).is_none() {
                         return;
                     }
                     match auth_res {
@@ -1066,7 +1165,7 @@ impl ChatView {
                             view.sync_composer_harness_model_state(cx);
                             if !logged_in {
                                 if let Some(picker) = view.model_picker_mut(request_id) {
-                                    picker.set_notice(
+                                    picker.set_agent_notice(&agent_id,
                                         format!("{model_name} needs sign-in"),
                                         format!(
                                             "{model_name} is installed, but not signed in yet.\nRun `qodercli login` in your terminal, then check again."
@@ -1080,7 +1179,7 @@ impl ChatView {
                         }
                         Ok(Err(err)) => {
                             if let Some(picker) = view.model_picker_mut(request_id) {
-                                picker.set_notice(
+                                picker.set_agent_notice(&agent_id,
                                     format!("{model_name} setup incomplete"),
                                     format!(
                                         "Could not verify authentication (`{err}`).\nRun `qodercli login` in your terminal, then check again."
@@ -1091,10 +1190,11 @@ impl ChatView {
                         }
                         Err(err) => {
                             if let Some(picker) = view.model_picker_mut(request_id) {
-                                picker.set_error(format!("Auth check aborted: {err}"));
+                                picker.set_agent_error(&agent_id, format!("Auth check aborted: {err}"));
                             }
                         }
                     }
+                    view.cache_agent_models(request_id, &agent_id);
                     cx.notify();
                 })
                 .ok();
@@ -1116,6 +1216,7 @@ impl ChatView {
         let rt = self.rt.clone();
         let workspace = self.workspace.clone();
         let model_name = adapter.instance().name.clone();
+        let agent_id = adapter.instance().id.as_str().to_string();
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move {
@@ -1126,29 +1227,30 @@ impl ChatView {
                 })
                 .await;
             this.update(cx, |view, cx| {
-                if view
-                    .adapter_model_picker
-                    .as_ref()
-                    .map(|target| target.request_id)
-                    != Some(request_id)
-                {
+                if view.model_picker_mut(request_id).is_none() {
                     return;
                 }
-                let acp_models = view
-                    .shell
-                    .active_session_id
-                    .as_deref()
-                    .and_then(|sid| view.session_config_options.get(sid))
-                    .and_then(crate::ui::modals::settings::model_config_choices)
-                    .map(|(_, choices)| choices)
-                    .unwrap_or_default();
+                let acp_models = if view.current_model_agent() != agent_id {
+                    Vec::new()
+                } else {
+                    view.shell
+                        .active_session_id
+                        .as_deref()
+                        .and_then(|sid| view.session_config_options.get(sid))
+                        .and_then(crate::ui::modals::settings::model_config_choices)
+                        .map(|(_, choices)| choices)
+                        .unwrap_or_default()
+                };
                 let Some(picker) = view.model_picker_mut(request_id) else {
                     cx.notify();
                     return;
                 };
                 match res {
                     Ok(Ok(models)) if models.is_empty() && acp_models.is_empty() => {
-                        picker.set_error(format!("{model_name} reported no models."));
+                        picker.set_agent_error(
+                            &agent_id,
+                            format!("{model_name} reported no models."),
+                        );
                     }
                     Ok(Ok(models)) => {
                         let mut entries = models
@@ -1157,6 +1259,7 @@ impl ChatView {
                                 let provider =
                                     model.provider.clone().unwrap_or_else(|| model_name.clone());
                                 ModelEntry::new(model.id, model.name, provider, false)
+                                    .with_efforts(model.efforts, model.default_effort)
                             })
                             .collect::<Vec<_>>();
                         for choice in acp_models {
@@ -1169,15 +1272,16 @@ impl ChatView {
                                 ));
                             }
                         }
-                        let selected = picker.selected_model_id.clone();
-                        picker.set_catalog(entries, selected, model_name.clone(), None);
+                        picker.set_agent_catalog(&agent_id, entries, None);
                     }
-                    Ok(Err(err)) => picker.set_error(format!(
-                        "{model_name} has no model catalog: {}",
-                        err.detail()
-                    )),
-                    Err(err) => picker.set_error(format!("Model catalog task aborted: {err}")),
+                    Ok(Err(err)) => picker.set_agent_error(
+                        &agent_id,
+                        format!("{model_name} has no model catalog: {}", err.detail()),
+                    ),
+                    Err(err) => picker
+                        .set_agent_error(&agent_id, format!("Model catalog task aborted: {err}")),
                 }
+                view.cache_agent_models(request_id, &agent_id);
                 cx.notify();
             })
             .ok();
@@ -1211,6 +1315,7 @@ impl ChatView {
                 .add_system_notice(format!("Could not save the model default: {err}"));
         }
         self.populate_agent_settings_rows();
+        self.sync_composer_harness_model_state(cx);
         self.shell
             .feed
             .add_system_notice(format!("{name}: `{model_id}` saved for new sessions."));
@@ -1236,12 +1341,9 @@ impl ChatView {
                 return;
             }
         }
-        if let Some(target) = self
-            .adapter_model_picker
-            .clone()
-            .filter(|target| target.request_id == self.model_picker_generation)
-        {
-            self.apply_adapter_model_choice(&target.instance_id, model_id, cx);
+        let agent = self.current_model_agent();
+        if agent != HEX_AGENT_ID {
+            self.apply_adapter_model_choice(&agent, model_id, cx);
             return;
         }
         let Some(sid) = self.shell.active_session_id.clone() else {
@@ -1792,56 +1894,20 @@ impl ChatView {
                     cx.notify();
                     return true;
                 }
-                if picker.stage == ModelPickerStage::Effort && picker.is_ready() {
-                    if let Some(next_effort) = picker.step_effort(key) {
-                        self.set_reasoning_effort_local(&next_effort);
-                        self.persist_reasoning_effort(next_effort, cx);
-                        cx.notify();
-                        return true;
-                    }
-                    if matches!(key, "enter" | "up" | "arrowup" | " " | "space") {
-                        picker.set_stage(ModelPickerStage::Models);
-                        cx.notify();
-                        return true;
-                    }
-                    return false;
-                }
                 if key == "backspace" {
-                    let mut query = picker.search_query.clone();
-                    query.pop();
-                    picker.set_search(query);
+                    picker.backspace_search();
+                    self.sync_model_picker_loads(cx);
                     cx.notify();
                     return true;
                 }
-                let picked = picker.handle_key(key);
-                if let Some((config_id, value)) = picker.take_pending_config() {
-                    self.execute_set_config_option(config_id, value, cx);
-                    return true;
-                }
-                if let Some(model_id) = picked {
-                    let provider = picker.selected_provider.clone();
-                    self.shell.dismiss_modal();
-                    self.apply_model_choice(model_id, provider, cx);
-                    return true;
-                }
-                if matches!(
-                    key,
-                    "enter"
-                        | "up"
-                        | "arrowup"
-                        | "down"
-                        | "arrowdown"
-                        | "left"
-                        | "arrowleft"
-                        | "right"
-                        | "arrowright"
-                        | "home"
-                        | "end"
-                ) {
-                    cx.notify();
-                    true
-                } else {
-                    false
+                match picker.handle_key(key) {
+                    Some(effect) => {
+                        self.apply_model_picker_effect(effect, cx);
+                        self.sync_model_picker_loads(cx);
+                        cx.notify();
+                        true
+                    }
+                    None => false,
                 }
             }
             ActiveModal::Account(modal) => {

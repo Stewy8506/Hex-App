@@ -83,6 +83,7 @@ fn harness_default_rows_show_and_persist_backend_defaults() {
         crate::preferences::HarnessDefaults {
             model: Some("gpt-5-codex".to_string()),
             mode: Some("on-request".to_string()),
+            ..Default::default()
         },
     );
     let mut modal = SettingsModal::loading_with_preferences(preferences);

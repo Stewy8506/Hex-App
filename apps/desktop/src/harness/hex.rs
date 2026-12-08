@@ -171,6 +171,7 @@ impl HarnessAdapter for HexAdapter {
                 provider: Some(model.provider),
                 context_limit: None,
                 switchable: true,
+                ..Default::default()
             })
             .collect())
     }

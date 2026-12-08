@@ -341,7 +341,14 @@ fn test_model_picker_workflow() {
     // Select o3-mini via navigation
     picker.handle_key("down");
     let selected = picker.handle_key("enter").unwrap();
-    assert_eq!(selected, "o3-mini");
+    assert_eq!(
+        selected,
+        hex_desktop::ui::modals::model_picker::PickerEffect::Select {
+            agent: "hex".into(),
+            model_id: "o3-mini".into(),
+            provider: "OpenAI".into(),
+        }
+    );
     assert_eq!(picker.selected_model_id, "o3-mini");
 
     // Local origin tag comes from the catalog entry

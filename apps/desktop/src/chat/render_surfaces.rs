@@ -848,7 +848,7 @@ impl ChatView {
                                 div()
                                     .id("model_pill_button")
                                     .debug_selector(|| "model_pill_button".into())
-                                    .tooltip(text_tooltip("Reasoning effort & model"))
+                                    .tooltip(text_tooltip("Model and reasoning"))
                                     .min_w_0()
                                     .max_w(px(360.0)),
                                 model,
@@ -857,7 +857,7 @@ impl ChatView {
                             model,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.request_model_picker_effort(cx);
+                            this.toggle_model_picker(cx);
                         }))
                         .child(
                             div()

@@ -84,23 +84,116 @@ pub async fn probe_claude_auth_status(command: &str) -> Result<ClaudeAuthStatus,
     Err("Unexpected output from `claude auth status`".to_string())
 }
 
-/// Standard Claude Code CLI `--model` choices available once authenticated.
+/// Claude models the CLI accepts via `--model`, newest first, with the
+/// `--effort` levels each one takes and the level it defaults to.
+///
+/// Mirrors the bundled Claude manifest in T3 Code (MIT) so the picker lists
+/// real versions instead of the CLI's `opus`/`sonnet` aliases.
+const CLAUDE_MODELS: &[(&str, &str, &[&str], Option<&str>)] = &[
+    (
+        "claude-opus-5-5",
+        "Claude Opus 5.5",
+        FULL_EFFORT,
+        Some("medium"),
+    ),
+    (
+        "claude-sonnet-5-5",
+        "Claude Sonnet 5.5",
+        FULL_EFFORT,
+        Some("high"),
+    ),
+    (
+        "claude-fable-5-2",
+        "Claude Fable 5.2",
+        FULL_EFFORT,
+        Some("medium"),
+    ),
+    (
+        "claude-haiku-5-5",
+        "Claude Haiku 5.5",
+        FULL_EFFORT,
+        Some("medium"),
+    ),
+    (
+        "claude-fable-5-1",
+        "Claude Fable 5.1",
+        FULL_EFFORT,
+        Some("medium"),
+    ),
+    (
+        "claude-fable-5",
+        "Claude Fable 5",
+        FULL_EFFORT,
+        Some("medium"),
+    ),
+    ("claude-opus-5", "Claude Opus 5", FULL_EFFORT, Some("high")),
+    (
+        "claude-opus-4-8",
+        "Claude Opus 4.8",
+        FULL_EFFORT,
+        Some("high"),
+    ),
+    (
+        "claude-opus-4-7",
+        "Claude Opus 4.7",
+        FULL_EFFORT,
+        Some("xhigh"),
+    ),
+    (
+        "claude-opus-4-6",
+        "Claude Opus 4.6",
+        NO_XHIGH_EFFORT,
+        Some("high"),
+    ),
+    (
+        "claude-opus-4-5",
+        "Claude Opus 4.5",
+        NO_XHIGH_EFFORT,
+        Some("high"),
+    ),
+    (
+        "claude-sonnet-5",
+        "Claude Sonnet 5",
+        FULL_EFFORT,
+        Some("high"),
+    ),
+    (
+        "claude-sonnet-4-6",
+        "Claude Sonnet 4.6",
+        NO_XHIGH_EFFORT,
+        Some("high"),
+    ),
+    ("claude-haiku-4-5", "Claude Haiku 4.5", &[], None),
+];
+const FULL_EFFORT: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const NO_XHIGH_EFFORT: &[&str] = &["low", "medium", "high", "max"];
+
+/// The Claude Code CLI's model catalog, available once authenticated.
 pub fn claude_cli_model_catalog() -> Vec<hex_harness::ModelEntry> {
-    [
-        ("default", "Claude Default (Recommended)"),
-        ("sonnet", "Claude Sonnet"),
-        ("opus", "Claude Opus"),
-        ("haiku", "Claude Haiku"),
-    ]
-    .into_iter()
-    .map(|(id, name)| hex_harness::ModelEntry {
-        id: id.to_string(),
-        name: name.to_string(),
-        provider: Some("Claude Code".to_string()),
-        context_limit: None,
-        switchable: true,
+    CLAUDE_MODELS
+        .iter()
+        .map(
+            |(id, name, efforts, default_effort)| hex_harness::ModelEntry {
+                id: id.to_string(),
+                name: name.to_string(),
+                provider: Some("Claude Code".to_string()),
+                context_limit: None,
+                switchable: true,
+                efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+                default_effort: default_effort.map(str::to_string),
+            },
+        )
+        .collect()
+}
+
+/// Whether `model` takes `--effort` at all (unknown ids are passed through).
+fn model_takes_effort(model: Option<&str>) -> bool {
+    model.is_none_or(|model| {
+        CLAUDE_MODELS
+            .iter()
+            .find(|(id, ..)| *id == model)
+            .is_none_or(|(_, _, efforts, _)| !efforts.is_empty())
     })
-    .collect()
 }
 
 /// The CLI's permission modes, in the order the cockpit offers them.
@@ -211,6 +304,7 @@ impl ClaudeAdapter {
         resume: bool,
         model: Option<&str>,
         mode: Option<&str>,
+        effort: Option<&str>,
     ) -> Result<Vec<String>, HarnessError> {
         let spec = self.instance.launch_spec()?;
         spec.validate()?;
@@ -218,6 +312,12 @@ impl ClaudeAdapter {
         if let Some(model) = model.filter(|model| !model.trim().is_empty()) {
             args.push("--model".to_string());
             args.push(model.to_string());
+        }
+        if let Some(effort) = effort.filter(|effort| !effort.trim().is_empty()) {
+            if model_takes_effort(model) {
+                args.push("--effort".to_string());
+                args.push(effort.to_string());
+            }
         }
         if let Some(mode) = mode.filter(|mode| !mode.trim().is_empty()) {
             args.push("--permission-mode".to_string());
@@ -238,6 +338,7 @@ impl ClaudeAdapter {
         resume: bool,
         model: Option<&str>,
         mode: Option<&str>,
+        effort: Option<&str>,
     ) -> Result<ClaudeClient, HarnessError> {
         let workspace = self
             .workspace
@@ -246,7 +347,7 @@ impl ClaudeAdapter {
             .clone()
             .ok_or_else(|| HarnessError::Io("no workspace for Claude session".to_string()))?;
         let spec = self.instance.launch_spec()?;
-        let args = self.launch_args(Some(session_id), resume, model, mode)?;
+        let args = self.launch_args(Some(session_id), resume, model, mode, effort)?;
         let env: Vec<(String, String)> = spec
             .env
             .iter()
@@ -494,7 +595,7 @@ impl HarnessAdapter for ClaudeAdapter {
         *self.workspace.lock().unwrap() = Some(workspace.to_path_buf());
         let spec = self.instance.launch_spec()?;
         spec.validate()?;
-        let args = self.launch_args(None, false, None, None)?;
+        let args = self.launch_args(None, false, None, None, None)?;
         let env: Vec<(String, String)> = spec
             .env
             .iter()
@@ -564,13 +665,14 @@ impl HarnessAdapter for ClaudeAdapter {
             false,
             req.model.as_deref(),
             req.mode.as_deref(),
+            req.effort.as_deref(),
         )?;
         Ok(SessionRef::new(self.instance.id.clone(), session_id))
     }
 
     async fn load_session(&self, id: &str) -> Result<SessionRef, HarnessError> {
         if self.client_for(id).is_err() {
-            self.spawn_session_client(id, true, None, None)?;
+            self.spawn_session_client(id, true, None, None, None)?;
         }
         Ok(SessionRef::new(self.instance.id.clone(), id))
     }
@@ -583,7 +685,9 @@ impl HarnessAdapter for ClaudeAdapter {
     async fn prompt(&self, session: &SessionRef, req: PromptRequest) -> Result<(), HarnessError> {
         let client = match self.client_for(&session.native_session_id) {
             Ok(client) => client,
-            Err(_) => self.spawn_session_client(&session.native_session_id, true, None, None)?,
+            Err(_) => {
+                self.spawn_session_client(&session.native_session_id, true, None, None, None)?
+            }
         };
         let mut results = client.subscribe_results();
         let mut text = req.text;
@@ -648,7 +752,7 @@ impl HarnessAdapter for ClaudeAdapter {
                 .await
                 .map_err(|err| HarnessError::Transport(err.to_string()))?;
         } else {
-            self.spawn_session_client(&session.native_session_id, true, None, Some(mode))?;
+            self.spawn_session_client(&session.native_session_id, true, None, Some(mode), None)?;
         }
         self.bus.send(HarnessEvent::CurrentMode {
             session_id: session.native_session_id.clone(),
@@ -764,6 +868,18 @@ mod tests {
     }
 
     #[test]
+    fn catalog_lists_versions_with_their_effort_levels() {
+        let catalog = claude_cli_model_catalog();
+        assert_eq!(catalog[0].id, "claude-opus-5-5");
+        assert!(catalog.iter().all(|model| !model.id.contains("default")));
+        let opus_46 = catalog.iter().find(|m| m.id == "claude-opus-4-6").unwrap();
+        assert_eq!(opus_46.efforts, ["low", "medium", "high", "max"]);
+        assert_eq!(opus_46.default_effort.as_deref(), Some("high"));
+        let haiku_45 = catalog.iter().find(|m| m.id == "claude-haiku-4-5").unwrap();
+        assert!(haiku_45.efforts.is_empty());
+    }
+
+    #[test]
     fn launch_args_append_session_and_defaults() {
         let adapter = adapter();
         let args = adapter
@@ -772,20 +888,27 @@ mod tests {
                 false,
                 Some("claude-sonnet-5-5"),
                 Some("plan"),
+                Some("xhigh"),
             )
             .unwrap();
         let joined = args.join(" ");
         assert!(joined.contains("--session-id sess_1"));
         assert!(joined.contains("--model claude-sonnet-5-5"));
         assert!(joined.contains("--permission-mode plan"));
+        assert!(joined.contains("--effort xhigh"));
+        // Haiku 4.5 has no effort levels, so the flag is dropped.
+        let haiku = adapter
+            .launch_args(None, false, Some("claude-haiku-4-5"), None, Some("high"))
+            .unwrap();
+        assert!(!haiku.join(" ").contains("--effort"));
         // Resuming uses --resume instead of --session-id.
         let resumed = adapter
-            .launch_args(Some("sess_1"), true, None, None)
+            .launch_args(Some("sess_1"), true, None, None, None)
             .unwrap();
         assert!(resumed.join(" ").contains("--resume sess_1"));
         assert!(!resumed.join(" ").contains("--session-id"));
         // No blank flags when nothing is configured.
-        let bare = adapter.launch_args(None, false, None, None).unwrap();
+        let bare = adapter.launch_args(None, false, None, None, None).unwrap();
         assert!(!bare.join(" ").contains("--model"));
     }
 
@@ -946,10 +1069,16 @@ mod tests {
     fn launch_args_isolate_parallel_session_ids() {
         let adapter = adapter();
         let a = adapter
-            .launch_args(Some("ses_alpha"), false, Some("claude-sonnet-4-6"), None)
+            .launch_args(
+                Some("ses_alpha"),
+                false,
+                Some("claude-sonnet-4-6"),
+                None,
+                None,
+            )
             .expect("args for session A");
         let b = adapter
-            .launch_args(Some("ses_beta"), true, None, Some("plan"))
+            .launch_args(Some("ses_beta"), true, None, Some("plan"), None)
             .expect("args for session B");
         assert!(a.windows(2).any(|w| w == ["--session-id", "ses_alpha"]));
         assert!(b.windows(2).any(|w| w == ["--resume", "ses_beta"]));

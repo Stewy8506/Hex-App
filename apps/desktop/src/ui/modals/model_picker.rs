@@ -1,35 +1,46 @@
-//! Model picker modal overlay backed by the live backend catalog (B32).
+//! Model picker popover backed by the live backend catalog (B32).
 //!
 //! Entries come from `session/models` — the models the configured providers
-//! actually serve. No hardcoded catalog, no invented context limits or tiers:
-//! - Searchable list grouped by provider
-//! - Honest Local / Cloud origin tag per entry
-//! - Selection checkmark and keyboard navigation (Up, Down, Enter, Esc)
+//! actually serve. No hardcoded catalog, no invented context limits or tiers.
+//! One card, three columns:
+//! - a provider rail (Favorites, then one icon per provider),
+//! - the active provider's models, searchable across every provider,
+//! - the reasoning levels for the chosen model (or one footer option's choices),
+//!
+//! with the agent's other session options (speed, permission mode) in a footer.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{HermesTheme, MockupTypeScale, SpaceTokens};
+use crate::theme::HermesTheme;
 use crate::ui::icon_svg;
-use crate::ui::modals::settings::{ConfigOptionKind, ConfigOptionRow};
+use crate::ui::modals::settings::{ConfigOptionKind, ConfigOptionRole, ConfigOptionRow};
 use crate::ui::modals::text_input::{
     backspace as text_backspace, delete as text_delete, input_content, insert_text,
     move_horizontal, move_to as text_move_to, move_to_edge, select_all, selected_text,
 };
 use crate::ui::modals::{modal_press, ModalMotion};
 use crate::ui::model_pill::{
-    clean_model_display_label, model_display_parts, render_model_brand_icon,
+    model_display_parts, render_agent_brand_icon, render_model_brand_icon,
 };
 
-pub const MODEL_PICKER_CARD_WIDTH: f32 = 340.0;
+/// Provider rail on the left of the picker.
+pub const MODEL_PICKER_RAIL_WIDTH: f32 = 48.0;
+/// Model list column.
+pub const MODEL_PICKER_LIST_WIDTH: f32 = 318.0;
+/// Reasoning / option column on the right.
+pub const MODEL_PICKER_SIDE_WIDTH: f32 = 196.0;
+/// Full card width with all three columns.
+pub const MODEL_PICKER_CARD_WIDTH: f32 =
+    MODEL_PICKER_RAIL_WIDTH + MODEL_PICKER_LIST_WIDTH + MODEL_PICKER_SIDE_WIDTH;
 pub const MODEL_PICKER_ROW_HEIGHT: f32 = 34.0;
-pub const MODEL_PICKER_HEADER_HEIGHT: f32 = 26.0;
-pub const MODEL_PICKER_LIST_HEIGHT: f32 = 340.0;
-pub const EFFORT_CARD_WIDTH: f32 = 264.0;
+pub const MODEL_PICKER_HEADER_HEIGHT: f32 = 44.0;
+pub const MODEL_PICKER_FOOTER_HEIGHT: f32 = 42.0;
+pub const MODEL_PICKER_LIST_HEIGHT: f32 = 300.0;
 pub const REASONING_EFFORT_OPTIONS: [(&str, &str); 7] = [
     ("none", "None"),
     ("minimal", "Minimal"),
@@ -68,16 +79,69 @@ pub fn reasoning_effort_description(value: &str) -> &'static str {
     }
 }
 
-/// Active popover stage when opening the model selector from the composer pill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ModelPickerStage {
-    /// Stage 1: Compact Codex-style effort slider + `<model name> >` switcher trigger.
-    Effort,
-    /// Stage 2: Searchable full model catalog list.
+/// Which column of models the picker lists while the search box is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerRail {
+    /// Starred models from every provider.
+    Favorites,
+    /// One agent's models, by harness instance id.
+    Agent(String),
+}
+
+/// What the right-hand column shows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PickerSide {
+    /// Reasoning levels for the chosen model.
     #[default]
-    Models,
-    /// Stage 3: Session config options reported by the active ACP agent.
-    Config,
+    Reasoning,
+    /// The choices of one session option from the footer, by option id.
+    Option(String),
+}
+
+/// A click inside the picker that changes its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerInteraction {
+    /// A model row was clicked.
+    Pick(ModelEntry),
+    Rail(PickerRail),
+    Side(PickerSide),
+    Effort(String),
+    Config {
+        id: String,
+        value: String,
+    },
+}
+
+/// What the owner must do after a key press or click in the picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerEffect {
+    /// Only the picker's own state changed.
+    None,
+    /// Switch to this agent's model and close the picker.
+    Select {
+        agent: String,
+        model_id: String,
+        provider: String,
+    },
+    /// Store this built-in reasoning effort.
+    Effort(String),
+    /// Store this reasoning effort as `agent`'s default for new chats.
+    AgentEffort { agent: String, value: String },
+    /// Set this session config option.
+    Config { id: String, value: String },
+}
+
+/// The reasoning levels the right-hand column offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasoningLevels {
+    /// Set when the levels come from an agent's session option.
+    pub config_id: Option<String>,
+    /// Set when the levels come from the model's own catalog entry: the agent
+    /// that stores the choice.
+    pub agent: Option<String>,
+    /// `(value, label)` pairs, lowest first.
+    pub choices: Vec<(String, String)>,
+    pub current: String,
 }
 
 /// Model entry representation in the picker dialog.
@@ -87,6 +151,36 @@ pub struct ModelEntry {
     pub display_name: String,
     pub provider: String,
     pub is_local: bool,
+    /// Harness instance id of the agent that serves this model.
+    #[serde(default = "default_agent_id")]
+    pub agent: String,
+    /// Reasoning effort ids the model takes, lowest first (empty for HEX
+    /// models, whose levels are built in).
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+}
+
+/// Instance id of the built-in HEX Agent.
+pub const HEX_AGENT_ID: &str = "hex";
+
+fn default_agent_id() -> String {
+    HEX_AGENT_ID.to_string()
+}
+
+/// Fallback name for an agent id when the harness list doesn't name it.
+pub fn agent_display_name(id: &str) -> String {
+    match id {
+        HEX_AGENT_ID => "HEX Agent".to_string(),
+        "claude-native" => "Claude Code".to_string(),
+        "codex" => "Codex".to_string(),
+        "qoder" => "Qoder".to_string(),
+        "opencode" => "OpenCode".to_string(),
+        "gemini" => "Gemini CLI".to_string(),
+        "kiro" => "Kiro".to_string(),
+        other => other.to_string(),
+    }
 }
 
 impl ModelEntry {
@@ -101,7 +195,23 @@ impl ModelEntry {
             display_name: display_name.into(),
             provider: provider.into(),
             is_local,
+            agent: default_agent_id(),
+            efforts: Vec::new(),
+            default_effort: None,
         }
+    }
+
+    /// Give this entry its own reasoning levels.
+    pub fn with_efforts(mut self, efforts: Vec<String>, default_effort: Option<String>) -> Self {
+        self.efforts = efforts;
+        self.default_effort = default_effort;
+        self
+    }
+
+    /// Tag this entry with the agent that serves it.
+    pub fn with_agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = agent.into();
+        self
     }
 
     pub fn from_catalog(m: &hex_protocol::models::CatalogModel) -> Self {
@@ -178,52 +288,113 @@ enum ModelPickerRow {
 pub type ModelSelectHandler = Rc<dyn Fn(String, String, &ClickEvent, &mut Window, &mut App)>;
 pub type ModelRetryHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type ModelFavoriteHandler = Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>;
-pub type ModelStageSwitchHandler = Rc<dyn Fn(ModelPickerStage, &ClickEvent, &mut Window, &mut App)>;
-pub type ModelEffortSelectHandler =
-    Rc<dyn Fn(String, String, String, &ClickEvent, &mut Window, &mut App)>;
-pub type ModelEffortHoverHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
-pub type ModelEffortDragStartHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+pub type ModelPickerInteractHandler = Rc<dyn Fn(PickerInteraction, &mut Window, &mut App)>;
 
-/// Optional interactive callbacks for the model/effort popover.
+/// Optional interactive callbacks for the model picker popover.
 #[derive(Clone, Default)]
 pub struct ModelPickerActions {
     pub on_select: Option<ModelSelectHandler>,
     pub on_retry: Option<ModelRetryHandler>,
     pub on_refresh: Option<ModelRetryHandler>,
     pub on_toggle_favorite: Option<ModelFavoriteHandler>,
-    pub on_switch_stage: Option<ModelStageSwitchHandler>,
-    pub on_select_effort: Option<ModelEffortSelectHandler>,
-    pub on_hover_effort: Option<ModelEffortHoverHandler>,
-    pub on_effort_drag_start: Option<ModelEffortDragStartHandler>,
-    pub effort_track_bounds: Option<Rc<std::cell::Cell<Option<Bounds<Pixels>>>>>,
-    pub drag_effort_t: Option<f32>,
+    pub on_interact: Option<ModelPickerInteractHandler>,
     pub max_list_height: Option<f32>,
     pub input_focus_handle: Option<FocusHandle>,
+}
+
+/// One coding agent (harness instance) in the picker's rail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerAgent {
+    /// Harness instance id (`hex`, `claude-native`, `codex`, `opencode`, …).
+    pub id: String,
+    pub name: String,
+    /// The agent's launch command resolves on this machine.
+    pub installed: bool,
+    /// What to install when `installed` is false.
+    pub install_hint: String,
+    /// Set when the agent is installed but can't be picked here (for
+    /// example, the open chat already runs on another agent).
+    pub locked_reason: Option<String>,
+    pub status: ModelPickerStatus,
+    /// Partial catalog warning (some providers didn't answer).
+    pub warning: Option<String>,
+    /// A catalog load has been started for this agent.
+    pub requested: bool,
+}
+
+impl PickerAgent {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            installed: true,
+            install_hint: String::new(),
+            locked_reason: None,
+            status: ModelPickerStatus::Loading,
+            warning: None,
+            requested: false,
+        }
+    }
+
+    /// Whether its models can be chosen right now.
+    pub fn selectable(&self) -> bool {
+        self.installed && self.locked_reason.is_none()
+    }
+
+    /// Tooltip for the rail tab.
+    pub fn tooltip(&self) -> String {
+        if !self.installed {
+            if self.install_hint.is_empty() {
+                format!("{} isn't installed", self.name)
+            } else {
+                format!("{} isn't installed. {}", self.name, self.install_hint)
+            }
+        } else if let Some(reason) = &self.locked_reason {
+            format!("{} · {reason}", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Favourite key for a model: bare id for HEX (what older preference files
+/// hold), `agent::id` for every other agent.
+pub fn favorite_key(agent: &str, model_id: &str) -> String {
+    if agent == HEX_AGENT_ID {
+        model_id.to_string()
+    } else {
+        format!("{agent}::{model_id}")
+    }
 }
 
 /// Model Picker popover state and rendering.
 #[derive(Debug, Clone)]
 pub struct ModelPickerModal {
+    /// Every agent's models, each tagged with its `agent`.
     pub models: Vec<ModelEntry>,
+    /// Rail order: one entry per agent.
+    pub agents: Vec<PickerAgent>,
+    /// The agent the current chat (or the next new chat) runs on.
+    pub current_agent: String,
     pub selected_model_id: String,
     pub selected_provider: String,
     pub highlighted_index: usize,
     pub search_query: String,
     pub search_cursor: usize,
     pub search_anchor: usize,
-    pub status: ModelPickerStatus,
     pub request_id: u64,
     pub session_id: Option<String>,
-    pub warning: Option<String>,
     pub favorite_models: HashSet<String>,
     pub reasoning_effort: String,
-    pub hovered_effort: Option<usize>,
+    /// Reasoning effort saved per agent for models that list their own levels.
+    pub agent_efforts: HashMap<String, String>,
+    /// Whether HEX models get HEX's built-in reasoning levels.
+    pub builtin_reasoning: bool,
     pub custom_base_url: String,
-    pub stage: ModelPickerStage,
-    /// Session config options shown in the Config stage.
+    pub rail: PickerRail,
+    pub side: PickerSide,
+    /// Session config options reported by the current agent.
     pub config_rows: Vec<ConfigOptionRow>,
-    pub config_highlight: usize,
-    pending_config: Option<(String, String)>,
     pub is_refreshing: bool,
     scroll_handle: UniformListScrollHandle,
 }
@@ -231,161 +402,109 @@ pub struct ModelPickerModal {
 impl PartialEq for ModelPickerModal {
     fn eq(&self, other: &Self) -> bool {
         self.models == other.models
+            && self.agents == other.agents
+            && self.current_agent == other.current_agent
             && self.selected_model_id == other.selected_model_id
             && self.selected_provider == other.selected_provider
             && self.highlighted_index == other.highlighted_index
             && self.search_query == other.search_query
             && self.search_cursor == other.search_cursor
             && self.search_anchor == other.search_anchor
-            && self.status == other.status
             && self.request_id == other.request_id
             && self.session_id == other.session_id
-            && self.warning == other.warning
             && self.favorite_models == other.favorite_models
             && self.reasoning_effort == other.reasoning_effort
-            && self.hovered_effort == other.hovered_effort
+            && self.agent_efforts == other.agent_efforts
+            && self.builtin_reasoning == other.builtin_reasoning
             && self.custom_base_url == other.custom_base_url
-            && self.stage == other.stage
+            && self.rail == other.rail
+            && self.side == other.side
             && self.config_rows == other.config_rows
-            && self.config_highlight == other.config_highlight
-            && self.pending_config == other.pending_config
             && self.is_refreshing == other.is_refreshing
     }
 }
 
 impl ModelPickerModal {
-    /// Create a picker over the live backend catalog, highlighting the active model.
+    /// A ready single-agent picker over `models` (tests and simple callers).
     pub fn new(
         current_model: impl Into<String>,
         current_provider: impl Into<String>,
         models: Vec<ModelEntry>,
     ) -> Self {
-        let selected_model_id = current_model.into();
-        let selected_provider = current_provider.into();
-        let highlighted_index = models
-            .iter()
-            .position(|m| {
-                m.id == selected_model_id
-                    && (selected_provider.trim().is_empty()
-                        || m.provider.trim() == selected_provider.trim())
-            })
-            .unwrap_or(0);
-        let picker = Self {
-            models,
-            selected_model_id,
-            selected_provider,
-            highlighted_index,
-            search_query: String::new(),
-            search_cursor: 0,
-            search_anchor: 0,
-            status: ModelPickerStatus::Ready,
-            request_id: 0,
-            session_id: None,
-            warning: None,
-            favorite_models: HashSet::new(),
-            reasoning_effort: String::new(),
-            hovered_effort: None,
-            custom_base_url: String::new(),
-            stage: ModelPickerStage::Models,
-            config_rows: Vec::new(),
-            config_highlight: 0,
-            pending_config: None,
-            is_refreshing: false,
-            scroll_handle: UniformListScrollHandle::new(),
-        };
-        picker.scroll_highlighted_into_view();
+        let agent = models
+            .first()
+            .map(|m| m.agent.clone())
+            .unwrap_or_else(|| HEX_AGENT_ID.to_string());
+        let mut picker = Self::for_agents(
+            vec![PickerAgent::new(agent.clone(), agent_display_name(&agent))],
+            agent.clone(),
+            current_model,
+            current_provider,
+        );
+        picker.set_agent_catalog(&agent, models, None);
+        picker.is_refreshing = false;
         picker
     }
 
+    /// A single-agent picker still waiting for its catalog.
     pub fn loading(
         current_model: impl Into<String>,
         current_provider: impl Into<String>,
         request_id: u64,
         session_id: Option<String>,
     ) -> Self {
+        let mut picker = Self::for_agents(
+            vec![PickerAgent::new(HEX_AGENT_ID, "HEX Agent")],
+            HEX_AGENT_ID,
+            current_model,
+            current_provider,
+        );
+        picker.request_id = request_id;
+        picker.session_id = session_id;
+        picker
+    }
+
+    /// A picker over several agents, opened on `current_agent`'s tab.
+    pub fn for_agents(
+        agents: Vec<PickerAgent>,
+        current_agent: impl Into<String>,
+        current_model: impl Into<String>,
+        current_provider: impl Into<String>,
+    ) -> Self {
+        let current_agent = current_agent.into();
         Self {
             models: Vec::new(),
+            agents,
+            rail: PickerRail::Agent(current_agent.clone()),
+            current_agent,
             selected_model_id: current_model.into(),
             selected_provider: current_provider.into(),
             highlighted_index: 0,
             search_query: String::new(),
             search_cursor: 0,
             search_anchor: 0,
-            status: ModelPickerStatus::Loading,
-            request_id,
-            session_id,
-            warning: None,
+            request_id: 0,
+            session_id: None,
             favorite_models: HashSet::new(),
             reasoning_effort: String::new(),
-            hovered_effort: None,
+            agent_efforts: HashMap::new(),
+            builtin_reasoning: false,
             custom_base_url: String::new(),
-            stage: ModelPickerStage::Models,
+            side: PickerSide::Reasoning,
             config_rows: Vec::new(),
-            config_highlight: 0,
-            pending_config: None,
             is_refreshing: true,
             scroll_handle: UniformListScrollHandle::new(),
         }
     }
 
-    pub fn with_stage(mut self, stage: ModelPickerStage) -> Self {
-        self.stage = stage;
-        self
-    }
-
-    pub fn set_stage(&mut self, stage: ModelPickerStage) {
-        self.stage = stage;
-        self.hovered_effort = None;
-        if stage == ModelPickerStage::Models {
-            self.recompute_highlight();
-        }
-    }
-
-    /// Replaces the session config options shown in the Config stage.
+    /// Replaces the session config options shown in the footer and side column.
     pub fn set_config_rows(&mut self, rows: Vec<ConfigOptionRow>) {
         self.config_rows = rows;
-        self.config_highlight = self
-            .config_highlight
-            .min(self.config_rows.len().saturating_sub(1));
-    }
-
-    /// Drains a config change requested from the Config stage.
-    pub fn take_pending_config(&mut self) -> Option<(String, String)> {
-        self.pending_config.take()
-    }
-
-    fn config_values(row: &ConfigOptionRow) -> Vec<String> {
-        if row.kind == ConfigOptionKind::Boolean {
-            vec!["true".to_string(), "false".to_string()]
-        } else {
-            row.choices
-                .iter()
-                .map(|choice| choice.value.clone())
-                .collect()
+        if let PickerSide::Option(id) = &self.side {
+            if !self.config_rows.iter().any(|row| &row.id == id) {
+                self.side = PickerSide::Reasoning;
+            }
         }
-    }
-
-    fn cycle_config_choice(&mut self, delta: isize) {
-        let Some(row) = self.config_rows.get_mut(self.config_highlight) else {
-            return;
-        };
-        let values = Self::config_values(row);
-        if values.is_empty() {
-            return;
-        }
-        let current = values
-            .iter()
-            .position(|value| value == &row.current)
-            .unwrap_or(0);
-        let next = (current as isize + delta).rem_euclid(values.len() as isize) as usize;
-        row.current = values[next].clone();
-    }
-
-    fn apply_highlighted_config(&mut self) {
-        let Some(row) = self.config_rows.get(self.config_highlight) else {
-            return;
-        };
-        self.pending_config = Some((row.id.clone(), row.current.clone()));
     }
 
     /// Resolve the current reasoning effort index in `REASONING_EFFORT_OPTIONS`.
@@ -397,25 +516,6 @@ impl ModelPickerModal {
             .unwrap_or(3)
     }
 
-    /// Step the reasoning effort via keyboard navigation and return the newly chosen effort value.
-    pub fn step_effort(&mut self, key: &str) -> Option<String> {
-        let current = self.active_effort_index();
-        let next = match key.to_ascii_lowercase().as_str() {
-            "left" | "arrowleft" => current.saturating_sub(1),
-            "right" | "arrowright" => (current + 1).min(REASONING_EFFORT_OPTIONS.len() - 1),
-            "home" => 0,
-            "end" => REASONING_EFFORT_OPTIONS.len() - 1,
-            _ => return None,
-        };
-        if next == current {
-            return None;
-        }
-        let value = REASONING_EFFORT_OPTIONS[next].0.to_string();
-        self.reasoning_effort = value.clone();
-        self.hovered_effort = None;
-        Some(value)
-    }
-
     pub fn with_preferences(
         mut self,
         favorites: HashSet<String>,
@@ -424,56 +524,223 @@ impl ModelPickerModal {
     ) -> Self {
         self.favorite_models = favorites;
         self.reasoning_effort = reasoning_effort.into();
+        self.builtin_reasoning = true;
         self.custom_base_url = custom_base_url.into();
         self.recompute_highlight();
         self
+    }
+
+    /// Reasoning efforts saved per agent (`harness_defaults[agent].effort`).
+    pub fn with_agent_efforts(mut self, efforts: HashMap<String, String>) -> Self {
+        self.agent_efforts = efforts;
+        self
+    }
+
+    /// Keep a previous picker's tab when it still exists.
+    pub fn with_rail(mut self, rail: PickerRail) -> Self {
+        if self.rails().contains(&rail) {
+            self.rail = rail;
+        }
+        self.recompute_highlight();
+        self
+    }
+
+    pub fn agent(&self, id: &str) -> Option<&PickerAgent> {
+        self.agents.iter().find(|agent| agent.id == id)
+    }
+
+    fn agent_mut(&mut self, id: &str) -> &mut PickerAgent {
+        if let Some(index) = self.agents.iter().position(|agent| agent.id == id) {
+            return &mut self.agents[index];
+        }
+        self.agents
+            .push(PickerAgent::new(id.to_string(), agent_display_name(id)));
+        let last = self.agents.len() - 1;
+        &mut self.agents[last]
+    }
+
+    /// The agent whose tab is showing (the current agent on Favorites).
+    fn rail_agent(&self) -> &str {
+        match &self.rail {
+            PickerRail::Agent(id) => id,
+            PickerRail::Favorites => &self.current_agent,
+        }
+    }
+
+    /// Status of the tab being shown. Favorites is always ready.
+    pub fn status(&self) -> ModelPickerStatus {
+        match &self.rail {
+            PickerRail::Favorites => ModelPickerStatus::Ready,
+            PickerRail::Agent(id) => self
+                .agent(id)
+                .map(|agent| agent.status.clone())
+                .unwrap_or(ModelPickerStatus::Loading),
+        }
+    }
+
+    pub fn warning(&self) -> Option<&str> {
+        self.agent(self.rail_agent())
+            .and_then(|agent| agent.warning.as_deref())
+    }
+
+    fn is_selected(&self, model: &ModelEntry) -> bool {
+        model.agent == self.current_agent
+            && model.id == self.selected_model_id
+            && (self.selected_provider.trim().is_empty()
+                || model.agent != HEX_AGENT_ID
+                || model.provider.trim() == self.selected_provider.trim())
+    }
+
+    fn model_selectable(&self, model: &ModelEntry) -> bool {
+        self.agent(&model.agent)
+            .is_none_or(|agent| agent.selectable())
+    }
+
+    /// Every rail tab: Favorites, then one per agent.
+    pub fn rails(&self) -> Vec<PickerRail> {
+        std::iter::once(PickerRail::Favorites)
+            .chain(
+                self.agents
+                    .iter()
+                    .map(|agent| PickerRail::Agent(agent.id.clone())),
+            )
+            .collect()
     }
 
     fn recompute_highlight(&mut self) {
         self.highlighted_index = self
             .filtered_models()
             .iter()
-            .position(|model| {
-                model.id == self.selected_model_id
-                    && (self.selected_provider.trim().is_empty()
-                        || model.provider.trim() == self.selected_provider.trim())
-            })
+            .position(|model| self.is_selected(model))
             .unwrap_or(0);
         self.scroll_highlighted_into_view();
     }
 
-    pub fn is_favorite(&self, model_id: &str) -> bool {
-        self.favorite_models.contains(model_id)
+    pub fn favorite_key_of(model: &ModelEntry) -> String {
+        favorite_key(&model.agent, &model.id)
     }
 
-    pub fn toggle_favorite(&mut self, model_id: &str) -> bool {
-        let added = if self.favorite_models.contains(model_id) {
-            self.favorite_models.remove(model_id);
+    pub fn is_favorite(&self, key: &str) -> bool {
+        self.favorite_models.contains(key)
+    }
+
+    /// Toggle a favourite by its [`favorite_key`]; returns whether it was added.
+    pub fn toggle_favorite(&mut self, key: &str) -> bool {
+        let added = if self.favorite_models.contains(key) {
+            self.favorite_models.remove(key);
             false
         } else {
-            self.favorite_models.insert(model_id.to_string());
+            self.favorite_models.insert(key.to_string());
             true
         };
-        self.recompute_highlight();
+        let total = self.filtered_models().len();
+        self.highlighted_index = self.highlighted_index.min(total.saturating_sub(1));
         added
     }
 
     pub fn is_loading(&self) -> bool {
-        matches!(self.status, ModelPickerStatus::Loading)
+        matches!(self.status(), ModelPickerStatus::Loading)
     }
 
     pub fn is_ready(&self) -> bool {
-        matches!(self.status, ModelPickerStatus::Ready)
+        matches!(self.status(), ModelPickerStatus::Ready)
     }
 
-    pub fn error(&self) -> Option<&str> {
-        match &self.status {
+    pub fn error(&self) -> Option<String> {
+        match self.status() {
             ModelPickerStatus::Error(message) => Some(message),
             ModelPickerStatus::Notice { message, .. } => Some(message),
             _ => None,
         }
     }
 
+    /// Whether `agent` already has a loaded catalog.
+    pub fn agent_ready(&self, agent: &str) -> bool {
+        self.agent(agent)
+            .is_some_and(|a| a.status == ModelPickerStatus::Ready)
+    }
+
+    /// Record that `agent`'s catalog is being loaded.
+    pub fn mark_requested(&mut self, agent: &str) {
+        self.agent_mut(agent).requested = true;
+    }
+
+    /// Agents whose catalogs should start loading now, marked as requested:
+    /// the tab on screen, every agent while searching, and on Favorites every
+    /// agent that holds a favourite. Agents load lazily so opening the picker
+    /// doesn't launch every installed CLI at once.
+    pub fn take_agents_to_load(&mut self) -> Vec<String> {
+        let searching = self.is_searching();
+        let rail = self.rail.clone();
+        let favorites = self.favorite_models.clone();
+        let mut load = Vec::new();
+        for agent in &mut self.agents {
+            let wanted = searching
+                || match &rail {
+                    PickerRail::Agent(id) => *id == agent.id,
+                    PickerRail::Favorites => {
+                        let prefix = format!("{}::", agent.id);
+                        agent.id == HEX_AGENT_ID
+                            || favorites.iter().any(|key| key.starts_with(&prefix))
+                    }
+                };
+            if wanted
+                && agent.installed
+                && !agent.requested
+                && agent.status == ModelPickerStatus::Loading
+            {
+                agent.requested = true;
+                load.push(agent.id.clone());
+            }
+        }
+        load
+    }
+
+    /// Replace one agent's models; each entry is tagged with `agent`.
+    pub fn set_agent_catalog(
+        &mut self,
+        agent: &str,
+        models: Vec<ModelEntry>,
+        warning: Option<String>,
+    ) {
+        self.models.retain(|m| m.agent != agent);
+        self.models.extend(models.into_iter().map(|mut m| {
+            m.agent = agent.to_string();
+            m
+        }));
+        let entry = self.agent_mut(agent);
+        entry.status = ModelPickerStatus::Ready;
+        entry.warning = warning;
+        self.recompute_highlight();
+    }
+
+    pub fn set_agent_error(&mut self, agent: &str, message: impl Into<String>) {
+        self.models.retain(|m| m.agent != agent);
+        let entry = self.agent_mut(agent);
+        entry.status = ModelPickerStatus::Error(message.into());
+        entry.warning = None;
+        self.recompute_highlight();
+    }
+
+    pub fn set_agent_notice(
+        &mut self,
+        agent: &str,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        retry_label: impl Into<String>,
+    ) {
+        self.models.retain(|m| m.agent != agent);
+        let entry = self.agent_mut(agent);
+        entry.status = ModelPickerStatus::Notice {
+            title: title.into(),
+            message: message.into(),
+            retry_label: retry_label.into(),
+        };
+        entry.warning = None;
+        self.recompute_highlight();
+    }
+
+    /// Fill the current agent's catalog and record which model is active.
     pub fn set_catalog(
         &mut self,
         models: Vec<ModelEntry>,
@@ -481,26 +748,21 @@ impl ModelPickerModal {
         active_provider: impl Into<String>,
         warning: Option<String>,
     ) {
-        self.models = models;
         let active_model = active_model.into();
         let active_provider = active_provider.into();
         if !active_model.trim().is_empty() {
             self.selected_model_id = active_model;
             self.selected_provider = active_provider;
         }
-        self.warning = warning;
-        self.status = ModelPickerStatus::Ready;
         self.is_refreshing = false;
-        self.recompute_highlight();
+        let agent = self.current_agent.clone();
+        self.set_agent_catalog(&agent, models, warning);
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {
-        self.models.clear();
-        self.warning = None;
-        self.status = ModelPickerStatus::Error(message.into());
         self.is_refreshing = false;
-        self.highlighted_index = 0;
-        self.scroll_to_top();
+        let agent = self.current_agent.clone();
+        self.set_agent_error(&agent, message);
     }
 
     pub fn set_notice(
@@ -509,16 +771,18 @@ impl ModelPickerModal {
         message: impl Into<String>,
         retry_label: impl Into<String>,
     ) {
-        self.models.clear();
-        self.warning = None;
-        self.status = ModelPickerStatus::Notice {
-            title: title.into(),
-            message: message.into(),
-            retry_label: retry_label.into(),
-        };
         self.is_refreshing = false;
+        let agent = self.current_agent.clone();
+        self.set_agent_notice(&agent, title, message, retry_label);
+    }
+
+    fn search_changed(&mut self) {
         self.highlighted_index = 0;
-        self.scroll_to_top();
+        if self.search_query.trim().is_empty() {
+            self.recompute_highlight();
+        } else {
+            self.scroll_to_top();
+        }
     }
 
     /// Set search filter query.
@@ -526,8 +790,7 @@ impl ModelPickerModal {
         self.search_query = query.into();
         self.search_cursor = self.search_query.len();
         self.search_anchor = self.search_cursor;
-        self.highlighted_index = 0;
-        self.scroll_to_top();
+        self.search_changed();
     }
 
     pub fn push_search_char(&mut self, text: &str) {
@@ -537,8 +800,7 @@ impl ModelPickerModal {
             &mut self.search_anchor,
             text,
         );
-        self.highlighted_index = 0;
-        self.scroll_to_top();
+        self.search_changed();
     }
 
     pub fn backspace_search(&mut self) {
@@ -547,8 +809,7 @@ impl ModelPickerModal {
             &mut self.search_cursor,
             &mut self.search_anchor,
         ) {
-            self.highlighted_index = 0;
-            self.scroll_to_top();
+            self.search_changed();
         }
     }
 
@@ -558,8 +819,7 @@ impl ModelPickerModal {
             &mut self.search_cursor,
             &mut self.search_anchor,
         ) {
-            self.highlighted_index = 0;
-            self.scroll_to_top();
+            self.search_changed();
         }
     }
 
@@ -605,19 +865,34 @@ impl ModelPickerModal {
         selected_text(&self.search_query, self.search_cursor, self.search_anchor)
     }
 
-    /// Return filtered models matching current query, pinning starred favorites first.
+    fn is_searching(&self) -> bool {
+        !self.search_query.trim().is_empty()
+    }
+
+    /// The models the list shows: search matches from every agent while
+    /// searching, otherwise the active tab's models.
     pub fn filtered_models(&self) -> Vec<&ModelEntry> {
-        let mut favs = Vec::new();
-        let mut rest = Vec::new();
-        for model in self.models.iter().filter(|m| m.matches(&self.search_query)) {
-            if self.favorite_models.contains(&model.id) {
-                favs.push(model);
-            } else {
-                rest.push(model);
-            }
+        if self.is_searching() {
+            let query = self.search_query.trim().to_lowercase();
+            return self
+                .models
+                .iter()
+                .filter(|m| {
+                    m.matches(&self.search_query)
+                        || self
+                            .agent(&m.agent)
+                            .is_some_and(|a| a.name.to_lowercase().contains(&query))
+                })
+                .collect();
         }
-        favs.extend(rest);
-        favs
+        match &self.rail {
+            PickerRail::Favorites => self
+                .models
+                .iter()
+                .filter(|m| self.favorite_models.contains(&Self::favorite_key_of(m)))
+                .collect(),
+            PickerRail::Agent(agent) => self.models.iter().filter(|m| &m.agent == agent).collect(),
+        }
     }
 
     fn rows(&self) -> Vec<ModelPickerRow> {
@@ -629,34 +904,42 @@ impl ModelPickerModal {
         self.rows_for_entries(&filtered)
     }
 
-    fn rows_for(models: &[ModelEntry]) -> Vec<ModelPickerRow> {
-        let mut rows = Vec::with_capacity(models.len() + 1);
-        let mut current_provider = None;
-        for (index, model) in models.iter().enumerate() {
-            if current_provider.as_deref() != Some(model.provider.as_str()) {
-                current_provider = Some(model.provider.clone());
-                rows.push(ModelPickerRow::Provider(model.provider.clone()));
-            }
-            rows.push(ModelPickerRow::Model(index));
+    /// Group heading for a model: its provider inside one agent's tab, its
+    /// agent (and provider, when the agent serves several) across agents.
+    fn group_label(&self, model: &ModelEntry, across_agents: bool) -> String {
+        let provider = provider_group_label(&model.provider, &self.custom_base_url);
+        if !across_agents {
+            return provider;
         }
-        rows
+        let agent = self
+            .agent(&model.agent)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| model.agent.clone());
+        let multi_provider = self
+            .models
+            .iter()
+            .any(|m| m.agent == model.agent && m.provider.trim() != model.provider.trim());
+        if multi_provider && provider != agent {
+            format!("{agent} · {provider}")
+        } else {
+            agent
+        }
     }
 
+    /// Headings appear only when the list mixes several groups.
     fn rows_for_entries(&self, models: &[ModelEntry]) -> Vec<ModelPickerRow> {
-        if self.favorite_models.is_empty() {
-            return Self::rows_for(models);
-        }
-        let mut rows = Vec::with_capacity(models.len() + 2);
-        let mut current_group: Option<String> = None;
-        for (index, model) in models.iter().enumerate() {
-            let group = if self.favorite_models.contains(&model.id) {
-                "Favorites".to_string()
-            } else {
-                provider_group_label(&model.provider, &self.custom_base_url)
-            };
-            if current_group.as_deref() != Some(group.as_str()) {
-                current_group = Some(group.clone());
-                rows.push(ModelPickerRow::Provider(group));
+        let across_agents = self.is_searching() || self.rail == PickerRail::Favorites;
+        let labels: Vec<String> = models
+            .iter()
+            .map(|m| self.group_label(m, across_agents))
+            .collect();
+        let grouped = labels.iter().any(|label| Some(label) != labels.first());
+        let mut rows = Vec::with_capacity(models.len() + 4);
+        let mut current: Option<&str> = None;
+        for (index, label) in labels.iter().enumerate() {
+            if grouped && current != Some(label.as_str()) {
+                current = Some(label.as_str());
+                rows.push(ModelPickerRow::Provider(label.clone()));
             }
             rows.push(ModelPickerRow::Model(index));
         }
@@ -681,10 +964,14 @@ impl ModelPickerModal {
             .scroll_to_item_strict(0, ScrollStrategy::Top);
     }
 
+    fn can_navigate(&self) -> bool {
+        self.is_ready() || self.is_searching()
+    }
+
     /// Move selection highlight up.
     pub fn move_up(&mut self) {
         let total = self.filtered_models().len();
-        if self.is_ready() && total > 0 {
+        if self.can_navigate() && total > 0 {
             self.highlighted_index = if self.highlighted_index == 0 {
                 total - 1
             } else {
@@ -697,7 +984,7 @@ impl ModelPickerModal {
     /// Move selection highlight down.
     pub fn move_down(&mut self) {
         let total = self.filtered_models().len();
-        if self.is_ready() && total > 0 {
+        if self.can_navigate() && total > 0 {
             self.highlighted_index = (self.highlighted_index + 1) % total;
             self.scroll_highlighted_into_view();
         }
@@ -705,10 +992,19 @@ impl ModelPickerModal {
 
     fn move_to(&mut self, index: usize) {
         let total = self.filtered_models().len();
-        if self.is_ready() && total > 0 {
+        if self.can_navigate() && total > 0 {
             self.highlighted_index = index.min(total - 1);
             self.scroll_highlighted_into_view();
         }
+    }
+
+    /// Step to the previous or next rail tab.
+    pub fn move_rail(&mut self, delta: isize) {
+        let rails = self.rails();
+        let current = rails.iter().position(|r| r == &self.rail).unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(rails.len() as isize) as usize;
+        self.rail = rails[next].clone();
+        self.recompute_highlight();
     }
 
     /// Retrieve the currently highlighted model entry.
@@ -717,84 +1013,290 @@ impl ModelPickerModal {
         filtered.get(self.highlighted_index).copied()
     }
 
-    /// Select the currently highlighted model and return its ID.
-    pub fn select_highlighted(&mut self) -> Option<String> {
-        if !self.is_ready() {
-            return None;
+    /// Pick `model` if its agent allows it.
+    fn pick(&mut self, model: ModelEntry) -> PickerEffect {
+        if !self.model_selectable(&model) {
+            return PickerEffect::None;
         }
-        if let Some((id, provider)) = self
-            .highlighted_model()
-            .map(|model| (model.id.clone(), model.provider.clone()))
-        {
-            self.selected_model_id = id.clone();
-            self.selected_provider = provider;
-            Some(id)
-        } else {
-            None
+        self.selected_model_id = model.id.clone();
+        self.selected_provider = model.provider.clone();
+        self.current_agent = model.agent.clone();
+        PickerEffect::Select {
+            agent: model.agent,
+            model_id: model.id,
+            provider: model.provider,
         }
     }
 
-    /// Handle keyboard input (Up, Down, Home, End, Enter, stage switch).
-    pub fn handle_key(&mut self, key: &str) -> Option<String> {
+    /// Select the currently highlighted model and return its ID.
+    pub fn select_highlighted(&mut self) -> Option<String> {
+        match self.select_effect() {
+            PickerEffect::Select { model_id, .. } => Some(model_id),
+            _ => None,
+        }
+    }
+
+    fn select_effect(&mut self) -> PickerEffect {
+        if !self.can_navigate() {
+            return PickerEffect::None;
+        }
+        match self.highlighted_model().cloned() {
+            Some(model) => self.pick(model),
+            None => PickerEffect::None,
+        }
+    }
+
+    /// The model the reasoning column describes: the highlighted row, or the
+    /// current model when its tab has nothing to highlight.
+    pub fn focused_model(&self) -> Option<&ModelEntry> {
+        self.highlighted_model().or_else(|| {
+            (self.rail_agent() == self.current_agent)
+                .then(|| self.models.iter().find(|model| self.is_selected(model)))
+                .flatten()
+        })
+    }
+
+    /// The reasoning levels for the right-hand column, if the focused model has any.
+    pub fn reasoning_levels(&self) -> Option<ReasoningLevels> {
+        let focused = self.focused_model();
+        let agent = focused
+            .map(|model| model.agent.as_str())
+            .unwrap_or_else(|| self.rail_agent());
+        // A live session's own reasoning option wins for its agent.
+        if agent == self.current_agent {
+            if let Some(row) = self
+                .config_rows
+                .iter()
+                .find(|row| row.role == Some(ConfigOptionRole::Reasoning))
+            {
+                return Some(ReasoningLevels {
+                    config_id: Some(row.id.clone()),
+                    agent: None,
+                    choices: config_choices(row),
+                    current: row.current.clone(),
+                });
+            }
+        }
+        if agent == HEX_AGENT_ID {
+            return self.builtin_reasoning.then(|| ReasoningLevels {
+                config_id: None,
+                agent: None,
+                choices: REASONING_EFFORT_OPTIONS
+                    .iter()
+                    .map(|(value, _)| (value.to_string(), effort_label(value)))
+                    .collect(),
+                current: REASONING_EFFORT_OPTIONS[self.active_effort_index()]
+                    .0
+                    .to_string(),
+            });
+        }
+        let model = focused.filter(|model| !model.efforts.is_empty())?;
+        let saved = self
+            .agent_efforts
+            .get(&model.agent)
+            .filter(|value| model.efforts.contains(value));
+        let current = saved
+            .or(model.default_effort.as_ref())
+            .or(model.efforts.first())
+            .cloned()
+            .unwrap_or_default();
+        Some(ReasoningLevels {
+            config_id: None,
+            agent: Some(model.agent.clone()),
+            choices: model
+                .efforts
+                .iter()
+                .map(|value| (value.clone(), effort_label(value)))
+                .collect(),
+            current,
+        })
+    }
+
+    /// Session options for the footer: everything but the model and reasoning.
+    pub fn footer_rows(&self) -> Vec<&ConfigOptionRow> {
+        self.config_rows
+            .iter()
+            .filter(|row| row.role != Some(ConfigOptionRole::Reasoning) && row.id != "model")
+            .collect()
+    }
+
+    fn effort_effect(levels: &ReasoningLevels, value: String) -> PickerEffect {
+        match (&levels.config_id, &levels.agent) {
+            (Some(id), _) => PickerEffect::Config {
+                id: id.clone(),
+                value,
+            },
+            (None, Some(agent)) => PickerEffect::AgentEffort {
+                agent: agent.clone(),
+                value,
+            },
+            (None, None) => PickerEffect::Effort(value),
+        }
+    }
+
+    /// Step the reasoning level up or down (Tab / Shift-Tab).
+    pub fn step_reasoning(&mut self, delta: isize) -> PickerEffect {
+        let Some(levels) = self.reasoning_levels() else {
+            return PickerEffect::None;
+        };
+        let current = levels
+            .choices
+            .iter()
+            .position(|(value, _)| *value == levels.current)
+            .unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, levels.choices.len() as isize - 1) as usize;
+        if next as isize == current {
+            return PickerEffect::None;
+        }
+        let value = levels.choices[next].0.clone();
+        self.interact(PickerInteraction::Effort(value))
+    }
+
+    /// Apply a click inside the picker and report what the owner must do.
+    pub fn interact(&mut self, interaction: PickerInteraction) -> PickerEffect {
+        match interaction {
+            PickerInteraction::Pick(model) => self.pick(model),
+            PickerInteraction::Rail(rail) => {
+                self.rail = rail;
+                self.search_query.clear();
+                self.search_cursor = 0;
+                self.search_anchor = 0;
+                self.recompute_highlight();
+                PickerEffect::None
+            }
+            PickerInteraction::Side(side) => {
+                self.side = if self.side == side {
+                    PickerSide::Reasoning
+                } else {
+                    side
+                };
+                PickerEffect::None
+            }
+            PickerInteraction::Effort(value) => {
+                let Some(levels) = self.reasoning_levels() else {
+                    return PickerEffect::None;
+                };
+                match (&levels.config_id, &levels.agent) {
+                    (Some(id), _) => self.set_config_current(&id.clone(), &value),
+                    (None, Some(agent)) => {
+                        self.agent_efforts.insert(agent.clone(), value.clone());
+                    }
+                    (None, None) => self.reasoning_effort = value.clone(),
+                }
+                Self::effort_effect(&levels, value)
+            }
+            PickerInteraction::Config { id, value } => {
+                self.set_config_current(&id, &value);
+                self.side = PickerSide::Reasoning;
+                PickerEffect::Config { id, value }
+            }
+        }
+    }
+
+    fn set_config_current(&mut self, id: &str, value: &str) {
+        if let Some(row) = self.config_rows.iter_mut().find(|row| row.id == id) {
+            row.current = value.to_string();
+        }
+    }
+
+    /// Handle a key while the picker is open. `None` means the key is not the
+    /// picker's; `Some(effect)` means it was consumed.
+    pub fn handle_key(&mut self, key: &str) -> Option<PickerEffect> {
         let lower = key.to_lowercase();
-        if self.stage == ModelPickerStage::Config {
-            match lower.as_str() {
-                "up" | "arrowup" | "k" => {
-                    self.config_highlight = self.config_highlight.saturating_sub(1);
-                }
-                "down" | "arrowdown" | "j"
-                    if self.config_highlight + 1 < self.config_rows.len() =>
-                {
-                    self.config_highlight += 1;
-                }
-                "left" | "arrowleft" | "h" => self.cycle_config_choice(-1),
-                "right" | "arrowright" | "l" => self.cycle_config_choice(1),
-                "enter" | " " | "space" => self.apply_highlighted_config(),
-                "tab" => self.set_stage(ModelPickerStage::Models),
-                _ => {}
-            }
-            return None;
-        }
-        if self.stage == ModelPickerStage::Effort {
-            match lower.as_str() {
-                "enter" | "up" | "arrowup" | " " | "space" => {
-                    self.set_stage(ModelPickerStage::Models);
-                }
-                _ => {}
-            }
-            return None;
-        }
-        match lower.as_str() {
+        let searching = self.is_searching();
+        let effect = match lower.as_str() {
             "up" | "arrowup" => {
                 self.move_up();
-                None
+                PickerEffect::None
             }
             "down" | "arrowdown" => {
                 self.move_down();
-                None
+                PickerEffect::None
             }
             "home" => {
                 self.move_to(0);
-                None
+                PickerEffect::None
             }
             "end" => {
                 let total = self.filtered_models().len();
                 self.move_to(total.saturating_sub(1));
-                None
+                PickerEffect::None
+            }
+            "left" | "arrowleft" if searching => {
+                self.move_search_cursor(-1, false);
+                PickerEffect::None
+            }
+            "right" | "arrowright" if searching => {
+                self.move_search_cursor(1, false);
+                PickerEffect::None
             }
             "left" | "arrowleft" => {
-                if self.search_query.is_empty() && self.is_ready() {
-                    self.set_stage(ModelPickerStage::Effort);
+                self.move_rail(-1);
+                PickerEffect::None
+            }
+            "right" | "arrowright" => {
+                self.move_rail(1);
+                PickerEffect::None
+            }
+            "enter" => self.select_effect(),
+            "tab" => self.step_reasoning(1),
+            "shift-tab" => self.step_reasoning(-1),
+            other => {
+                let digit = other
+                    .strip_prefix("cmd-")
+                    .or_else(|| other.strip_prefix("ctrl-"))
+                    .and_then(|rest| rest.parse::<usize>().ok())
+                    .filter(|n| (1..=9).contains(n))?;
+                if !self.can_navigate() || digit > self.filtered_models().len() {
+                    return Some(PickerEffect::None);
                 }
-                None
+                self.highlighted_index = digit - 1;
+                self.select_effect()
             }
-            "enter" => self.select_highlighted(),
-            "tab" if !self.config_rows.is_empty() => {
-                self.set_stage(ModelPickerStage::Config);
-                None
-            }
-            _ => None,
+        };
+        Some(effect)
+    }
+
+    /// Whether the right-hand column is shown.
+    pub fn shows_side(&self) -> bool {
+        match &self.side {
+            // Kept while browsing models without levels so the card doesn't jump.
+            PickerSide::Reasoning => self.builtin_reasoning || self.reasoning_levels().is_some(),
+            PickerSide::Option(_) => true,
         }
+    }
+
+    /// Card width for the current state (narrower without the side column).
+    pub fn card_width(&self) -> f32 {
+        if self.shows_side() {
+            MODEL_PICKER_CARD_WIDTH
+        } else {
+            MODEL_PICKER_RAIL_WIDTH + MODEL_PICKER_LIST_WIDTH
+        }
+    }
+
+    /// Height of everything but the list: search header plus footer.
+    pub fn chrome_height(&self) -> f32 {
+        MODEL_PICKER_HEADER_HEIGHT
+            + if !self.footer_rows().is_empty() {
+                MODEL_PICKER_FOOTER_HEIGHT
+            } else {
+                0.0
+            }
+    }
+
+    /// Short model name for the reasoning header, e.g. `Opus 5.5`.
+    fn short_model_name(&self) -> String {
+        let raw = match self.focused_model() {
+            Some(model) => model.display_label(),
+            None => model_display_name(
+                &self.selected_model_id,
+                &self.selected_provider,
+                &self.models,
+            ),
+        };
+        let name = model_display_parts(&raw).name;
+        name.strip_prefix("Claude ").unwrap_or(&name).to_string()
     }
 
     /// Render the model picker popover card (legacy entrypoint forwarding to `render_with_actions`).
@@ -816,62 +1318,75 @@ impl ModelPickerModal {
         )
     }
 
-    /// Render the Codex-style two-stage popover:
-    /// - `ModelPickerStage::Effort`: compact effort pill slider + `<model name> >` switcher.
-    /// - `ModelPickerStage::Models`: searchable provider-grouped model catalog list.
+    /// Render the picker: provider rail, model list, reasoning column, footer.
     pub fn render_with_actions(
         &self,
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         actions: ModelPickerActions,
     ) -> Div {
-        if self.stage == ModelPickerStage::Effort && self.status == ModelPickerStatus::Ready {
-            return self.render_effort_card(theme, &actions);
-        }
-        if self.stage == ModelPickerStage::Config {
-            return self.render_config_card(theme);
-        }
-
-        let filtered = self
-            .filtered_models()
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
-
-        let mut header = div()
+        let list_height = actions
+            .max_list_height
+            .unwrap_or(MODEL_PICKER_LIST_HEIGHT)
+            .clamp(140.0, MODEL_PICKER_LIST_HEIGHT);
+        let mut main = div()
+            .w(px(MODEL_PICKER_LIST_WIDTH))
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
-            .items_center()
-            .px_3()
-            .py(theme.space(9.0))
-            .border_b_1()
-            .border_color(theme.mockup_border)
-            .gap_2();
-        if self.status == ModelPickerStatus::Ready {
-            if let Some(on_switch) = actions.on_switch_stage.clone() {
-                header = header.child(
-                    div()
-                        .id("model_picker_back_effort")
-                        .debug_selector(|| "model_picker_back_effort".to_string())
-                        .cursor_pointer()
-                        .size(px(22.0))
-                        .rounded(px(crate::theme::RadiusTokens::SM))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(|s| s.bg(theme.mockup_hover))
-                        .on_click(move |event, window, cx| {
-                            on_switch(ModelPickerStage::Effort, event, window, cx);
-                        })
-                        .child(icon_svg("arrow-left", 12.0).text_color(theme.mockup_text_dim)),
-                );
-            }
+            .flex_col()
+            .child(self.render_search(theme, &actions));
+        if let Some(warning) = self.warning() {
+            main = main.child(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .py_1p5()
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.mockup_text_dim)
+                    .child(format!("Some providers didn't answer: {warning}")),
+            );
         }
+        main = main.child(self.render_body(theme, motion, &actions));
+
+        let mut columns = div()
+            .w_full()
+            .h(px(list_height + MODEL_PICKER_HEADER_HEIGHT))
+            .flex()
+            .flex_row();
+        columns = columns.child(self.render_rail(theme, &actions));
+        columns = columns.child(main);
+        if self.shows_side() {
+            columns = columns.child(self.render_side(theme, &actions));
+        }
+
+        let mut card = div()
+            .debug_selector(|| "modal_card_scroll".to_string())
+            .w(px(self.card_width()))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
+            .overflow_hidden()
+            .child(columns);
+        if !self.footer_rows().is_empty() {
+            card = card.child(self.render_footer(theme, &actions));
+        }
+        card
+    }
+
+    fn render_search(&self, theme: &HermesTheme, actions: &ModelPickerActions) -> Div {
         let mut search_input = div().flex_1().min_w_0().child(
             input_content(
                 &self.search_query,
                 self.search_cursor,
                 self.search_anchor,
-                "Filter models...",
+                "Search models…",
                 false,
                 true,
                 theme,
@@ -883,557 +1398,231 @@ impl ModelPickerModal {
         if let Some(handle) = &actions.input_focus_handle {
             search_input = search_input.track_focus(handle);
         }
-        header = header
+        let mut header = div()
+            .flex_none()
+            .h(px(MODEL_PICKER_HEADER_HEIGHT))
+            .mx(theme.space(8.0))
+            .px(theme.space(6.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.accent_blue())
             .child(icon_svg("search", 14.0).text_color(theme.mockup_text_dim))
             .child(search_input);
         if let Some(on_refresh) = actions.on_refresh.clone() {
-            let mut refresh_btn = div()
-                .id("model_picker_refresh")
-                .cursor_pointer()
-                .size(px(22.0))
-                .rounded(px(crate::theme::RadiusTokens::SM))
+            header = header.child(
+                div()
+                    .id("model_picker_refresh")
+                    .debug_selector(|| "model_picker_refresh".to_string())
+                    .cursor_pointer()
+                    .size(px(22.0))
+                    .rounded(px(crate::theme::RadiusTokens::SM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(theme.mockup_hover))
+                    .tooltip(crate::ui::pill::text_tooltip("Refresh models"))
+                    .on_click(move |event, window, cx| on_refresh(event, window, cx))
+                    .child(icon_svg("refresh", 12.0).text_color(if self.is_refreshing {
+                        theme.accent_blue()
+                    } else {
+                        theme.mockup_text_dim
+                    })),
+            );
+        }
+        header
+    }
+
+    fn render_rail(&self, theme: &HermesTheme, actions: &ModelPickerActions) -> Stateful<Div> {
+        let mut rail = div()
+            .id("model_picker_rail_scroll")
+            .debug_selector(|| "model_picker_rail".to_string())
+            .overflow_y_scroll()
+            .w(px(MODEL_PICKER_RAIL_WIDTH))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(theme.space(4.0))
+            .py(theme.space(6.0))
+            .bg(theme.mockup_canvas)
+            .border_r_1()
+            .border_color(theme.mockup_border);
+        let searching = self.is_searching();
+        for (index, tab) in self.rails().into_iter().enumerate() {
+            let active = !searching && tab == self.rail;
+            let (selector, tooltip, icon) = match &tab {
+                PickerRail::Favorites => (
+                    "model_rail_favorites".to_string(),
+                    "Favorites".to_string(),
+                    icon_svg("star-fill", 16.0)
+                        .text_color(if active {
+                            theme.mockup_text_bright
+                        } else {
+                            theme.mockup_text_dim
+                        })
+                        .into_any_element(),
+                ),
+                PickerRail::Agent(id) => {
+                    let agent = self.agent(id);
+                    let name = agent.map(|a| a.name.clone()).unwrap_or_else(|| id.clone());
+                    let muted = agent.is_some_and(|a| !a.selectable());
+                    (
+                        format!("model_rail_{}", selector_slug(id)),
+                        agent.map(PickerAgent::tooltip).unwrap_or(name.clone()),
+                        render_agent_brand_icon(id, &name, theme, 18.0, muted).into_any_element(),
+                    )
+                }
+            };
+            let dimmed = match &tab {
+                PickerRail::Agent(id) => self.agent(id).is_some_and(|a| !a.installed),
+                PickerRail::Favorites => false,
+            };
+            let debug = selector.clone();
+            let mut item = div()
+                .id(SharedString::from(selector))
+                .debug_selector(move || debug.clone())
+                .relative()
+                .size(px(36.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(|s| s.bg(theme.mockup_hover))
-                .on_click(move |event, window, cx| on_refresh(event, window, cx))
-                .child(icon_svg("refresh", 12.0).text_color(if self.is_refreshing {
-                    theme.accent_blue()
-                } else {
-                    theme.mockup_text_dim
-                }));
-            if self.is_refreshing {
-                refresh_btn = refresh_btn.opacity(0.75);
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .cursor_pointer()
+                .flex_none()
+                .when(active, |s| s.bg(theme.mockup_seg_active))
+                .when(!active, |s| s.opacity(if dimmed { 0.4 } else { 0.78 }))
+                .hover(|s| s.bg(theme.mockup_hover).opacity(1.0))
+                .tooltip(crate::ui::pill::text_tooltip(tooltip))
+                .child(icon);
+            if active {
+                item = item.child(
+                    div()
+                        .absolute()
+                        .right(px(-6.0))
+                        .top(px(9.0))
+                        .w(px(3.0))
+                        .h(px(18.0))
+                        .rounded_full()
+                        .bg(theme.accent_blue()),
+                );
             }
-            header = header.child(refresh_btn);
+            if let Some(on_interact) = actions.on_interact.clone() {
+                item = item.on_click(move |_, window, cx| {
+                    on_interact(PickerInteraction::Rail(tab.clone()), window, cx);
+                });
+            }
+            rail = rail.child(item);
+            if index == 0 {
+                rail = rail.child(
+                    div()
+                        .w(px(28.0))
+                        .h(px(1.0))
+                        .my(theme.space(2.0))
+                        .bg(theme.mockup_border),
+                );
+            }
         }
-        header = header.child(
-            div()
-                .px_1p5()
-                .py_0p5()
-                .rounded(px(crate::theme::RadiusTokens::XS))
+        rail
+    }
+
+    fn render_body(
+        &self,
+        theme: &HermesTheme,
+        motion: ModalMotion<'_>,
+        actions: &ModelPickerActions,
+    ) -> Div {
+        let filtered = self
+            .filtered_models()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let retry_button = |label: String| {
+            let mut btn = div()
+                .id("model_picker_retry")
+                .debug_selector(|| "model_picker_retry".to_string())
+                .cursor_pointer()
+                .px_3()
+                .py_1p5()
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
                 .bg(theme.mockup_hover)
                 .border_1()
-                .border_color(theme.mockup_border)
-                .text_size(theme.font(11.0))
-                .font_family(theme.typography.font_mono[0].clone())
-                .text_color(theme.mockup_text_dim)
-                .child("Esc"),
-        );
-
-        let list_height = actions
-            .max_list_height
-            .unwrap_or(MODEL_PICKER_LIST_HEIGHT)
-            .clamp(140.0, MODEL_PICKER_LIST_HEIGHT);
-        let mut card = div()
-            .debug_selector(|| "modal_card_scroll".to_string())
-            .w(px(MODEL_PICKER_CARD_WIDTH))
-            .max_w_full()
-            .max_h(px(list_height + 64.0))
-            .flex()
-            .flex_col()
-            .rounded(px(crate::theme::RadiusTokens::PANEL))
-            .bg(theme.mockup_surface)
-            .border_1()
-            .border_color(theme.mockup_border_strong)
-            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
-            .overflow_hidden()
-            .child(header);
-
-        if let Some(warning) = &self.warning {
-            card = card.child(
-                div()
-                    .px_3()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(theme.mockup_border)
-                    .text_size(theme.font(11.0))
-                    .text_color(theme.mockup_text_dim)
-                    .child(format!("Partial catalog warning: {warning}")),
-            );
+                .border_color(theme.mockup_border_strong)
+                .text_size(theme.font(12.0))
+                .text_color(theme.mockup_text_bright)
+                .child(label);
+            if let Some(cb) = actions.on_retry.clone() {
+                btn = btn.on_click(move |event, window, cx| cb(event, window, cx));
+            }
+            btn
+        };
+        if !self.is_searching() {
+            if let PickerRail::Agent(id) = &self.rail {
+                if let Some(agent) = self.agent(id).filter(|a| !a.installed) {
+                    return render_picker_message(
+                        format!("{} isn't installed", agent.name),
+                        if agent.install_hint.is_empty() {
+                            "Install it, then reopen the picker.".to_string()
+                        } else {
+                            format!("{}, then reopen the picker.", agent.install_hint)
+                        },
+                        None,
+                        theme,
+                    );
+                }
+            }
         }
-
-        let body = match &self.status {
+        let status = if self.is_searching() {
+            ModelPickerStatus::Ready
+        } else {
+            self.status()
+        };
+        match &status {
             ModelPickerStatus::Loading => render_picker_message(
-                "Loading model catalog…",
-                "Querying the providers configured for this session.".to_string(),
+                "Loading models…",
+                "Asking the providers set up for this session.".to_string(),
                 None,
                 theme,
-                list_height,
             ),
-            ModelPickerStatus::Error(message) => {
-                let on_retry = actions.on_retry.clone();
-                let mut retry = div()
-                    .id("model_picker_retry")
-                    .debug_selector(|| "model_picker_retry".to_string())
-                    .cursor_pointer()
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .bg(theme.mockup_hover)
-                    .border_1()
-                    .border_color(theme.mockup_border_strong)
-                    .text_size(theme.font(12.0))
-                    .text_color(theme.mockup_text_bright)
-                    .child("Try again");
-                if let Some(cb) = on_retry {
-                    retry = retry.on_click(move |event, window, cx| cb(event, window, cx));
-                }
-                render_picker_message(
-                    "Could not load models",
-                    message.clone(),
-                    Some(retry),
-                    theme,
-                    list_height,
-                )
-            }
+            ModelPickerStatus::Error(message) => render_picker_message(
+                "Couldn't load models",
+                message.clone(),
+                Some(retry_button("Try again".to_string())),
+                theme,
+            ),
             ModelPickerStatus::Notice {
                 title,
                 message,
                 retry_label,
-            } => {
-                let on_retry = actions.on_retry.clone();
-                let action_btn = if !retry_label.is_empty() {
-                    let mut btn = div()
-                        .id("model_picker_retry")
-                        .debug_selector(|| "model_picker_retry".to_string())
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1p5()
-                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                        .bg(theme.mockup_hover)
-                        .border_1()
-                        .border_color(theme.mockup_border_strong)
-                        .text_size(theme.font(12.0))
-                        .text_color(theme.mockup_text_bright)
-                        .child(retry_label.clone());
-                    if let Some(cb) = on_retry {
-                        btn = btn.on_click(move |event, window, cx| cb(event, window, cx));
-                    }
-                    Some(btn)
-                } else {
-                    None
-                };
-                render_picker_message(
-                    title.clone(),
-                    message.clone(),
-                    action_btn,
-                    theme,
-                    list_height,
-                )
-            }
-            ModelPickerStatus::Ready if filtered.is_empty() => render_picker_message(
-                "No models found",
-                if self.search_query.is_empty() {
-                    "The backend reported no available models.".to_string()
-                } else {
-                    format!("No matches for \"{}\"", self.search_query)
-                },
-                None,
+            } => render_picker_message(
+                title.clone(),
+                message.clone(),
+                (!retry_label.is_empty()).then(|| retry_button(retry_label.clone())),
                 theme,
-                list_height,
             ),
-            ModelPickerStatus::Ready => {
-                self.render_list(filtered, theme, motion, &actions, list_height)
-            }
-        };
-
-        card.child(body)
-    }
-
-    fn render_config_card(&self, theme: &HermesTheme) -> Div {
-        let mut card = div()
-            .debug_selector(|| "model_picker_config".to_string())
-            .w(px(MODEL_PICKER_CARD_WIDTH))
-            .max_w_full()
-            .rounded(px(crate::theme::RadiusTokens::SHELL))
-            .bg(theme.mockup_surface)
-            .border_1()
-            .border_color(theme.mockup_border_strong)
-            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
-            .p(theme.space(SpaceTokens::XXL))
-            .flex()
-            .flex_col()
-            .gap(theme.space(SpaceTokens::MD));
-
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.mockup_text_bright)
-                        .child("Session options"),
-                )
-                .child(
-                    div()
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child("Tab to close"),
-                ),
-        );
-
-        if self.config_rows.is_empty() {
-            return card.child(
-                div()
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child("This agent reports no configurable session options."),
-            );
-        }
-
-        for (index, row) in self.config_rows.iter().enumerate() {
-            let selected = index == self.config_highlight;
-            let mut choices = div().flex().flex_wrap().gap(theme.space(SpaceTokens::XS));
-            for value in Self::config_values(row) {
-                let active = value == row.current;
-                let choice = row.choices.iter().find(|choice| choice.value == value);
-                let label = if row.kind == ConfigOptionKind::Boolean {
-                    if value == "true" { "On" } else { "Off" }.to_string()
-                } else {
-                    choice
-                        .map(|choice| choice.label.clone())
-                        .unwrap_or_else(|| value.clone())
-                };
-                let selector = format!(
-                    "config_pick_{}_{}",
-                    row.id.replace(['.', ':', '/', ' '], "_"),
-                    value.replace(['.', ':', '/', ' '], "_")
-                );
-                let debug_selector = selector.clone();
-                let mut chip = div()
-                    .id(gpui::SharedString::from(selector))
-                    .debug_selector(move || debug_selector.clone())
-                    .px(theme.space(SpaceTokens::SM))
-                    .py(theme.space(SpaceTokens::XS))
-                    .rounded(px(crate::theme::RadiusTokens::CHIP))
-                    .border_1()
-                    .border_color(if active {
-                        theme.sage_fg()
-                    } else {
-                        theme.mockup_border
-                    })
-                    .bg(if active {
-                        theme.mockup_pill
-                    } else {
-                        theme.transparent()
-                    })
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(if active {
-                        theme.mockup_text_bright
-                    } else {
-                        theme.mockup_text
-                    })
-                    .child(label);
-                if let Some(description) = choice.and_then(|choice| choice.description.clone()) {
-                    chip = chip.tooltip(crate::ui::pill::text_tooltip(description));
-                }
-                choices = choices.child(chip);
-            }
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space(SpaceTokens::XS))
-                    .p(theme.space(SpaceTokens::SM))
-                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                    .when(selected, |row| {
-                        row.border_1()
-                            .border_color(theme.accent_blue())
-                            .bg(theme.mockup_row_hover)
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(theme.space(SpaceTokens::MD))
-                            .child(
-                                div()
-                                    .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.mockup_text)
-                                    .child(row.label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                    .text_color(theme.mockup_text_dim)
-                                    .child(format!("id: {}", row.id)),
-                            )
-                            .when(row.role.is_some(), |line| {
-                                line.child(
-                                    div()
-                                        .px(theme.space(SpaceTokens::SM))
-                                        .py(theme.space(SpaceTokens::XS))
-                                        .rounded(px(crate::theme::RadiusTokens::CHIP))
-                                        .bg(theme.mockup_pill)
-                                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                        .text_color(theme.accent_blue())
-                                        .child(match row.role {
-                                            Some(crate::ui::modals::settings::ConfigOptionRole::Reasoning) => {
-                                                "reasoning"
-                                            }
-                                            Some(crate::ui::modals::settings::ConfigOptionRole::Mode) => {
-                                                "mode"
-                                            }
-                                            None => "",
-                                        }),
-                                )
-                            }),
+            ModelPickerStatus::Ready if filtered.is_empty() => {
+                let (title, detail) = if self.is_searching() {
+                    (
+                        "No models found",
+                        format!("Nothing matches \"{}\".", self.search_query.trim()),
                     )
-                    .when(row.description.is_some(), |card| {
-                        card.child(
-                            div()
-                                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                                .text_color(theme.mockup_text_dim)
-                                .child(row.description.clone().unwrap_or_default()),
-                        )
-                    })
-                    .child(choices),
-            );
-        }
-
-        card.child(
-            div()
-                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                .text_color(theme.mockup_text_dim)
-                .child("Up/Down select · Left/Right change · Enter apply"),
-        )
-    }
-
-    fn render_effort_card(&self, theme: &HermesTheme, actions: &ModelPickerActions) -> Div {
-        let active_idx = self.active_effort_index();
-        let max_idx = (REASONING_EFFORT_OPTIONS.len() - 1) as f32;
-        let drag_idx = actions
-            .drag_effort_t
-            .map(|t| (t.clamp(0.0, 1.0) * max_idx).round() as usize);
-        let preview_idx = drag_idx
-            .or_else(|| {
-                self.hovered_effort
-                    .filter(|&idx| idx < REASONING_EFFORT_OPTIONS.len())
-            })
-            .unwrap_or(active_idx);
-        let (_, preview_label) = REASONING_EFFORT_OPTIONS[preview_idx];
-
-        let raw_model_label = model_display_name(
-            &self.selected_model_id,
-            &self.selected_provider,
-            &self.models,
-        );
-        let clean_name = clean_model_display_label(&raw_model_label);
-        let model_label = if clean_name.is_empty() {
-            "Choose model".to_string()
-        } else {
-            clean_name
-        };
-
-        let mut card = div()
-            .debug_selector(|| "modal_card_scroll".to_string())
-            .relative()
-            .w(px(EFFORT_CARD_WIDTH))
-            .max_w_full()
-            .rounded(px(crate::theme::RadiusTokens::SHELL))
-            .bg(theme.mockup_surface)
-            .border_1()
-            .border_color(theme.mockup_border_strong)
-            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
-            .px(theme.space(16.0))
-            .pt(theme.space(14.0))
-            .pb(theme.space(14.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(theme.space(12.0));
-
-        if let Some(on_refresh) = actions.on_refresh.clone() {
-            let mut refresh_btn = div()
-                .id("model_picker_refresh")
-                .absolute()
-                .top(px(12.0))
-                .right(px(12.0))
-                .cursor_pointer()
-                .size(px(24.0))
-                .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(theme.mockup_hover))
-                .on_click(move |event, window, cx| on_refresh(event, window, cx))
-                .child(icon_svg("refresh", 14.0).text_color(if self.is_refreshing {
-                    theme.accent_blue()
+                } else if self.rail == PickerRail::Favorites {
+                    (
+                        "No favorites yet",
+                        "Star a model to pin it here.".to_string(),
+                    )
                 } else {
-                    theme.mockup_text_dim
-                }));
-            if self.is_refreshing {
-                refresh_btn = refresh_btn.opacity(0.75);
+                    (
+                        "No models",
+                        "The backend reported no models for this provider.".to_string(),
+                    )
+                };
+                render_picker_message(title, detail, None, theme)
             }
-            card = card.child(refresh_btn);
+            ModelPickerStatus::Ready => self.render_list(filtered, theme, motion, actions),
         }
-
-        let mut model_trigger = div()
-            .id("model_picker_switch_model")
-            .debug_selector(|| "model_picker_switch_model".to_string())
-            .cursor_pointer()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(theme.space(5.0))
-            .px(theme.space(8.0))
-            .py(theme.space(3.0))
-            .rounded(px(crate::theme::RadiusTokens::CONTROL))
-            .hover(|s| s.bg(theme.mockup_hover))
-            .child(render_model_brand_icon(
-                &self.selected_provider,
-                &self.selected_model_id,
-                theme,
-                13.0,
-            ))
-            .child(
-                div()
-                    .max_w(px(176.0))
-                    .truncate()
-                    .text_size(theme.font(13.5))
-                    .text_color(theme.mockup_text_muted)
-                    .child(model_label),
-            )
-            .child(icon_svg("chevron-right", 12.0).text_color(theme.mockup_text_dim));
-        if let Some(on_switch) = actions.on_switch_stage.clone() {
-            model_trigger = model_trigger.on_click(move |event, window, cx| {
-                on_switch(ModelPickerStage::Models, event, window, cx);
-            });
-        }
-
-        let n = REASONING_EFFORT_OPTIONS.len() as f32;
-        let track_w = actions
-            .effort_track_bounds
-            .as_ref()
-            .and_then(|cell| cell.get())
-            .map(|b| f32::from(b.size.width))
-            .unwrap_or(EFFORT_CARD_WIDTH - 34.0)
-            .max(120.0);
-        let pad = 2.0_f32;
-        let knob_d = 26.0_f32;
-        let first_center = (track_w * (0.5 / n)).max(pad + knob_d * 0.5);
-        let last_center = (track_w * ((n - 0.5) / n)).min(track_w - pad - knob_d * 0.5);
-        let t = actions
-            .drag_effort_t
-            .unwrap_or_else(|| active_idx as f32 / max_idx)
-            .clamp(0.0, 1.0);
-        let knob_center = first_center + t * (last_center - first_center);
-        let knob_left = (knob_center - knob_d * 0.5).clamp(pad, track_w - pad - knob_d);
-        let fill_w = if t <= 0.005 {
-            0.0
-        } else {
-            (knob_left + knob_d - pad).min(track_w - 2.0 * pad)
-        };
-
-        let mut dots_row = div()
-            .debug_selector(|| "model_effort_submenu".to_string())
-            .w_full()
-            .h_full()
-            .flex()
-            .flex_row()
-            .items_center();
-
-        for (idx, (value, _label)) in REASONING_EFFORT_OPTIONS.iter().enumerate() {
-            let is_passed = idx < preview_idx && fill_w > 0.0;
-
-            let mut stop = div()
-                .id(SharedString::from(format!("effort_opt_{value}")))
-                .debug_selector(move || format!("effort_opt_{value}"))
-                .flex_1()
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .child(
-                    div()
-                        .size(px(4.0))
-                        .rounded_full()
-                        .bg(if is_passed {
-                            theme.mockup_text_muted
-                        } else {
-                            theme.mockup_text_dim
-                        })
-                        .opacity(if is_passed { 1.0 } else { 0.55 }),
-                );
-
-            if let Some(on_hover) = actions.on_hover_effort.clone() {
-                stop = stop.on_hover(move |hovered, window, cx| {
-                    on_hover(hovered.then_some(idx), window, cx);
-                });
-            }
-            dots_row = dots_row.child(stop);
-        }
-
-        let mut inner_stage = div().w_full().h_full().relative();
-        if fill_w > 0.0 {
-            inner_stage = inner_stage.child(
-                div()
-                    .absolute()
-                    .top(px(pad))
-                    .bottom(px(pad))
-                    .left(px(pad))
-                    .w(px(fill_w))
-                    .rounded_full()
-                    .bg(theme.accent_blue()),
-            );
-        }
-        let mut dots_holder = div().w_full().h_full();
-        if let Some(bounds_cell) = actions.effort_track_bounds.clone() {
-            dots_holder = dots_holder.on_children_prepainted(move |children, _window, _cx| {
-                if let Some(&bounds) = children.first() {
-                    bounds_cell.set(Some(bounds));
-                }
-            });
-        }
-        inner_stage = inner_stage.child(dots_holder.child(dots_row)).child(
-            div()
-                .absolute()
-                .top(px(pad))
-                .left(px(knob_left))
-                .size(px(knob_d))
-                .rounded_full()
-                .bg(theme.mockup_text_bright)
-                .shadow_sm(),
-        );
-
-        let mut track_box = div()
-            .id("model_effort_track")
-            .w_full()
-            .h(px(32.0))
-            .rounded_full()
-            .bg(theme.mockup_track)
-            .border_1()
-            .border_color(theme.mockup_border_strong)
-            .cursor_pointer()
-            .child(inner_stage);
-        if let Some(on_drag_start) = actions.on_effort_drag_start.clone() {
-            track_box = track_box.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                on_drag_start(event, window, cx);
-            });
-        }
-
-        card.child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(theme.space(2.0))
-                .child(
-                    div()
-                        .text_size(theme.font(17.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.accent_blue())
-                        .child(preview_label),
-                )
-                .child(model_trigger),
-        )
-        .child(track_box)
     }
 
     fn render_list(
@@ -1442,16 +1631,17 @@ impl ModelPickerModal {
         theme: &HermesTheme,
         motion: ModalMotion<'_>,
         actions: &ModelPickerActions,
-        list_height: f32,
     ) -> Div {
+        let pad = theme.space(6.0);
         let theme = theme.clone();
         let rows = self.rows_for_entries(&models);
         let highlighted_index = self.highlighted_index;
-        let selected_model_id = self.selected_model_id.clone();
-        let selected_provider = self.selected_provider.clone();
-        let favorites = self.favorite_models.clone();
-        let reasoning_effort = self.reasoning_effort.clone();
-        let custom_base_url = self.custom_base_url.clone();
+        let selected: Vec<bool> = models.iter().map(|m| self.is_selected(m)).collect();
+        let favorite: Vec<bool> = models
+            .iter()
+            .map(|m| self.favorite_models.contains(&Self::favorite_key_of(m)))
+            .collect();
+        let locked: Vec<bool> = models.iter().map(|m| !self.model_selectable(m)).collect();
         let scroll_handle = self.scroll_handle.clone();
         let motion_owner = motion.owner;
         let actions = actions.clone();
@@ -1465,19 +1655,18 @@ impl ModelPickerModal {
                 };
                 range
                     .map(|row_index| match &rows[row_index] {
-                        ModelPickerRow::Provider(provider) => render_provider_row(
-                            &provider_group_label(provider, &custom_base_url),
-                            theme.clone(),
-                        )
-                        .into_any_element(),
+                        ModelPickerRow::Provider(label) => {
+                            render_provider_row(label, &theme).into_any_element()
+                        }
                         ModelPickerRow::Model(index) => render_model_row(
                             &models[*index],
                             *index,
-                            &selected_model_id,
-                            &selected_provider,
-                            *index == highlighted_index,
-                            favorites.contains(&models[*index].id),
-                            &reasoning_effort,
+                            ModelRowState {
+                                selected: selected[*index],
+                                highlighted: *index == highlighted_index,
+                                favorite: favorite[*index],
+                                locked: locked[*index],
+                            },
                             &theme,
                             motion,
                             &actions,
@@ -1495,7 +1684,10 @@ impl ModelPickerModal {
         let mut wrap = div()
             .debug_selector(|| "model_picker_list".to_string())
             .w_full()
-            .h(px(list_height))
+            .flex_1()
+            .min_h_0()
+            .px(pad)
+            .py(pad)
             .overflow_hidden()
             .occlude()
             .child(list);
@@ -1503,6 +1695,339 @@ impl ModelPickerModal {
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
         wrap
     }
+
+    fn render_side(&self, theme: &HermesTheme, actions: &ModelPickerActions) -> Div {
+        let (title, trailing, option_id, choices, current, make): (
+            String,
+            String,
+            Option<String>,
+            Vec<(String, String)>,
+            String,
+            Box<dyn Fn(String) -> PickerInteraction>,
+        ) = match &self.side {
+            PickerSide::Option(id) => {
+                let Some(row) = self.config_rows.iter().find(|row| &row.id == id) else {
+                    return div();
+                };
+                let id = row.id.clone();
+                (
+                    row.label.clone(),
+                    String::new(),
+                    Some(row.id.clone()),
+                    config_choices(row),
+                    row.current.clone(),
+                    Box::new(move |value| PickerInteraction::Config {
+                        id: id.clone(),
+                        value,
+                    }),
+                )
+            }
+            PickerSide::Reasoning => {
+                let Some(levels) = self.reasoning_levels() else {
+                    return self.render_side_frame(
+                        theme,
+                        "Reasoning".to_string(),
+                        self.short_model_name(),
+                        div()
+                            .p(theme.space(16.0))
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child("No reasoning levels for this model."),
+                    );
+                };
+                (
+                    "Reasoning".to_string(),
+                    self.short_model_name(),
+                    levels.config_id.clone(),
+                    levels.choices,
+                    levels.current,
+                    Box::new(PickerInteraction::Effort),
+                )
+            }
+        };
+        let builtin = option_id.is_none();
+        let side_id = match &self.side {
+            PickerSide::Option(id) => selector_slug(id),
+            PickerSide::Reasoning => "reasoning".to_string(),
+        };
+
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(theme.space(2.0))
+            .p(theme.space(6.0))
+            .debug_selector(move || format!("model_picker_side_{side_id}"));
+        for (value, label) in choices {
+            let active = value == current;
+            let selector = match &option_id {
+                None => format!("effort_opt_{value}"),
+                Some(id) => format!(
+                    "config_pick_{}_{}",
+                    selector_slug(id),
+                    selector_slug(&value)
+                ),
+            };
+            let debug = selector.clone();
+            let mut row = div()
+                .id(SharedString::from(selector))
+                .debug_selector(move || debug.clone())
+                .h(px(MODEL_PICKER_ROW_HEIGHT))
+                .px(theme.space(10.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.mockup_hover))
+                .text_size(theme.font(13.0))
+                .text_color(if active {
+                    theme.mockup_text_bright
+                } else {
+                    theme.mockup_text
+                })
+                .child(label)
+                .when(active, |row| {
+                    row.child(icon_svg("check", 14.0).text_color(theme.mockup_text_bright))
+                });
+            if builtin {
+                row = row.tooltip(crate::ui::pill::text_tooltip(reasoning_effort_description(
+                    &value,
+                )));
+            }
+            if let Some(on_interact) = actions.on_interact.clone() {
+                let interaction = make(value.clone());
+                row = row.on_click(move |_, window, cx| {
+                    on_interact(interaction.clone(), window, cx);
+                });
+            }
+            list = list.child(row);
+        }
+
+        self.render_side_frame(theme, title, trailing, list)
+    }
+
+    /// The side column's shell: a header with `title` and `trailing`, over `body`.
+    fn render_side_frame(
+        &self,
+        theme: &HermesTheme,
+        title: String,
+        trailing: String,
+        body: Div,
+    ) -> Div {
+        div()
+            .w(px(MODEL_PICKER_SIDE_WIDTH))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(theme.mockup_border)
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(MODEL_PICKER_HEADER_HEIGHT))
+                    .mx(theme.space(8.0))
+                    .px(theme.space(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.mockup_border)
+                    .child(
+                        div()
+                            .text_size(theme.font(13.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme.font(12.0))
+                            .text_color(theme.mockup_text_dim)
+                            .child(trailing),
+                    ),
+            )
+            .child(
+                div()
+                    .id("model_picker_side_scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+
+    fn render_footer(&self, theme: &HermesTheme, actions: &ModelPickerActions) -> Div {
+        let mut segments = div().flex().items_center().gap(theme.space(6.0)).min_w_0();
+        let mut menus = div()
+            .ml_auto()
+            .flex()
+            .items_center()
+            .gap(theme.space(4.0))
+            .min_w_0();
+        for row in self.footer_rows() {
+            let choices = config_choices(row);
+            let is_menu = row.role == Some(ConfigOptionRole::Mode)
+                || (row.kind != ConfigOptionKind::Boolean && choices.len() > 3);
+            if is_menu {
+                let open = self.side == PickerSide::Option(row.id.clone());
+                let label = choices
+                    .iter()
+                    .find(|(value, _)| *value == row.current)
+                    .map(|(_, label)| label.clone())
+                    .unwrap_or_else(|| row.current.clone());
+                let selector = format!("picker_footer_{}", selector_slug(&row.id));
+                let debug = selector.clone();
+                let mut chip = div()
+                    .id(SharedString::from(selector))
+                    .debug_selector(move || debug.clone())
+                    .h(px(26.0))
+                    .px(theme.space(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(6.0))
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .cursor_pointer()
+                    .text_size(theme.font(12.0))
+                    .text_color(if open {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text_muted
+                    })
+                    .when(open, |s| s.bg(theme.mockup_seg_active))
+                    .hover(|s| s.bg(theme.mockup_hover))
+                    .tooltip(crate::ui::pill::text_tooltip(row.label.clone()))
+                    .when(row.role == Some(ConfigOptionRole::Mode), |s| {
+                        s.child(icon_svg("shield", 14.0).text_color(theme.mockup_text_dim))
+                    })
+                    .child(div().truncate().child(label))
+                    .child(
+                        icon_svg(if open { "chevron-down" } else { "chevron-up" }, 12.0)
+                            .text_color(theme.mockup_text_dim),
+                    );
+                if let Some(on_interact) = actions.on_interact.clone() {
+                    let side = PickerSide::Option(row.id.clone());
+                    chip = chip.on_click(move |_, window, cx| {
+                        on_interact(PickerInteraction::Side(side.clone()), window, cx);
+                    });
+                }
+                menus = menus.child(chip);
+                continue;
+            }
+
+            let options: Vec<(String, String)> = if row.kind == ConfigOptionKind::Boolean {
+                vec![
+                    ("false".to_string(), "Standard".to_string()),
+                    ("true".to_string(), row.label.clone()),
+                ]
+            } else {
+                choices
+            };
+            let mut group = div()
+                .id(SharedString::from(format!(
+                    "picker_option_{}",
+                    selector_slug(&row.id)
+                )))
+                .flex()
+                .items_center()
+                .gap(theme.space(2.0))
+                .p(theme.space(2.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .border_1()
+                .border_color(theme.mockup_border);
+            for (value, label) in options {
+                let active = value == row.current;
+                let selector = format!(
+                    "config_pick_{}_{}",
+                    selector_slug(&row.id),
+                    selector_slug(&value)
+                );
+                let debug = selector.clone();
+                let mut seg = div()
+                    .id(SharedString::from(selector))
+                    .debug_selector(move || debug.clone())
+                    .h(px(22.0))
+                    .px(theme.space(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(crate::theme::RadiusTokens::SM))
+                    .cursor_pointer()
+                    .text_size(theme.font(12.0))
+                    .text_color(if active {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text_dim
+                    })
+                    .when(active, |s| s.bg(theme.mockup_seg_active))
+                    .hover(|s| s.text_color(theme.mockup_text_bright))
+                    .child(label);
+                if let Some(on_interact) = actions.on_interact.clone() {
+                    let id = row.id.clone();
+                    seg = seg.on_click(move |_, window, cx| {
+                        on_interact(
+                            PickerInteraction::Config {
+                                id: id.clone(),
+                                value: value.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                group = group.child(seg);
+            }
+            if let Some(description) = row.description.clone() {
+                group = group.tooltip(crate::ui::pill::text_tooltip(description));
+            }
+            segments = segments.child(group);
+        }
+
+        div()
+            .debug_selector(|| "model_picker_footer".to_string())
+            .h(px(MODEL_PICKER_FOOTER_HEIGHT))
+            .flex_none()
+            .px(theme.space(8.0))
+            .flex()
+            .items_center()
+            .gap(theme.space(6.0))
+            .bg(theme.mockup_canvas)
+            .border_t_1()
+            .border_color(theme.mockup_border)
+            .child(segments)
+            .child(menus)
+    }
+}
+
+/// `(value, label)` pairs for a config option; booleans become Off / On.
+/// Display label for a reasoning effort id.
+fn effort_label(value: &str) -> String {
+    match value {
+        "xhigh" => "Extra high".to_string(),
+        other => REASONING_EFFORT_OPTIONS
+            .iter()
+            .find(|(id, _)| *id == other)
+            .map(|(_, label)| label.to_string())
+            .unwrap_or_else(|| other.to_string()),
+    }
+}
+
+fn config_choices(row: &ConfigOptionRow) -> Vec<(String, String)> {
+    if row.kind == ConfigOptionKind::Boolean {
+        return vec![
+            ("false".to_string(), "Off".to_string()),
+            ("true".to_string(), "On".to_string()),
+        ];
+    }
+    row.choices
+        .iter()
+        .map(|choice| (choice.value.clone(), choice.label.clone()))
+        .collect()
+}
+
+fn selector_slug(value: &str) -> String {
+    value.replace(['.', ':', '/', ' '], "_")
 }
 
 fn provider_group_label(provider: &str, custom_base_url: &str) -> String {
@@ -1535,34 +2060,46 @@ fn model_row_id(model: &ModelEntry) -> SharedString {
     SharedString::from(format!("model_row_{}_{}", model.id, model.provider))
 }
 
-fn render_provider_row(provider: &str, theme: HermesTheme) -> Div {
+fn render_provider_row(provider: &str, theme: &HermesTheme) -> Div {
     div()
         .h(px(MODEL_PICKER_ROW_HEIGHT))
         .w_full()
-        .px_3()
+        .px(theme.space(10.0))
+        .pt(theme.space(8.0))
         .flex()
         .items_center()
-        .text_size(theme.font(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(theme.font(11.5))
         .text_color(theme.mockup_text_dim)
-        .child(provider.to_uppercase())
+        .child(provider.to_string())
+}
+
+#[derive(Clone, Copy)]
+struct ModelRowState {
+    selected: bool,
+    highlighted: bool,
+    favorite: bool,
+    /// The model's agent can't be picked here; shown dimmed.
+    locked: bool,
+}
+
+fn shortcut_label(index: usize) -> Option<String> {
+    (index < 9).then(|| {
+        if cfg!(target_os = "macos") {
+            format!("⌘{}", index + 1)
+        } else {
+            format!("Ctrl {}", index + 1)
+        }
+    })
 }
 
 fn render_model_row(
     model: &ModelEntry,
     index: usize,
-    selected_model_id: &str,
-    selected_provider: &str,
-    is_highlighted: bool,
-    is_favorite: bool,
-    _reasoning_effort: &str,
+    state: ModelRowState,
     theme: &HermesTheme,
     motion: ModalMotion<'_>,
     actions: &ModelPickerActions,
 ) -> Stateful<Div> {
-    let is_selected = model.id == selected_model_id
-        && (selected_provider.trim().is_empty()
-            || model.provider.trim() == selected_provider.trim());
     let model_id = model.id.clone();
     let model_provider = model.provider.clone();
     let parts = model_display_parts(&model.display_label());
@@ -1576,12 +2113,69 @@ fn render_model_row(
         .map(String::as_str)
         .filter(|tag| !matches!(*tag, "Free" | "Latest"))
         .collect();
+    let group = SharedString::from(format!("model_row_group_{index}"));
 
+    let badge = |text: &'static str, fg: Rgba, bg: Rgba| {
+        div()
+            .flex_none()
+            .px(theme.space(4.0))
+            .rounded(px(crate::theme::RadiusTokens::XS))
+            .bg(bg)
+            .text_size(theme.font(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .child(text)
+    };
+
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap(theme.space(9.0))
+        .min_w_0()
+        .flex_1()
+        .child(render_model_brand_icon(
+            &model.provider,
+            &model.id,
+            theme,
+            15.0,
+        ))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(theme.font(13.5))
+                .text_color(if state.selected || state.highlighted {
+                    theme.mockup_text_bright
+                } else {
+                    theme.mockup_text
+                })
+                .child(parts.name.clone()),
+        );
+    if state.selected {
+        left = left.child(icon_svg("check", 14.0).text_color(theme.mockup_text_muted));
+    }
+    if !variant_label.is_empty() {
+        left = left.child(
+            div()
+                .flex_none()
+                .text_size(theme.font(12.0))
+                .text_color(theme.mockup_text_dim)
+                .child(variant_label.join(" · ")),
+        );
+    }
+    if has_free {
+        left = left.child(badge("FREE", theme.sage_fg(), theme.sage_bg()));
+    }
+    if has_latest {
+        left = left.child(badge("NEW", theme.mockup_text_dim, theme.mockup_hover));
+    }
+    if model.is_local {
+        left = left.child(badge("LOCAL", theme.sage_fg(), theme.sage_bg()));
+    }
     let mut star_btn = div()
         .id(SharedString::from(format!("model_star_{index}")))
         .debug_selector(move || format!("model_star_{index}"))
-        .w(px(20.0))
-        .h(px(22.0))
+        .size(px(22.0))
         .flex_none()
         .flex()
         .items_center()
@@ -1589,108 +2183,49 @@ fn render_model_row(
         .rounded(px(crate::theme::RadiusTokens::XS))
         .cursor_pointer()
         .hover(|s| s.bg(theme.mockup_seg_active))
-        .child(icon_svg("star", 12.0).text_color(if is_favorite {
-            theme.warning_amber()
+        .tooltip(crate::ui::pill::text_tooltip(if state.favorite {
+            "Remove from favorites"
         } else {
-            theme.mockup_text_dim
-        }));
+            "Add to favorites"
+        }))
+        .child(if state.favorite {
+            icon_svg("star-fill", 14.0).text_color(theme.warning_amber())
+        } else {
+            icon_svg("star", 14.0).text_color(theme.mockup_text_dim)
+        });
+    if !state.favorite {
+        star_btn = star_btn
+            .opacity(0.0)
+            .group_hover(group.clone(), |s| s.opacity(1.0));
+    }
     if let Some(on_toggle_fav) = actions.on_toggle_favorite.clone() {
-        let fav_id = model.id.clone();
+        let fav_id = ModelPickerModal::favorite_key_of(model);
         star_btn = star_btn.on_click(move |event, window, cx| {
             cx.stop_propagation();
             on_toggle_fav(fav_id.clone(), event, window, cx);
         });
     }
 
-    let mut left = div()
+    let mut right = div()
         .flex()
         .items_center()
-        .gap_2()
-        .min_w_0()
-        .flex_1()
-        .child(star_btn)
-        .child(render_model_brand_icon(
-            &model.provider,
-            &model.id,
-            theme,
-            13.0,
-        ))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(theme.font(13.0))
-                .font_weight(if is_selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if is_selected {
-                    theme.mockup_text_bright
-                } else if is_highlighted {
-                    theme.mockup_text
-                } else {
-                    theme.mockup_text_base
-                })
-                .child(parts.name.clone()),
-        );
-    if !variant_label.is_empty() {
-        left = left.child(
-            div()
-                .flex_none()
-                .text_size(theme.font(11.5))
-                .text_color(theme.mockup_text_dim)
-                .child(variant_label.join(" · ")),
-        );
-    }
-    if has_free {
-        left = left.child(
-            div()
-                .flex_none()
-                .px_1p5()
-                .py(theme.space(1.0))
-                .rounded(px(crate::theme::RadiusTokens::XS))
-                .bg(theme.sage_bg())
-                .border_1()
-                .border_color(theme.mockup_border)
-                .text_size(theme.font(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.sage_fg())
-                .child("FREE"),
-        );
-    }
-    if has_latest {
-        left = left.child(
-            div()
-                .flex_none()
-                .px_1p5()
-                .py(theme.space(1.0))
-                .rounded(px(crate::theme::RadiusTokens::XS))
-                .bg(theme.mockup_hover)
-                .border_1()
-                .border_color(theme.mockup_border)
-                .text_size(theme.font(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text_dim)
-                .child("LATEST"),
-        );
-    }
-
-    let mut right = div().flex().items_center().gap_1p5().flex_none();
-    if model.is_local {
+        .gap(theme.space(6.0))
+        .flex_none()
+        .child(star_btn);
+    if let Some(shortcut) = shortcut_label(index).filter(|_| !state.locked) {
         right = right.child(
             div()
-                .px_1p5()
-                .py(theme.space(1.0))
+                .min_w(px(26.0))
+                .px(theme.space(4.0))
+                .flex()
+                .justify_center()
                 .rounded(px(crate::theme::RadiusTokens::XS))
-                .bg(theme.sage_bg())
+                .border_1()
+                .border_color(theme.mockup_border)
                 .text_size(theme.font(11.0))
-                .text_color(theme.sage_fg())
-                .child("LOCAL"),
+                .text_color(theme.mockup_text_dim)
+                .child(shortcut),
         );
-    }
-    if is_selected {
-        right = right.child(icon_svg("check", 14.0).text_color(theme.mockup_text_bright));
     }
 
     let mut row = div()
@@ -1699,32 +2234,38 @@ fn render_model_row(
         .flex()
         .items_center()
         .justify_between()
-        .px_2()
+        .gap_2()
+        .px(theme.space(10.0))
         .rounded(px(crate::theme::RadiusTokens::CONTROL))
-        .bg(if is_highlighted {
-            theme.mockup_hover
-        } else {
-            theme.transparent()
-        })
+        .when(state.highlighted, |s| s.bg(theme.mockup_hover))
         .hover(|s| s.bg(theme.mockup_hover))
         .child(left)
         .child(right);
-    if is_highlighted {
+    if state.highlighted {
         row = modal_press(row, "model_picker_selected_press", motion);
     }
 
-    let on_select = actions.on_select.clone();
     let mut item = div()
         .id(model_row_id(model))
         .debug_selector(move || format!("model_{index}"))
+        .group(group)
         .h(px(MODEL_PICKER_ROW_HEIGHT))
         .w_full()
-        .cursor_pointer()
         .child(row);
-    if let Some(cb) = on_select {
-        item = item.on_click(move |event, window, cx| {
-            cb(model_id.clone(), model_provider.clone(), event, window, cx)
-        });
+    if state.locked {
+        item = item.opacity(0.45);
+    } else {
+        item = item.cursor_pointer();
+        if let Some(on_interact) = actions.on_interact.clone() {
+            let picked = model.clone();
+            item = item.on_click(move |_, window, cx| {
+                on_interact(PickerInteraction::Pick(picked.clone()), window, cx)
+            });
+        } else if let Some(cb) = actions.on_select.clone() {
+            item = item.on_click(move |event, window, cx| {
+                cb(model_id.clone(), model_provider.clone(), event, window, cx)
+            });
+        }
     }
     item
 }
@@ -1734,11 +2275,11 @@ fn render_picker_message(
     detail: String,
     action: Option<Stateful<Div>>,
     theme: &HermesTheme,
-    list_height: f32,
 ) -> Div {
     let title = title.into();
     let mut message = div()
-        .h(px(list_height))
+        .flex_1()
+        .min_h_0()
         .w_full()
         .flex()
         .flex_col()
@@ -1770,6 +2311,7 @@ fn render_picker_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::modals::settings::{ConfigOptionChoice, ConfigOptionRole};
     use core::prelude::v1::test;
 
     fn catalog() -> Vec<ModelEntry> {
@@ -1780,109 +2322,83 @@ mod tests {
         ]
     }
 
-    #[test]
-    fn test_model_picker_uses_backend_catalog_and_filtering() {
-        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog());
-        assert_eq!(picker.selected_model_id, "gpt-4o");
-        assert_eq!(picker.highlighted_index, 0);
-        assert_eq!(picker.models.len(), 3);
-
-        // Filter for local
-        picker.set_search("local");
-        let filtered = picker.filtered_models();
-        assert_eq!(filtered.len(), 1);
-        assert!(filtered.iter().all(|m| m.is_local));
-
-        // Filter for gpt
-        picker.set_search("gpt");
-        let filtered = picker.filtered_models();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].id, "gpt-4o");
+    fn choice(value: &str, label: &str) -> ConfigOptionChoice {
+        ConfigOptionChoice {
+            value: value.to_string(),
+            label: label.to_string(),
+            description: None,
+        }
     }
 
-    #[test]
-    fn test_model_picker_selection_and_shortcuts() {
-        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog());
-        picker.set_search("");
-
-        // Move down
-        picker.handle_key("down");
-        assert_eq!(picker.highlighted_index, 1);
-
-        // Enter to select
-        let selected = picker.handle_key("enter");
-        assert_eq!(selected, Some("o3-mini".to_string()));
-        assert_eq!(picker.selected_model_id, "o3-mini");
+    fn option(
+        id: &str,
+        kind: ConfigOptionKind,
+        role: Option<ConfigOptionRole>,
+        current: &str,
+        choices: Vec<ConfigOptionChoice>,
+    ) -> ConfigOptionRow {
+        ConfigOptionRow {
+            id: id.into(),
+            label: id.into(),
+            description: None,
+            current: current.into(),
+            choices,
+            kind,
+            role,
+        }
     }
 
-    #[test]
-    fn test_model_picker_highlights_active_model_wherever_it_sits() {
-        let picker = ModelPickerModal::new("qwen2.5-coder-32b", "Local", catalog());
-        assert_eq!(picker.highlighted_index, 2);
-        assert_eq!(picker.highlighted_model().unwrap().id, "qwen2.5-coder-32b");
+    fn claude_models() -> Vec<ModelEntry> {
+        vec![
+            ModelEntry::new("opus", "Claude Opus 5.5", "Claude Code", false).with_efforts(
+                vec!["low".into(), "medium".into(), "max".into()],
+                Some("medium".into()),
+            ),
+            ModelEntry::new("sonnet", "Claude Sonnet 5.5", "Claude Code", false),
+        ]
     }
 
-    #[test]
-    fn test_model_picker_authoritative_catalog_updates_selection() {
-        let mut picker = ModelPickerModal::loading("stale-model", "Old provider", 1, None);
-        picker.set_catalog(catalog(), "qwen2.5-coder-32b", "Local", None);
-        assert_eq!(picker.selected_model_id, "qwen2.5-coder-32b");
-        assert_eq!(picker.selected_provider, "Local");
-        assert_eq!(picker.highlighted_index, 2);
-        assert_eq!(
-            picker.highlighted_model().unwrap().display_label(),
-            "Qwen (Ollama)"
-        );
-    }
-
-    #[test]
-    fn test_model_picker_keeps_provider_pair_for_duplicate_ids() {
-        let models = vec![
-            ModelEntry::new("shared-id", "Cloud Shared", "OpenAI", false),
-            ModelEntry::new("shared-id", "Local Shared", "Local", true),
-        ];
-        let picker = ModelPickerModal::new("shared-id", "Local", models.clone());
-        assert_eq!(picker.highlighted_index, 1);
-        assert_eq!(
-            picker.highlighted_model().unwrap().display_label(),
-            "Local Shared"
-        );
-        assert_ne!(model_row_id(&models[0]), model_row_id(&models[1]));
-    }
-
-    #[test]
-    fn test_model_picker_empty_catalog_selects_nothing() {
-        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", Vec::new());
-        assert_eq!(picker.handle_key("enter"), None);
-        assert_eq!(picker.selected_model_id, "gpt-4o");
-    }
-
-    #[test]
-    fn loading_and_error_states_cannot_select_stale_models() {
-        let mut picker = ModelPickerModal::loading("gpt-4o", "OpenAI", 7, Some("ses_1".into()));
-        assert!(picker.is_loading());
-        assert_eq!(picker.handle_key("enter"), None);
-
-        picker.set_search("o3");
-        picker.set_catalog(
-            catalog(),
-            "o3-mini",
+    /// HEX (two providers), Claude Code, and an uninstalled OpenCode.
+    fn multi_agent(in_chat: bool) -> ModelPickerModal {
+        let mut claude = PickerAgent::new("claude-native", "Claude Code");
+        if in_chat {
+            claude.locked_reason = Some("This chat runs on HEX Agent.".into());
+        }
+        let mut opencode = PickerAgent::new("opencode", "OpenCode");
+        opencode.installed = false;
+        opencode.install_hint = "npm i -g opencode-ai".into();
+        opencode.status = ModelPickerStatus::Ready;
+        let mut picker = ModelPickerModal::for_agents(
+            vec![
+                PickerAgent::new(HEX_AGENT_ID, "HEX Agent"),
+                claude,
+                opencode,
+            ],
+            HEX_AGENT_ID,
+            "gpt-4o",
             "OpenAI",
-            Some("Local probe timed out".into()),
         );
-        assert!(picker.is_ready());
-        assert_eq!(picker.highlighted_model().unwrap().id, "o3-mini");
-        assert_eq!(picker.warning.as_deref(), Some("Local probe timed out"));
-
-        picker.set_error("Provider unavailable");
-        assert_eq!(picker.error(), Some("Provider unavailable"));
-        assert_eq!(picker.handle_key("enter"), None);
-        assert!(picker.models.is_empty());
+        picker.set_agent_catalog(HEX_AGENT_ID, catalog(), None);
+        picker.set_agent_catalog("claude-native", claude_models(), None);
+        picker
     }
 
     #[test]
-    fn keyboard_navigation_targets_virtual_rows_and_stable_ids() {
-        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog());
+    fn rail_lists_every_agent_and_opens_on_the_current_one() {
+        let picker = multi_agent(false);
+        assert_eq!(
+            picker.rails(),
+            vec![
+                PickerRail::Favorites,
+                PickerRail::Agent(HEX_AGENT_ID.into()),
+                PickerRail::Agent("claude-native".into()),
+                PickerRail::Agent("opencode".into()),
+            ]
+        );
+        assert_eq!(picker.rail, PickerRail::Agent(HEX_AGENT_ID.into()));
+        assert_eq!(picker.filtered_models().len(), 3);
+        assert_eq!(picker.highlighted_model().unwrap().id, "gpt-4o");
+        // HEX serves two providers, so its tab groups by provider.
         assert_eq!(
             picker.rows(),
             vec![
@@ -1893,63 +2409,403 @@ mod tests {
                 ModelPickerRow::Model(2),
             ]
         );
-
-        picker.handle_key("end");
-        assert_eq!(picker.highlighted_index, 2);
-        assert_eq!(picker.scroll_handle.logical_scroll_top_index(), 4);
-        picker.handle_key("home");
-        assert_eq!(picker.highlighted_index, 0);
-        assert_eq!(picker.scroll_handle.logical_scroll_top_index(), 1);
-
-        let stable_id = model_row_id(&catalog()[0]);
-        picker.set_search("o3");
-        assert_eq!(
-            model_row_id(picker.highlighted_model().unwrap()),
-            model_row_id(&catalog()[1])
-        );
-        assert_ne!(stable_id, model_row_id(&catalog()[1]));
+        assert!(picker.models.iter().all(|m| !m.agent.is_empty()));
     }
 
     #[test]
-    fn favorites_pin_to_top_and_custom_endpoint_uses_host_header() {
-        let models = vec![
-            ModelEntry::new(
-                "gpt-6-luna",
-                "gpt-6-luna (Custom OpenAI-Compatible Endpoint)",
-                "custom",
-                false,
-            ),
-            ModelEntry::new("aion-3.0", "Aion 3.0", "custom", false),
-        ];
-        let mut favs = HashSet::new();
-        favs.insert("aion-3.0".to_string());
-        let mut picker = ModelPickerModal::new("gpt-6-luna", "custom", models).with_preferences(
-            favs,
-            "xhigh",
-            "https://api.experientiallabs.ai/v1",
+    fn agents_load_lazily_by_tab_and_search() {
+        let mut picker = ModelPickerModal::for_agents(
+            vec![
+                PickerAgent::new(HEX_AGENT_ID, "HEX Agent"),
+                PickerAgent::new("claude-native", "Claude Code"),
+                PickerAgent::new("codex", "Codex"),
+            ],
+            HEX_AGENT_ID,
+            "",
+            "",
         );
+        picker.mark_requested(HEX_AGENT_ID);
+        assert!(picker.take_agents_to_load().is_empty());
+        picker.interact(PickerInteraction::Rail(PickerRail::Agent("codex".into())));
+        assert_eq!(picker.take_agents_to_load(), vec!["codex".to_string()]);
+        assert!(picker.take_agents_to_load().is_empty(), "only once");
+        picker.set_search("x");
+        assert_eq!(
+            picker.take_agents_to_load(),
+            vec!["claude-native".to_string()]
+        );
+    }
 
-        let filtered = picker.filtered_models();
-        assert_eq!(filtered[0].id, "aion-3.0");
+    #[test]
+    fn each_agent_loads_and_fails_on_its_own() {
+        let mut picker = multi_agent(false);
+        picker.set_agent_notice(
+            "claude-native",
+            "Claude Code needs sign-in",
+            "Run login",
+            "",
+        );
+        assert!(picker.is_ready(), "HEX tab is unaffected");
+        assert_eq!(picker.models.len(), 3);
+        picker.interact(PickerInteraction::Rail(PickerRail::Agent(
+            "claude-native".into(),
+        )));
+        assert!(!picker.is_ready());
+        assert_eq!(picker.error().as_deref(), Some("Run login"));
+        assert_eq!(picker.handle_key("enter"), Some(PickerEffect::None));
+    }
+
+    #[test]
+    fn picking_another_agents_model_reports_that_agent() {
+        let mut picker = multi_agent(false);
+        picker.handle_key("right");
+        assert_eq!(picker.rail, PickerRail::Agent("claude-native".into()));
         assert_eq!(
             picker.rows(),
-            vec![
-                ModelPickerRow::Provider("Favorites".into()),
-                ModelPickerRow::Model(0),
-                ModelPickerRow::Provider("API.EXPERIENTIALLABS.AI".into()),
-                ModelPickerRow::Model(1),
-            ]
+            vec![ModelPickerRow::Model(0), ModelPickerRow::Model(1)]
         );
-        picker.set_stage(ModelPickerStage::Effort);
-        assert_eq!(picker.stage, ModelPickerStage::Effort);
-        assert_eq!(picker.step_effort("left").as_deref(), Some("high"));
-        assert_eq!(picker.step_effort("right").as_deref(), Some("xhigh"));
-        assert_eq!(picker.step_effort("home").as_deref(), Some("none"));
-        assert_eq!(picker.step_effort("end").as_deref(), Some("max"));
-        picker.handle_key("enter");
-        assert_eq!(picker.stage, ModelPickerStage::Models);
+        assert_eq!(
+            picker.handle_key("cmd-2"),
+            Some(PickerEffect::Select {
+                agent: "claude-native".into(),
+                model_id: "sonnet".into(),
+                provider: "Claude Code".into(),
+            })
+        );
+        assert_eq!(picker.current_agent, "claude-native");
+    }
+
+    #[test]
+    fn other_agents_are_locked_inside_a_chat() {
+        let mut picker = multi_agent(true);
+        let sonnet = picker
+            .models
+            .iter()
+            .find(|m| m.id == "sonnet")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            picker.interact(PickerInteraction::Pick(sonnet)),
+            PickerEffect::None
+        );
+        assert_eq!(picker.current_agent, HEX_AGENT_ID);
+        assert!(picker
+            .agent("claude-native")
+            .unwrap()
+            .tooltip()
+            .contains("This chat runs on"));
+        // The current agent still picks normally.
+        picker.handle_key("down");
+        assert!(matches!(
+            picker.handle_key("enter"),
+            Some(PickerEffect::Select { agent, .. }) if agent == HEX_AGENT_ID
+        ));
+    }
+
+    #[test]
+    fn uninstalled_agents_show_but_hold_no_models() {
+        let mut picker = multi_agent(false);
+        picker.interact(PickerInteraction::Rail(PickerRail::Agent(
+            "opencode".into(),
+        )));
+        assert!(picker.filtered_models().is_empty());
+        let opencode = picker.agent("opencode").unwrap();
+        assert!(!opencode.selectable());
+        assert!(opencode.tooltip().contains("npm i -g opencode-ai"));
+    }
+
+    #[test]
+    fn search_spans_every_agent_with_headings() {
+        let mut picker = multi_agent(false);
+        picker.set_search("o");
+        let labels: Vec<_> = picker
+            .rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                ModelPickerRow::Provider(label) => Some(label),
+                ModelPickerRow::Model(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["HEX Agent · OpenAI", "HEX Agent · Local", "Claude Code"]
+        );
+        picker.set_search("claude code");
+        assert_eq!(picker.filtered_models().len(), 2, "agent names match too");
+        // While searching, arrows edit the query instead of switching tabs.
         picker.handle_key("left");
-        assert_eq!(picker.stage, ModelPickerStage::Effort);
+        assert_eq!(picker.search_cursor, "claude code".len() - 1);
+        assert_eq!(picker.rail, PickerRail::Agent(HEX_AGENT_ID.into()));
+    }
+
+    #[test]
+    fn number_shortcuts_pick_the_nth_visible_model() {
+        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog());
+        assert_eq!(
+            picker.handle_key("cmd-2"),
+            Some(PickerEffect::Select {
+                agent: HEX_AGENT_ID.into(),
+                model_id: "o3-mini".into(),
+                provider: "OpenAI".into()
+            })
+        );
+        assert_eq!(picker.handle_key("cmd-9"), Some(PickerEffect::None));
+        assert_eq!(picker.handle_key("cmd-0"), None);
+        assert_eq!(picker.handle_key("x"), None);
+    }
+
+    #[test]
+    fn favorites_are_keyed_by_agent() {
+        let mut picker = multi_agent(false);
+        assert_eq!(favorite_key(HEX_AGENT_ID, "gpt-4o"), "gpt-4o");
+        assert_eq!(favorite_key("claude-native", "opus"), "claude-native::opus");
+        picker.toggle_favorite("qwen2.5-coder-32b");
+        picker.toggle_favorite("claude-native::opus");
+        picker.interact(PickerInteraction::Rail(PickerRail::Favorites));
+        let ids: Vec<_> = picker
+            .filtered_models()
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        assert_eq!(ids, vec!["qwen2.5-coder-32b", "opus"]);
+        assert_eq!(
+            picker.rows()[0],
+            ModelPickerRow::Provider("HEX Agent · Local".into())
+        );
+        picker.toggle_favorite("claude-native::opus");
+        picker.toggle_favorite("qwen2.5-coder-32b");
+        assert!(picker.filtered_models().is_empty());
+        assert_eq!(picker.highlighted_model(), None);
+    }
+
+    #[test]
+    fn duplicate_ids_keep_their_provider() {
+        let models = vec![
+            ModelEntry::new("shared-id", "Cloud Shared", "OpenAI", false),
+            ModelEntry::new("shared-id", "Local Shared", "Local", true),
+        ];
+        let picker = ModelPickerModal::new("shared-id", "Local", models.clone());
+        assert_eq!(
+            picker.highlighted_model().unwrap().display_label(),
+            "Local Shared"
+        );
+        assert_ne!(model_row_id(&models[0]), model_row_id(&models[1]));
+    }
+
+    #[test]
+    fn loading_and_error_states_cannot_select_stale_models() {
+        let mut picker = ModelPickerModal::loading("gpt-4o", "OpenAI", 7, Some("ses_1".into()));
+        assert!(picker.is_loading());
+        assert_eq!(picker.handle_key("enter"), Some(PickerEffect::None));
+
+        picker.set_search("o3");
+        picker.set_catalog(
+            catalog(),
+            "o3-mini",
+            "OpenAI",
+            Some("Local probe timed out".into()),
+        );
+        assert!(picker.is_ready());
+        assert_eq!(picker.highlighted_model().unwrap().id, "o3-mini");
+        assert_eq!(picker.warning(), Some("Local probe timed out"));
+
+        picker.set_search("");
+        picker.set_error("Provider unavailable");
+        assert_eq!(picker.error().as_deref(), Some("Provider unavailable"));
+        assert_eq!(picker.handle_key("enter"), Some(PickerEffect::None));
+        assert!(picker.models.is_empty());
+    }
+
+    #[test]
+    fn empty_catalog_selects_nothing() {
+        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", Vec::new());
+        assert_eq!(picker.handle_key("enter"), Some(PickerEffect::None));
+        assert_eq!(picker.selected_model_id, "gpt-4o");
+    }
+
+    #[test]
+    fn keyboard_navigation_scrolls_virtual_rows() {
+        let models: Vec<_> = (0..30)
+            .map(|i| ModelEntry::new(format!("m{i}"), format!("Model {i}"), "OpenAI", false))
+            .collect();
+        let mut picker = ModelPickerModal::new("m0", "OpenAI", models);
+        picker.handle_key("end");
+        assert_eq!(picker.highlighted_index, 29);
+        assert_eq!(picker.scroll_handle.logical_scroll_top_index(), 29);
+        picker.handle_key("home");
+        assert_eq!(picker.highlighted_index, 0);
+        assert_eq!(picker.scroll_handle.logical_scroll_top_index(), 0);
+    }
+
+    #[test]
+    fn custom_endpoint_rail_uses_host_label() {
+        assert_eq!(
+            provider_group_label("custom", "https://api.example.ai/v1"),
+            "API.EXAMPLE.AI"
+        );
+        assert_eq!(provider_group_label("OpenAI", ""), "OpenAI");
+    }
+
+    #[test]
+    fn builtin_reasoning_steps_and_reports_effort() {
+        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog()).with_preferences(
+            HashSet::new(),
+            "xhigh",
+            "",
+        );
+        let levels = picker.reasoning_levels().unwrap();
+        assert_eq!(levels.current, "xhigh");
+        assert_eq!(levels.choices.len(), REASONING_EFFORT_OPTIONS.len());
+        assert!(picker.shows_side());
+        assert_eq!(picker.card_width(), MODEL_PICKER_CARD_WIDTH);
+
+        assert_eq!(
+            picker.handle_key("tab"),
+            Some(PickerEffect::Effort("max".into()))
+        );
+        assert_eq!(picker.handle_key("tab"), Some(PickerEffect::None));
+        assert_eq!(
+            picker.handle_key("shift-tab"),
+            Some(PickerEffect::Effort("xhigh".into()))
+        );
+        assert_eq!(
+            picker.interact(PickerInteraction::Effort("low".into())),
+            PickerEffect::Effort("low".into())
+        );
+        assert_eq!(picker.reasoning_effort, "low");
+    }
+
+    #[test]
+    fn agent_options_drive_reasoning_column_and_footer() {
+        let mut picker = ModelPickerModal::loading("sonnet", "Claude", 1, None);
+        picker.set_config_rows(vec![
+            option(
+                "effort",
+                ConfigOptionKind::Select,
+                Some(ConfigOptionRole::Reasoning),
+                "low",
+                vec![choice("low", "Low"), choice("high", "High")],
+            ),
+            option(
+                "permission",
+                ConfigOptionKind::Select,
+                Some(ConfigOptionRole::Mode),
+                "default",
+                vec![choice("default", "Ask"), choice("bypass", "Full access")],
+            ),
+            option("fast", ConfigOptionKind::Boolean, None, "false", Vec::new()),
+            option("model", ConfigOptionKind::Select, None, "a", Vec::new()),
+        ]);
+        picker.set_catalog(
+            vec![ModelEntry::new("sonnet", "Sonnet", "Claude", false)],
+            "sonnet",
+            "Claude",
+            None,
+        );
+        let footer: Vec<_> = picker.footer_rows().iter().map(|r| r.id.clone()).collect();
+        assert_eq!(footer, vec!["permission", "fast"]);
+        assert_eq!(
+            picker.chrome_height(),
+            MODEL_PICKER_HEADER_HEIGHT + MODEL_PICKER_FOOTER_HEIGHT
+        );
+
+        assert_eq!(
+            picker.handle_key("tab"),
+            Some(PickerEffect::Config {
+                id: "effort".into(),
+                value: "high".into()
+            })
+        );
+        assert_eq!(picker.reasoning_levels().unwrap().current, "high");
+
+        picker.interact(PickerInteraction::Side(PickerSide::Option(
+            "permission".into(),
+        )));
+        assert_eq!(picker.side, PickerSide::Option("permission".into()));
+        assert_eq!(
+            picker.interact(PickerInteraction::Config {
+                id: "permission".into(),
+                value: "bypass".into()
+            }),
+            PickerEffect::Config {
+                id: "permission".into(),
+                value: "bypass".into()
+            }
+        );
+        assert_eq!(picker.side, PickerSide::Reasoning);
+        assert_eq!(picker.config_rows[1].current, "bypass");
+
+        // A second click on an open option chip closes it again.
+        picker.interact(PickerInteraction::Side(PickerSide::Option("fast".into())));
+        picker.interact(PickerInteraction::Side(PickerSide::Option("fast".into())));
+        assert_eq!(picker.side, PickerSide::Reasoning);
+    }
+
+    #[test]
+    fn reasoning_column_follows_the_highlighted_model() {
+        let mut picker = multi_agent(false).with_preferences(HashSet::new(), "high", "");
+        // HEX models get the built-in levels.
+        let levels = picker.reasoning_levels().unwrap();
+        assert_eq!(levels.choices.len(), REASONING_EFFORT_OPTIONS.len());
+        assert_eq!(levels.agent, None);
+
+        // Claude's Opus lists its own levels and starts on its default.
+        picker.interact(PickerInteraction::Rail(PickerRail::Agent(
+            "claude-native".into(),
+        )));
+        let levels = picker.reasoning_levels().unwrap();
+        let values: Vec<_> = levels.choices.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(values, ["low", "medium", "max"]);
+        assert_eq!(levels.current, "medium");
+        assert_eq!(picker.short_model_name(), "Opus 5.5");
+
+        // Choosing a level saves it for that agent, not for HEX.
+        assert_eq!(
+            picker.handle_key("tab"),
+            Some(PickerEffect::AgentEffort {
+                agent: "claude-native".into(),
+                value: "max".into()
+            })
+        );
+        assert_eq!(picker.reasoning_levels().unwrap().current, "max");
+        assert_eq!(picker.reasoning_effort, "high");
+
+        // Sonnet lists no levels: the column stays, empty, so the card keeps its width.
+        picker.move_down();
+        assert!(picker.reasoning_levels().is_none());
+        assert!(picker.shows_side());
+        assert_eq!(picker.card_width(), MODEL_PICKER_CARD_WIDTH);
+
+        // An uninstalled tab with no models has nothing to describe.
+        picker.interact(PickerInteraction::Rail(PickerRail::Agent(
+            "opencode".into(),
+        )));
+        assert!(picker.reasoning_levels().is_none());
+    }
+
+    #[test]
+    fn saved_agent_effort_outside_the_models_levels_falls_back_to_default() {
+        let mut efforts = HashMap::new();
+        efforts.insert("claude-native".to_string(), "xhigh".to_string());
+        let mut picker = multi_agent(false)
+            .with_preferences(HashSet::new(), "high", "")
+            .with_agent_efforts(efforts);
+        picker.interact(PickerInteraction::Rail(PickerRail::Agent(
+            "claude-native".into(),
+        )));
+        assert_eq!(picker.reasoning_levels().unwrap().current, "medium");
+    }
+
+    #[test]
+    fn no_reasoning_means_no_side_column() {
+        let picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog());
+        assert!(picker.reasoning_levels().is_none());
+        assert!(!picker.shows_side());
+        assert_eq!(
+            picker.card_width(),
+            MODEL_PICKER_RAIL_WIDTH + MODEL_PICKER_LIST_WIDTH
+        );
+        assert_eq!(picker.chrome_height(), MODEL_PICKER_HEADER_HEIGHT);
     }
 
     #[test]
@@ -1965,58 +2821,5 @@ mod tests {
             assert!(!reasoning_effort_short_label(value).is_empty());
             assert!(!reasoning_effort_description(value).is_empty());
         }
-    }
-
-    #[test]
-    fn config_stage_cycles_choices_and_reports_pending_selection() {
-        let mut picker = ModelPickerModal::new("gpt-4o", "OpenAI", catalog());
-        let choice = |value: &str, label: &str| crate::ui::modals::settings::ConfigOptionChoice {
-            value: value.to_string(),
-            label: label.to_string(),
-            description: None,
-        };
-        picker.set_config_rows(vec![
-            ConfigOptionRow {
-                id: "model".into(),
-                label: "Model".into(),
-                description: None,
-                current: "a".into(),
-                choices: vec![choice("a", "A"), choice("b", "B")],
-                kind: ConfigOptionKind::Select,
-                role: None,
-            },
-            ConfigOptionRow {
-                id: "auto".into(),
-                label: "Auto".into(),
-                description: None,
-                current: "false".into(),
-                choices: Vec::new(),
-                kind: ConfigOptionKind::Boolean,
-                role: None,
-            },
-        ]);
-
-        picker.handle_key("tab");
-        assert_eq!(picker.stage, ModelPickerStage::Config);
-
-        picker.handle_key("right");
-        assert_eq!(picker.config_rows[0].current, "b");
-        picker.handle_key("enter");
-        assert_eq!(
-            picker.take_pending_config(),
-            Some(("model".to_string(), "b".to_string()))
-        );
-
-        picker.handle_key("down");
-        picker.handle_key("right");
-        assert_eq!(picker.config_rows[1].current, "true");
-        picker.handle_key("enter");
-        assert_eq!(
-            picker.take_pending_config(),
-            Some(("auto".to_string(), "true".to_string()))
-        );
-
-        picker.handle_key("tab");
-        assert_eq!(picker.stage, ModelPickerStage::Models);
     }
 }

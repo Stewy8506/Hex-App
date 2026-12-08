@@ -64,6 +64,9 @@ pub struct HarnessDefaults {
     pub model: Option<String>,
     /// Mode id (Agent mode or approval policy) for new sessions.
     pub mode: Option<String>,
+    /// Reasoning effort for new sessions, for agents that take one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// A browser tab of the workbench, reopened on the next launch.

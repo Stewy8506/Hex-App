@@ -9,6 +9,7 @@ pub mod claude;
 pub mod codex;
 pub mod hex;
 pub mod launch;
+pub mod opencode;
 pub mod qoder;
 mod util;
 

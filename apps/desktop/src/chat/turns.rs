@@ -1728,14 +1728,18 @@ impl ChatView {
             defaults.model.clone()
         };
         let mode = if is_hex { None } else { defaults.mode.clone() };
+        let effort = if is_hex {
+            None
+        } else {
+            defaults.effort.clone()
+        };
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             async fn connect_and_new_session(
                 adapter: &dyn hex_harness::HarnessAdapter,
                 workspace: &std::path::Path,
                 cwd: &str,
-                model: Option<String>,
-                mode: Option<String>,
+                defaults: hex_harness::NewSession,
             ) -> Result<hex_harness::SessionRef, hex_harness::HarnessError> {
                 if !adapter.is_connected() {
                     adapter.connect(workspace).await?;
@@ -1743,12 +1747,16 @@ impl ChatView {
                 adapter
                     .new_session(hex_harness::NewSession {
                         workspace: (!cwd.is_empty()).then(|| cwd.to_string()),
-                        model,
-                        mode,
-                        title: None,
+                        ..defaults
                     })
                     .await
             }
+            let defaults = hex_harness::NewSession {
+                model,
+                mode,
+                effort,
+                ..Default::default()
+            };
 
             let cwd = workspace.to_string_lossy().to_string();
             let res = rt
@@ -1757,8 +1765,7 @@ impl ChatView {
                         adapter.as_ref(),
                         &workspace,
                         &cwd,
-                        model.clone(),
-                        mode.clone(),
+                        defaults.clone(),
                     )
                     .await;
                     match (primary_res, fallback_adapter) {
@@ -1778,8 +1785,7 @@ impl ChatView {
                                 fallback.as_ref(),
                                 &workspace,
                                 &cwd,
-                                model,
-                                mode,
+                                defaults,
                             )
                             .await?;
                             Ok((
