@@ -92,6 +92,26 @@ pub struct OpenFile {
     pub binary: bool,
     /// What the file looked like on disk when read, to notice later edits.
     pub stamp: Option<FileStamp>,
+    /// Index of the longest line, which sizes the unwrapped viewer's width.
+    pub longest_line: usize,
+}
+
+/// Variable-height list state for the wrapped code viewer, rebuilt when the
+/// open file or its line count changes.
+#[derive(Clone)]
+pub struct WrappedLines {
+    pub path: String,
+    pub count: usize,
+    pub state: gpui::ListState,
+}
+
+impl std::fmt::Debug for WrappedLines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WrappedLines")
+            .field("path", &self.path)
+            .field("count", &self.count)
+            .finish()
+    }
 }
 
 /// Modified time and size: enough to notice an edit on disk.
@@ -130,6 +150,14 @@ pub struct FilesPane {
     pub tree_width: Option<f32>,
     /// Whether the disk refresh loop is running.
     pub watching: bool,
+    /// Scroll position of the virtualized tree.
+    pub tree_scroll: gpui::UniformListScrollHandle,
+    /// Scroll position of the unwrapped code viewer.
+    pub code_scroll: gpui::UniformListScrollHandle,
+    /// State for the wrapped code viewer.
+    pub wrapped: Option<WrappedLines>,
+    /// A path to scroll into view in the tree once its row exists.
+    pub reveal: Option<String>,
 }
 
 impl FilesPane {
@@ -377,12 +405,18 @@ pub fn read_workspace_file(workspace: &Path, relative: &str) -> Result<OpenFile,
             .map(str::to_string)
             .collect()
     };
+    let longest_line = lines
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, line)| line.chars().count())
+        .map_or(0, |(index, _)| index);
     Ok(OpenFile {
         path: relative.to_string(),
         lines,
         truncated,
         binary,
         stamp: metadata.modified().ok().map(|time| (time, metadata.len())),
+        longest_line,
     })
 }
 

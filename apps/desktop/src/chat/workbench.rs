@@ -287,6 +287,7 @@ impl ChatView {
         self.sync_workbench_motion(window, cx);
         self.ensure_workbench_files(cx);
         self.expand_ancestors_for_path(path, cx);
+        self.workbench.files.reveal = Some(path.to_string());
         self.open_workbench_file(path.to_string(), cx);
         cx.notify();
     }
@@ -1471,21 +1472,11 @@ impl ChatView {
                 .child(label),
         );
 
-        let mut list = div()
-            .id("workbench_file_list")
-            .debug_selector(|| "workbench_file_list".to_string())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(theme.space(SpaceTokens::SM))
-            .pb(theme.space(SpaceTokens::MD))
-            .flex()
-            .flex_col();
         if !filtering && files.is_dir_loading("") && !files.dir_loaded("") {
-            list = list.child(hint_line(theme, "Scanning workspace…"));
+            tree = tree.child(hint_line(theme, "Scanning workspace…"));
         }
         if filtering && rows.is_empty() {
-            list = list.child(hint_line(
+            tree = tree.child(hint_line(
                 theme,
                 if files.indexing {
                     "Searching…"
@@ -1494,9 +1485,34 @@ impl ChatView {
                 },
             ));
         }
-        for row in rows {
-            list = list.child(self.render_tree_row(theme, row, cx));
+        // Scroll a path opened from chat into view once its row exists.
+        if let Some(reveal) = files.reveal.clone() {
+            if let Some(index) = rows.iter().position(|row| row.path == reveal) {
+                files
+                    .tree_scroll
+                    .scroll_to_item(index, ScrollStrategy::Center);
+                self.workbench.files.reveal = None;
+            }
         }
+        // Only the rows on screen are built, so huge folders stay smooth.
+        let rows = std::rc::Rc::new(rows);
+        let row_theme = theme.clone();
+        let list = uniform_list(
+            "workbench_file_list",
+            rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                rows[range]
+                    .iter()
+                    .map(|row| this.render_tree_row(&row_theme, row.clone(), cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .debug_selector(|| "workbench_file_list".to_string())
+        .track_scroll(self.workbench.files.tree_scroll.clone())
+        .flex_1()
+        .min_h_0()
+        .px(theme.space(SpaceTokens::SM))
+        .pb(theme.space(SpaceTokens::MD));
         tree = tree.child(list).child(
             div()
                 .id("workbench_tree_resize")
@@ -1635,7 +1651,15 @@ impl ChatView {
             })
     }
 
-    fn render_file_viewer(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+    fn render_file_viewer(&mut self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        // Raw text is built first: its virtualized list needs `&mut self`.
+        let raw_view = self.workbench.files.open.as_ref().is_some_and(|open| {
+            let name = open.path.rsplit('/').next().unwrap_or(&open.path);
+            let markdown = matches!(extension_of(name).as_str(), "md" | "markdown" | "mdx");
+            !open.binary && (!markdown || self.workbench.files.markdown_view_raw)
+        });
+        let wrap_lines = self.workbench.files.wrap;
+        let code_lines = raw_view.then(|| self.render_code_lines(theme, wrap_lines, cx));
         let files = &self.workbench.files;
         let tree_hidden = files.tree_hidden;
         let open = files.open.as_ref();
@@ -1809,43 +1833,7 @@ impl ChatView {
                     .p(theme.space(SpaceTokens::SECTION))
                     .child(hint_line(theme, "Binary file: no text preview.")),
             );
-        } else if show_raw {
-            let gutter_digits = open.lines.len().max(1).to_string().len().max(3);
-            let mut lines = div()
-                .py(theme.space(SpaceTokens::SM))
-                .flex()
-                .flex_col()
-                .font_family(theme.font_code()[0].clone())
-                .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
-                .line_height(px(WORKBENCH_CODE_LINE_HEIGHT));
-            for (index, line) in open.lines.iter().enumerate() {
-                lines = lines.child(
-                    div()
-                        .flex()
-                        .child(
-                            div()
-                                .flex_none()
-                                .pl(theme.space(SpaceTokens::LG))
-                                .pr(theme.space(SpaceTokens::XL))
-                                .text_color(theme.mockup_text_dim)
-                                .child(format!("{:>gutter_digits$}", index + 1)),
-                        )
-                        .child(
-                            div()
-                                .pr(theme.space(SpaceTokens::XXL))
-                                .text_color(theme.mockup_text)
-                                .when(wrap, |text| text.flex_1().min_w_0().whitespace_normal())
-                                .when(!wrap, |text| text.flex_none().whitespace_nowrap())
-                                .child(if line.is_empty() {
-                                    " ".to_string()
-                                } else {
-                                    line.clone()
-                                }),
-                        ),
-                );
-            }
-            body = body.child(lines);
-        } else {
+        } else if !show_raw {
             body = body.child(self.render_markdown_preview(theme, open, cx));
         }
 
@@ -1896,8 +1884,103 @@ impl ChatView {
             .when_some(files.error.clone(), |viewer, error| {
                 viewer.child(error_strip(theme, error))
             })
-            .child(body)
+            .map(|viewer| match code_lines {
+                Some(lines) => viewer.child(lines),
+                None => viewer.child(body),
+            })
             .child(footer)
+    }
+
+    /// The raw viewer: only visible lines are built. Unwrapped lines share
+    /// one height and scroll sideways together; wrapped lines vary in height.
+    fn render_code_lines(
+        &mut self,
+        theme: &HermesTheme,
+        wrap: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(open) = self.workbench.files.open.as_ref() else {
+            return div().into_any_element();
+        };
+        let count = open.lines.len();
+        let path = open.path.clone();
+        let longest = open.longest_line;
+        let gutter_digits = count.max(1).to_string().len().max(3);
+        let line_theme = theme.clone();
+        let render_line = move |open: &crate::workbench::OpenFile, index: usize| {
+            code_line(&line_theme, open, index, gutter_digits, wrap)
+        };
+        let styled = |el: Div| {
+            el.font_family(theme.font_code()[0].clone())
+                .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
+                .line_height(px(WORKBENCH_CODE_LINE_HEIGHT))
+        };
+        if wrap {
+            let files = &mut self.workbench.files;
+            let state = match files.wrapped.as_ref() {
+                Some(wrapped) if wrapped.path == path && wrapped.count == count => {
+                    wrapped.state.clone()
+                }
+                _ => {
+                    let state = ListState::new(count, ListAlignment::Top, px(400.0));
+                    files.wrapped = Some(crate::workbench::WrappedLines {
+                        path,
+                        count,
+                        state: state.clone(),
+                    });
+                    state
+                }
+            };
+            let lines = list(
+                state,
+                cx.processor(move |this, index: usize, _window, _cx| {
+                    match this.workbench.files.open.as_ref() {
+                        Some(open) if index < open.lines.len() => {
+                            render_line(open, index).into_any_element()
+                        }
+                        _ => div().into_any_element(),
+                    }
+                }),
+            )
+            .size_full();
+            return styled(
+                div()
+                    .debug_selector(|| "workbench_code_lines".to_string())
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .py(theme.space(SpaceTokens::SM)),
+            )
+            .child(lines)
+            .into_any_element();
+        }
+        let lines = uniform_list(
+            "workbench_code_lines",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, _cx| {
+                let Some(open) = this.workbench.files.open.as_ref() else {
+                    return Vec::new();
+                };
+                range
+                    .filter(|index| *index < open.lines.len())
+                    .map(|index| render_line(open, index))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .with_width_from_item(Some(longest))
+        .track_scroll(self.workbench.files.code_scroll.clone())
+        .size_full();
+        styled(
+            div()
+                .debug_selector(|| "workbench_code_lines".to_string())
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .py(theme.space(SpaceTokens::SM)),
+        )
+        .child(lines)
+        .into_any_element()
     }
 
     fn render_markdown_preview(
@@ -2842,6 +2925,39 @@ fn language_label(name: &str) -> &'static str {
         "css" => "CSS",
         _ => "Plain text",
     }
+}
+
+/// One viewer line: right-aligned number in the gutter, then the text.
+fn code_line(
+    theme: &HermesTheme,
+    open: &crate::workbench::OpenFile,
+    index: usize,
+    gutter_digits: usize,
+    wrap: bool,
+) -> Div {
+    let line = &open.lines[index];
+    div()
+        .flex()
+        .child(
+            div()
+                .flex_none()
+                .pl(theme.space(SpaceTokens::LG))
+                .pr(theme.space(SpaceTokens::XL))
+                .text_color(theme.mockup_text_dim)
+                .child(format!("{:>gutter_digits$}", index + 1)),
+        )
+        .child(
+            div()
+                .pr(theme.space(SpaceTokens::XXL))
+                .text_color(theme.mockup_text)
+                .when(wrap, |text| text.flex_1().min_w_0().whitespace_normal())
+                .when(!wrap, |text| text.flex_none().whitespace_nowrap())
+                .child(if line.is_empty() {
+                    " ".to_string()
+                } else {
+                    line.clone()
+                }),
+        )
 }
 
 fn shell_name() -> String {

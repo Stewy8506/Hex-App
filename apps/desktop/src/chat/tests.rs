@@ -5339,3 +5339,78 @@ fn sidebar_search_filters_chats_and_keeps_keyboard_focus(cx: &mut TestAppContext
     });
     vc.run_until_parked();
 }
+
+#[gpui::test]
+fn workbench_builds_only_visible_rows_for_huge_folders_and_files(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let big = workspace.path().join("big");
+    std::fs::create_dir_all(&big).unwrap();
+    for index in 0..5_000 {
+        std::fs::write(big.join(format!("f{index:04}.txt")), "").unwrap();
+    }
+    let long: String = (0..50_000).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(workspace.path().join("long.txt"), long).unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    let wait_for = |vc: &mut gpui::VisualTestContext, check: &dyn Fn(&ChatView) -> bool| {
+        for _ in 0..400 {
+            vc.run_until_parked();
+            if vc.update(|_window, app| check(view.read(app))) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+
+    // Opening the last file of a 5,000-entry folder reveals it in the tree.
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.show_home = false;
+            chat.open_workbench_path("big/f4999.txt", window, cx);
+        });
+    });
+    assert!(wait_for(vc, &|chat| chat.workbench.files.dir_loaded("big")
+        && chat.workbench.files.open.is_some()));
+    vc.run_until_parked();
+    assert!(vc.debug_bounds("workbench_row_big_f4999_txt").is_some());
+    assert!(
+        vc.debug_bounds("workbench_row_big_f2500_txt").is_none(),
+        "rows far off screen are not built"
+    );
+
+    // A 50,000-line file opens in the virtualized viewer.
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.open_workbench_path("long.txt", window, cx)
+        });
+    });
+    assert!(wait_for(vc, &|chat| chat
+        .workbench
+        .files
+        .open
+        .as_ref()
+        .is_some_and(|open| open.path == "long.txt")));
+    vc.run_until_parked();
+    assert!(vc.debug_bounds("workbench_code_lines").is_some());
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(
+            chat.workbench.files.open.as_ref().unwrap().lines.len(),
+            50_000
+        );
+    });
+}
