@@ -34,6 +34,18 @@ pub const CONTINUE_HEADER_PAD_LEFT: f32 = 33.0;
 pub const CONTINUE_HEADER_PAD_BOTTOM: f32 = 4.0;
 /// Maximum recent chats shown in the collapsed Continue list on Home.
 pub const CONTINUE_DEFAULT_LIMIT: usize = 3;
+/// Most chats the expanded Continue list shows; beyond this, Home points at
+/// search instead of growing into a long scroll.
+pub const CONTINUE_EXPANDED_LIMIT: usize = 10;
+
+/// How many rows the Continue list shows given the total and expand state.
+pub fn continue_visible_count(total: usize, expanded: bool) -> usize {
+    total.min(if expanded {
+        CONTINUE_EXPANDED_LIMIT
+    } else {
+        CONTINUE_DEFAULT_LIMIT
+    })
+}
 
 /// Continue `.bt.row` inline overrides: padding 7px 14px, gap 12, radius 10.
 pub const CONTINUE_ROW_PADDING_X: f32 = 14.0;
@@ -312,6 +324,7 @@ pub fn render_continue_row(
         .id(SharedString::from(format!("continue_{}", row.id)))
         .debug_selector(move || format!("continue_{}", row.id))
         .cursor_pointer()
+        .tooltip(crate::ui::pill::text_tooltip(row.title.clone()))
         .w_full()
         .flex()
         .flex_row()
@@ -400,9 +413,29 @@ pub fn render_continue_toggle(
     expanded: bool,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    render_continue_footer(
+        theme,
+        "continue_more_toggle",
+        continue_toggle_label(hidden_count, expanded),
+        on_toggle,
+    )
+}
+
+/// Label for the footer link to full chat search.
+pub fn continue_search_label(total: usize) -> String {
+    format!("Search all {total} chats")
+}
+
+/// Footer row shared by the expand toggle and the search link.
+pub fn render_continue_footer(
+    theme: &HermesTheme,
+    id: &'static str,
+    label: String,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
-        .id("continue_more_toggle")
-        .debug_selector(|| "continue_more_toggle".to_string())
+        .id(id)
+        .debug_selector(move || id.to_string())
         .cursor_pointer()
         .w_full()
         .flex()
@@ -418,14 +451,14 @@ pub fn render_continue_toggle(
             s.text_color(theme.mockup_text_muted)
                 .bg(theme.mockup_row_hover)
         })
-        .on_click(move |event, window, cx| on_toggle(event, window, cx))
+        .on_click(move |event, window, cx| on_click(event, window, cx))
         .child(
             div()
                 .w(px(CONTINUE_DOT_SIZE))
                 .h(px(CONTINUE_DOT_SIZE))
                 .flex_none(),
         )
-        .child(continue_toggle_label(hidden_count, expanded))
+        .child(label)
 }
 
 #[cfg(test)]
@@ -489,6 +522,15 @@ mod tests {
         assert_eq!(theme.mockup_chip, rgb(0x1d1d1d));
         assert_eq!(theme.accent_blue, rgb(0x7aa7ff));
         assert_eq!(theme.mockup_accent_chip_bg, rgba(0x7aa7ff24));
+    }
+
+    #[test]
+    fn test_continue_expanded_list_is_capped() {
+        assert_eq!(continue_visible_count(2, false), 2);
+        assert_eq!(continue_visible_count(50, false), 3);
+        assert_eq!(continue_visible_count(7, true), 7);
+        assert_eq!(continue_visible_count(50, true), CONTINUE_EXPANDED_LIMIT);
+        assert_eq!(continue_search_label(42), "Search all 42 chats");
     }
 
     #[test]

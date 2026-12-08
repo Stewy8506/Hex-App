@@ -911,11 +911,7 @@ impl ChatView {
                 .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                 .collect();
             let total = recent.len();
-            let limit = if self.home_continue_expanded {
-                total
-            } else {
-                home::CONTINUE_DEFAULT_LIMIT
-            };
+            let limit = home::continue_visible_count(total, self.home_continue_expanded);
             let cmp_session =
                 |a: &&crate::ui::session_list::SessionItem,
                  b: &&crate::ui::session_list::SessionItem| {
@@ -930,7 +926,8 @@ impl ChatView {
             } else {
                 recent.sort_by(cmp_session);
             }
-            let hidden = total.saturating_sub(limit);
+            // What "+ N more" reveals (never more than the expanded cap shows).
+            let hidden = home::continue_visible_count(total, true).saturating_sub(limit);
             let rows: Vec<ContinueRow> = recent
                 .into_iter()
                 .take(limit)
@@ -954,6 +951,8 @@ impl ChatView {
         };
         let show_continue_toggle = hidden_recent > 0
             || (self.home_continue_expanded && total_recent > home::CONTINUE_DEFAULT_LIMIT);
+        let show_search_all =
+            self.home_continue_expanded && total_recent > home::CONTINUE_EXPANDED_LIMIT;
 
         let (dock_retract, dock_visible) = self.home_dock_retract_state(cx);
         let effective_dock_opacity = (dock_opacity * dock_retract).clamp(0.0, 1.0);
@@ -1014,7 +1013,7 @@ impl ChatView {
                     div()
                         .max_w(px(210.0))
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(if has_proj {
                             theme.mockup_text_muted
                         } else {
@@ -1059,7 +1058,7 @@ impl ChatView {
                     div()
                         .max_w(px(210.0))
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(theme.font(12.5))
                         .text_color(if has_branch {
                             theme.mockup_text_muted
                         } else {
@@ -1252,20 +1251,84 @@ impl ChatView {
                             .items_center()
                             .justify_start()
                             .when_some(self.home_connection_error.clone(), |c, msg| {
+                                // An error the user can act on: readable text,
+                                // a Retry when the runtime is down, and a way
+                                // to dismiss it.
+                                let disconnected = !self.bridge.is_connected();
                                 c.child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
+                                    div()
+                                        .debug_selector(|| "home_error_banner".to_string())
+                                        .w_full()
+                                        .max_w(px(crate::ui::feed::FEED_COLUMN_WIDTH))
                                         .mt(px(34.0))
-                                        .px(px(14.0))
-                                        .py(px(8.0))
+                                        .pl(px(12.0))
+                                        .pr(px(6.0))
+                                        .py(px(6.0))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
                                         .rounded(px(10.0))
                                         .bg(theme.mockup_surface)
                                         .border_1()
-                                        .border_color(theme.mockup_border)
-                                        .text_sm()
-                                        .text_color(theme.mockup_text_dim)
-                                        .child(SharedString::from(msg)),
+                                        .border_color(theme.warning_border())
+                                        .child(
+                                            crate::ui::icon_svg("info", 14.0)
+                                                .flex_none()
+                                                .text_color(theme.warning_amber()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(theme.font(13.0))
+                                                .text_color(theme.mockup_text_muted)
+                                                .child(SharedString::from(msg)),
+                                        )
+                                        .when(disconnected, |row| {
+                                            row.child(
+                                                div()
+                                                    .id("home_error_retry")
+                                                    .debug_selector(|| "home_error_retry".to_string())
+                                                    .flex_none()
+                                                    .cursor_pointer()
+                                                    .px(px(10.0))
+                                                    .py(px(3.0))
+                                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                                    .bg(theme.mockup_chip)
+                                                    .hover(|s| s.bg(theme.mockup_hover))
+                                                    .text_size(theme.font(12.5))
+                                                    .text_color(theme.mockup_text)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.home_connection_error = None;
+                                                        this.begin_supervision(cx);
+                                                        cx.notify();
+                                                    }))
+                                                    .child("Retry"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("home_error_dismiss")
+                                                .debug_selector(|| "home_error_dismiss".to_string())
+                                                .flex_none()
+                                                .cursor_pointer()
+                                                .size(px(24.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                                .hover(|s| s.bg(theme.mockup_hover))
+                                                .tooltip(text_tooltip("Dismiss"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.home_connection_error = None;
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    crate::ui::icon_svg("x", 11.0)
+                                                        .text_color(theme.mockup_text_dim),
+                                                ),
+                                        ),
                                 )
                             })
                             .child(
@@ -1283,7 +1346,7 @@ impl ChatView {
                                     .when(!rows.is_empty(), |c| {
                                         c.child(
                                             div()
-                                                .text_size(px(
+                                                .text_size(theme.font(
                                                     crate::theme::MockupTypeScale::CONTINUE_HEADER_SIZE,
                                                 ))
                                                 .text_color(theme.mockup_text_dim)
@@ -1314,6 +1377,16 @@ impl ChatView {
                                                 this.home_continue_expanded =
                                                     !this.home_continue_expanded;
                                                 cx.notify();
+                                            }),
+                                        ))
+                                    })
+                                    .when(show_search_all, |c| {
+                                        c.child(crate::ui::home::render_continue_footer(
+                                            theme,
+                                            "continue_search_all",
+                                            crate::ui::home::continue_search_label(total_recent),
+                                            cx.listener(|this, _, _, cx| {
+                                                this.open_session_search(cx);
                                             }),
                                         ))
                                     }),

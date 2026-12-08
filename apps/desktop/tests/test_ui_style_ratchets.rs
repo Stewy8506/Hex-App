@@ -40,6 +40,11 @@ fn count_matches(predicate: impl Fn(&str) -> bool) -> usize {
 fn p2_no_hardcoded_text_size_px_in_ui() {
     let mut files = Vec::new();
     collect_rs_files(&ui_dir(), &mut files);
+    // The chat view renders the composer, titlebar, tabs and Home: the same
+    // rule applies so they follow the Text size setting.
+    let chat_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/chat");
+    collect_rs_files(&chat_dir, &mut files);
+    files.retain(|path| path.file_name().and_then(|n| n.to_str()) != Some("tests.rs"));
     let mut offenders = Vec::new();
     for path in files {
         let text = fs::read_to_string(&path).expect("read rs");

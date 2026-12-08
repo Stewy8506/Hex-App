@@ -438,12 +438,43 @@ fn advance_visual_motion(vc: &mut VisualTestContext, view: &Entity<ChatView>, fr
     vc.run_until_parked();
 }
 
+/// Native text-navigation keys differ by platform on purpose (see
+/// `configure_keybindings`): macOS uses Cmd for line edges and Option for
+/// words; Windows and Linux use Home/End and Ctrl.
+mod native_keys {
+    pub const LINE_START: &str = if cfg!(target_os = "macos") {
+        "secondary-left"
+    } else {
+        "home"
+    };
+    pub const SELECT_LINE_END: &str = if cfg!(target_os = "macos") {
+        "secondary-shift-right"
+    } else {
+        "shift-end"
+    };
+    pub const LINE_END: &str = if cfg!(target_os = "macos") {
+        "secondary-right"
+    } else {
+        "end"
+    };
+    pub const WORD_LEFT: &str = if cfg!(target_os = "macos") {
+        "alt-left"
+    } else {
+        "secondary-left"
+    };
+    pub const WORD_RIGHT: &str = if cfg!(target_os = "macos") {
+        "alt-right"
+    } else {
+        "secondary-right"
+    };
+}
+
 #[gpui::test]
 fn modal_native_shortcuts_move_and_select(cx: &mut TestAppContext) {
     let (view, vc) = modal_test_view(cx, false);
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("hello world");
-    vc.simulate_keystrokes("cmd-left");
+    vc.simulate_keystrokes(native_keys::LINE_START);
     vc.update(|_, app| {
         view.update(app, |view, _| {
             let ActiveModal::Palette(palette) = &view.shell.active_modal else {
@@ -453,7 +484,7 @@ fn modal_native_shortcuts_move_and_select(cx: &mut TestAppContext) {
         });
     });
 
-    vc.simulate_keystrokes("alt-right");
+    vc.simulate_keystrokes(native_keys::WORD_RIGHT);
     vc.update(|_, app| {
         view.update(app, |view, _| {
             let ActiveModal::Palette(palette) = &view.shell.active_modal else {
@@ -468,18 +499,18 @@ fn modal_native_shortcuts_move_and_select(cx: &mut TestAppContext) {
 fn composer_native_shortcuts_move_and_select(cx: &mut TestAppContext) {
     let (view, vc) = modal_test_view(cx, false);
     vc.simulate_input("hello world");
-    vc.simulate_keystrokes("cmd-left");
+    vc.simulate_keystrokes(native_keys::LINE_START);
     vc.update(|_, app| {
         view.update(app, |view, _| assert_eq!(view.cursor_offset(), 0));
     });
 
-    vc.simulate_keystrokes("cmd-shift-right");
+    vc.simulate_keystrokes(native_keys::SELECT_LINE_END);
     vc.update(|_, app| {
         view.update(app, |view, _| assert_eq!(view.selected_range, 0..11));
     });
 
-    vc.simulate_keystrokes("cmd-right");
-    vc.simulate_keystrokes("alt-left");
+    vc.simulate_keystrokes(native_keys::LINE_END);
+    vc.simulate_keystrokes(native_keys::WORD_LEFT);
     vc.update(|_, app| {
         view.update(app, |view, _| assert_eq!(view.cursor_offset(), 6));
     });
@@ -861,6 +892,37 @@ fn attachment_chips_render_once_when_staging_overlaps_an_exit(cx: &mut TestAppCo
         vc.debug_bounds(selector).is_some(),
         "re-staged chip must render exactly once: {selector}"
     );
+}
+
+#[gpui::test]
+fn review_button_brings_a_queued_approval_to_the_front(cx: &mut TestAppContext) {
+    let (view, vc) = modal_test_view(cx, false);
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.shell
+                .open_approval(ToolApprovalModal::new("appr_a", "bash", "ls", "R2"));
+            view.shell
+                .open_approval(ToolApprovalModal::new("appr_b", "rm", "rm x", "R4"));
+            let ids = view.reviewable_approval_ids();
+            assert!(ids.contains("appr_a") && ids.contains("appr_b"));
+
+            view.review_approval("appr_b", cx);
+            assert!(matches!(
+                &view.shell.active_modal,
+                ActiveModal::Approval(active) if active.request_id == "appr_b"
+            ));
+            // The one that was open waits behind it, not lost.
+            assert!(view.reviewable_approval_ids().contains("appr_a"));
+
+            // Unknown or already-open ids change nothing.
+            view.review_approval("appr_missing", cx);
+            view.review_approval("appr_b", cx);
+            assert!(matches!(
+                &view.shell.active_modal,
+                ActiveModal::Approval(active) if active.request_id == "appr_b"
+            ));
+        });
+    });
 }
 
 #[gpui::test]
@@ -4989,7 +5051,7 @@ fn check_for_updates_reports_offline_status_with_version_and_channel(cx: &mut Te
 #[gpui::test]
 fn shortcuts_modal_opens_filters_and_closes_on_escape(cx: &mut TestAppContext) {
     let (view, vc) = modal_test_view(cx, true);
-    vc.simulate_keystrokes("cmd-/");
+    vc.simulate_keystrokes("secondary-/");
     vc.run_until_parked();
     vc.read(|app| {
         let v = view.read(app);
@@ -5473,12 +5535,12 @@ fn workbench_address_bar_edits_like_a_text_field(cx: &mut gpui::TestAppContext) 
 
     // ⌘V reaches the field (not the chat composer) and replaces a selection.
     vc.write_to_clipboard(gpui::ClipboardItem::new_string("localhost:3000\n".into()));
-    vc.simulate_keystrokes("cmd-a cmd-v");
+    vc.simulate_keystrokes("secondary-a secondary-v");
     assert_eq!(field(vc).text, "localhost:3000 ");
     vc.simulate_keystrokes("backspace alt-left");
     let state = field(vc);
     assert_eq!(&state.text[state.cursor..], "3000");
-    vc.simulate_keystrokes("alt-shift-right cmd-c");
+    vc.simulate_keystrokes("alt-shift-right secondary-c");
     assert_eq!(
         vc.read_from_clipboard()
             .and_then(|item| item.text())
@@ -5685,13 +5747,13 @@ fn workbench_answers_tab_shortcuts_while_focused(cx: &mut gpui::TestAppContext) 
     let chat_tabs = vc.update(|_window, app| view.read(app).tabs.len());
 
     // ⌘T and ⌘W open and close browser tabs, not chat tabs.
-    vc.simulate_keystrokes("cmd-t");
+    vc.simulate_keystrokes("secondary-t");
     vc.update(|_window, app| {
         let chat = view.read(app);
         assert_eq!(chat.workbench.browser.tabs.len(), 2);
         assert_eq!(chat.tabs.len(), chat_tabs);
     });
-    vc.simulate_keystrokes("cmd-w");
+    vc.simulate_keystrokes("secondary-w");
     vc.update(|_window, app| {
         let chat = view.read(app);
         assert_eq!(chat.workbench.browser.tabs.len(), 1);
@@ -5699,24 +5761,27 @@ fn workbench_answers_tab_shortcuts_while_focused(cx: &mut gpui::TestAppContext) 
     });
 
     // ⌘1 shows Files, ⌘3 goes back to the open browser tab.
-    vc.simulate_keystrokes("cmd-1");
+    vc.simulate_keystrokes("secondary-1");
     vc.update(|_window, app| {
         assert_eq!(view.read(app).workbench.tab, WorkbenchTab::Files);
     });
-    vc.simulate_keystrokes("cmd-3");
+    vc.simulate_keystrokes("secondary-3");
     vc.update(|_window, app| {
         let chat = view.read(app);
         assert_eq!(chat.workbench.tab, WorkbenchTab::Browser);
         assert_eq!(chat.workbench.browser.tabs.len(), 1);
     });
 
-    // ⌘L edits the address from anywhere in the window.
-    vc.simulate_keystrokes("cmd-1 cmd-l");
-    vc.update(|_window, app| {
-        let chat = view.read(app);
-        assert_eq!(chat.workbench.tab, WorkbenchTab::Browser);
-        assert_eq!(chat.workbench.input, WorkbenchInput::Address);
-    });
+    // ⌘L edits the address from anywhere in the window. The embedded
+    // browser and its Command-key shortcuts exist on macOS only.
+    if cfg!(target_os = "macos") {
+        vc.simulate_keystrokes("secondary-1 secondary-l");
+        vc.update(|_window, app| {
+            let chat = view.read(app);
+            assert_eq!(chat.workbench.tab, WorkbenchTab::Browser);
+            assert_eq!(chat.workbench.input, WorkbenchInput::Address);
+        });
+    }
 }
 
 #[gpui::test]
@@ -5752,7 +5817,7 @@ fn workbench_browser_find_and_zoom_take_their_keys(cx: &mut gpui::TestAppContext
     vc.run_until_parked();
 
     // ⌘F opens find (not the conversation's find) and typing searches.
-    vc.simulate_keystrokes("cmd-f");
+    vc.simulate_keystrokes("secondary-f");
     vc.run_until_parked();
     assert!(vc.debug_bounds("workbench_find_bar").is_some());
     vc.simulate_input("hex");
@@ -5780,23 +5845,26 @@ fn workbench_browser_find_and_zoom_take_their_keys(cx: &mut gpui::TestAppContext
         );
     });
 
-    // With the page focused, ⌘= / ⌘- / ⌘0 zoom it.
-    vc.simulate_keystrokes("cmd-= cmd-=");
-    vc.update(|_window, app| {
-        assert_eq!(
-            view.read(app).workbench.browser.active_tab().unwrap().zoom,
-            125
-        );
-    });
-    vc.run_until_parked();
-    assert!(vc.debug_bounds("workbench_browser_zoom").is_some());
-    vc.simulate_keystrokes("cmd-0");
-    vc.update(|_window, app| {
-        assert_eq!(
-            view.read(app).workbench.browser.active_tab().unwrap().zoom,
-            100
-        );
-    });
+    // With the page focused, ⌘= / ⌘- / ⌘0 zoom it. These are Command-key
+    // shortcuts of the macOS-only embedded browser.
+    if cfg!(target_os = "macos") {
+        vc.simulate_keystrokes("secondary-= secondary-=");
+        vc.update(|_window, app| {
+            assert_eq!(
+                view.read(app).workbench.browser.active_tab().unwrap().zoom,
+                125
+            );
+        });
+        vc.run_until_parked();
+        assert!(vc.debug_bounds("workbench_browser_zoom").is_some());
+        vc.simulate_keystrokes("secondary-0");
+        vc.update(|_window, app| {
+            assert_eq!(
+                view.read(app).workbench.browser.active_tab().unwrap().zoom,
+                100
+            );
+        });
+    }
 }
 
 /// An embedded browser that accepts everything and shows nothing.

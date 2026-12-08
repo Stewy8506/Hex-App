@@ -348,6 +348,9 @@ pub struct SidebarView {
     pub search_focus_progress: f32,
     /// Caret x offset within the query text, in logical pixels.
     pub search_caret_x: f32,
+    /// The New chat shortcut as currently bound (e.g. `⌘N`), shown dimmed
+    /// at the end of the New chat row. Synced from preferences each frame.
+    pub new_chat_hint: Option<String>,
 }
 
 impl Default for SidebarView {
@@ -372,6 +375,7 @@ impl SidebarView {
             agent_picker_open: false,
             pending_approvals: 0,
             pending_approvals_visible: true,
+            new_chat_hint: None,
             settings_open: false,
             running_sessions: HashSet::new(),
             review_sessions: HashSet::new(),
@@ -418,6 +422,7 @@ impl SidebarView {
             agent_picker_open: false,
             pending_approvals: 0,
             pending_approvals_visible: true,
+            new_chat_hint: None,
             settings_open: false,
             running_sessions: HashSet::new(),
             review_sessions: HashSet::new(),
@@ -659,7 +664,11 @@ impl SidebarView {
             .hover(|s| s.bg(theme.mockup_row_hover))
             .cursor_pointer()
             .tooltip(crate::ui::pill::text_tooltip(
-                "Pending approvals & notifications",
+                match self.pending_approvals {
+                    0 => "No approvals waiting".to_string(),
+                    1 => "1 approval waiting — review".to_string(),
+                    n => format!("{n} approvals waiting — review"),
+                },
             ))
             .child(Self::tinted_icon("bell", 15.5, theme.mockup_text_muted));
         if show_bell_dot {
@@ -703,6 +712,7 @@ impl SidebarView {
         let mut new_chat = div()
             .id("sidebar_new_chat")
             .debug_selector(|| "sidebar_new_chat".to_string())
+            .group("sidebar_new_chat_row")
             .w_full()
             .h(px(32.0))
             .flex()
@@ -726,7 +736,18 @@ impl SidebarView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.mockup_text)
                     .child("New chat"),
-            );
+            )
+            .when_some(self.new_chat_hint.clone(), |row, hint| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .opacity(0.0)
+                        .group_hover("sidebar_new_chat_row", |s| s.opacity(1.0))
+                        .child(hint),
+                )
+            });
         if let Some(on_new_chat) = &handlers.on_new_chat {
             let on_new_chat = on_new_chat.clone();
             new_chat = new_chat.on_click(move |event, window, cx| on_new_chat(event, window, cx));
@@ -1349,6 +1370,20 @@ impl SidebarView {
             .cursor_pointer()
             .when(indented, |s| s.pl(theme.space(16.0)))
             .when(is_active, |s| s.bg(theme.mockup_seg_active))
+            .tooltip(crate::ui::pill::text_tooltip(if session.is_pinned {
+                format!("{} · pinned", session.title)
+            } else {
+                session.title.clone()
+            }))
+            .when(session.is_pinned, |s| {
+                s.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(Self::tinted_icon("star", 11.0, theme.mockup_text_dim)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -1417,6 +1452,9 @@ impl SidebarView {
                                 let mut more = div()
                                     .id(SharedString::from(format!("sidebar_more_{}", session.id)))
                                     .cursor_pointer()
+                                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                    .hover(|s| s.bg(theme.mockup_hover))
+                                    .tooltip(crate::ui::pill::text_tooltip("Chat actions"))
                                     .child(Self::tinted_icon(
                                         "more",
                                         CHEVRON_ICON,
@@ -1494,6 +1532,9 @@ impl SidebarView {
             )))
             .group("sidebar_archived_row")
             .cursor_pointer()
+            .tooltip(crate::ui::pill::text_tooltip(
+                "Archived — click to unarchive or delete",
+            ))
             .pl(theme.space(SESSION_ROW_INDENT))
             .opacity(0.7)
             .child(

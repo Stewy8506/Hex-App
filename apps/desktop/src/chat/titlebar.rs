@@ -55,11 +55,15 @@ impl ChatView {
             .id(toggle_id)
             .debug_selector(move || toggle_id.to_string())
             .cursor_pointer()
-            .tooltip(text_tooltip(if self.shell.sidebar_collapsed {
-                "Show sidebar (\u{2318}B)"
-            } else {
-                "Hide sidebar (\u{2318}B)"
-            }))
+            .tooltip(text_tooltip(crate::shortcuts::with_hint(
+                if self.shell.sidebar_collapsed {
+                    "Show sidebar"
+                } else {
+                    "Hide sidebar"
+                },
+                &self.preferences,
+                crate::shortcuts::ShortcutId::ToggleSidebar,
+            )))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_sidebar_and_save(cx);
@@ -70,16 +74,15 @@ impl ChatView {
             .id("nav_back")
             .debug_selector(|| "nav_back".to_string())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .tooltip(text_tooltip("Back"))
+            .tooltip(text_tooltip(crate::shortcuts::with_fixed_hint(
+                "Back",
+                "secondary-[",
+            )))
             .child(mockup_icon_button(
                 theme,
                 "arrow-left",
                 crate::ui::shell::HEADER_ICON,
-                if can_back {
-                    theme.mockup_text_muted
-                } else {
-                    theme.mockup_text_dim
-                },
+                theme.mockup_text_muted,
                 None,
             ));
         if can_back {
@@ -87,23 +90,22 @@ impl ChatView {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.navigate_back(cx)));
         } else {
-            back_btn = back_btn.opacity(0.4);
+            back_btn = back_btn.opacity(0.45);
         }
 
         let mut forward_btn = div()
             .id("nav_forward")
             .debug_selector(|| "nav_forward".to_string())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .tooltip(text_tooltip("Forward"))
+            .tooltip(text_tooltip(crate::shortcuts::with_fixed_hint(
+                "Forward",
+                "secondary-]",
+            )))
             .child(mockup_icon_button(
                 theme,
                 "arrow-right",
                 crate::ui::shell::HEADER_ICON,
-                if can_forward {
-                    theme.mockup_text_muted
-                } else {
-                    theme.mockup_text_dim
-                },
+                theme.mockup_text_muted,
                 None,
             ));
         if can_forward {
@@ -111,7 +113,7 @@ impl ChatView {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.navigate_forward(cx)));
         } else {
-            forward_btn = forward_btn.opacity(0.4);
+            forward_btn = forward_btn.opacity(0.45);
         }
 
         div()
@@ -194,7 +196,10 @@ impl ChatView {
                 .to_string()
             })
             .cursor_pointer()
-            .tooltip(text_tooltip("New tab (\u{2318}T)"))
+            .tooltip(text_tooltip(crate::shortcuts::with_fixed_hint(
+                "New tab",
+                "secondary-t",
+            )))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_new_tab(cx);
             }))
@@ -254,6 +259,9 @@ impl ChatView {
             && (self.show_home || self.session_mode == SessionMode::Chat)
         {
             let chat_active = self.session_mode == SessionMode::Chat;
+            // The mode is fixed once a session has started (and while a turn
+            // runs): say so instead of ignoring the click.
+            let chat_toggle_enabled = self.show_home && !self.active_turn_running();
             let chat_btn_bg = if chat_active {
                 Some(theme.mockup_seg_active)
             } else {
@@ -294,14 +302,23 @@ impl ChatView {
                 div()
                     .id("header_chat_mode")
                     .debug_selector(|| "header_chat_mode".to_string())
-                    .cursor_pointer()
-                    .tooltip(text_tooltip(if chat_active {
-                        "General chat (no project) — click to switch back to project mode"
-                    } else {
-                        "Switch to projectless Chat mode"
+                    .when(chat_toggle_enabled, |d| d.cursor_pointer())
+                    .when(!chat_toggle_enabled && !chat_active, |d| d.opacity(0.45))
+                    .tooltip(text_tooltip(match (chat_active, chat_toggle_enabled) {
+                        (true, true) => {
+                            "General chat (no project) — click to switch back to project mode"
+                        }
+                        (false, true) => "Switch to projectless Chat mode",
+                        (true, false) if self.show_home => {
+                            "General chat (no project) — wait for the turn to finish to switch"
+                        }
+                        (true, false) => {
+                            "General chat (no project) — start a new chat to use a project"
+                        }
+                        (false, false) => "Wait for the turn to finish to switch to Chat mode",
                     }))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.active_turn_running() && this.show_home {
+                        if this.show_home && !this.active_turn_running() {
                             this.toggle_chat_mode(cx);
                         }
                     }))
@@ -315,11 +332,15 @@ impl ChatView {
                     .id("header_right_sidebar_toggle")
                     .debug_selector(|| "header_right_sidebar_toggle".to_string())
                     .cursor_pointer()
-                    .tooltip(text_tooltip(if self.is_right_sidebar_visible() {
-                        "Hide context sidebar (\u{21e7}\u{2318}B)"
-                    } else {
-                        "Show context sidebar (\u{21e7}\u{2318}B)"
-                    }))
+                    .tooltip(text_tooltip(crate::shortcuts::with_hint(
+                        if self.is_right_sidebar_visible() {
+                            "Hide context sidebar"
+                        } else {
+                            "Show context sidebar"
+                        },
+                        &self.preferences,
+                        crate::shortcuts::ShortcutId::ToggleRightSidebar,
+                    )))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_right_sidebar_and_save(cx);
                     }))
@@ -341,11 +362,14 @@ impl ChatView {
                     .id("header_workbench_toggle")
                     .debug_selector(|| "header_workbench_toggle".to_string())
                     .cursor_pointer()
-                    .tooltip(text_tooltip(if self.workbench.open {
-                        "Hide workbench panel (\u{21e7}\u{2318}R)"
-                    } else {
-                        "Show workbench panel (\u{21e7}\u{2318}R)"
-                    }))
+                    .tooltip(text_tooltip(crate::shortcuts::with_fixed_hint(
+                        if self.workbench.open {
+                            "Hide workbench panel"
+                        } else {
+                            "Show workbench panel"
+                        },
+                        "secondary-shift-r",
+                    )))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_workbench(window, cx);
                     }))

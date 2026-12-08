@@ -249,7 +249,7 @@ impl ToolApprovalModal {
                             .text_size(theme.font(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(badge_fg)
-                            .child(self.risk_class.clone()),
+                            .child(crate::ui::feed::risk_badge_label(&self.risk_class)),
                     ),
             )
     }

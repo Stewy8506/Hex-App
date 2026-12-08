@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::theme::{HermesTheme, MockupTypeScale};
@@ -59,9 +60,18 @@ pub struct EmptyStateContext {
     pub diff_stats: Option<(usize, usize)>,
 }
 
-/// Interactive callbacks for contextual empty-state quick-action chips.
+/// Re-opens the decision modal for an in-feed approval card (by approval id).
+pub type ApprovalReviewHandler = Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>;
+
+/// Interactive callbacks for the feed: contextual empty-state quick-action
+/// chips and the in-feed approval "Review" button.
 #[derive(Clone, Default)]
 pub struct EmptyStateActions {
+    /// Reopens an approval's decision modal from its feed card.
+    pub on_review_approval: Option<ApprovalReviewHandler>,
+    /// Approval ids whose decision modal is still waiting (active or queued);
+    /// only these cards get a Review button.
+    pub reviewable_approvals: Rc<HashSet<String>>,
     pub on_starter_prompt: Option<Rc<dyn Fn(String, &ClickEvent, &mut Window, &mut App)>>,
     pub on_add_project: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     pub on_retry_connect: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -153,10 +163,25 @@ impl ApprovalCard {
     /// approvals-as-feed-cards are not in the mockup): `#171717` surface,
     /// `#262626` border, amber risk accent while pending.
     pub fn render(&self, theme: &HermesTheme) -> Div {
-        self.render_card(theme, self.static_label(theme))
+        self.render_card(theme, self.static_label(theme), None)
     }
 
-    pub fn render_motion(&self, theme: &HermesTheme, visual: ApprovalVisual, progress: f32) -> Div {
+    /// Like `render`, with a Review button while the decision is pending.
+    pub fn render_with_review(
+        &self,
+        theme: &HermesTheme,
+        on_review: Option<ApprovalReviewHandler>,
+    ) -> Div {
+        self.render_card(theme, self.static_label(theme), on_review)
+    }
+
+    pub fn render_motion(
+        &self,
+        theme: &HermesTheme,
+        visual: ApprovalVisual,
+        progress: f32,
+        on_review: Option<ApprovalReviewHandler>,
+    ) -> Div {
         let progress = progress.clamp(0.0, 1.0);
         let label = if visual.from_state == visual.state {
             self.static_label(theme)
@@ -187,7 +212,7 @@ impl ApprovalCard {
                         .child(visual.from_state.label()),
                 )
         };
-        self.render_card(theme, label)
+        self.render_card(theme, label, on_review)
     }
 
     fn static_label(&self, theme: &HermesTheme) -> Div {
@@ -197,7 +222,12 @@ impl ApprovalCard {
             .child(self.state.label())
     }
 
-    fn render_card(&self, theme: &HermesTheme, label: Div) -> Div {
+    fn render_card(
+        &self,
+        theme: &HermesTheme,
+        label: Div,
+        on_review: Option<ApprovalReviewHandler>,
+    ) -> Div {
         let critical = self.risk_level.trim().eq_ignore_ascii_case("r4")
             || self.risk_level.to_ascii_lowercase().contains("critical");
         let risk_color = if critical {
@@ -205,11 +235,7 @@ impl ApprovalCard {
         } else {
             theme.warning_amber()
         };
-        let risk_text = if self.risk_level.trim().is_empty() {
-            "RISK".to_string()
-        } else {
-            self.risk_level.trim().to_ascii_uppercase()
-        };
+        let risk_text = risk_badge_label(&self.risk_level);
         let pending = self.state == ApprovalCardState::Pending;
         let card_border: Rgba = if pending {
             theme.warning_border()
@@ -271,7 +297,30 @@ impl ApprovalCard {
                             .child(risk_text),
                     )
                     .child(div().flex_1())
-                    .child(label),
+                    .child(label)
+                    .when_some(on_review.filter(|_| pending), |row, handler| {
+                        let approval_id = self.approval_id.clone();
+                        let selector = format!("approval_review_{}", self.approval_id);
+                        row.child(
+                            div()
+                                .id(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector.clone())
+                                .flex_none()
+                                .cursor_pointer()
+                                .px(theme.space(10.0))
+                                .py(theme.space(3.0))
+                                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                                .bg(theme.mockup_chip)
+                                .hover(|s| s.bg(theme.mockup_hover))
+                                .text_size(theme.font(crate::ui::tool_card::TOOL_META_SIZE))
+                                .text_color(theme.mockup_text)
+                                .tooltip(crate::ui::pill::text_tooltip("Open the decision dialog"))
+                                .on_click(move |event, window, cx| {
+                                    handler(approval_id.clone(), event, window, cx)
+                                })
+                                .child("Review"),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -279,7 +328,7 @@ impl ApprovalCard {
                     .min_w_0()
                     .max_h(px(140.0))
                     .scroll_y(&format!("approval_{}_summary_scroll", self.approval_id))
-                    .font_family(theme.font_sans()[0].clone())
+                    .font_family(theme.font_mono()[0].clone())
                     .text_size(theme.font(crate::ui::tool_card::TOOL_BODY_SIZE))
                     .line_height(px(crate::ui::tool_card::TOOL_BODY_LINE_HEIGHT))
                     .px(theme.space(16.0))
@@ -289,6 +338,25 @@ impl ApprovalCard {
                     .child(self.summary.clone()),
             );
         card
+    }
+}
+
+/// Plain-language risk badge for an approval: `R3` reads "High risk · R3"
+/// so the grade means something without knowing the scale.
+pub fn risk_badge_label(raw: &str) -> String {
+    let code = raw.trim().to_ascii_uppercase();
+    let words = match code.as_str() {
+        "R0" | "R1" => Some("Low risk"),
+        "R2" => Some("Medium risk"),
+        "R3" => Some("High risk"),
+        "R4" => Some("Critical"),
+        "" => return "Risk".to_string(),
+        _ if code.contains("CRITICAL") => return "Critical".to_string(),
+        _ => None,
+    };
+    match words {
+        Some(words) => format!("{words} · {code}"),
+        None => code,
     }
 }
 
@@ -712,6 +780,14 @@ impl MessageFeed {
         let entrance_policy = motion::MotionSystem::policy(cx);
         let approval_visuals = approval_visuals.clone();
         let plan_handler = plan_handler.clone();
+        let review_handler = empty_actions.on_review_approval.clone();
+        let reviewable = Rc::clone(&empty_actions.reviewable_approvals);
+        let review_for = move |approval_id: &str| -> Option<ApprovalReviewHandler> {
+            reviewable
+                .contains(approval_id)
+                .then(|| review_handler.clone())
+                .flatten()
+        };
         let mut root = div()
             .flex_1()
             .min_h_0()
@@ -942,9 +1018,10 @@ impl MessageFeed {
                                 &theme,
                                 *visual,
                                 motion::MotionSystem::value_or(cx, key, 1.0),
+                                review_for(&card.approval_id),
                             )
                         } else {
-                            card.render(&theme)
+                            card.render_with_review(&theme, review_for(&card.approval_id))
                         }
                     }
                     Some(MessageItem::Clarify(card)) => card.render(&theme),
@@ -1308,6 +1385,14 @@ pub fn render_empty_state(
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn risk_badge_reads_in_plain_language() {
+        assert_eq!(super::risk_badge_label("r3"), "High risk · R3");
+        assert_eq!(super::risk_badge_label("R4"), "Critical · R4");
+        assert_eq!(super::risk_badge_label(""), "Risk");
+        assert_eq!(super::risk_badge_label("custom"), "CUSTOM");
+    }
+
     use super::*;
     use core::prelude::v1::test;
 

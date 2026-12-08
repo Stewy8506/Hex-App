@@ -815,7 +815,7 @@ async fn test_home_model_pick_is_forwarded_to_session_new(cx: &mut TestAppContex
         state.identity_finished.load(Ordering::SeqCst) >= 1
     });
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "Home model catalog", |v| {
@@ -833,7 +833,7 @@ async fn test_home_model_pick_is_forwarded_to_session_new(cx: &mut TestAppContex
         assert_eq!(state.session_counter.load(Ordering::SeqCst), 0);
     });
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "Home draft picker reopen", |v| {
@@ -907,7 +907,7 @@ async fn test_model_catalog_fetch_and_confirmed_switch(cx: &mut TestAppContext) 
     submit_initial_prompt(&mut vc, &view, "start a conversation");
 
     // Open the picker through the real palette action; it must fetch the catalog.
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     snap(&vc, &view, |v| {
@@ -988,7 +988,7 @@ async fn test_model_catalog_fetch_and_confirmed_switch(cx: &mut TestAppContext) 
     // A failed switch must keep the previously confirmed identity.
     state.switch_error.store(true, Ordering::SeqCst);
     *state.switch_model.lock().unwrap() = Some("o3-mini".to_string());
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "picker reopen for failed switch", |v| {
@@ -1048,7 +1048,7 @@ async fn test_model_catalog_total_failure_is_honest(cx: &mut TestAppContext) {
     let (view, mut vc) = build_view(cx, &rt, &bridge);
     submit_initial_prompt(&mut vc, &view, "start a conversation");
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     snap(&vc, &view, |v| {
@@ -1150,7 +1150,7 @@ async fn test_model_catalog_stale_responses_and_navigation_are_rejected(cx: &mut
     let (view, mut vc) = build_view(cx, &rt, &bridge);
     submit_initial_prompt(&mut vc, &view, "start a conversation");
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "first catalog request started", |_| {
@@ -1164,7 +1164,7 @@ async fn test_model_catalog_stale_responses_and_navigation_are_rejected(cx: &mut
         false,
     )];
     vc.simulate_keystrokes("escape");
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "newer catalog ready", |v| {
@@ -1195,13 +1195,13 @@ async fn test_model_catalog_stale_responses_and_navigation_are_rejected(cx: &mut
     });
 
     vc.simulate_keystrokes("escape");
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "navigation catalog request started", |_| {
         state.catalog_started.load(Ordering::SeqCst) == 3
     });
-    vc.simulate_keystrokes("cmd-n");
+    vc.simulate_keystrokes("secondary-n");
     snap(&vc, &view, |v| {
         assert_eq!(v.shell.active_modal, ActiveModal::None);
         assert!(v.shell.active_session_id.is_none());
@@ -1256,7 +1256,7 @@ async fn test_stale_model_switch_cannot_overwrite_home_identity(cx: &mut TestApp
     let (view, mut vc) = build_view(cx, &rt, &bridge);
     submit_initial_prompt(&mut vc, &view, "start a conversation");
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("switch model");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "model picker", |v| {
@@ -1273,7 +1273,7 @@ async fn test_stale_model_switch_cannot_overwrite_home_identity(cx: &mut TestApp
         assert_eq!(v.shell.composer.model_pill.model_name, "claude-3-7-sonnet");
     });
 
-    vc.simulate_keystrokes("cmd-n");
+    vc.simulate_keystrokes("secondary-n");
     switch_gate.notify_one();
     pump_until(&mut vc, &view, "stale switch response", |_| {
         state.switch_finished.load(Ordering::SeqCst) == 1
@@ -1355,7 +1355,7 @@ async fn test_resume_durable_session_from_backend(cx: &mut TestAppContext) {
 
     // Switch to the never-hydrated session through the palette; it resumes from
     // durable backend history.
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("untitled");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "durable session resumed", |v| {
@@ -1450,14 +1450,14 @@ async fn test_latest_session_resume_wins_out_of_order(cx: &mut TestAppContext) {
     });
     assert_eq!(state.session_counter.load(Ordering::SeqCst), 0);
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("disk_a");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "first resume request started", |_| {
         state.load_started.load(Ordering::SeqCst) == 1
     });
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("disk_b");
     vc.simulate_keystrokes("enter");
     pump_until(&mut vc, &view, "newer session resumed", |v| {

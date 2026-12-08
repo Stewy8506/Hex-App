@@ -115,6 +115,10 @@ declare_actions!(
     ShowShortcuts,
     /// Reopen the most recently closed browser tab (Shift+Cmd+T).
     ReopenClosedTab,
+    /// Go back in session navigation history (Cmd+[).
+    NavigateBack,
+    /// Go forward in session navigation history (Cmd+]).
+    NavigateForward,
     /// Switch directly to tab 1–9 (Cmd+1..9).
     SelectTab1,
     SelectTab2,
@@ -274,6 +278,27 @@ pub fn display_keystroke(source: &str) -> String {
         .unwrap_or_else(|| source.to_string())
 }
 
+/// Display text for a user-customizable shortcut as currently bound, e.g.
+/// `⌘B` on macOS or `ctrl-b` elsewhere; `None` when unbound or unavailable.
+/// Use this for tooltips and hints so they follow the user's keybindings.
+pub fn hint(preferences: &DesktopPreferences, id: ShortcutId) -> Option<String> {
+    effective_keystroke(preferences, id).map(|source| display_keystroke(&source))
+}
+
+/// `label (shortcut)` when `id` is bound, otherwise just `label`.
+pub fn with_hint(label: &str, preferences: &DesktopPreferences, id: ShortcutId) -> String {
+    match hint(preferences, id) {
+        Some(keys) => format!("{label} ({keys})"),
+        None => label.to_string(),
+    }
+}
+
+/// `label (shortcut)` for one of the fixed (non-customizable) bindings,
+/// formatted for the current platform.
+pub fn with_fixed_hint(label: &str, source: &str) -> String {
+    format!("{label} ({})", display_keystroke(source))
+}
+
 /// Returns `true` when `source` represents only a bare modifier key (e.g., `shift`, `platform`).
 pub fn is_modifier_only(source: &str) -> bool {
     Keystroke::parse(source).is_ok_and(|keystroke| {
@@ -371,6 +396,8 @@ const FIXED_KEYBINDINGS: &[(&str, &str)] = &[
     ("secondary-8", "Switch to tab 8"),
     ("secondary-9", "Switch to last tab"),
     ("secondary-/", "Keyboard shortcuts"),
+    ("secondary-[", "Back"),
+    ("secondary-]", "Forward"),
 ];
 
 /// Returns the conflicting action label if `source` collides with fixed editing keys or another shortcut.
@@ -522,6 +549,8 @@ pub fn desktop_keybindings(preferences: &DesktopPreferences) -> Vec<KeyBinding> 
         KeyBinding::new("secondary-8", SelectTab8, None),
         KeyBinding::new("secondary-9", SelectTab9, None),
         KeyBinding::new("secondary-/", ShowShortcuts, None),
+        KeyBinding::new("secondary-[", NavigateBack, None),
+        KeyBinding::new("secondary-]", NavigateForward, None),
     ];
     #[cfg(target_os = "windows")]
     {
@@ -596,6 +625,9 @@ pub fn shortcut_catalog(preferences: &DesktopPreferences) -> Vec<ShortcutHelpRow
         ("Tabs & Windows", "Switch to tab 1–8 / last", "secondary-1"),
         ("Tabs & Windows", "Next tab", "ctrl-tab"),
         ("Tabs & Windows", "Previous tab", "ctrl-shift-tab"),
+        ("Tabs & Windows", "Back", "secondary-["),
+        ("Tabs & Windows", "Forward", "secondary-]"),
+        ("Workspace", "Toggle workbench panel", "secondary-shift-r"),
         ("Workspace", "Find in conversation", "secondary-f"),
         ("Workspace", "Quick ask", "secondary-shift-k"),
         ("Workspace", "Quote selection", "secondary-shift-q"),

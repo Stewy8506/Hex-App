@@ -58,6 +58,12 @@ pub enum PaletteAction {
     OpenProcesses,
     OpenSetting(String),
     ToggleSidebar,
+    ToggleRightSidebar,
+    ToggleWorkbench,
+    NewTab,
+    ReopenClosedTab,
+    FindInConversation,
+    ShowShortcuts,
     SelectSession(String),
     Custom(String),
 }
@@ -106,6 +112,41 @@ impl PaletteItem {
         self
     }
 
+    /// Match quality for ranking (lower is better): exact title, title
+    /// prefix, word prefix, title substring, setting key / subtitle, fuzzy.
+    pub fn match_rank(&self, query: &str) -> u8 {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return 0;
+        }
+        let title = self.title.to_lowercase();
+        let bare_title = title
+            .trim_start_matches("open ")
+            .trim_start_matches("toggle ")
+            .trim_end_matches("...");
+        if title == q || bare_title == q {
+            0
+        } else if title.starts_with(&q) || bare_title.starts_with(&q) {
+            1
+        } else if title
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.starts_with(&q))
+        {
+            2
+        } else if title.contains(&q) {
+            3
+        } else if matches!(&self.action, PaletteAction::OpenSetting(key) if key.to_lowercase().contains(&q))
+            || self
+                .subtitle
+                .as_ref()
+                .is_some_and(|sub| sub.to_lowercase().contains(&q))
+        {
+            4
+        } else {
+            5
+        }
+    }
+
     /// Fuzzy match helper: returns true if query matches title, subtitle, or category.
     pub fn matches(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
@@ -145,6 +186,31 @@ impl PaletteItem {
 
 fn desc_to_string(s: impl Into<String>) -> String {
     s.into()
+}
+
+/// Shortcut text for the current platform (`⌘N` on macOS, `ctrl-n` elsewhere).
+fn display_keystroke(source: &str) -> String {
+    crate::shortcuts::display_keystroke(source)
+}
+
+/// "project · 5m ago"-style context for a session row; falls back to the
+/// model name when the session has no project.
+fn session_subtitle(session: &SessionItem, now: chrono::DateTime<chrono::Utc>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(project) = session.project_name() {
+        parts.push(project.to_string());
+    } else if let Some(model) = session.model_name.as_deref().filter(|m| !m.is_empty()) {
+        parts.push(model.to_string());
+    }
+    let when = session.compact_relative_time(now);
+    if !when.is_empty() {
+        parts.push(when);
+    }
+    if parts.is_empty() {
+        "Session".to_string()
+    } else {
+        parts.join(" · ")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,20 +258,39 @@ impl CommandPaletteModal {
                 PaletteAction::NewChat,
             )
             .with_subtitle("Start a fresh agent conversation")
-            .with_shortcut("\u{2318}N"),
+            .with_shortcut(display_keystroke("secondary-n")),
             PaletteItem::new(
-                "act_clear",
-                "Clear History",
+                "act_new_tab",
+                "New Tab",
                 PaletteCategory::Actions,
-                "trash",
-                PaletteAction::ClearHistory,
+                "tabs",
+                PaletteAction::NewTab,
             )
-            .with_subtitle("Reset the active conversation stream"),
+            .with_subtitle("Open another conversation alongside this one")
+            .with_shortcut(display_keystroke("secondary-t")),
+            PaletteItem::new(
+                "act_reopen_tab",
+                "Reopen Closed Tab",
+                PaletteCategory::Actions,
+                "history",
+                PaletteAction::ReopenClosedTab,
+            )
+            .with_subtitle("Bring back the most recently closed tab")
+            .with_shortcut(display_keystroke("secondary-shift-t")),
+            PaletteItem::new(
+                "act_find",
+                "Find in Conversation",
+                PaletteCategory::Actions,
+                "search",
+                PaletteAction::FindInConversation,
+            )
+            .with_subtitle("Search the messages in this conversation")
+            .with_shortcut(display_keystroke("secondary-f")),
             PaletteItem::new(
                 "act_export",
                 "Export Transcript",
                 PaletteCategory::Actions,
-                "notebooks",
+                "file",
                 PaletteAction::ExportTranscript,
             )
             .with_subtitle("Save session dialogue to Markdown file"),
@@ -213,7 +298,7 @@ impl CommandPaletteModal {
                 "act_model",
                 "Switch Model",
                 PaletteCategory::Actions,
-                "search",
+                "sliders",
                 PaletteAction::SwitchModel,
             )
             .with_subtitle("Pick the active model from the live backend catalog"),
@@ -236,12 +321,18 @@ impl CommandPaletteModal {
                 "General chat without an active project workspace",
             ),
         ] {
+            let icon = match mode {
+                SessionMode::Plan => "workflow",
+                SessionMode::Agent => "bot",
+                SessionMode::Code => "wrench",
+                _ => "chat",
+            };
             items.push(
                 PaletteItem::new(
                     format!("act_mode_{}", mode.as_str()),
                     format!("{} Mode", mode.label()),
                     PaletteCategory::Actions,
-                    "settings",
+                    icon,
                     PaletteAction::SwitchMode(mode),
                 )
                 .with_subtitle(summary),
@@ -266,7 +357,7 @@ impl CommandPaletteModal {
                 PaletteAction::ReviewChanges,
             )
             .with_subtitle("Inspect the working tree and commit selected files")
-            .with_shortcut("\u{2318}\u{21e7}G"),
+            .with_shortcut(display_keystroke("secondary-shift-g")),
         );
         items.push(
             PaletteItem::new(
@@ -277,7 +368,7 @@ impl CommandPaletteModal {
                 PaletteAction::OpenCheckpoints,
             )
             .with_subtitle("Browse workspace snapshots and restore one")
-            .with_shortcut("\u{2318}\u{21e7}H"),
+            .with_shortcut(display_keystroke("secondary-shift-h")),
         );
         items.push(
             PaletteItem::new(
@@ -298,7 +389,7 @@ impl CommandPaletteModal {
                 PaletteAction::OpenQuickAsk,
             )
             .with_subtitle("Ask the agent without leaving the current view")
-            .with_shortcut("\u{2318}\u{21e7}K"),
+            .with_shortcut(display_keystroke("secondary-shift-k")),
         );
         items.push(
             PaletteItem::new(
@@ -309,7 +400,7 @@ impl CommandPaletteModal {
                 PaletteAction::OpenProcesses,
             )
             .with_subtitle("Inspect and stop runtime PTY sessions")
-            .with_shortcut("\u{2318}\u{21e7}J"),
+            .with_shortcut(display_keystroke("secondary-shift-j")),
         );
 
         // Navigation
@@ -328,7 +419,7 @@ impl CommandPaletteModal {
                 "nav_extensions",
                 "Open Extensions",
                 PaletteCategory::Navigation,
-                "settings",
+                "extensions",
                 PaletteAction::OpenExtensions,
             )
             .with_subtitle("Discover, install, approve, and manage extensions"),
@@ -342,7 +433,7 @@ impl CommandPaletteModal {
                 PaletteAction::OpenSettings,
             )
             .with_subtitle("Configure model providers, API keys, and gateways")
-            .with_shortcut("\u{2318},"),
+            .with_shortcut(display_keystroke("secondary-,")),
         );
         items.push(
             PaletteItem::new(
@@ -353,7 +444,40 @@ impl CommandPaletteModal {
                 PaletteAction::ToggleSidebar,
             )
             .with_subtitle("Show or hide the navigation sidebar")
-            .with_shortcut("\u{2318}B"),
+            .with_shortcut(display_keystroke("secondary-b")),
+        );
+        items.push(
+            PaletteItem::new(
+                "nav_right_sidebar",
+                "Toggle Context Sidebar",
+                PaletteCategory::Navigation,
+                "sidebar-right",
+                PaletteAction::ToggleRightSidebar,
+            )
+            .with_subtitle("Show or hide the session context panel")
+            .with_shortcut(display_keystroke("secondary-shift-b")),
+        );
+        items.push(
+            PaletteItem::new(
+                "nav_workbench",
+                "Toggle Workbench",
+                PaletteCategory::Navigation,
+                "panel-right",
+                PaletteAction::ToggleWorkbench,
+            )
+            .with_subtitle("Files, terminal and browser beside the chat")
+            .with_shortcut(display_keystroke("secondary-shift-r")),
+        );
+        items.push(
+            PaletteItem::new(
+                "nav_shortcuts",
+                "Keyboard Shortcuts",
+                PaletteCategory::Navigation,
+                "keyboard",
+                PaletteAction::ShowShortcuts,
+            )
+            .with_subtitle("Every key binding, including your custom ones")
+            .with_shortcut(display_keystroke("secondary-/")),
         );
         for descriptor in SETTING_DESCRIPTORS {
             items.push(
@@ -380,6 +504,7 @@ impl CommandPaletteModal {
 
     /// Populate recent sessions into the command palette.
     pub fn populate_sessions(&mut self, sessions: &[SessionItem]) {
+        let now = chrono::Utc::now();
         // Retain non-session items
         self.items
             .retain(|it| it.category != PaletteCategory::Sessions);
@@ -393,11 +518,24 @@ impl CommandPaletteModal {
                     "notebooks",
                     PaletteAction::SelectSession(session.id.clone()),
                 )
-                .with_subtitle(format!(
-                    "Session • {}",
-                    session.model_name.as_deref().unwrap_or("HEX Agent")
-                )),
+                .with_subtitle(session_subtitle(session, now)),
             );
+        }
+    }
+
+    /// Show the user's current bindings for the customizable shortcuts
+    /// (New Chat, Settings, sidebars) instead of the defaults.
+    pub fn apply_shortcut_hints(&mut self, preferences: &crate::preferences::DesktopPreferences) {
+        use crate::shortcuts::{hint, ShortcutId};
+        for item in &mut self.items {
+            let id = match item.action {
+                PaletteAction::NewChat => ShortcutId::NewChat,
+                PaletteAction::OpenSettings => ShortcutId::OpenSettings,
+                PaletteAction::ToggleSidebar => ShortcutId::ToggleSidebar,
+                PaletteAction::ToggleRightSidebar => ShortcutId::ToggleRightSidebar,
+                _ => continue,
+            };
+            item.shortcut = hint(preferences, id);
         }
     }
 
@@ -469,11 +607,49 @@ impl CommandPaletteModal {
     }
 
     /// Get list of items matching the current query.
+    ///
+    /// With a query, groups are ordered by their best match and items within
+    /// a group by match quality, so Enter picks the most likely command
+    /// ("set" → Open Settings, not the first item that merely contains it).
     pub fn filtered_items(&self) -> Vec<&PaletteItem> {
-        self.items
+        let mut matched: Vec<(usize, &PaletteItem)> = self
+            .items
             .iter()
             .filter(|it| it.matches(&self.query))
-            .collect()
+            .enumerate()
+            .collect();
+        if self.query.trim().is_empty() {
+            return matched.into_iter().map(|(_, item)| item).collect();
+        }
+        let mut best_by_category: Vec<(PaletteCategory, u8)> = Vec::new();
+        for (_, item) in &matched {
+            let score = item.match_rank(&self.query);
+            match best_by_category
+                .iter_mut()
+                .find(|(category, _)| *category == item.category)
+            {
+                Some((_, best)) => *best = (*best).min(score),
+                None => best_by_category.push((item.category, score)),
+            }
+        }
+        let group_rank = |category: PaletteCategory| {
+            best_by_category
+                .iter()
+                .position(|(c, _)| *c == category)
+                .map(|first_seen| {
+                    let best = best_by_category[first_seen].1;
+                    (best, first_seen)
+                })
+                .unwrap_or((u8::MAX, usize::MAX))
+        };
+        matched.sort_by_key(|(order, item)| {
+            (
+                group_rank(item.category),
+                item.match_rank(&self.query),
+                *order,
+            )
+        });
+        matched.into_iter().map(|(_, item)| item).collect()
     }
 
     /// Move selection highlight up.
@@ -877,6 +1053,46 @@ mod tests {
         // Enter on first action (New Chat)
         let action = palette.handle_key("enter");
         assert_eq!(action, Some(PaletteAction::NewChat));
+    }
+
+    #[test]
+    fn test_command_palette_ranks_best_match_first() {
+        let mut palette = CommandPaletteModal::new();
+        palette.set_query("set");
+        assert_eq!(
+            palette.filtered_items()[0].action,
+            PaletteAction::OpenSettings
+        );
+        palette.set_query("workbench");
+        assert_eq!(
+            palette.filtered_items()[0].action,
+            PaletteAction::ToggleWorkbench
+        );
+        palette.set_query("reopen");
+        assert_eq!(
+            palette.handle_key("enter"),
+            Some(PaletteAction::ReopenClosedTab)
+        );
+    }
+
+    #[test]
+    fn test_command_palette_shortcuts_follow_rebinds() {
+        let mut preferences = crate::preferences::DesktopPreferences::default();
+        preferences.keybindings.insert(
+            crate::shortcuts::ShortcutId::NewChat.id().to_string(),
+            "secondary-shift-m".to_string(),
+        );
+        let mut palette = CommandPaletteModal::new();
+        palette.apply_shortcut_hints(&preferences);
+        let new_chat = palette
+            .items
+            .iter()
+            .find(|item| item.action == PaletteAction::NewChat)
+            .expect("new chat item");
+        assert_eq!(
+            new_chat.shortcut.as_deref(),
+            Some(crate::shortcuts::display_keystroke("secondary-shift-m").as_str())
+        );
     }
 
     #[test]

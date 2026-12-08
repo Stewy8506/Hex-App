@@ -1829,7 +1829,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     // Home keeps the shared column at the minimum width (clamped by the
     // expanded left sidebar), leaves room for the window controls, and
     // provides a vertical scroll viewport.
-    vc.simulate_keystrokes("cmd-n");
+    vc.simulate_keystrokes("secondary-n");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("home_center_scroll").is_some());
     clear_glow_probe(vc);
@@ -1848,14 +1848,14 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     finish_motion(vc, &view);
 
     // 3. Cmd+C copies the assistant answer (composer focused, no selection).
-    vc.simulate_keystrokes("cmd-c");
+    vc.simulate_keystrokes("secondary-c");
     assert_eq!(
         vc.read_from_clipboard().unwrap().text().unwrap(),
         "Hello world"
     );
 
     // 4. Cmd+N opens a local Home draft without creating a backend session.
-    vc.simulate_keystrokes("cmd-n");
+    vc.simulate_keystrokes("secondary-n");
     snap(vc, &view, |v| {
         assert!(v.shell.feed.is_empty());
         assert_eq!(v.shell.active_session_id, None);
@@ -1885,7 +1885,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     );
 
     // 7. Cmd+K palette: typing routes to the query, Enter switches session.
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     assert!(snap(vc, &view, |v| matches!(
         v.shell.active_modal,
         ActiveModal::Palette(_)
@@ -1921,7 +1921,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     });
 
     // 8. Switch back by its persisted auto-title; the draft is restored.
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("slow task");
     vc.simulate_keystrokes("enter");
     pump_until(vc, &view, "palette switch back to second session", |v| {
@@ -1934,7 +1934,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
 
     // 8b. Escape dismisses the palette without touching the draft; up/down
     //     inside the palette never move the composer caret or edit text.
-    vc.simulate_keystrokes("cmd-k down up backspace escape");
+    vc.simulate_keystrokes("secondary-k down up backspace escape");
     snap(vc, &view, |v| {
         assert_eq!(v.shell.active_modal, ActiveModal::None);
         assert_eq!(v.composer_text(), "draft for later");
@@ -1942,7 +1942,7 @@ async fn test_chat_vertical_slice(cx: &mut TestAppContext) {
     assert!(focus_state(vc, &view) == (true, false));
 
     // 9. Select-all + backspace clears the draft through real editor actions.
-    vc.simulate_keystrokes("cmd-a backspace");
+    vc.simulate_keystrokes("secondary-a backspace");
     assert_eq!(snap(vc, &view, |v| v.composer_text().to_string()), "");
 
     // 10. Escape cancels the running turn; the runtime acknowledges and the feed
@@ -2289,7 +2289,7 @@ async fn team_task_queue_and_vault_actions_route_through_the_bridge(cx: &mut Tes
 #[gpui::test]
 async fn test_cmd_w_closes_window(cx: &mut TestAppContext) {
     let (_rt, _view, vc) = launch_connected_chat(cx);
-    vc.simulate_keystrokes("cmd-w");
+    vc.simulate_keystrokes("secondary-w");
     vc.run_until_parked();
     assert!(cx.windows().is_empty(), "Cmd+W left the window open");
 }
@@ -2298,9 +2298,9 @@ async fn test_cmd_w_closes_window(cx: &mut TestAppContext) {
 async fn test_cmd_w_closes_tab_and_cmd_shift_w_closes_window(cx: &mut TestAppContext) {
     let (_rt, _view, vc) = launch_connected_chat(cx);
     // Open a second tab with Cmd+T: Cmd+W should close only the active tab, not the window.
-    vc.simulate_keystrokes("cmd-t");
+    vc.simulate_keystrokes("secondary-t");
     vc.run_until_parked();
-    vc.simulate_keystrokes("cmd-w");
+    vc.simulate_keystrokes("secondary-w");
     vc.run_until_parked();
     vc.read(|app| {
         assert!(
@@ -2310,9 +2310,9 @@ async fn test_cmd_w_closes_tab_and_cmd_shift_w_closes_window(cx: &mut TestAppCon
     });
 
     // Open a second tab again, then Cmd+Shift+W must close the entire window.
-    vc.simulate_keystrokes("cmd-t");
+    vc.simulate_keystrokes("secondary-t");
     vc.run_until_parked();
-    vc.simulate_keystrokes("cmd-shift-w");
+    vc.simulate_keystrokes("secondary-shift-w");
     vc.run_until_parked();
     assert!(cx.windows().is_empty(), "Cmd+Shift+W left the window open");
 }
@@ -2915,7 +2915,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
 
     click_debug_element(vc, "settings_group_keybindings");
     click_debug_element(vc, "settings_row_11");
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("capturing an existing shortcut must not run its action");
@@ -2924,7 +2924,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert_eq!(modal.desktop_dirty_count(), 0);
     });
     click_debug_element(vc, "settings_row_11");
-    vc.simulate_keystrokes("cmd-alt-p");
+    vc.simulate_keystrokes("secondary-alt-p");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("capturing a shortcut must not open the command palette");
@@ -2934,7 +2934,7 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert!(matches!(
             &modal.fields[11],
             SettingField::Keybind { value: Some(value), .. }
-                if value == &hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
+                if value == &hex_desktop::shortcuts::canonical_keystroke("secondary-alt-p").unwrap()
         ));
     });
     snap(vc, &view, |view| {
@@ -2945,17 +2945,17 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         assert!(modal.error.is_none());
         assert_eq!(
             modal.desktop_preferences.keybindings[ShortcutId::CommandPalette.id()],
-            hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
+            hex_desktop::shortcuts::canonical_keystroke("secondary-alt-p").unwrap()
         );
     });
 
     vc.simulate_keystrokes("escape");
-    vc.simulate_keystrokes("cmd-alt-p");
+    vc.simulate_keystrokes("secondary-alt-p");
     snap(vc, &view, |view| {
         assert!(matches!(view.shell.active_modal, ActiveModal::Palette(_)));
     });
     vc.simulate_keystrokes("escape");
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     snap(vc, &view, |view| {
         assert!(!view.shell.active_modal.is_open());
     });
@@ -3173,7 +3173,7 @@ fn test_connected_tool_policy_loads_and_saves_with_the_shared_revision(cx: &mut 
     assert_eq!(state.config_sets.lock().unwrap().len(), 0);
     drop(requests);
 
-    vc.simulate_keystrokes("cmd-z");
+    vc.simulate_keystrokes("secondary-z");
     assert_eq!(state.tool_policy_sets.lock().unwrap().len(), 1);
 }
 
@@ -3324,7 +3324,7 @@ fn test_connected_provider_credentials_save_and_confirm_removal(cx: &mut TestApp
             hex_protocol::models::ProviderCredentialSource::CredentialsFile
         );
     });
-    vc.simulate_keystrokes("cmd-z");
+    vc.simulate_keystrokes("secondary-z");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("credential drafts must not enter modal undo history");
@@ -3521,7 +3521,7 @@ fn test_provider_endpoint_save_and_model_setting_link(cx: &mut TestAppContext) {
         );
         assert_eq!(modal.dirty_count(), 0);
     });
-    vc.simulate_keystrokes("cmd-a");
+    vc.simulate_keystrokes("secondary-a");
     vc.simulate_input("https://anthropic-proxy.invalid/v1");
     vc.simulate_keystrokes("enter");
     pump_until(vc, &view, "provider endpoint save", |view| {
@@ -3613,7 +3613,7 @@ fn test_provider_endpoint_failure_preserves_the_draft_for_retry(cx: &mut TestApp
     click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_group_providers");
     click_debug_element(vc, "settings_provider_endpoint_openai");
-    vc.simulate_keystrokes("cmd-a");
+    vc.simulate_keystrokes("secondary-a");
     vc.simulate_input("https://retry-proxy.invalid/v1");
     vc.simulate_keystrokes("enter");
     pump_until(vc, &view, "provider endpoint failure", |view| {
@@ -4468,15 +4468,15 @@ fn test_modal_clipboard_actions_are_isolated_from_composer(cx: &mut TestAppConte
     vc.simulate_keystrokes("enter");
     finish_motion(vc, &view);
 
-    vc.simulate_keystrokes("cmd-a");
-    vc.simulate_keystrokes("cmd-c");
+    vc.simulate_keystrokes("secondary-a");
+    vc.simulate_keystrokes("secondary-c");
     assert_eq!(
         vc.read_from_clipboard().unwrap().text().unwrap(),
         "Unicode 👩\u{200d}💻 title"
     );
 
     vc.write_to_clipboard(ClipboardItem::new_string("差し替え👩\u{200d}💻".into()));
-    vc.simulate_keystrokes("cmd-v");
+    vc.simulate_keystrokes("secondary-v");
     snap(vc, &view, |view| {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
             panic!("rename should remain open while pasting");
@@ -4498,8 +4498,8 @@ fn test_modal_clipboard_actions_are_isolated_from_composer(cx: &mut TestAppConte
         assert_eq!(modal.draft, "差し替え👩\u{200d}💻");
     });
 
-    vc.simulate_keystrokes("cmd-a");
-    vc.simulate_keystrokes("cmd-x");
+    vc.simulate_keystrokes("secondary-a");
+    vc.simulate_keystrokes("secondary-x");
     snap(vc, &view, |view| {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
             panic!("rename should remain open while cutting");
@@ -4512,7 +4512,7 @@ fn test_modal_clipboard_actions_are_isolated_from_composer(cx: &mut TestAppConte
     );
 
     vc.write_to_clipboard(ClipboardItem::new_string("復元".into()));
-    vc.simulate_keystrokes("cmd-v");
+    vc.simulate_keystrokes("secondary-v");
     snap(vc, &view, |view| {
         let ActiveModal::SessionAction(modal) = &view.shell.active_modal else {
             panic!("rename should remain open after paste");
@@ -4870,18 +4870,18 @@ async fn test_undo_redo_actions_restore_composer_and_modal_text(cx: &mut TestApp
         snap(vc, &view, |view| view.composer_text().to_string()),
         "draf"
     );
-    vc.simulate_keystrokes("cmd-z");
+    vc.simulate_keystrokes("secondary-z");
     assert_eq!(
         snap(vc, &view, |view| view.composer_text().to_string()),
         "draft"
     );
-    vc.simulate_keystrokes("cmd-shift-z");
+    vc.simulate_keystrokes("secondary-shift-z");
     assert_eq!(
         snap(vc, &view, |view| view.composer_text().to_string()),
         "draf"
     );
 
-    vc.simulate_keystrokes("cmd-k");
+    vc.simulate_keystrokes("secondary-k");
     vc.simulate_input("settings");
     vc.dispatch_action(Undo);
     snap(vc, &view, |view| {
@@ -6335,7 +6335,7 @@ async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppCo
     });
     finish_motion(vc, &view);
 
-    vc.simulate_keystrokes("cmd-shift-r");
+    vc.simulate_keystrokes("secondary-shift-r");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("workbench_tab_files").is_some());
     assert!(vc.debug_bounds("workbench_tab_terminal").is_none());
