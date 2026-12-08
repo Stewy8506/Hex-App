@@ -418,7 +418,7 @@ pub(crate) const SETTING_DESCRIPTORS: [SettingDescriptor; 75] = [
         label: "Theme",
         description: "Base color palette applied to this desktop app (overridden while Follow agent palette is active).",
         kind: SettingKind::Choice {
-            fallback: &["hermes", "midnight", "mono"],
+            fallback: &["hermes", "midnight", "mono", "forest", "ember", "rose", "ocean", "dusk"],
         },
     },
     SettingDescriptor {

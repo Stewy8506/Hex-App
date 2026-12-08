@@ -969,6 +969,9 @@ pub struct SettingsModal {
     selection_anchor: usize,
     edit_snapshot: Option<(String, usize, usize)>,
     pub busy: bool,
+    /// Fingerprint of the pending changes the last automatic save tried, so a
+    /// failed save is not retried on every click; cleared by Retry.
+    autosave_attempted: Option<String>,
     pub error: Option<String>,
     pub status: Option<String>,
     pub load_failed: bool,
@@ -1063,6 +1066,7 @@ impl Default for SettingsModal {
             storage_breakdown: None,
             clean_report: None,
             gc_confirm_armed: false,
+            autosave_attempted: None,
             clean_confirm_armed: false,
             provider_drafts: HashMap::new(),
             tool_policy_drafts: HashMap::new(),
@@ -2643,7 +2647,8 @@ impl SettingsModal {
             .copied()
             .unwrap_or(self.fields.len());
         self.error = None;
-        self.status = Some("Discarded unsaved changes.".to_string());
+        self.autosave_attempted = None;
+        self.status = Some("Reverted unsaved changes.".to_string());
     }
 
     pub fn selected_action(&self) -> Option<&'static str> {
@@ -2724,7 +2729,7 @@ impl SettingsModal {
         true
     }
 
-    fn commit_edit(&mut self) {
+    pub fn commit_edit(&mut self) {
         self.editing = false;
         self.capturing_keybind = None;
         self.edit_snapshot = None;
@@ -3089,6 +3094,42 @@ impl SettingsModal {
         Some(selected_text(&value, cursor, anchor))
     }
 
+    /// Stable description of every pending change, used to tell whether the
+    /// user has changed anything since the last automatic save attempt.
+    fn pending_fingerprint(&self) -> String {
+        self.fields
+            .iter()
+            .filter(|field| self.is_dirty(field))
+            .map(|field| format!("{}={}", field.key(), field.display()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// True when a committed change is waiting and settings should save it
+    /// now. Changes apply as soon as they are made; there is no Save step.
+    /// Text being typed, an open search or a shortcut capture wait until they
+    /// are committed, and a change set whose save already failed waits for
+    /// another edit or an explicit Retry.
+    pub fn wants_autosave(&self) -> bool {
+        !self.busy
+            && !self.editing
+            && !self.searching
+            && self.capturing_keybind.is_none()
+            && self.dirty_count() > 0
+            && self.validation_error().is_none()
+            && self.autosave_attempted.as_deref() != Some(self.pending_fingerprint().as_str())
+    }
+
+    /// Records the change set an automatic save is about to send.
+    pub fn mark_autosave_attempt(&mut self) {
+        self.autosave_attempted = Some(self.pending_fingerprint());
+    }
+
+    /// Lets the current change set be saved again (the Retry button).
+    pub fn clear_autosave_attempt(&mut self) {
+        self.autosave_attempted = None;
+    }
+
     fn is_dirty(&self, field: &SettingField) -> bool {
         !matches!(
             field,
@@ -3195,11 +3236,9 @@ impl SettingsModal {
         for field in &self.fields {
             match field {
                 SettingField::Choice { key, value, .. } => match (*key, value.as_deref()) {
-                    ("desktop.theme", Some("hermes")) => preferences.theme = ThemePreset::Hermes,
-                    ("desktop.theme", Some("midnight")) => {
-                        preferences.theme = ThemePreset::Midnight
+                    ("desktop.theme", Some(id)) if ThemePreset::from_id(id).is_some() => {
+                        preferences.theme = ThemePreset::from_id(id).unwrap_or_default()
                     }
-                    ("desktop.theme", Some("mono")) => preferences.theme = ThemePreset::Mono,
                     ("desktop.follow_agent_palette", Some("enabled")) => {
                         preferences.follow_agent_palette = true
                     }
@@ -4092,25 +4131,33 @@ impl SettingsModal {
             }
         }
 
+        // Settings apply as soon as they change; the footer only reports
+        // progress, and offers Retry / Revert when a save did not go through.
         let dirty = self.dirty_count();
         let validation_error = self.validation_error();
-        let save_ready = dirty > 0 && validation_error.is_none();
+        let stuck = dirty > 0
+            && !self.busy
+            && !self.editing
+            && self.capturing_keybind.is_none()
+            && (self.error.is_some() || validation_error.is_some());
         let footer_note = if let Some(err) = &validation_error {
             (err.clone(), theme.rose_fg())
         } else if let Some(err) = &self.error {
             (err.clone(), theme.rose_fg())
-        } else if let Some(status) = &self.status {
-            (status.clone(), theme.accent_blue)
-        } else if dirty > 0 {
+        } else if self.busy {
+            ("Saving…".to_string(), theme.mockup_text_muted)
+        } else if self.editing && dirty > 0 {
             (
-                format!(
-                    "{dirty} unsaved change{}",
-                    if dirty == 1 { "" } else { "s" }
-                ),
+                "Press Enter to apply, Esc to cancel".to_string(),
                 theme.mockup_text_muted,
             )
+        } else if let Some(status) = &self.status {
+            (status.clone(), theme.mockup_text_dim)
         } else {
-            ("All changes saved".to_string(), theme.mockup_text_dim)
+            (
+                "Changes save automatically".to_string(),
+                theme.mockup_text_dim,
+            )
         };
 
         let mut actions = div()
@@ -4118,7 +4165,7 @@ impl SettingsModal {
             .items_center()
             .gap(theme.space(8.0))
             .flex_shrink_0();
-        if dirty > 0 && !self.busy {
+        if stuck {
             let discard_handler = settings_click_handler(&on_action, SettingsInteraction::Discard);
             actions = actions.child(modal_press(
                 div()
@@ -4142,56 +4189,41 @@ impl SettingsModal {
                     })
                     .cursor_pointer()
                     .on_click(move |event, window, cx| discard_handler(event, window, cx))
-                    .child("Discard"),
+                    .child("Revert"),
                 "settings_discard_press",
                 motion,
             ));
+            if validation_error.is_none() {
+                actions = actions.child(modal_press(
+                    div()
+                        .id("settings_save_row")
+                        .debug_selector(|| "settings_save_row".into())
+                        .h(px(30.0))
+                        .px(theme.space(14.0))
+                        .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(theme.accent_blue)
+                        .border_1()
+                        .border_color(theme.accent_blue)
+                        .text_color(theme.accent_contrast_fg())
+                        .cursor_pointer()
+                        .on_click(move |event, window, cx| {
+                            on_action(SettingsInteraction::Save, event, window, cx)
+                        })
+                        .child("Retry"),
+                    "settings_save_press",
+                    motion,
+                ));
+            }
         }
-        actions = actions.child(modal_press(
-            div()
-                .id("settings_save_row")
-                .debug_selector(|| "settings_save_row".into())
-                .h(px(30.0))
-                .px(theme.space(14.0))
-                .rounded(px(crate::theme::RadiusTokens::CONTROL))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .bg(if save_ready {
-                    theme.accent_blue
-                } else {
-                    theme.mockup_pill
-                })
-                .border_1()
-                .border_color(if save_ready {
-                    theme.accent_blue
-                } else {
-                    theme.mockup_border_strong
-                })
-                .text_color(if save_ready {
-                    theme.accent_contrast_fg()
-                } else {
-                    theme.mockup_text_dim
-                })
-                .cursor_pointer()
-                .on_click(move |event, window, cx| {
-                    on_action(SettingsInteraction::Save, event, window, cx)
-                })
-                .child(if validation_error.is_some() {
-                    "Fix errors".to_string()
-                } else if dirty > 0 {
-                    format!("Save ({dirty})")
-                } else {
-                    "Saved".to_string()
-                }),
-            "settings_save_press",
-            motion,
-        ));
 
         content = content.child(
             div()
+                .debug_selector(|| "settings_footer".into())
                 .w_full()
                 .pt(theme.space(12.0))
                 .border_t_1()
@@ -4277,7 +4309,7 @@ fn render_theme_cards(
     on_action: &SettingsHandler,
 ) -> Div {
     use crate::theme::{InterfaceDensity, ThemePreset};
-    let mut row = div().flex().flex_row().gap(theme.space(8.0));
+    let mut row = div().flex().flex_row().flex_wrap().gap(theme.space(8.0));
     for preset in ThemePreset::ALL {
         let palette = HermesTheme::configured(preset, InterfaceDensity::Comfortable);
         let selected = current == Some(preset.id());
@@ -5452,6 +5484,7 @@ fn render_setting_row(
     }
 
     let destructive = is_destructive_action(field.key());
+    let stacked = field.key() == "desktop.theme";
     let mut row = div()
         .id(SharedString::from(format!("settings_row_{index}")))
         .debug_selector(move || row_selector.clone())
@@ -5463,10 +5496,17 @@ fn render_setting_row(
         .border_b_1()
         .border_color(theme.mockup_border)
         .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(theme.space(16.0))
+        // The theme picker is a wrapping grid of cards: it gets its own
+        // full-width line under the label instead of a fixed side column.
+        .when(stacked, |this| {
+            this.flex_col().items_start().gap(theme.space(10.0))
+        })
+        .when(!stacked, |this| {
+            this.flex_row()
+                .items_center()
+                .justify_between()
+                .gap(theme.space(16.0))
+        })
         .when(selected, |this| this.bg(theme.mockup_row_hover))
         .when(!selected && !busy, |this| {
             this.hover(|this| this.bg(theme.mockup_row_hover))
@@ -5487,7 +5527,8 @@ fn render_setting_row(
         .child(
             div()
                 .debug_selector(move || format!("settings_row_label_{index}"))
-                .flex_1()
+                .when(stacked, |this| this.w_full())
+                .when(!stacked, |this| this.flex_1())
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -5504,7 +5545,11 @@ fn render_setting_row(
                         }),
                 ),
         )
-        .child(div().flex_shrink_0().flex().items_center().child(control));
+        .child(if stacked {
+            div().w_full().child(control)
+        } else {
+            div().flex_shrink_0().flex().items_center().child(control)
+        });
 
     if selected {
         row = modal_press(row, "settings_selected_press", motion);

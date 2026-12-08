@@ -2764,11 +2764,20 @@ fn test_modal_pointer_actions_activate_controls(cx: &mut TestAppContext) {
         assert!(modal.editing);
         assert_eq!(modal.selected, 0);
     });
+    // Committing the edit saves it straight away; offline, that save fails and
+    // the footer offers Retry.
+    vc.simulate_keystrokes("enter");
+    pump_until(
+        vc,
+        &view,
+        "automatic settings save",
+        |view| matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if modal.error.as_deref().is_some_and(|error| error.starts_with("Save failed"))),
+    );
     click_debug_element(vc, "settings_save_row");
     pump_until(
         vc,
         &view,
-        "pointer settings save",
+        "settings retry",
         |view| matches!(&view.shell.active_modal, ActiveModal::Settings(modal) if modal.error.as_deref().is_some_and(|error| error.starts_with("Save failed"))),
     );
 }
@@ -2858,11 +2867,16 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open");
         };
-        assert_eq!(modal.desktop_dirty_count(), 1);
+        // Applied immediately, with no Save step.
+        assert_eq!(modal.desktop_dirty_count(), 0);
+        assert_eq!(modal.desktop_preferences.theme, ThemePreset::Midnight);
     });
+    assert!(
+        vc.debug_bounds("settings_save_row").is_none(),
+        "a clean change set shows no Save/Retry button"
+    );
 
     click_debug_element(vc, "settings_row_1");
-    click_debug_element(vc, "settings_save_row");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open after a local save");
@@ -2885,7 +2899,6 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
     click_debug_element(vc, "settings_section_motion_display");
     click_debug_element(vc, "settings_row_5");
     click_debug_element(vc, "settings_row_6");
-    click_debug_element(vc, "settings_save_row");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open after a local save");
@@ -2916,7 +2929,6 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
             panic!("capturing a shortcut must not open the command palette");
         };
         assert!(modal.capturing_keybind().is_none());
-        assert_eq!(modal.desktop_dirty_count(), 1);
         assert!(modal.validation_error().is_none());
         assert!(matches!(
             &modal.fields[10],
@@ -2924,7 +2936,6 @@ fn test_offline_local_settings_save_locally(cx: &mut TestAppContext) {
                 if value == &hex_desktop::shortcuts::canonical_keystroke("cmd-alt-p").unwrap()
         ));
     });
-    click_debug_element(vc, "settings_save_row");
     snap(vc, &view, |view| {
         let ActiveModal::Settings(modal) = &view.shell.active_modal else {
             panic!("settings should remain open after saving a shortcut");
@@ -2969,24 +2980,13 @@ fn test_settings_actions_open_existing_flows_and_preserve_dirty_edits(cx: &mut T
     click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_theme_card_midnight");
     click_debug_element(vc, "settings_group_models");
+    // The theme change saved as soon as it was picked, so nothing blocks
+    // opening another settings view.
     click_debug_element(vc, "settings_action_models");
-    snap(vc, &view, |view| {
-        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
-            panic!("dirty settings must not be discarded by an action");
-        };
-        assert_eq!(modal.dirty_count(), 1);
-        assert_eq!(
-            modal.error.as_deref(),
-            Some("Save your changes before opening another settings view.")
-        );
-    });
-
-    vc.simulate_keystrokes("escape");
-    finish_motion(vc, &view);
-    click_debug_element(vc, "sidebar_account_footer_settings");
-    finish_motion(vc, &view);
-    click_debug_element(vc, "settings_group_models");
-    click_debug_element(vc, "settings_action_models");
+    assert_eq!(
+        vc.read(|app| app.global::<HermesTheme>().preset),
+        ThemePreset::Midnight
+    );
     snap(vc, &view, |view| {
         assert!(matches!(
             view.shell.active_modal,
@@ -3724,17 +3724,8 @@ fn test_connected_settings_save_sends_loaded_revision(cx: &mut TestAppContext) {
     });
 
     click_debug_element(vc, "settings_group_models");
+    // Picking a value saves it immediately; there is no Save click.
     click_debug_element(vc, "settings_row_3");
-    snap(vc, &view, |view| {
-        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
-            panic!("settings should remain open");
-        };
-        assert_eq!(
-            modal.dirty_updates(),
-            json!({"model": {"reasoningEffort": "high"}})
-        );
-    });
-    click_debug_element(vc, "settings_save_row");
     pump_until(vc, &view, "revision-aware settings save", |view| {
         matches!(&view.shell.active_modal, ActiveModal::Settings(modal)
             if modal.revision.as_deref() == Some("sha256:mock-v2") && !modal.busy)
@@ -3769,10 +3760,9 @@ fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut Te
 
     click_debug_element(vc, "settings_group_general");
     click_debug_element(vc, "settings_theme_card_midnight");
+    *state.config_revision.lock().unwrap() = "sha256:external".to_string();
     click_debug_element(vc, "settings_group_models");
     click_debug_element(vc, "settings_row_3");
-    *state.config_revision.lock().unwrap() = "sha256:external".to_string();
-    click_debug_element(vc, "settings_save_row");
     pump_until(vc, &view, "settings revision conflict", |view| {
         matches!(&view.shell.active_modal, ActiveModal::Settings(modal)
             if modal.error.as_deref().is_some_and(|error| error.contains("changed elsewhere")))
@@ -3789,12 +3779,10 @@ fn test_settings_revision_conflict_preserves_local_and_runtime_edits(cx: &mut Te
             modal.dirty_updates(),
             json!({"model": {"reasoningEffort": "high"}})
         );
-        assert!(modal
-            .error
-            .as_deref()
-            .unwrap()
-            .starts_with("Desktop preferences saved."));
     });
+    // A failed save is not retried on every click; the footer offers Retry.
+    click_debug_element(vc, "settings_group_models");
+    assert_eq!(state.config_sets.lock().unwrap().len(), 1);
     let requests = state.config_sets.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["expectedRevision"], "sha256:mock-v1");
@@ -4703,10 +4691,8 @@ async fn test_supported_window_sizes_keep_home_and_chat_controls_reachable(
             card.size.width
         );
         assert_px_close(card.left(), px(effective_sidebar_w));
-        assert_px_close(
-            card.top(),
-            px(card_inset + hex_desktop::ui::shell::HEADER_HEIGHT),
-        );
+        // The card sits flush under the titlebar whether or not tabs merge into it.
+        assert_px_close(card.top(), px(hex_desktop::ui::shell::HEADER_HEIGHT));
         let nav_controls = [
             vc.debug_bounds("sidebar_toggle").unwrap(),
             vc.debug_bounds("nav_back").unwrap(),
@@ -5408,7 +5394,8 @@ async fn test_tall_modal_stays_inside_viewport_and_scrolls(cx: &mut TestAppConte
     assert!(page.bottom() <= px(360.0));
     assert!(list.bottom() <= page.bottom());
     assert!(list.size.height < px(24.0 * 52.0));
-    assert!(vc.debug_bounds("settings_save_row").is_some());
+    let footer = vc.debug_bounds("settings_footer").unwrap();
+    assert!(footer.bottom() <= page.bottom());
 }
 
 #[gpui::test]
@@ -6553,8 +6540,8 @@ fn test_sidebar_gear_opens_settings_and_footer_opens_account(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn test_settings_model_dropdown_discard_and_close_button(cx: &mut TestAppContext) {
-    let (_rt, view, vc, _state) = launch_connected_chat_with_state(cx);
+fn test_settings_model_dropdown_autosave_and_close_button(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
 
     click_debug_element(vc, "sidebar_account_footer_settings");
     finish_motion(vc, &view);
@@ -6594,25 +6581,20 @@ fn test_settings_model_dropdown_discard_and_close_button(cx: &mut TestAppContext
         "cloudModelId dropdown menu should expand"
     );
     click_debug_element(vc, "settings_dropdown_opt_model.cloudModelId_0");
-    snap(vc, &view, |view| {
-        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
-            panic!("settings should remain open");
-        };
-        assert_eq!(modal.dirty_count(), 1);
+    // Choosing an option saves it straight away.
+    pump_until(vc, &view, "dropdown autosave", |view| {
+        matches!(&view.shell.active_modal, ActiveModal::Settings(modal)
+            if !modal.busy && modal.dirty_count() == 0 && modal.error.is_none())
+    });
+    {
+        let requests = state.config_sets.lock().unwrap();
+        assert_eq!(requests.len(), 1);
         assert_eq!(
-            modal.dirty_updates(),
+            requests[0]["updates"],
             json!({"model": {"cloudModelId": "claude-sonnet-4-6"}})
         );
-    });
-
-    click_debug_element(vc, "settings_discard_button");
-    snap(vc, &view, |view| {
-        let ActiveModal::Settings(modal) = &view.shell.active_modal else {
-            panic!("settings should remain open after discard");
-        };
-        assert_eq!(modal.dirty_count(), 0);
-        assert_eq!(modal.dirty_updates(), json!({}));
-    });
+    }
+    assert!(vc.debug_bounds("settings_discard_button").is_none());
 
     click_debug_element(vc, "settings_close_button");
     finish_motion(vc, &view);

@@ -23,16 +23,39 @@ pub enum ThemePreset {
     Hermes,
     Midnight,
     Mono,
+    Forest,
+    Ember,
+    Rose,
+    Ocean,
+    Dusk,
 }
 
 impl ThemePreset {
-    pub const ALL: [Self; 3] = [Self::Hermes, Self::Midnight, Self::Mono];
+    pub const ALL: [Self; 8] = [
+        Self::Hermes,
+        Self::Midnight,
+        Self::Mono,
+        Self::Forest,
+        Self::Ember,
+        Self::Rose,
+        Self::Ocean,
+        Self::Dusk,
+    ];
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.id() == id)
+    }
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Hermes => "hermes",
             Self::Midnight => "midnight",
             Self::Mono => "mono",
+            Self::Forest => "forest",
+            Self::Ember => "ember",
+            Self::Rose => "rose",
+            Self::Ocean => "ocean",
+            Self::Dusk => "dusk",
         }
     }
 
@@ -41,6 +64,11 @@ impl ThemePreset {
             Self::Hermes => "Hermes",
             Self::Midnight => "Midnight",
             Self::Mono => "Mono",
+            Self::Forest => "Forest",
+            Self::Ember => "Ember",
+            Self::Rose => "Rosé",
+            Self::Ocean => "Ocean",
+            Self::Dusk => "Dusk",
         }
     }
 
@@ -49,6 +77,11 @@ impl ThemePreset {
             Self::Hermes => "The canonical graphite palette with electric-blue accents.",
             Self::Midnight => "Cool blue-violet surfaces for low-light work.",
             Self::Mono => "A restrained grayscale palette with stronger contrast.",
+            Self::Forest => "Deep green-tinted surfaces with a soft sage accent.",
+            Self::Ember => "Warm brown-black surfaces with an amber accent.",
+            Self::Rose => "Plum-tinted surfaces with a rosé pink accent.",
+            Self::Ocean => "Blue-green surfaces with a calm teal accent.",
+            Self::Dusk => "Violet-tinted surfaces with a lavender accent.",
         }
     }
 
@@ -113,7 +146,197 @@ impl ThemePreset {
                 theme.mockup_accent_chip_bg = rgba(0xd4d4d424);
                 theme.focus_ring = rgba(0xe5e5e58c);
             }
+            Self::Forest => PresetPalette {
+                accent: 0x7fc99a,
+                canvas: 0x111612,
+                body: 0x090c0a,
+                sidebar: 0x0e130f,
+                surface: 0x151b17,
+                surface_raised: 0x1b231d,
+                hover: 0x1d261f,
+                chip: 0x19211b,
+                border: 0x26322a,
+                border_strong: 0x334237,
+                text: 0xe3ece5,
+                text_bright: 0xf5f9f6,
+                text_muted: 0xa0b3a5,
+                text_dim: 0x7d8f82,
+                row_hover: 0x172019,
+                pill: 0x1b241e,
+                pill_hover: 0x273329,
+                dock: 0x121914,
+                seg_active: 0x213026,
+                track: 0x2a3a2f,
+                session_inactive: 0xc2d2c6,
+                text_base: 0xd9e4dc,
+                inline_code_bg: 0x1f2a22,
+            }
+            .apply(theme),
+            Self::Ember => PresetPalette {
+                accent: 0xf0a35e,
+                canvas: 0x17130f,
+                body: 0x0d0a08,
+                sidebar: 0x14100d,
+                surface: 0x1b1612,
+                surface_raised: 0x231c17,
+                hover: 0x261e18,
+                chip: 0x211a15,
+                border: 0x352a21,
+                border_strong: 0x46372b,
+                text: 0xefe6dd,
+                text_bright: 0xfbf7f2,
+                text_muted: 0xbcaa98,
+                text_dim: 0x968676,
+                row_hover: 0x1f1914,
+                pill: 0x241d17,
+                pill_hover: 0x322820,
+                dock: 0x19140f,
+                seg_active: 0x2e241c,
+                track: 0x3a2e24,
+                session_inactive: 0xd9cbbd,
+                text_base: 0xe6dbcf,
+                inline_code_bg: 0x2a211a,
+            }
+            .apply(theme),
+            Self::Rose => PresetPalette {
+                accent: 0xf28fad,
+                canvas: 0x171215,
+                body: 0x0d090b,
+                sidebar: 0x140f12,
+                surface: 0x1b1519,
+                surface_raised: 0x231b20,
+                hover: 0x261d23,
+                chip: 0x21191e,
+                border: 0x35262f,
+                border_strong: 0x46323e,
+                text: 0xf0e4ea,
+                text_bright: 0xfcf6f9,
+                text_muted: 0xbda4b1,
+                text_dim: 0x97808c,
+                row_hover: 0x1f171b,
+                pill: 0x241b20,
+                pill_hover: 0x33252d,
+                dock: 0x191317,
+                seg_active: 0x2f2129,
+                track: 0x3b2b34,
+                session_inactive: 0xdac7d0,
+                text_base: 0xe7d9e0,
+                inline_code_bg: 0x2a1f25,
+            }
+            .apply(theme),
+            Self::Ocean => PresetPalette {
+                accent: 0x5ec8d6,
+                canvas: 0x0f1517,
+                body: 0x080c0d,
+                sidebar: 0x0c1214,
+                surface: 0x131b1e,
+                surface_raised: 0x192328,
+                hover: 0x1b262a,
+                chip: 0x172024,
+                border: 0x243338,
+                border_strong: 0x304349,
+                text: 0xe1edf0,
+                text_bright: 0xf4fafb,
+                text_muted: 0x9cb4ba,
+                text_dim: 0x7a9096,
+                row_hover: 0x152024,
+                pill: 0x19242a,
+                pill_hover: 0x243439,
+                dock: 0x11191c,
+                seg_active: 0x1f2f35,
+                track: 0x283a40,
+                session_inactive: 0xc0d4d9,
+                text_base: 0xd7e5e9,
+                inline_code_bg: 0x1c292e,
+            }
+            .apply(theme),
+            Self::Dusk => PresetPalette {
+                accent: 0xb49cff,
+                canvas: 0x13111a,
+                body: 0x0a0910,
+                sidebar: 0x100e17,
+                surface: 0x18151f,
+                surface_raised: 0x1f1b29,
+                hover: 0x221e2c,
+                chip: 0x1d1926,
+                border: 0x2e283c,
+                border_strong: 0x3c344e,
+                text: 0xe9e5f3,
+                text_bright: 0xf8f6fc,
+                text_muted: 0xaba3c2,
+                text_dim: 0x8c86a0,
+                row_hover: 0x1b1824,
+                pill: 0x201c2a,
+                pill_hover: 0x2d273a,
+                dock: 0x16131d,
+                seg_active: 0x2a2338,
+                track: 0x352e46,
+                session_inactive: 0xd0c9e0,
+                text_base: 0xdfd9ec,
+                inline_code_bg: 0x252030,
+            }
+            .apply(theme),
         }
+    }
+}
+
+/// Surface, text and accent colours for one dark preset. The accent's
+/// translucent border, chip and focus-ring tints derive from `accent`.
+struct PresetPalette {
+    accent: u32,
+    canvas: u32,
+    body: u32,
+    sidebar: u32,
+    surface: u32,
+    surface_raised: u32,
+    hover: u32,
+    chip: u32,
+    border: u32,
+    border_strong: u32,
+    text: u32,
+    text_bright: u32,
+    text_muted: u32,
+    text_dim: u32,
+    row_hover: u32,
+    pill: u32,
+    pill_hover: u32,
+    dock: u32,
+    seg_active: u32,
+    track: u32,
+    session_inactive: u32,
+    text_base: u32,
+    inline_code_bg: u32,
+}
+
+impl PresetPalette {
+    fn apply(&self, theme: &mut HermesTheme) {
+        theme.accent_blue = rgb(self.accent);
+        theme.mockup_canvas = rgb(self.canvas);
+        theme.mockup_body = rgb(self.body);
+        theme.mockup_sidebar = rgb(self.sidebar);
+        theme.mockup_surface = rgb(self.surface);
+        theme.mockup_surface_raised = rgb(self.surface_raised);
+        theme.mockup_hover = rgb(self.hover);
+        theme.mockup_chip = rgb(self.chip);
+        theme.mockup_border = rgb(self.border);
+        theme.mockup_border_strong = rgb(self.border_strong);
+        theme.mockup_text = rgb(self.text);
+        theme.mockup_text_bright = rgb(self.text_bright);
+        theme.mockup_text_muted = rgb(self.text_muted);
+        theme.mockup_text_dim = rgb(self.text_dim);
+        theme.mockup_row_hover = rgb(self.row_hover);
+        theme.mockup_pill = rgb(self.pill);
+        theme.mockup_pill_hover = rgb(self.pill_hover);
+        theme.mockup_dock = rgb(self.dock);
+        theme.mockup_dock_border = rgb(self.border);
+        theme.mockup_seg_active = rgb(self.seg_active);
+        theme.mockup_track = rgb(self.track);
+        theme.mockup_session_inactive = rgb(self.session_inactive);
+        theme.mockup_text_base = rgb(self.text_base);
+        theme.mockup_inline_code_bg = rgb(self.inline_code_bg);
+        theme.mockup_accent_border = rgba((self.accent << 8) | 0x4d);
+        theme.mockup_accent_chip_bg = rgba((self.accent << 8) | 0x24);
+        theme.focus_ring = rgba((self.accent << 8) | 0x8c);
     }
 }
 

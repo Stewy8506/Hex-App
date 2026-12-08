@@ -1435,6 +1435,7 @@ impl ChatView {
         if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
             modal.capture_keystroke(&keystroke.unparse());
         }
+        self.autosave_settings(cx);
         cx.notify();
         true
     }
@@ -2074,6 +2075,7 @@ impl ChatView {
                 }
                 if modal.capturing_keybind().is_some() {
                     modal.capture_keystroke(key);
+                    self.autosave_settings(cx);
                     cx.notify();
                     return true;
                 }
@@ -2085,6 +2087,7 @@ impl ChatView {
                     } else if modal.editing {
                         modal.cancel_edit();
                     } else {
+                        self.autosave_settings(cx);
                         self.shell.dismiss_modal();
                     }
                     cx.notify();
@@ -2092,7 +2095,12 @@ impl ChatView {
                 }
                 match modal.handle_key(key) {
                     Some(SettingsAction::Save) => {
-                        self.execute_settings_save(cx);
+                        // Enter on the footer retries a failed automatic save.
+                        if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
+                            modal.busy = false;
+                            modal.clear_autosave_attempt();
+                        }
+                        self.autosave_settings(cx);
                         return true;
                     }
                     Some(SettingsAction::Activate(key)) => {
@@ -2123,7 +2131,7 @@ impl ChatView {
                         self.execute_set_config_option(config_id, value, cx);
                         return true;
                     }
-                    None => {}
+                    None => self.autosave_settings(cx),
                 }
                 // Consume navigation keys so they never reach the composer.
                 if matches!(

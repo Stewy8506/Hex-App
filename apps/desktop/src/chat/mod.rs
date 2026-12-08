@@ -6269,8 +6269,10 @@ impl ChatView {
         }
         if let ActiveModal::Settings(modal) = &mut self.shell.active_modal {
             if modal.dirty_count() > 0 {
-                modal.error =
-                    Some("Save your changes before opening another settings view.".to_string());
+                modal.error = Some(
+                    "Retry or revert your unsaved change before opening another settings view."
+                        .to_string(),
+                );
                 cx.notify();
                 return;
             }
@@ -6799,6 +6801,19 @@ impl ChatView {
 
     /// DX3: writes the modal's dirty diff via `config/set`; the fresh view in
     /// the response re-bases the modal, failures keep the operator's edits.
+    /// Saves a committed settings change straight away; settings have no
+    /// separate Save step.
+    fn autosave_settings(&mut self, cx: &mut Context<Self>) {
+        let ActiveModal::Settings(modal) = &mut self.shell.active_modal else {
+            return;
+        };
+        if !modal.wants_autosave() {
+            return;
+        }
+        modal.mark_autosave_attempt();
+        self.execute_settings_save(cx);
+    }
+
     fn execute_settings_save(&mut self, cx: &mut Context<Self>) {
         let ActiveModal::Settings(modal) = &self.shell.active_modal else {
             return;
@@ -6914,13 +6929,13 @@ impl ChatView {
                                     modal.revision = Some(revision.to_string());
                                     concat!(
                                         "Runtime settings changed elsewhere. Your edits were kept; ",
-                                        "save again to apply them to the latest config."
+                                        "retry to apply them to the latest config."
                                     )
                                     .to_string()
                                 } else {
                                     concat!(
                                         "Runtime settings changed elsewhere. Close and reopen Settings ",
-                                        "to load the latest values before saving again."
+                                        "to load the latest values, then change the setting again."
                                     )
                                     .to_string()
                                 }
@@ -8939,7 +8954,8 @@ impl Render for ChatView {
             .min_w_0()
             .h_full()
             .min_h_0()
-            .pt(px(if tab_merges_card { 0.0 } else { card_inset }))
+            // No top inset: the titlebar already spaces the card, and the card's
+            // top must not jump when the tab strip appears or merges into it.
             .pr(px(card_inset))
             .pb(px(card_inset))
             .child(main_surface);
@@ -10160,10 +10176,14 @@ impl ChatView {
                                         current.discard();
                                     }
                                     SettingsInteraction::Save => {
-                                        current.selected = current.fields.len();
-                                        this.execute_settings_save(cx);
+                                        // Retry after a failed automatic save.
+                                        current.commit_edit();
+                                        current.clear_autosave_attempt();
                                     }
                                     SettingsInteraction::Close => {
+                                        // Apply a half-typed value before leaving.
+                                        current.commit_edit();
+                                        this.autosave_settings(cx);
                                         this.shell.dismiss_modal();
                                     }
                                     SettingsInteraction::Activate(key) => {
@@ -10194,6 +10214,7 @@ impl ChatView {
                                     }
                                 }
                             }
+                            this.autosave_settings(cx);
                             if let Some(action) = deferred_action {
                                 match action {
                                     SettingsAction::SaveToolPolicy(tool, mode) => {
