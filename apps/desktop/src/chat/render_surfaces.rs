@@ -1746,7 +1746,14 @@ impl ChatView {
             git_branch: self.shell.sidebar.git_branch.clone(),
             diff_stats: self.git_diff_stats,
         };
+        let review_weak = cx.entity().downgrade();
         let empty_actions = crate::ui::EmptyStateActions {
+            on_review_approval: Some(Rc::new(move |approval_id, _, _, cx| {
+                review_weak
+                    .update(cx, |this, cx| this.review_approval(&approval_id, cx))
+                    .ok();
+            })),
+            reviewable_approvals: Rc::new(self.reviewable_approval_ids()),
             on_starter_prompt: Some(Rc::new(move |prompt, _, window, cx| {
                 starter_weak
                     .update(cx, |this, cx| {

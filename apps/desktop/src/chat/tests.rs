@@ -864,6 +864,37 @@ fn attachment_chips_render_once_when_staging_overlaps_an_exit(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn review_button_brings_a_queued_approval_to_the_front(cx: &mut TestAppContext) {
+    let (view, vc) = modal_test_view(cx, false);
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.shell
+                .open_approval(ToolApprovalModal::new("appr_a", "bash", "ls", "R2"));
+            view.shell
+                .open_approval(ToolApprovalModal::new("appr_b", "rm", "rm x", "R4"));
+            let ids = view.reviewable_approval_ids();
+            assert!(ids.contains("appr_a") && ids.contains("appr_b"));
+
+            view.review_approval("appr_b", cx);
+            assert!(matches!(
+                &view.shell.active_modal,
+                ActiveModal::Approval(active) if active.request_id == "appr_b"
+            ));
+            // The one that was open waits behind it, not lost.
+            assert!(view.reviewable_approval_ids().contains("appr_a"));
+
+            // Unknown or already-open ids change nothing.
+            view.review_approval("appr_missing", cx);
+            view.review_approval("appr_b", cx);
+            assert!(matches!(
+                &view.shell.active_modal,
+                ActiveModal::Approval(active) if active.request_id == "appr_b"
+            ));
+        });
+    });
+}
+
+#[gpui::test]
 fn approval_retarget_samples_the_current_color(cx: &mut TestAppContext) {
     let (view, vc) = modal_test_view(cx, false);
     vc.update(|window, app| {

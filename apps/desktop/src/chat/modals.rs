@@ -185,6 +185,41 @@ impl ChatView {
         }
     }
 
+    /// Approval ids whose decision modal is still waiting (open or queued).
+    pub(super) fn reviewable_approval_ids(&self) -> std::collections::HashSet<String> {
+        std::iter::once(&self.shell.active_modal)
+            .chain(self.shell.modal_queue.iter())
+            .filter_map(|modal| match modal {
+                ActiveModal::Approval(approval) => Some(approval.request_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Brings the decision modal for `approval_id` to the front, from the
+    /// in-feed Review button. Whatever was open waits behind it.
+    pub(super) fn review_approval(&mut self, approval_id: &str, cx: &mut Context<Self>) {
+        if matches!(
+            &self.shell.active_modal,
+            ActiveModal::Approval(active) if active.request_id == approval_id
+        ) {
+            return;
+        }
+        let Some(position) = self.shell.modal_queue.iter().position(|modal| {
+            matches!(modal, ActiveModal::Approval(queued) if queued.request_id == approval_id)
+        }) else {
+            return;
+        };
+        let Some(target) = self.shell.modal_queue.remove(position) else {
+            return;
+        };
+        let previous = std::mem::replace(&mut self.shell.active_modal, target);
+        if !matches!(previous, ActiveModal::None) {
+            self.shell.modal_queue.push_front(previous);
+        }
+        cx.notify();
+    }
+
     pub(super) fn execute_palette_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
         match action {
             PaletteAction::NewChat => self.request_new_chat(cx),
