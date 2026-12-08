@@ -8967,7 +8967,7 @@ impl Render for ChatView {
             .pb(px(card_inset))
             .child(main_surface);
 
-        workspace_row = workspace_row.child(card_frame);
+        workspace_row = workspace_row.when(!self.workbench.covers_chat(), |r| r.child(card_frame));
         workspace_row =
             workspace_row.children(self.render_workbench_panel(&theme, shell_bg, window, cx));
 

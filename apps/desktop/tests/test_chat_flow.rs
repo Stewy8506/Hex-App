@@ -6338,14 +6338,14 @@ async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppCo
     vc.simulate_keystrokes("cmd-shift-r");
     finish_motion(vc, &view);
     assert!(vc.debug_bounds("workbench_tab_files").is_some());
-    assert!(vc.debug_bounds("workbench_tab_mobile").is_some());
+    assert!(vc.debug_bounds("workbench_tab_terminal").is_none());
     assert!(vc.debug_bounds("workbench_resize_handle").is_some());
     let viewport_width = vc.update(|window, _| f32::from(window.viewport_size().width));
     let panel = vc.debug_bounds("workbench_panel").expect("workbench card");
     let panel_width = f32::from(panel.size.width);
     assert!(
-        (panel_width / viewport_width - 0.5).abs() < 0.05,
-        "workbench should open at ~50% of the viewport: panel={panel_width} viewport={viewport_width}"
+        (panel_width / viewport_width - 0.46).abs() < 0.05,
+        "workbench should open at ~46% of the viewport: panel={panel_width} viewport={viewport_width}"
     );
     assert!(
         f32::from(panel.origin.x) > viewport_width * 0.45,
@@ -6360,9 +6360,25 @@ async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppCo
         "chat should regain its card inset while the workbench is open: {chat_card:?}"
     );
 
-    click_debug_element(vc, "workbench_tab_terminal");
+    click_debug_element(vc, "workbench_new_surface");
     finish_motion(vc, &view);
+    assert!(vc.debug_bounds("workbench_tab_mobile").is_some());
+    click_debug_element(vc, "workbench_menu_terminal");
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("workbench_tab_terminal").is_some());
     assert!(vc.debug_bounds("workbench_terminal_input").is_some());
+
+    click_debug_element(vc, "workbench_maximize");
+    finish_motion(vc, &view);
+    let maximized = vc.debug_bounds("workbench_panel").expect("workbench card");
+    assert!(
+        f32::from(maximized.size.width) > viewport_width * 0.9,
+        "maximize should give the workbench the whole row: {maximized:?}"
+    );
+    click_debug_element(vc, "workbench_maximize");
+    finish_motion(vc, &view);
+    let restored = vc.debug_bounds("workbench_panel").expect("workbench card");
+    assert!((f32::from(restored.size.width) - panel_width).abs() < 1.0);
 
     click_debug_element(vc, "workbench_close");
     finish_motion(vc, &view);

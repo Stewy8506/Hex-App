@@ -8,14 +8,30 @@ use crate::workbench::{WorkbenchInput, WorkbenchTab, MAX_VIEW_BYTES};
 
 /// Rows of parsed terminal output rendered at once.
 const TERMINAL_RENDER_LINES: usize = 400;
-/// Width of the file tree inside the Files surface.
-const FILES_TREE_WIDTH: f32 = 260.0;
-/// Content column on the browser landing page.
-const LANDING_MAX_WIDTH: f32 = 560.0;
-/// Recently closed entries shown before "Show more".
-const CLOSED_TABS_COLLAPSED: usize = 3;
+/// Default width of the file tree inside the Files surface.
+const FILES_TREE_WIDTH: f32 = 220.0;
+/// Narrowest the tree may be dragged before the viewer takes over.
+const FILES_TREE_MIN_WIDTH: f32 = 140.0;
+/// Panel header holding the surface tabs.
+const WORKBENCH_HEADER_HEIGHT: f32 = 44.0;
+const WORKBENCH_TAB_HEIGHT: f32 = 28.0;
+const WORKBENCH_TAB_MAX_WIDTH: f32 = 176.0;
+const WORKBENCH_TAB_MIN_WIDTH: f32 = 64.0;
+/// Per-surface toolbar (breadcrumbs, terminal status).
+const WORKBENCH_SUBHEADER_HEIGHT: f32 = 36.0;
+const WORKBENCH_FOOTER_HEIGHT: f32 = 26.0;
+const WORKBENCH_BROWSER_CHROME_HEIGHT: f32 = 40.0;
+const WORKBENCH_CODE_LINE_HEIGHT: f32 = 20.0;
 /// Uniform file-tree row height.
-const WORKBENCH_ROW_HEIGHT: f32 = 28.0;
+const WORKBENCH_ROW_HEIGHT: f32 = 26.0;
+/// Gitignored entries stay listed but recede.
+const IGNORED_OPACITY: f32 = 0.6;
+/// Content column on the browser new-tab page.
+const NEW_TAB_MAX_WIDTH: f32 = 440.0;
+/// How often a loading page is polled for title, URL and progress.
+const BROWSER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+/// Upper bound on polls per navigation (30 s).
+const BROWSER_POLL_TICKS: usize = 200;
 
 impl ChatView {
     // ------------------------------------------------------------------
@@ -94,10 +110,10 @@ impl ChatView {
     }
 
     fn ensure_workbench_surface(&mut self, cx: &mut Context<Self>) {
-        match self.workbench.tab {
-            WorkbenchTab::Files => self.ensure_workbench_files(cx),
-            WorkbenchTab::Terminal => self.ensure_workbench_terminal(cx),
-            WorkbenchTab::Browser | WorkbenchTab::Mobile => {}
+        match self.workbench.active_surface() {
+            Some(WorkbenchTab::Files) => self.ensure_workbench_files(cx),
+            Some(WorkbenchTab::Terminal) => self.ensure_workbench_terminal(cx),
+            Some(WorkbenchTab::Browser | WorkbenchTab::Mobile) | None => {}
         }
     }
 
@@ -172,8 +188,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workbench.open = true;
-        self.workbench.tab = WorkbenchTab::Files;
+        self.workbench.open_tab(WorkbenchTab::Files);
         self.shell.set_sidebar_collapsed(true);
         self.sync_workbench_motion(window, cx);
         self.ensure_workbench_files(cx);
@@ -256,18 +271,31 @@ impl ChatView {
         .detach();
     }
 
-    /// Routes keys while a workbench text field owns focus.
+    /// Routes keys while the workbench owns focus: launcher letters, the
+    /// terminal prompt, the browser address bar and the Files filter.
     pub(super) fn handle_workbench_key(
         &mut self,
         event: &KeyDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
         if event.keystroke.modifiers.platform || event.keystroke.modifiers.alt {
             return false;
         }
-        match self.workbench.tab {
-            WorkbenchTab::Terminal => {
+        let typed = event.keystroke.key_char.clone();
+        match self.workbench.active_surface() {
+            None => {
+                let tab = match key {
+                    "f" => WorkbenchTab::Files,
+                    "t" => WorkbenchTab::Terminal,
+                    "b" => WorkbenchTab::Browser,
+                    _ => return false,
+                };
+                self.open_workbench_surface(tab, window, cx);
+                true
+            }
+            Some(WorkbenchTab::Terminal) => {
                 let Some(session) = self.workbench.terminal.session.as_mut() else {
                     return false;
                 };
@@ -286,8 +314,9 @@ impl ChatView {
                         self.workbench.terminal.input.clear();
                         Some("\u{3}".to_string())
                     }
+                    "l" if ctrl => Some("\u{c}".to_string()),
                     _ => {
-                        if let Some(text) = &event.keystroke.key_char {
+                        if let Some(text) = &typed {
                             self.workbench.terminal.input.push_str(text);
                         }
                         None
@@ -301,37 +330,234 @@ impl ChatView {
                 cx.notify();
                 true
             }
-            WorkbenchTab::Browser => match key {
-                "enter" => {
-                    let address = self.workbench.browser.address.clone();
-                    if self.workbench.browser.host.borrow().available() {
-                        self.workbench.browser.navigate(&address);
-                    } else {
-                        let url = crate::workbench::normalize_address(&address);
-                        if !url.is_empty() {
-                            cx.open_url(&url);
+            Some(WorkbenchTab::Browser) => {
+                if self.workbench.input != WorkbenchInput::Address {
+                    return false;
+                }
+                match key {
+                    "enter" => {
+                        let address = self.workbench.browser.address.clone();
+                        self.navigate_workbench_browser(&address, cx);
+                    }
+                    "escape" => {
+                        let browser = &mut self.workbench.browser;
+                        browser.address = browser
+                            .tabs
+                            .get(browser.active)
+                            .map(|tab| tab.url.clone())
+                            .unwrap_or_default();
+                        self.workbench.input = WorkbenchInput::Terminal;
+                    }
+                    "backspace" => {
+                        self.workbench.browser.address.pop();
+                    }
+                    _ => match &typed {
+                        Some(text) => self.workbench.browser.address.push_str(text),
+                        None => return false,
+                    },
+                }
+                cx.notify();
+                true
+            }
+            Some(WorkbenchTab::Files) => {
+                if self.workbench.input != WorkbenchInput::Filter {
+                    return false;
+                }
+                match key {
+                    "escape" => {
+                        self.workbench.files.filter.clear();
+                        self.workbench.input = WorkbenchInput::Terminal;
+                    }
+                    "enter" => {
+                        let first = self
+                            .workbench
+                            .files
+                            .filtered_rows()
+                            .into_iter()
+                            .find(|row| !row.is_dir);
+                        if let Some(row) = first {
+                            self.expand_ancestors_for_path(&row.path, cx);
+                            self.open_workbench_file(row.path, cx);
                         }
                     }
-                    cx.notify();
-                    true
-                }
-                "backspace" => {
-                    self.workbench.browser.address.pop();
-                    cx.notify();
-                    true
-                }
-                _ => {
-                    if let Some(text) = &event.keystroke.key_char {
-                        self.workbench.browser.address.push_str(text);
-                        cx.notify();
-                        true
-                    } else {
-                        false
+                    "backspace" => {
+                        self.workbench.files.filter.pop();
                     }
+                    _ => match &typed {
+                        Some(text) => {
+                            self.workbench.files.filter.push_str(text);
+                            self.ensure_workbench_index(cx);
+                        }
+                        None => return false,
+                    },
                 }
-            },
-            WorkbenchTab::Files | WorkbenchTab::Mobile => false,
+                cx.notify();
+                true
+            }
+            Some(WorkbenchTab::Mobile) => false,
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Surfaces: open, select, close
+    // ------------------------------------------------------------------
+
+    /// Opens a surface from the "+" menu or the launcher. Browser always
+    /// starts a fresh tab.
+    pub(super) fn open_workbench_surface(
+        &mut self,
+        tab: WorkbenchTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !tab.enabled() {
+            return;
+        }
+        if tab == WorkbenchTab::Browser {
+            self.workbench.browser.new_tab();
+        }
+        self.workbench.open_tab(tab);
+        self.ensure_workbench_surface(cx);
+        if matches!(tab, WorkbenchTab::Terminal | WorkbenchTab::Browser) {
+            self.workbench_focus_handle.focus(window);
+        }
+        self.sync_workbench_motion(window, cx);
+        cx.notify();
+    }
+
+    fn select_workbench_surface(
+        &mut self,
+        tab: WorkbenchTab,
+        browser_index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = browser_index {
+            if index != self.workbench.browser.active || self.workbench.tab != tab {
+                self.workbench.browser.select_tab(index);
+                self.watch_browser_load(cx);
+            }
+        }
+        self.workbench.open_tab(tab);
+        self.ensure_workbench_surface(cx);
+        self.sync_workbench_motion(window, cx);
+        cx.notify();
+    }
+
+    fn close_workbench_surface(
+        &mut self,
+        tab: WorkbenchTab,
+        browser_index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match browser_index {
+            Some(index) => self.workbench.close_browser_tab(index),
+            None => self.workbench.close_surface(tab),
+        }
+        self.workbench.menu_open = false;
+        if self.workbench.active_surface().is_none() {
+            // The launcher answers single letters, so it takes focus.
+            self.workbench_focus_handle.focus(window);
+        }
+        self.ensure_workbench_surface(cx);
+        self.sync_workbench_motion(window, cx);
+        cx.notify();
+    }
+
+    /// Scans every visible workspace file once so the tree filter can find
+    /// files in folders that were never expanded.
+    fn ensure_workbench_index(&mut self, cx: &mut Context<Self>) {
+        if self.workbench.files.index.is_some() || self.workbench.files.indexing {
+            return;
+        }
+        self.workbench.files.indexing = true;
+        let workspace = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn_blocking(move || crate::workspace_files::scan_visible(&workspace))
+                .await;
+            this.update(cx, |view, cx| {
+                view.workbench.files.indexing = false;
+                if let Ok(paths) = result {
+                    view.workbench.files.index = Some(paths);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Follows the web view while a page loads: progress bar, title, and the
+    /// final URL after redirects. Stops when the load settles or a newer
+    /// navigation starts its own watcher.
+    pub(super) fn watch_browser_load(&mut self, cx: &mut Context<Self>) {
+        if self.workbench.browser.tabs.is_empty() {
+            return;
+        }
+        let generation = self.workbench.browser.load_generation;
+        cx.spawn(async move |this, cx| {
+            for tick in 0..BROWSER_POLL_TICKS {
+                cx.background_executor().timer(BROWSER_POLL_INTERVAL).await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        let editing = view.workbench.input == WorkbenchInput::Address;
+                        let browser = &mut view.workbench.browser;
+                        if browser.load_generation != generation {
+                            return false;
+                        }
+                        let (loading, title, url) = {
+                            let host = browser.host.borrow();
+                            (host.is_loading(), host.page_title(), host.current_url())
+                        };
+                        let active = browser.active;
+                        let Some(tab) = browser.tabs.get_mut(active) else {
+                            return false;
+                        };
+                        if let Some(url) = url.filter(|url| {
+                            !url.is_empty() && url != "about:blank" && *url != tab.url
+                        }) {
+                            tab.navigate_to(url);
+                        }
+                        if let Some(title) = title {
+                            tab.title = title;
+                        }
+                        tab.loading = loading;
+                        let finished =
+                            (!loading && tick > 0).then(|| (tab.url.clone(), tab.title.clone()));
+                        let url = tab.url.clone();
+                        if !editing {
+                            browser.address = url;
+                        }
+                        if let Some((url, title)) = &finished {
+                            browser.remember_visit(url, title);
+                        }
+                        cx.notify();
+                        finished.is_none()
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn navigate_workbench_browser(&mut self, address: &str, cx: &mut Context<Self>) {
+        if self.workbench.browser.host.borrow().available() {
+            self.workbench.browser.navigate(address);
+            self.workbench.input = WorkbenchInput::Terminal;
+            self.watch_browser_load(cx);
+        } else {
+            let url = crate::workbench::normalize_address(address);
+            if !url.is_empty() {
+                cx.open_url(&url);
+            }
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -352,7 +578,7 @@ impl ChatView {
             && !self.show_tasks
             && !self.show_tab_overview;
         if !workspace_view {
-            self.workbench.browser.host.borrow_mut().set_visible(false);
+            self.workbench.hide_browser();
             return None;
         }
         if self.workbench.open {
@@ -364,49 +590,49 @@ impl ChatView {
             motion::MotionSystem::value_or(cx, panel_key, f32::from(self.workbench.open))
                 .clamp(0.0, 1.0);
         if !self.workbench.open && panel_progress <= 0.01 {
-            self.workbench.browser.host.borrow_mut().set_visible(false);
+            self.workbench.hide_browser();
             return None;
         }
+        let maximized = self.workbench.maximized && self.workbench.open;
         let viewport_width = f32::from(window.viewport_size().width);
         let target_width = self
             .workbench
             .effective_width(viewport_width, self.preferences.workbench_width);
         let width = target_width * panel_progress;
-        let surface_key = self.workbench_surface_key(cx, self.workbench.tab);
-        let surface_progress = motion::MotionSystem::value_or(cx, surface_key, 1.0).clamp(0.0, 1.0);
+        let surface = self.workbench.active_surface();
+        let surface_progress = match surface {
+            Some(tab) => {
+                let key = self.workbench_surface_key(cx, tab);
+                motion::MotionSystem::value_or(cx, key, 1.0).clamp(0.0, 1.0)
+            }
+            None => 1.0,
+        };
+        if surface != Some(WorkbenchTab::Browser) {
+            self.workbench.hide_browser();
+        }
         let dragging = self.workbench.resizing();
         let divider = theme.mockup_accent_border;
 
-        let tabs = self.render_workbench_tabs(theme, cx);
-        let header = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(theme.space(SpaceTokens::XS))
-            .px(theme.space(SpaceTokens::MD))
-            .py(theme.space(SpaceTokens::SM))
-            .border_b_1()
-            .border_color(theme.mockup_border)
-            .bg(theme.mockup_surface)
-            .child(tabs)
-            .child(div().flex_1())
-            .child(
-                icon_button(theme, "workbench_close", "x", false)
-                    .tooltip(crate::ui::pill::text_tooltip("Close workbench"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.workbench.open = false;
-                        this.workbench.browser.visible.set(false);
-                        this.workbench.browser.host.borrow_mut().set_visible(false);
-                        this.sync_workbench_motion(window, cx);
-                        cx.notify();
-                    })),
-            );
-
-        let surface = match self.workbench.tab {
-            WorkbenchTab::Files => self.render_files_surface(theme, cx),
-            WorkbenchTab::Terminal => self.render_terminal_surface(theme, cx),
-            WorkbenchTab::Browser => self.render_browser_surface(theme, window, cx),
-            WorkbenchTab::Mobile => self.render_mobile_surface(theme),
+        let header = self.render_workbench_header(theme, cx);
+        let body = match surface {
+            Some(WorkbenchTab::Files) => {
+                let panel_width = if maximized {
+                    viewport_width
+                } else {
+                    target_width
+                };
+                self.render_files_surface(theme, panel_width, window, cx)
+                    .into_any_element()
+            }
+            Some(WorkbenchTab::Terminal) => self
+                .render_terminal_surface(theme, window, cx)
+                .into_any_element(),
+            Some(WorkbenchTab::Browser) => self
+                .render_browser_surface(theme, window, cx)
+                .into_any_element(),
+            Some(WorkbenchTab::Mobile) | None => {
+                self.render_workbench_launcher(theme, cx).into_any_element()
+            }
         };
         let content = div()
             .flex_1()
@@ -414,28 +640,28 @@ impl ChatView {
             .flex()
             .flex_col()
             .opacity(surface_progress)
-            .child(surface);
+            .child(body);
 
         Some(
             div()
                 .relative()
                 .opacity(panel_progress)
-                .w(px(width))
+                .when(maximized, |panel| panel.flex_1().min_w_0())
+                .when(!maximized, |panel| panel.w(px(width)).flex_shrink_0())
                 .h_full()
                 .min_h_0()
-                .flex_shrink_0()
-                // The chat card already contributes the shared gap on the left.
+                // The chat card contributes the shared gap on the left unless
+                // the panel has the row to itself.
+                .when(maximized, |panel| panel.pl(theme.space(SpaceTokens::MD)))
                 .pt(theme.space(SpaceTokens::MD))
                 .pr(theme.space(SpaceTokens::MD))
                 .pb(theme.space(SpaceTokens::MD))
                 .flex()
                 .flex_col()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                    let x = f32::from(event.position.x);
                     let viewport = f32::from(window.viewport_size().width);
-                    if this
-                        .workbench
-                        .drag_resize(f32::from(event.position.x), viewport)
-                    {
+                    if this.workbench.drag_resize(x, viewport) || this.workbench.drag_tree(x) {
                         cx.notify();
                     }
                 }))
@@ -451,46 +677,48 @@ impl ChatView {
                         this.finish_workbench_resize(cx);
                     }),
                 )
-                .child(
-                    div()
-                        .id("workbench_resize_handle")
-                        .debug_selector(|| "workbench_resize_handle".to_string())
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(theme.space(SpaceTokens::MD))
-                        .cursor(CursorStyle::ResizeLeftRight)
-                        .flex()
-                        .justify_center()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                let viewport = f32::from(window.viewport_size().width);
-                                if event.click_count >= 2 {
-                                    this.workbench.reset_width();
-                                    this.preferences.workbench_width = None;
-                                    let _ = this.save_desktop_preferences();
-                                } else {
-                                    let width = this.workbench.effective_width(
-                                        viewport,
-                                        this.preferences.workbench_width,
-                                    );
-                                    this.workbench
-                                        .begin_resize(f32::from(event.position.x), width);
-                                }
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .w(px(crate::theme::BorderTokens::EMPHASIS))
-                                .h_full()
-                                .when(dragging, |line| line.bg(divider))
-                                .hover(move |line| line.bg(divider)),
-                        ),
-                )
+                .when(!maximized, |panel| {
+                    panel.child(
+                        div()
+                            .id("workbench_resize_handle")
+                            .debug_selector(|| "workbench_resize_handle".to_string())
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(theme.space(SpaceTokens::MD))
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .flex()
+                            .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                    let viewport = f32::from(window.viewport_size().width);
+                                    if event.click_count >= 2 {
+                                        this.workbench.reset_width();
+                                        this.preferences.workbench_width = None;
+                                        let _ = this.save_desktop_preferences();
+                                    } else {
+                                        let width = this.workbench.effective_width(
+                                            viewport,
+                                            this.preferences.workbench_width,
+                                        );
+                                        this.workbench
+                                            .begin_resize(f32::from(event.position.x), width);
+                                    }
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(crate::theme::BorderTokens::EMPHASIS))
+                                    .h_full()
+                                    .when(dragging, |line| line.bg(divider))
+                                    .hover(move |line| line.bg(divider)),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .id("workbench_panel")
@@ -518,6 +746,7 @@ impl ChatView {
     }
 
     fn finish_workbench_resize(&mut self, cx: &mut Context<Self>) {
+        self.workbench.end_tree_resize();
         if let Some(width) = self.workbench.end_resize() {
             self.preferences.workbench_width = Some(width.round() as u32);
             let _ = self.save_desktop_preferences();
@@ -525,92 +754,429 @@ impl ChatView {
         cx.notify();
     }
 
-    fn render_workbench_tabs(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
-        let mut tabs = div()
+    /// One row: Files, the terminal, then each browser tab; "+" menu; expand
+    /// and close on the right.
+    fn render_workbench_header(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let active = self.workbench.active_surface();
+        let mut strip = div()
+            .id("workbench_tabs")
             .flex()
             .items_center()
-            .gap(theme.space(SpaceTokens::XS));
-        for tab in WorkbenchTab::ALL {
-            let active = tab == self.workbench.tab;
-            let enabled = tab.enabled();
-            let selector = format!("workbench_tab_{}", tab.label().to_lowercase());
-            let debug_selector = selector.clone();
-            let mut button = div()
-                .id(SharedString::from(selector))
-                .debug_selector(move || debug_selector.clone())
-                .flex()
-                .items_center()
-                .gap(theme.space(SpaceTokens::XS))
-                .px(theme.space(SpaceTokens::SM))
-                .py(theme.space(SpaceTokens::XS))
-                .rounded(px(RadiusTokens::CONTROL))
-                .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                .text_color(if active {
-                    theme.mockup_text_bright
-                } else if enabled {
-                    theme.mockup_text_muted
-                } else {
-                    theme.mockup_text_dim
-                })
-                .when(active, |button| button.bg(theme.mockup_pill))
-                .child(icon_svg(tab.icon(), IconSizeTokens::SM))
-                .child(tab.label());
-            if enabled {
-                button = button.cursor_pointer().hover(|style| {
-                    style
-                        .bg(theme.mockup_row_hover)
-                        .text_color(theme.mockup_text)
-                });
-                button = button.on_click(cx.listener(move |this, _, window, cx| {
-                    this.workbench.open_tab(tab);
-                    this.workbench.input = match tab {
-                        WorkbenchTab::Browser => WorkbenchInput::Address,
-                        _ => WorkbenchInput::Terminal,
-                    };
-                    this.ensure_workbench_surface(cx);
-                    this.sync_workbench_motion(window, cx);
-                    cx.notify();
-                }));
-            } else {
-                button = button.opacity(0.45).tooltip(crate::ui::pill::text_tooltip(
-                    "Mobile emulator is not available yet",
-                ));
-            }
-            tabs = tabs.child(button);
+            .gap(theme.space(SpaceTokens::XS / 2.0))
+            .min_w_0()
+            .flex_shrink()
+            .overflow_x_hidden();
+
+        if self.workbench.files_open {
+            strip = strip.child(self.render_surface_tab(
+                theme,
+                "files",
+                WorkbenchTab::Files,
+                None,
+                TabGlyph::Icon("folder"),
+                "Files".into(),
+                active == Some(WorkbenchTab::Files),
+                cx,
+            ));
         }
-        tabs.child(
-            icon_button(theme, "workbench_new_surface", "plus", false)
-                .tooltip(crate::ui::pill::text_tooltip("Open a new browser tab"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.workbench.open_tab(WorkbenchTab::Browser);
-                    this.workbench.browser.new_tab();
-                    this.workbench.input = WorkbenchInput::Address;
-                    this.sync_workbench_motion(window, cx);
+        if self.workbench.terminal_open {
+            strip = strip.child(self.render_surface_tab(
+                theme,
+                "terminal",
+                WorkbenchTab::Terminal,
+                None,
+                TabGlyph::Icon("terminal"),
+                shell_name().into(),
+                active == Some(WorkbenchTab::Terminal),
+                cx,
+            ));
+        }
+        for (index, tab) in self.workbench.browser.tabs.iter().enumerate() {
+            let (glyph, title) = if tab.url.is_empty() {
+                (TabGlyph::Icon("browser"), "New tab".to_string())
+            } else {
+                let (host, _) = split_url(&tab.url);
+                let title = if tab.title.is_empty() || tab.title == "New tab" {
+                    host.clone()
+                } else {
+                    tab.title.clone()
+                };
+                (TabGlyph::Favicon(host), title)
+            };
+            let selected =
+                active == Some(WorkbenchTab::Browser) && index == self.workbench.browser.active;
+            strip = strip.child(self.render_surface_tab(
+                theme,
+                &format!("browser_{index}"),
+                WorkbenchTab::Browser,
+                Some(index),
+                glyph,
+                title.into(),
+                selected,
+                cx,
+            ));
+        }
+
+        let menu_open = self.workbench.menu_open;
+        let plus = div()
+            .relative()
+            .flex_none()
+            .child(
+                wb_icon_button(theme, "workbench_new_surface", "plus", menu_open, true)
+                    .tooltip(crate::ui::pill::text_tooltip("Open a surface"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.workbench.menu_open = !this.workbench.menu_open;
+                        cx.notify();
+                    })),
+            )
+            .when(menu_open, |plus| {
+                plus.child(deferred(self.render_surface_menu(theme, cx)).with_priority(1))
+            });
+
+        let maximized = self.workbench.maximized;
+        div()
+            .w_full()
+            .h(px(WORKBENCH_HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space(SpaceTokens::XS / 2.0))
+            .px(theme.space(SpaceTokens::MD))
+            .border_b_1()
+            .border_color(theme.mockup_border)
+            .child(strip)
+            .child(plus)
+            .child(div().flex_1())
+            .child(
+                wb_icon_button(
+                    theme,
+                    "workbench_maximize",
+                    if maximized { "minimize" } else { "maximize" },
+                    maximized,
+                    true,
+                )
+                .tooltip(crate::ui::pill::text_tooltip(if maximized {
+                    "Restore size"
+                } else {
+                    "Expand"
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.workbench.maximized = !this.workbench.maximized;
                     cx.notify();
                 })),
-        )
+            )
+            .child(
+                wb_icon_button(theme, "workbench_close", "x", false, true)
+                    .tooltip(crate::ui::pill::text_tooltip("Close workbench"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.workbench.open = false;
+                        this.workbench.menu_open = false;
+                        this.workbench.maximized = false;
+                        this.workbench.hide_browser();
+                        this.sync_workbench_motion(window, cx);
+                        cx.notify();
+                    })),
+            )
     }
 
-    fn render_mobile_surface(&self, theme: &HermesTheme) -> Div {
+    #[allow(clippy::too_many_arguments)]
+    fn render_surface_tab(
+        &self,
+        theme: &HermesTheme,
+        key: &str,
+        tab: WorkbenchTab,
+        browser_index: Option<usize>,
+        glyph: TabGlyph,
+        title: SharedString,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let group: SharedString = format!("workbench_tab_group_{key}").into();
+        let selector = format!("workbench_tab_{key}");
+        let close_selector = format!("workbench_tab_close_{key}");
+        let glyph = match glyph {
+            TabGlyph::Icon(name) => icon_svg(name, IconSizeTokens::MD).into_any_element(),
+            TabGlyph::Favicon(host) => favicon_tile(theme, &host, 14.0).into_any_element(),
+        };
+        let close_label = format!("Close {title}");
         div()
-            .flex_1()
+            .id(SharedString::from(format!("{selector}_frame")))
+            .group(group.clone())
+            .h(px(WORKBENCH_TAB_HEIGHT))
+            .max_w(px(WORKBENCH_TAB_MAX_WIDTH))
+            .min_w(px(WORKBENCH_TAB_MIN_WIDTH))
+            .flex_shrink()
             .flex()
-            .flex_col()
             .items_center()
-            .justify_center()
-            .gap(theme.space(SpaceTokens::SM))
-            .child(icon_svg("device", IconSizeTokens::LG).text_color(theme.mockup_text_dim))
+            .rounded(px(RadiusTokens::CONTROL))
+            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+            .text_color(if selected {
+                theme.mockup_text_bright
+            } else {
+                theme.mockup_text_muted
+            })
+            .when(selected, |frame| frame.bg(theme.mockup_pill))
+            .hover(|style| {
+                style
+                    .bg(theme.mockup_row_hover)
+                    .text_color(theme.mockup_text)
+            })
             .child(
                 div()
-                    .text_size(theme.font(MockupTypeScale::FEATURE_LABEL_SIZE))
-                    .text_color(theme.mockup_text)
-                    .child("Mobile emulator"),
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(SpaceTokens::SM))
+                    .pl(theme.space(SpaceTokens::MD))
+                    .pr(theme.space(SpaceTokens::XS / 2.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.workbench.menu_open = false;
+                        this.select_workbench_surface(tab, browser_index, window, cx);
+                    }))
+                    .child(glyph)
+                    .child(div().min_w_0().truncate().child(title)),
             )
             .child(
                 div()
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .id(SharedString::from(close_selector.clone()))
+                    .debug_selector(move || close_selector.clone())
+                    .flex_none()
+                    .size(px(20.0))
+                    .mr(theme.space(SpaceTokens::XS))
+                    .rounded(px(RadiusTokens::XS))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(theme.mockup_text_muted)
+                    .when(!selected, |close| {
+                        close
+                            .opacity(0.0)
+                            .group_hover(group, |style| style.opacity(1.0))
+                    })
+                    .hover(|style| style.bg(theme.mockup_pill_hover))
+                    .tooltip(crate::ui::pill::text_tooltip(close_label))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_workbench_surface(tab, browser_index, window, cx);
+                    }))
+                    .child(icon_svg("x", IconSizeTokens::SM)),
+            )
+    }
+
+    fn render_surface_menu(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let row = |id: &'static str, tab: WorkbenchTab, label: &'static str, key: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .gap(theme.space(SpaceTokens::LG))
+                .px(theme.space(SpaceTokens::MD))
+                .rounded(px(RadiusTokens::CONTROL))
+                .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                .text_color(theme.mockup_text)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.mockup_row_hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.workbench.menu_open = false;
+                    this.open_workbench_surface(tab, window, cx);
+                }))
+                .child(icon_svg(tab.icon(), IconSizeTokens::MD).text_color(theme.mockup_text_muted))
+                .child(div().flex_1().child(label))
+                .child(
+                    div()
+                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .child(key),
+                )
+        };
+        div()
+            .id("workbench_surface_menu")
+            .debug_selector(|| "workbench_surface_menu".to_string())
+            .absolute()
+            .top(px(WORKBENCH_TAB_HEIGHT + 2.0))
+            .left_0()
+            .w(px(236.0))
+            .p(theme.space(SpaceTokens::XS))
+            .rounded(px(RadiusTokens::ROW))
+            .bg(theme.mockup_surface_raised)
+            .border_1()
+            .border_color(theme.mockup_border_strong)
+            .shadow(crate::theme::ElevationTokens::popover_shadow(theme))
+            .flex()
+            .flex_col()
+            .gap(theme.space(SpaceTokens::XS / 4.0))
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.workbench.menu_open = false;
+                cx.notify();
+            }))
+            .child(row(
+                "workbench_menu_files",
+                WorkbenchTab::Files,
+                "Files",
+                "F",
+            ))
+            .child(row(
+                "workbench_menu_terminal",
+                WorkbenchTab::Terminal,
+                "Terminal",
+                "T",
+            ))
+            .child(row(
+                "workbench_menu_browser",
+                WorkbenchTab::Browser,
+                "Browser",
+                "B",
+            ))
+            .child(
+                div()
+                    .id("workbench_tab_mobile")
+                    .debug_selector(|| "workbench_tab_mobile".to_string())
+                    .mt(theme.space(SpaceTokens::XS))
+                    .pt(theme.space(SpaceTokens::SM))
+                    .px(theme.space(SpaceTokens::MD))
+                    .pb(theme.space(SpaceTokens::XS))
+                    .border_t_1()
+                    .border_color(theme.mockup_border)
+                    .flex()
+                    .gap(theme.space(SpaceTokens::LG))
                     .text_color(theme.mockup_text_dim)
-                    .child("Coming soon — no emulator backend is installed."),
+                    .child(icon_svg("device", IconSizeTokens::MD))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                                    .child("Mobile"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                                    .child("No emulator installed"),
+                            ),
+                    ),
+            )
+    }
+
+    /// Shown when every surface is closed; single letters open one.
+    fn render_workbench_launcher(
+        &self,
+        theme: &HermesTheme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let row = |id: &'static str,
+                   icon: &'static str,
+                   label: &'static str,
+                   key: &'static str,
+                   action: LauncherAction| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .h(px(34.0))
+                .flex()
+                .items_center()
+                .gap(theme.space(SpaceTokens::LG))
+                .px(theme.space(SpaceTokens::LG))
+                .rounded(px(RadiusTokens::CHIP))
+                .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                .text_color(theme.mockup_text)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.mockup_row_hover))
+                .on_click(cx.listener(move |this, _, window, cx| match action {
+                    LauncherAction::Open(tab) => this.open_workbench_surface(tab, window, cx),
+                    LauncherAction::Review => this.open_changes_modal(cx),
+                }))
+                .child(icon_svg(icon, IconSizeTokens::LG).text_color(theme.mockup_text_muted))
+                .child(div().flex_1().child(label))
+                .child(kbd(theme, key))
+        };
+        div()
+            .id("workbench_launcher")
+            .debug_selector(|| "workbench_launcher".to_string())
+            .track_focus(&self.workbench_focus_handle)
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(theme.space(SpaceTokens::SECTION))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(300.0))
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(SpaceTokens::XS / 2.0))
+                    .child(
+                        div()
+                            .pb(theme.space(SpaceTokens::XL))
+                            .text_center()
+                            .text_size(theme.font(MockupTypeScale::CHANGES_SIZE))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.mockup_text_bright)
+                            .child("Open a surface"),
+                    )
+                    .child(row(
+                        "workbench_launch_files",
+                        "folder",
+                        "Files",
+                        "F",
+                        LauncherAction::Open(WorkbenchTab::Files),
+                    ))
+                    .child(row(
+                        "workbench_launch_terminal",
+                        "terminal",
+                        "Terminal",
+                        "T",
+                        LauncherAction::Open(WorkbenchTab::Terminal),
+                    ))
+                    .child(row(
+                        "workbench_launch_browser",
+                        "browser",
+                        "Browser",
+                        "B",
+                        LauncherAction::Open(WorkbenchTab::Browser),
+                    ))
+                    .child(row(
+                        "workbench_launch_review",
+                        "git-branch",
+                        "Review changes",
+                        "⇧⌘G",
+                        LauncherAction::Review,
+                    ))
+                    .child(
+                        div()
+                            .min_h(px(34.0))
+                            .flex()
+                            .items_center()
+                            .gap(theme.space(SpaceTokens::LG))
+                            .px(theme.space(SpaceTokens::LG))
+                            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                            .text_color(theme.mockup_text_dim)
+                            .child(icon_svg("device", IconSizeTokens::LG))
+                            .child(div().flex_1().child("Mobile"))
+                            .child(
+                                div()
+                                    .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                                    .child("No emulator installed"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt(theme.space(SpaceTokens::XL))
+                            .text_center()
+                            .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                            .text_color(theme.mockup_text_dim)
+                            .child("Press a letter while this list is focused."),
+                    ),
             )
     }
 
@@ -626,443 +1192,807 @@ impl ChatView {
         cx: &mut Context<Self>,
         raw: bool,
     ) -> impl IntoElement {
-        let text_color = if active {
-            theme.mockup_text_bright
-        } else {
-            theme.mockup_text_dim
-        };
         div()
             .id(SharedString::from(format!("workbench_md_toggle_{label}")))
             .debug_selector(move || format!("workbench_md_toggle_{label}"))
-            .px(theme.space(SpaceTokens::SM))
-            .py(theme.space(SpaceTokens::XS))
-            .rounded(px(RadiusTokens::XS))
+            .h(px(22.0))
+            .px(theme.space(SpaceTokens::MD))
+            .flex()
+            .items_center()
+            .rounded(px(RadiusTokens::SM))
             .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
-            .text_color(text_color)
-            .when(active, |d| d.bg(theme.mockup_pill))
+            .text_color(if active {
+                theme.mockup_text_bright
+            } else {
+                theme.mockup_text_muted
+            })
+            .when(active, |d| d.bg(theme.mockup_seg_active))
             .cursor_pointer()
-            .hover(|style| style.bg(theme.mockup_row_hover))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.workbench.files.markdown_view_raw = raw;
-                    cx.notify();
-                }),
-            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.workbench.files.markdown_view_raw = raw;
+                cx.notify();
+            }))
             .child(label)
     }
-    fn render_files_surface(&mut self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
-        let rows = self.workbench.files.rows();
+
+    fn render_files_surface(
+        &mut self,
+        theme: &HermesTheme,
+        panel_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let files = &self.workbench.files;
+        let tree_width = files.tree_width.unwrap_or(FILES_TREE_WIDTH).clamp(
+            FILES_TREE_MIN_WIDTH,
+            (panel_width * 0.5).max(FILES_TREE_MIN_WIDTH),
+        );
+        let filtering = !files.filter.trim().is_empty();
+        let rows = if filtering {
+            files.filtered_rows()
+        } else {
+            files.rows()
+        };
+        let filter_focused = self.workbench_focus_handle.is_focused(window)
+            && self.workbench.input == WorkbenchInput::Filter;
+
         let mut tree = div()
-            .id("workbench_file_list")
-            .debug_selector(|| "workbench_file_list".to_string())
-            .w(px(FILES_TREE_WIDTH))
+            .w(px(tree_width))
             .h_full()
             .flex_none()
-            .overflow_y_scroll()
+            .relative()
             .border_r_1()
             .border_color(theme.mockup_border)
-            .px(theme.space(SpaceTokens::XS))
-            .py(theme.space(SpaceTokens::SM))
             .bg(theme.mockup_canvas)
             .flex()
             .flex_col();
 
+        let filter_text = if files.filter.is_empty() && !filter_focused {
+            "Filter files".to_string()
+        } else if filter_focused {
+            format!("{}▌", files.filter)
+        } else {
+            files.filter.clone()
+        };
         tree = tree.child(
             div()
-                .px(theme.space(SpaceTokens::XS))
-                .pb(theme.space(SpaceTokens::XS))
-                .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.mockup_text_dim)
-                .child("Workspace"),
-        );
-        let root_loading = self.workbench.files.is_dir_loading("");
-        let root_loaded = self.workbench.files.dir_loaded("");
-        if root_loading && !root_loaded {
-            tree = tree.child(
-                div()
-                    .px(theme.space(SpaceTokens::SM))
-                    .py(theme.space(SpaceTokens::XS))
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child("Scanning workspace…"),
-            );
-        }
-        for row in rows {
-            let path = row.path.clone();
-            let is_dir = row.is_dir;
-            let selector = format!("workbench_row_{}", row.path.replace(['/', '.', ' '], "_"));
-            let debug_selector = selector.clone();
-            let selected = self.workbench.files.selected.as_deref() == Some(row.path.as_str());
-            let mut entry = div()
-                .id(SharedString::from(selector))
-                .debug_selector(move || debug_selector.clone())
                 .flex()
                 .items_center()
                 .gap(theme.space(SpaceTokens::XS))
-                .h(px(WORKBENCH_ROW_HEIGHT))
-                .pl(theme.space(SpaceTokens::XS + row.depth as f32 * SpaceTokens::MD))
-                .pr(theme.space(SpaceTokens::XS))
-                .rounded(px(RadiusTokens::XS))
-                .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                .text_color(if selected {
-                    theme.mockup_text_bright
-                } else {
-                    theme.mockup_text
-                })
-                .when(selected, |entry| entry.bg(theme.mockup_pill))
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.mockup_row_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if is_dir {
-                        let needs_load = this.workbench.files.toggle_directory(&path);
-                        if needs_load {
-                            this.load_workbench_dir(path.clone(), cx);
-                        }
-                        cx.notify();
-                    } else {
-                        this.open_workbench_file(path.clone(), cx);
-                    }
-                }))
-                .child(
-                    icon_svg(
-                        if is_dir {
-                            if row.expanded {
-                                "folder-open"
-                            } else {
-                                "folder"
-                            }
-                        } else {
-                            "file"
-                        },
-                        IconSizeTokens::SM,
-                    )
-                    .text_color(if is_dir {
-                        theme.accent_blue()
-                    } else {
-                        theme.mockup_text_dim
-                    }),
-                )
-                .child(div().min_w_0().truncate().child(row.name.clone()));
-            if is_dir {
-                entry = entry.child(div().flex_1()).child(
-                    icon_svg(
-                        if row.loading {
-                            "ellipsis"
-                        } else if row.expanded {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        IconSizeTokens::SM,
-                    )
-                    .text_color(theme.mockup_text_dim),
-                );
-            }
-            tree = tree.child(entry);
-        }
-
-        let viewer = if let Some(open) = &self.workbench.files.open {
-            let is_markdown = std::path::Path::new(&open.path)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx")
-                });
-            let show_raw = !is_markdown || self.workbench.files.markdown_view_raw || open.binary;
-            let can_preview = is_markdown && !open.binary;
-            let mut body = div()
-                .id("workbench_file_viewer")
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_scroll()
-                .flex()
-                .flex_col();
-            let mut header = div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(theme.space(SpaceTokens::SM))
                 .px(theme.space(SpaceTokens::MD))
-                .py(theme.space(SpaceTokens::SM))
-                .border_b_1()
-                .border_color(theme.mockup_border)
-                .font_family(theme.font_sans()[0].clone())
-                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                .text_color(theme.mockup_text_muted)
-                .child(div().min_w_0().truncate().child(open.path.clone()))
-                .child(div().flex_1());
-            if can_preview {
-                let raw_active = self.workbench.files.markdown_view_raw;
-                header = header.child(
+                .pt(theme.space(SpaceTokens::MD))
+                .pb(theme.space(SpaceTokens::XS))
+                .child(
                     div()
+                        .id("workbench_file_filter")
+                        .debug_selector(|| "workbench_file_filter".to_string())
+                        .track_focus(&self.workbench_focus_handle)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.0))
                         .flex()
                         .items_center()
-                        .gap(theme.space(SpaceTokens::XS))
-                        .p(px(2.0))
+                        .gap(theme.space(SpaceTokens::SM))
+                        .px(theme.space(SpaceTokens::MD))
                         .rounded(px(RadiusTokens::CONTROL))
                         .bg(theme.mockup_surface)
-                        .child(self.render_md_toggle("Preview", !raw_active, theme, cx, false))
-                        .child(self.render_md_toggle("Raw", raw_active, theme, cx, true)),
-                );
-            }
-            header = header
-                .child(
-                    div()
-                        .text_color(theme.mockup_text_dim)
-                        .child(format!("{} lines", open.lines.len())),
-                )
-                .when(open.truncated, |row| {
-                    row.child(
-                        div()
-                            .text_color(theme.warning_amber())
-                            .child(format!("truncated at {} KB", MAX_VIEW_BYTES / 1024)),
-                    )
-                });
-            body = body.child(header);
-            if open.binary {
-                body = body.child(
-                    div()
-                        .p(theme.space(SpaceTokens::MD))
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child("Binary file — no text preview."),
-                );
-            } else if show_raw {
-                let mut lines = div()
-                    .p(theme.space(SpaceTokens::MD))
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space(SpaceTokens::XS));
-                for (index, line) in open.lines.iter().enumerate() {
-                    lines = lines.child(
-                        div()
-                            .flex()
-                            .gap(theme.space(SpaceTokens::SM))
-                            .font_family(theme.font_code()[0].clone())
-                            .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
-                            .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
-                            .whitespace_nowrap()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(theme.mockup_text_dim)
-                                    .child(format!("{:>4}", index + 1)),
-                            )
-                            .child(div().text_color(theme.mockup_text).child(line.clone())),
-                    );
-                }
-                body = body.child(lines);
-            } else {
-                let content = open.lines.join("\n");
-                let base_dir = std::path::Path::new(&open.path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let on_file: crate::ui::message::FileClickHandler = {
-                    let weak = cx.entity().downgrade();
-                    let base_dir_for_link = base_dir.clone();
-                    std::rc::Rc::new(move |path: &str, window: &mut Window, cx: &mut gpui::App| {
-                        let resolved =
-                            crate::workbench::resolve_relative_path(&base_dir_for_link, path);
-                        let _ = weak.update(cx, |this, cx| {
-                            this.open_workbench_path(&resolved, window, cx);
-                        });
-                    })
-                };
-                let on_code_menu: crate::ui::message::CodeContextMenuHandler = {
-                    let weak = cx.entity().downgrade();
-                    std::rc::Rc::new(move |code, filename, pos, _window, cx: &mut gpui::App| {
-                        weak.update(cx, |this, cx| {
-                            this.open_code_context_menu(code.clone(), filename.clone(), pos, cx);
-                        })
-                        .ok();
-                    })
-                };
-                let on_error: crate::ui::message::ActionErrorHandler = {
-                    let weak = cx.entity().downgrade();
-                    std::rc::Rc::new(move |message, _window, cx: &mut gpui::App| {
-                        weak.update(cx, |this, cx| this.show_toast_error(message, cx))
-                            .ok();
-                    })
-                };
-                body = body.child(
-                    div()
-                        .id("workbench_markdown_preview")
-                        .debug_selector(|| "workbench_markdown_preview".to_string())
-                        .w_full()
-                        .min_w_0()
-                        .px(theme.space(SpaceTokens::LG))
-                        .py(theme.space(SpaceTokens::MD))
-                        .child(
-                            crate::ui::message::render_markdown_with_code_menu_and_images(
-                                &content,
-                                theme,
-                                "workbench_md_preview",
-                                None,
-                                Some(&on_file),
-                                Some(&on_code_menu),
-                                Some(&on_error),
-                                Some(self.workspace.as_path()),
-                                Some(&base_dir),
-                            ),
-                        ),
-                );
-            }
-            body
-        } else {
-            div()
-                .id("workbench_file_empty")
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(theme.space(SpaceTokens::SM))
-                .child(icon_svg("file", IconSizeTokens::LG).text_color(theme.mockup_text_dim))
-                .child(
-                    div()
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .child(if self.workbench.files.loading_file {
-                            "Opening file…"
+                        .border_1()
+                        .border_color(if filter_focused {
+                            theme.mockup_accent_border
                         } else {
-                            "Select a file to preview"
-                        }),
+                            theme.mockup_border
+                        })
+                        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                        .text_color(if files.filter.is_empty() {
+                            theme.mockup_text_dim
+                        } else {
+                            theme.mockup_text
+                        })
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.workbench.input = WorkbenchInput::Filter;
+                            this.workbench_focus_handle.focus(window);
+                            this.ensure_workbench_index(cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            icon_svg("search", IconSizeTokens::SM)
+                                .text_color(theme.mockup_text_dim),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(filter_text)),
                 )
-        };
+                .child(
+                    wb_icon_button(theme, "workbench_tree_hide", "sidebar", false, true)
+                        .tooltip(crate::ui::pill::text_tooltip("Hide file tree"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workbench.files.tree_hidden = true;
+                            cx.notify();
+                        })),
+                ),
+        );
 
-        let mut surface = div()
+        let label = if filtering {
+            match rows.len() {
+                1 => "1 match".to_string(),
+                count => format!("{count} matches"),
+            }
+        } else {
+            self.workspace
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Workspace".to_string())
+        };
+        tree = tree.child(
+            div()
+                .px(theme.space(SpaceTokens::XL))
+                .pt(theme.space(SpaceTokens::SM))
+                .pb(theme.space(SpaceTokens::XS))
+                .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                .text_color(theme.mockup_text_dim)
+                .truncate()
+                .child(label),
+        );
+
+        let mut list = div()
+            .id("workbench_file_list")
+            .debug_selector(|| "workbench_file_list".to_string())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(theme.space(SpaceTokens::SM))
+            .pb(theme.space(SpaceTokens::MD))
+            .flex()
+            .flex_col();
+        if !filtering && files.is_dir_loading("") && !files.dir_loaded("") {
+            list = list.child(hint_line(theme, "Scanning workspace…"));
+        }
+        if filtering && rows.is_empty() {
+            list = list.child(hint_line(
+                theme,
+                if files.indexing {
+                    "Searching…"
+                } else {
+                    "No files match."
+                },
+            ));
+        }
+        for row in rows {
+            list = list.child(self.render_tree_row(theme, row, cx));
+        }
+        tree = tree.child(list).child(
+            div()
+                .id("workbench_tree_resize")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(-4.0))
+                .w(theme.space(SpaceTokens::MD))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .flex()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        if event.click_count >= 2 {
+                            this.workbench.files.tree_width = None;
+                        } else {
+                            this.workbench
+                                .begin_tree_resize(f32::from(event.position.x), tree_width);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(crate::theme::BorderTokens::EMPHASIS))
+                        .h_full()
+                        .hover(|line| line.bg(theme.mockup_accent_border)),
+                ),
+        );
+
+        let viewer = self.render_file_viewer(theme, cx);
+        let tree_hidden = self.workbench.files.tree_hidden;
+        div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_row()
-            .child(tree)
-            .child(viewer);
-        if let Some(error) = &self.workbench.files.error {
-            surface = surface.child(
+            .when(!tree_hidden, |surface| surface.child(tree))
+            .child(viewer)
+    }
+
+    fn render_tree_row(
+        &self,
+        theme: &HermesTheme,
+        row: crate::workbench::FileTreeRow,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let path = row.path.clone();
+        let is_dir = row.is_dir;
+        let selector = format!("workbench_row_{}", row.path.replace(['/', '.', ' '], "_"));
+        let debug_selector = selector.clone();
+        let selected = self.workbench.files.selected.as_deref() == Some(row.path.as_str());
+        let chevron = is_dir.then(|| {
+            icon_svg(
+                if row.loading {
+                    "more"
+                } else if row.expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                IconSizeTokens::SM,
+            )
+            .text_color(theme.mockup_text_dim)
+        });
+        let icon = if is_dir {
+            icon_svg(
+                if row.expanded {
+                    "folder-open"
+                } else {
+                    "folder"
+                },
+                IconSizeTokens::MD,
+            )
+            .text_color(theme.mockup_text_muted)
+        } else {
+            icon_svg("file", IconSizeTokens::MD).text_color(file_tint(theme, &row.name))
+        };
+        div()
+            .id(SharedString::from(selector))
+            .debug_selector(move || debug_selector.clone())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space(SpaceTokens::SM))
+            .h(px(WORKBENCH_ROW_HEIGHT))
+            .pl(theme.space(SpaceTokens::SM + row.depth as f32 * SpaceTokens::XXL))
+            .pr(theme.space(SpaceTokens::MD))
+            .rounded(px(RadiusTokens::CONTROL))
+            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+            .text_color(if selected {
+                theme.mockup_text_bright
+            } else {
+                theme.mockup_text
+            })
+            .when(row.ignored, |entry| entry.opacity(IGNORED_OPACITY))
+            .when(selected, |entry| entry.bg(theme.mockup_pill))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.mockup_row_hover))
+            .when(row.ignored, |entry| {
+                entry.tooltip(crate::ui::pill::text_tooltip("Ignored by git"))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_dir {
+                    if this.workbench.files.toggle_directory(&path) {
+                        this.load_workbench_dir(path.clone(), cx);
+                    }
+                    cx.notify();
+                } else {
+                    this.open_workbench_file(path.clone(), cx);
+                }
+            }))
+            .child(
                 div()
-                    .absolute()
-                    .bottom(theme.space(SpaceTokens::MD))
-                    .left(theme.space(SpaceTokens::MD))
-                    .right(theme.space(SpaceTokens::MD))
-                    .px(theme.space(SpaceTokens::SM))
-                    .py(theme.space(SpaceTokens::XS))
-                    .rounded(px(RadiusTokens::CONTROL))
-                    .bg(theme.rose_bg)
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.rose_fg())
-                    .child(error.clone()),
+                    .w(px(IconSizeTokens::SM))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .children(chevron),
+            )
+            .child(icon.flex_none())
+            .child(div().min_w_0().truncate().child(row.name.clone()))
+            .when_some(row.parent, |entry, parent| {
+                entry.child(
+                    div()
+                        .ml_auto()
+                        .pl(theme.space(SpaceTokens::SM))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                        .text_color(theme.mockup_text_dim)
+                        .child(parent),
+                )
+            })
+    }
+
+    fn render_file_viewer(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let files = &self.workbench.files;
+        let tree_hidden = files.tree_hidden;
+        let open = files.open.as_ref();
+
+        let mut header = div()
+            .w_full()
+            .h(px(WORKBENCH_SUBHEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space(SpaceTokens::XS))
+            .pl(theme.space(SpaceTokens::LG))
+            .pr(theme.space(SpaceTokens::MD))
+            .border_b_1()
+            .border_color(theme.mockup_border)
+            .when(tree_hidden, |header| {
+                header.child(
+                    wb_icon_button(theme, "workbench_tree_show", "sidebar", false, true)
+                        .tooltip(crate::ui::pill::text_tooltip("Show file tree"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workbench.files.tree_hidden = false;
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let Some(open) = open else {
+            return div()
+                .debug_selector(|| "workbench_file_empty".to_string())
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(header.child(div().flex_1()))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(theme.space(SpaceTokens::SM))
+                        .child(
+                            icon_svg("file", IconSizeTokens::LG).text_color(theme.mockup_text_dim),
+                        )
+                        .child(hint_line(
+                            theme,
+                            if files.loading_file {
+                                "Opening file…"
+                            } else {
+                                "Select a file to preview"
+                            },
+                        )),
+                )
+                .when_some(files.error.clone(), |viewer, error| {
+                    viewer.child(error_strip(theme, error))
+                });
+        };
+
+        let name = open
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&open.path)
+            .to_string();
+        let is_markdown = matches!(extension_of(&name).as_str(), "md" | "markdown" | "mdx");
+        let can_preview = is_markdown && !open.binary;
+        let show_raw = !can_preview || files.markdown_view_raw;
+        let wrap = files.wrap;
+
+        // Breadcrumbs: folders muted, the file bright.
+        let parts: Vec<&str> = open.path.split('/').collect();
+        let last = parts.len().saturating_sub(1);
+        let mut crumbs = div()
+            .id("workbench_breadcrumbs")
+            .debug_selector(|| "workbench_breadcrumbs".to_string())
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(theme.space(SpaceTokens::XS / 2.0))
+            .overflow_x_hidden()
+            .whitespace_nowrap()
+            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE));
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                crumbs = crumbs.child(
+                    icon_svg("chevron-right", IconSizeTokens::SM)
+                        .flex_none()
+                        .text_color(theme.mockup_text_dim),
+                );
+            }
+            crumbs = crumbs.child(
+                div()
+                    .px(theme.space(SpaceTokens::XS / 2.0))
+                    .when(index == last, |crumb| crumb.flex_none())
+                    .when(index != last, |crumb| crumb.min_w_0().truncate())
+                    .text_color(if index == last {
+                        theme.mockup_text_bright
+                    } else {
+                        theme.mockup_text_muted
+                    })
+                    .child(part.to_string()),
             );
         }
-        surface.relative()
+        header = header.child(crumbs);
+        if can_preview {
+            let raw_active = files.markdown_view_raw;
+            header = header.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .p(theme.space(SpaceTokens::XS / 2.0))
+                    .mr(theme.space(SpaceTokens::XS))
+                    .rounded(px(RadiusTokens::CONTROL))
+                    .bg(theme.mockup_track)
+                    .child(self.render_md_toggle("Preview", !raw_active, theme, cx, false))
+                    .child(self.render_md_toggle("Raw", raw_active, theme, cx, true)),
+            );
+        }
+        if show_raw && !open.binary {
+            header = header.child(
+                wb_icon_button(theme, "workbench_wrap", "wrap", wrap, true)
+                    .tooltip(crate::ui::pill::text_tooltip(if wrap {
+                        "Don't wrap lines"
+                    } else {
+                        "Wrap lines"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.workbench.files.wrap = !this.workbench.files.wrap;
+                        cx.notify();
+                    })),
+            );
+        }
+        let copy_path = open.path.clone();
+        let open_path = self.workspace.join(&open.path);
+        header = header
+            .child(
+                wb_icon_button(theme, "workbench_copy_path", "copy", false, true)
+                    .tooltip(crate::ui::pill::text_tooltip("Copy path"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+                        this.show_toast_info("Path copied", cx);
+                    })),
+            )
+            .child(
+                wb_icon_button(theme, "workbench_open_external", "external", false, true)
+                    .tooltip(crate::ui::pill::text_tooltip("Open with default app"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(error) = crate::platform::open_path(&open_path) {
+                            this.show_toast_error(format!("Could not open file: {error}"), cx);
+                        }
+                    })),
+            );
+
+        let mut body = div()
+            .id("workbench_file_viewer")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_scroll()
+            .flex()
+            .flex_col();
+        if open.binary {
+            body = body.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(theme.space(SpaceTokens::SECTION))
+                    .child(hint_line(theme, "Binary file: no text preview.")),
+            );
+        } else if show_raw {
+            let gutter_digits = open.lines.len().max(1).to_string().len().max(3);
+            let mut lines = div()
+                .py(theme.space(SpaceTokens::SM))
+                .flex()
+                .flex_col()
+                .font_family(theme.font_code()[0].clone())
+                .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
+                .line_height(px(WORKBENCH_CODE_LINE_HEIGHT));
+            for (index, line) in open.lines.iter().enumerate() {
+                lines = lines.child(
+                    div()
+                        .flex()
+                        .child(
+                            div()
+                                .flex_none()
+                                .pl(theme.space(SpaceTokens::LG))
+                                .pr(theme.space(SpaceTokens::XL))
+                                .text_color(theme.mockup_text_dim)
+                                .child(format!("{:>gutter_digits$}", index + 1)),
+                        )
+                        .child(
+                            div()
+                                .pr(theme.space(SpaceTokens::XXL))
+                                .text_color(theme.mockup_text)
+                                .when(wrap, |text| text.flex_1().min_w_0().whitespace_normal())
+                                .when(!wrap, |text| text.flex_none().whitespace_nowrap())
+                                .child(if line.is_empty() {
+                                    " ".to_string()
+                                } else {
+                                    line.clone()
+                                }),
+                        ),
+                );
+            }
+            body = body.child(lines);
+        } else {
+            body = body.child(self.render_markdown_preview(theme, open, cx));
+        }
+
+        let lang = language_label(&name);
+        let line_count = match open.lines.len() {
+            1 => "1 line".to_string(),
+            count => format!("{count} lines"),
+        };
+        let footer = div()
+            .h(px(WORKBENCH_FOOTER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space(SpaceTokens::XXL))
+            .px(theme.space(SpaceTokens::XL))
+            .border_t_1()
+            .border_color(theme.mockup_border)
+            .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+            .text_color(theme.mockup_text_dim)
+            .child(lang)
+            .when(!open.binary, |footer| footer.child(line_count));
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .when(open.truncated, |viewer| {
+                viewer.child(
+                    div()
+                        .id("workbench_truncated_banner")
+                        .debug_selector(|| "workbench_truncated_banner".to_string())
+                        .flex_none()
+                        .px(theme.space(SpaceTokens::XL))
+                        .py(theme.space(SpaceTokens::SM))
+                        .bg(theme.warning_bg())
+                        .border_b_1()
+                        .border_color(theme.warning_border())
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.warning_amber())
+                        .child(format!(
+                            "Large file: showing the first {} MB.",
+                            MAX_VIEW_BYTES / (1024 * 1024)
+                        )),
+                )
+            })
+            .when_some(files.error.clone(), |viewer, error| {
+                viewer.child(error_strip(theme, error))
+            })
+            .child(body)
+            .child(footer)
+    }
+
+    fn render_markdown_preview(
+        &self,
+        theme: &HermesTheme,
+        open: &crate::workbench::OpenFile,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let content = open.lines.join("\n");
+        let base_dir = std::path::Path::new(&open.path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let on_file: crate::ui::message::FileClickHandler = {
+            let weak = cx.entity().downgrade();
+            let base_dir_for_link = base_dir.clone();
+            std::rc::Rc::new(move |path: &str, window: &mut Window, cx: &mut gpui::App| {
+                let resolved = crate::workbench::resolve_relative_path(&base_dir_for_link, path);
+                let _ = weak.update(cx, |this, cx| {
+                    this.open_workbench_path(&resolved, window, cx);
+                });
+            })
+        };
+        let on_code_menu: crate::ui::message::CodeContextMenuHandler = {
+            let weak = cx.entity().downgrade();
+            std::rc::Rc::new(move |code, filename, pos, _window, cx: &mut gpui::App| {
+                weak.update(cx, |this, cx| {
+                    this.open_code_context_menu(code.clone(), filename.clone(), pos, cx);
+                })
+                .ok();
+            })
+        };
+        let on_error: crate::ui::message::ActionErrorHandler = {
+            let weak = cx.entity().downgrade();
+            std::rc::Rc::new(move |message, _window, cx: &mut gpui::App| {
+                weak.update(cx, |this, cx| this.show_toast_error(message, cx))
+                    .ok();
+            })
+        };
+        div()
+            .id("workbench_markdown_preview")
+            .debug_selector(|| "workbench_markdown_preview".to_string())
+            .w_full()
+            .min_w_0()
+            .px(theme.space(SpaceTokens::SECTION))
+            .py(theme.space(SpaceTokens::XXL))
+            .child(
+                crate::ui::message::render_markdown_with_code_menu_and_images(
+                    &content,
+                    theme,
+                    "workbench_md_preview",
+                    None,
+                    Some(&on_file),
+                    Some(&on_code_menu),
+                    Some(&on_error),
+                    Some(self.workspace.as_path()),
+                    Some(&base_dir),
+                ),
+            )
     }
 
     // ------------------------------------------------------------------
     // Terminal
     // ------------------------------------------------------------------
 
-    fn render_terminal_surface(&mut self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
-        let mut output = div()
-            .id("workbench_terminal_output")
-            .debug_selector(|| "workbench_terminal_output".to_string())
-            .flex_1()
-            .min_h_0()
-            .overflow_scroll()
-            .px(theme.space(SpaceTokens::MD))
-            .py(theme.space(SpaceTokens::SM))
+    fn render_terminal_surface(
+        &mut self,
+        theme: &HermesTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let terminal = &self.workbench.terminal;
+        let (status, dot) = if terminal.error.is_some() {
+            ("Stopped", theme.rose_fg())
+        } else if terminal.session.is_some() {
+            ("Ready", theme.sage_fg())
+        } else {
+            ("Starting…", theme.warning_amber())
+        };
+        let cwd = tilde_path(&self.workspace);
+        let header = div()
+            .w_full()
+            .h(px(WORKBENCH_SUBHEADER_HEIGHT))
+            .flex_none()
             .flex()
-            .flex_col()
-            .font_family(theme.font_mono()[0].clone())
-            .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
-            .line_height(px(MockupTypeScale::DIFF_LINE_HEIGHT))
-            .text_color(theme.mockup_text);
+            .items_center()
+            .gap(theme.space(SpaceTokens::MD))
+            .pl(theme.space(SpaceTokens::XL))
+            .pr(theme.space(SpaceTokens::MD))
+            .border_b_1()
+            .border_color(theme.mockup_border)
+            .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+            .child(icon_svg("terminal", IconSizeTokens::MD).text_color(theme.mockup_text_muted))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.mockup_text)
+                    .child(shell_name()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.font_mono()[0].clone())
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .text_color(theme.mockup_text_dim)
+                    .child(cwd),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("workbench_terminal_status")
+                    .debug_selector(|| "workbench_terminal_status".to_string())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(SpaceTokens::SM))
+                    .mr(theme.space(SpaceTokens::XS))
+                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                    .text_color(theme.mockup_text_muted)
+                    .child(div().size(px(7.0)).rounded_full().bg(dot))
+                    .child(status),
+            )
+            .child(
+                text_button(theme, "workbench_terminal_clear", "eraser", "Clear").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(session) = this.workbench.terminal.session.as_mut() {
+                            // Ctrl-L: the shell clears and redraws its prompt.
+                            if let Err(error) = session.write("\u{c}") {
+                                this.workbench.terminal.error = Some(error);
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                text_button(theme, "workbench_terminal_restart", "retry", "Restart").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.workbench.terminal = crate::workbench::TerminalPane::default();
+                        this.ensure_workbench_terminal(cx);
+                        this.workbench.input = WorkbenchInput::Terminal;
+                        this.workbench_focus_handle.focus(window);
+                        cx.notify();
+                    }),
+                ),
+            );
 
-        if let Some(session) = &self.workbench.terminal.session {
-            let screen = session.screen();
-            let lines = screen
+        let focused = self.workbench_focus_handle.is_focused(window)
+            && self.workbench.input == WorkbenchInput::Terminal;
+        let mut lines: Vec<String> = match &terminal.session {
+            Some(session) => session
+                .screen()
                 .lock()
                 .map(|screen| {
                     let all = screen.text_lines();
                     let start = all.len().saturating_sub(TERMINAL_RENDER_LINES);
                     all[start..].to_vec()
                 })
-                .unwrap_or_default();
-            for line in lines {
-                output = output.child(div().w_full().whitespace_nowrap().child(
-                    if line.is_empty() {
-                        " ".to_string()
-                    } else {
-                        line
-                    },
-                ));
-            }
-        } else if self.workbench.terminal.starting {
-            output = output.child("Starting shell…");
-        }
-
-        let focused = self.workbench.input == WorkbenchInput::Terminal;
-        let input_text = if self.workbench.terminal.input.is_empty() {
-            "Type a command…".to_string()
-        } else if focused {
-            format!("{}▌", self.workbench.terminal.input)
-        } else {
-            self.workbench.terminal.input.clone()
+                .unwrap_or_default(),
+            None if terminal.starting => vec!["Starting shell…".to_string()],
+            None => Vec::new(),
         };
-        let input = div()
-            .id("workbench_terminal_input")
-            .debug_selector(|| "workbench_terminal_input".to_string())
+        // Typing lands on the prompt: the last line the shell drew.
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        let prompt = lines.pop().unwrap_or_default();
+
+        let mut output = div()
+            .id("workbench_terminal_output")
+            .debug_selector(|| "workbench_terminal_output".to_string())
             .track_focus(&self.workbench_focus_handle)
+            .flex_1()
+            .min_h_0()
+            .overflow_scroll()
+            .px(theme.space(SpaceTokens::XL))
+            .py(theme.space(SpaceTokens::LG))
             .flex()
-            .items_center()
-            .gap(theme.space(SpaceTokens::SM))
-            .px(theme.space(SpaceTokens::MD))
-            .py(theme.space(SpaceTokens::SM))
-            .border_t_1()
-            .border_color(theme.mockup_border)
+            .flex_col()
             .font_family(theme.font_mono()[0].clone())
             .text_size(theme.font(MockupTypeScale::DIFF_SIZE))
-            .text_color(if self.workbench.terminal.input.is_empty() {
-                theme.mockup_text_dim
-            } else {
-                theme.mockup_text
-            })
+            .line_height(px(WORKBENCH_CODE_LINE_HEIGHT))
+            .text_color(theme.mockup_text)
             .cursor_text()
             .on_click(cx.listener(|this, _, window, cx| {
                 this.workbench.input = WorkbenchInput::Terminal;
                 this.workbench_focus_handle.focus(window);
                 cx.notify();
-            }))
-            .child(div().text_color(theme.sage_fg()).child("$"))
-            .child(div().flex_1().min_w_0().truncate().child(input_text))
-            .child(
+            }));
+        for line in lines {
+            output = output.child(
                 div()
-                    .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child("Ctrl-C interrupts"),
+                    .w_full()
+                    .whitespace_nowrap()
+                    .child(if line.is_empty() {
+                        " ".to_string()
+                    } else {
+                        line
+                    }),
             );
+        }
+        let input = self.workbench.terminal.input.clone();
+        output = output.child(
+            div()
+                .id("workbench_terminal_input")
+                .debug_selector(|| "workbench_terminal_input".to_string())
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .child(prompt)
+                .child(input)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(7.0))
+                        .h(px(15.0))
+                        .bg(theme.accent_blue())
+                        .opacity(if focused { 0.85 } else { 0.25 }),
+                ),
+        );
 
-        let mut surface = div()
+        div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .bg(theme.mockup_canvas)
+            .child(header)
+            .when_some(terminal.error.clone(), |surface, error| {
+                surface.child(error_strip(theme, error))
+            })
             .child(output)
-            .child(input);
-        if let Some(error) = &self.workbench.terminal.error {
-            surface = surface.child(
-                div()
-                    .px(theme.space(SpaceTokens::MD))
-                    .py(theme.space(SpaceTokens::XS))
-                    .bg(theme.rose_bg)
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.rose_fg())
-                    .child(error.clone()),
-            );
-        }
-        surface
     }
 
     // ------------------------------------------------------------------
@@ -1081,121 +2011,128 @@ impl ChatView {
             .active_tab()
             .cloned()
             .unwrap_or_default();
+        let has_url = !tab.url.trim().is_empty();
         let can_back = tab.can_back();
         let can_forward = tab.can_forward();
-        let has_url = !tab.url.trim().is_empty();
-        let address_focused = self.workbench_focus_handle.is_focused(window)
+        let available = self.workbench.browser.host.borrow().available();
+        let editing = self.workbench_focus_handle.is_focused(window)
             && self.workbench.input == WorkbenchInput::Address;
+        let (host, path) = split_url(&tab.url);
+        let address_icon = if !has_url {
+            "search"
+        } else if host.starts_with("localhost") || host.starts_with("127.") {
+            "info"
+        } else {
+            "browser"
+        };
 
-        let mut tab_strip = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(theme.space(SpaceTokens::XS))
-            .px(theme.space(SpaceTokens::SM))
-            .pt(theme.space(SpaceTokens::SM))
-            .overflow_x_hidden();
-        for (index, browser_tab) in self.workbench.browser.tabs.iter().enumerate() {
-            let active = index == self.workbench.browser.active;
-            let title = if browser_tab.title.is_empty() {
-                "New tab".to_string()
-            } else {
-                browser_tab.title.clone()
-            };
-            let selector = format!("workbench_browser_tab_{index}");
-            let debug_selector = selector.clone();
-            let mut pill = div()
-                .id(SharedString::from(selector))
-                .debug_selector(move || debug_selector.clone())
-                .flex()
-                .items_center()
-                .gap(theme.space(SpaceTokens::XS))
-                .px(theme.space(SpaceTokens::SM))
-                .py(theme.space(SpaceTokens::XS))
-                .rounded(px(RadiusTokens::CONTROL))
-                .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                .text_color(if active {
-                    theme.mockup_text_bright
+        let address_body = if editing || !has_url {
+            let text = &self.workbench.browser.address;
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if text.is_empty() && !editing {
+                    theme.mockup_text_dim
                 } else {
-                    theme.mockup_text_muted
+                    theme.mockup_text
                 })
-                .when(active, |pill| pill.bg(theme.mockup_pill))
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.mockup_row_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.workbench.browser.active = index;
-                    this.workbench.browser.address = this
-                        .workbench
-                        .browser
-                        .tabs
-                        .get(index)
-                        .map(|tab| tab.url.clone())
-                        .unwrap_or_default();
-                    cx.notify();
-                }))
-                .child(icon_svg("browser", IconSizeTokens::SM))
-                .child(div().min_w_0().truncate().child(title));
-            if active {
-                pill = pill.child(
+                .child(if editing {
+                    format!("{text}▌")
+                } else if text.is_empty() {
+                    "Search or enter address".to_string()
+                } else {
+                    text.clone()
+                })
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .overflow_x_hidden()
+                .whitespace_nowrap()
+                .child(
                     div()
-                        .id("workbench_browser_tab_close")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.workbench.browser.close_active_tab();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }))
-                        .child(icon_svg("x", IconSizeTokens::SM)),
-                );
-            }
-            tab_strip = tab_strip.child(pill);
-        }
-        tab_strip = tab_strip.child(
-            icon_button(theme, "workbench_browser_new_tab", "plus", false).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.workbench.browser.new_tab();
-                    this.workbench.input = WorkbenchInput::Address;
-                    cx.notify();
-                },
-            )),
-        );
+                        .flex_none()
+                        .text_color(theme.mockup_text_bright)
+                        .child(host),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.mockup_text_dim)
+                        .child(path),
+                )
+        };
 
-        let toolbar = div()
+        let external_url = tab.url.clone();
+        let chrome = div()
+            .relative()
             .w_full()
+            .h(px(WORKBENCH_BROWSER_CHROME_HEIGHT))
+            .flex_none()
             .flex()
             .items_center()
             .gap(theme.space(SpaceTokens::XS))
-            .px(theme.space(SpaceTokens::SM))
-            .py(theme.space(SpaceTokens::SM))
+            .px(theme.space(SpaceTokens::MD))
             .border_b_1()
             .border_color(theme.mockup_border)
             .child(
-                toolbar_button(theme, "workbench_browser_back", "arrow-left", can_back).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.workbench.browser.go_back();
-                        cx.notify();
-                    }),
-                ),
-            )
-            .child(
-                toolbar_button(
-                    theme,
-                    "workbench_browser_forward",
-                    "arrow-right",
-                    can_forward,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.workbench.browser.go_forward();
-                    cx.notify();
-                })),
-            )
-            .child(
-                toolbar_button(theme, "workbench_browser_reload", "refresh", has_url).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.workbench.browser.reload();
-                        cx.notify();
-                    }),
-                ),
+                div()
+                    .flex()
+                    .gap(theme.space(SpaceTokens::XS / 4.0))
+                    .child(
+                        wb_icon_button(
+                            theme,
+                            "workbench_browser_back",
+                            "arrow-left",
+                            false,
+                            can_back,
+                        )
+                        .tooltip(crate::ui::pill::text_tooltip("Back"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_back {
+                                this.workbench.browser.go_back();
+                                this.watch_browser_load(cx);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        wb_icon_button(
+                            theme,
+                            "workbench_browser_forward",
+                            "arrow-right",
+                            false,
+                            can_forward,
+                        )
+                        .tooltip(crate::ui::pill::text_tooltip("Forward"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_forward {
+                                this.workbench.browser.go_forward();
+                                this.watch_browser_load(cx);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        wb_icon_button(
+                            theme,
+                            "workbench_browser_reload",
+                            "refresh",
+                            false,
+                            has_url,
+                        )
+                        .tooltip(crate::ui::pill::text_tooltip("Reload"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if has_url {
+                                this.workbench.browser.reload();
+                                this.watch_browser_load(cx);
+                            }
+                            cx.notify();
+                        })),
+                    ),
             )
             .child(
                 div()
@@ -1204,46 +2141,76 @@ impl ChatView {
                     .track_focus(&self.workbench_focus_handle)
                     .flex_1()
                     .min_w_0()
+                    .h(px(28.0))
                     .flex()
                     .items_center()
-                    .gap(theme.space(SpaceTokens::XS))
-                    .px(theme.space(SpaceTokens::SM))
-                    .py(theme.space(SpaceTokens::XS))
+                    .gap(theme.space(SpaceTokens::SM))
+                    .px(theme.space(SpaceTokens::LG))
                     .rounded(px(RadiusTokens::CONTROL))
-                    .border_1()
-                    .border_color(if address_focused {
-                        theme.accent_blue()
-                    } else {
-                        theme.mockup_border
-                    })
                     .bg(theme.mockup_canvas)
-                    .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                    .text_color(if self.workbench.browser.address.is_empty() {
-                        theme.mockup_text_dim
+                    .border_1()
+                    .border_color(if editing {
+                        theme.mockup_accent_border
                     } else {
-                        theme.mockup_text
+                        theme.transparent()
                     })
+                    .hover(|style| style.bg(theme.mockup_row_hover))
+                    .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
                     .cursor_text()
                     .on_click(cx.listener(|this, _, window, cx| {
+                        let url = this
+                            .workbench
+                            .browser
+                            .active_tab()
+                            .map(|tab| tab.url.clone())
+                            .unwrap_or_default();
+                        if this.workbench.input != WorkbenchInput::Address {
+                            this.workbench.browser.address = url;
+                        }
                         this.workbench.input = WorkbenchInput::Address;
                         this.workbench_focus_handle.focus(window);
                         cx.notify();
                     }))
-                    .child(icon_svg("search", IconSizeTokens::SM).text_color(theme.mockup_text_dim))
-                    .child(div().flex_1().min_w_0().truncate().child(
-                        if self.workbench.browser.address.is_empty() {
-                            "Search or enter address".to_string()
-                        } else if address_focused {
-                            format!("{}▌", self.workbench.browser.address)
-                        } else {
-                            self.workbench.browser.address.clone()
-                        },
-                    )),
-            );
+                    .child(
+                        icon_svg(address_icon, IconSizeTokens::SM)
+                            .text_color(theme.mockup_text_dim),
+                    )
+                    .child(address_body),
+            )
+            .child(
+                wb_icon_button(
+                    theme,
+                    "workbench_browser_external",
+                    "external",
+                    false,
+                    has_url,
+                )
+                .tooltip(crate::ui::pill::text_tooltip("Open in system browser"))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if !external_url.is_empty() {
+                        cx.open_url(&external_url);
+                    }
+                })),
+            )
+            .when(tab.loading && has_url, |chrome| {
+                chrome.child(
+                    div()
+                        .id("workbench_browser_progress")
+                        .debug_selector(|| "workbench_browser_progress".to_string())
+                        .absolute()
+                        .left_0()
+                        .bottom(px(-1.0))
+                        .h(px(2.0))
+                        .w(relative(0.62))
+                        .rounded_r(px(RadiusTokens::INDICATOR))
+                        .bg(theme.accent_blue()),
+                )
+            });
 
-        let host = std::rc::Rc::clone(&self.workbench.browser.host);
+        let host_view = std::rc::Rc::clone(&self.workbench.browser.host);
         let visible_flag = std::rc::Rc::clone(&self.workbench.browser.visible);
-        let tab_url = tab.url.clone();
+        // A native view paints above GPUI, so it hides while the menu is open.
+        let show_page = has_url && !self.workbench.menu_open;
         let placeholder = div()
             .debug_selector(|| "workbench_browser_content".to_string())
             .flex_1()
@@ -1253,18 +2220,18 @@ impl ChatView {
                 let Some(bounds) = children.first().copied() else {
                     return;
                 };
-                let mut host = host.borrow_mut();
+                let mut host = host_view.borrow_mut();
                 if host.available() {
                     let _ = host.show(window);
                     host.set_bounds(bounds);
-                    host.set_visible(!tab_url.trim().is_empty());
+                    host.set_visible(show_page);
                 }
                 visible_flag.set(true);
             })
             .child(if has_url {
                 div().size_full()
             } else {
-                self.render_browser_landing(theme, cx)
+                self.render_new_tab_page(theme, cx)
             });
 
         div()
@@ -1272,301 +2239,453 @@ impl ChatView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(tab_strip)
-            .child(toolbar)
+            .child(chrome)
+            .when(!available, |surface| {
+                surface.child(
+                    div()
+                        .id("workbench_browser_unavailable")
+                        .debug_selector(|| "workbench_browser_unavailable".to_string())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(theme.space(SpaceTokens::MD))
+                        .px(theme.space(SpaceTokens::XL))
+                        .py(theme.space(SpaceTokens::SM))
+                        .bg(theme.accent_tint_subtle())
+                        .border_b_1()
+                        .border_color(theme.mockup_border)
+                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+                        .text_color(theme.accent_blue())
+                        .child(icon_svg("info", IconSizeTokens::SM))
+                        .child(
+                            "The embedded browser isn't available on this system. Pages open in your default browser.",
+                        ),
+                )
+            })
+            .when_some(self.workbench.browser.error.clone(), |surface, error| {
+                surface.child(error_strip(theme, error))
+            })
             .child(placeholder)
     }
 
-    fn render_browser_landing(&mut self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
-        let recent = self.workbench.files.recent_files.clone();
-        let has_recent = !recent.is_empty();
-        let closed: Vec<(usize, String, String)> = self
-            .workbench
-            .browser
+    /// New tabs list what was closed and what was visited this session.
+    fn render_new_tab_page(&self, theme: &HermesTheme, cx: &mut Context<Self>) -> Div {
+        let browser = &self.workbench.browser;
+        let closed: Vec<(usize, String, String)> = browser
             .closed_tabs
             .iter()
             .enumerate()
-            .map(|(index, tab)| {
-                (
-                    index,
-                    if tab.title.is_empty() {
-                        tab.url.clone()
-                    } else {
-                        tab.title.clone()
-                    },
-                    tab.url.clone(),
-                )
-            })
+            .rev()
+            .map(|(index, tab)| (index, tab.title.clone(), tab.url.clone()))
             .collect();
-        let show_all = self.workbench.browser.show_all_recent;
-        let closed_total = closed.len();
-        let closed_limit = if show_all {
-            closed_total
-        } else {
-            closed_total.min(CLOSED_TABS_COLLAPSED)
-        };
+        let visited: Vec<(usize, String, String)> = browser
+            .visited
+            .iter()
+            .enumerate()
+            .map(|(index, (url, title))| (index, title.clone(), url.clone()))
+            .collect();
 
-        let mut column = div()
-            .w_full()
-            .max_w(px(LANDING_MAX_WIDTH))
-            .flex()
-            .flex_col()
-            .gap(theme.space(SpaceTokens::MD));
-
-        column = column.child(
-            div()
-                .w_full()
+        let section = |id: &'static str,
+                       title: &'static str,
+                       icon: &'static str,
+                       empty: &'static str,
+                       items: Vec<(usize, String, String)>,
+                       closed_list: bool| {
+            let mut list = div()
+                .rounded(px(RadiusTokens::ROW))
+                .border_1()
+                .border_color(theme.mockup_border)
+                .bg(theme.mockup_canvas)
+                .overflow_hidden()
                 .flex()
-                .flex_col()
-                .gap(theme.space(SpaceTokens::XS))
-                .child(quick_action(
-                    theme,
-                    "workbench_action_review",
-                    "Review",
-                    "git-branch",
-                    Some("⇧⌘G"),
-                    cx.listener(|this, _, _, cx| {
-                        this.open_changes_modal(cx);
-                    }),
-                ))
-                .child(quick_action(
-                    theme,
-                    "workbench_action_terminal",
-                    "Terminal",
-                    "terminal",
-                    Some("⇧⌘R"),
-                    cx.listener(|this, _, window, cx| {
-                        this.workbench.open_tab(WorkbenchTab::Terminal);
-                        this.ensure_workbench_surface(cx);
-                        this.sync_workbench_motion(window, cx);
-                        cx.notify();
-                    }),
-                ))
-                .child(quick_action(
-                    theme,
-                    "workbench_action_files",
-                    "Open file",
-                    "files",
-                    None,
-                    cx.listener(|this, _, window, cx| {
-                        this.workbench.open_tab(WorkbenchTab::Files);
-                        this.ensure_workbench_surface(cx);
-                        this.sync_workbench_motion(window, cx);
-                        cx.notify();
-                    }),
-                )),
-        );
-
-        if !recent.is_empty() {
-            column = column.child(section_label(theme, "Recent"));
-            for (index, path) in recent.into_iter().enumerate() {
-                let path_for_click = path.clone();
-                column = column.child(
+                .flex_col();
+            let count = items.len();
+            for (position, (index, title, url)) in items.into_iter().enumerate() {
+                let (host, path) = split_url(&url);
+                let label = if title.trim().is_empty() || title == "New tab" {
+                    host.clone()
+                } else {
+                    title
+                };
+                let group: SharedString = format!("{id}_{index}").into();
+                let open_url = url.clone();
+                list = list.child(
                     div()
-                        .id(SharedString::from(format!("workbench_recent_{index}")))
+                        .id(SharedString::from(format!("{id}_{index}")))
+                        .debug_selector({
+                            let selector = format!("{id}_{index}");
+                            move || selector.clone()
+                        })
+                        .group(group.clone())
                         .flex()
                         .items_center()
-                        .gap(theme.space(SpaceTokens::SM))
-                        .px(theme.space(SpaceTokens::SM))
-                        .py(theme.space(SpaceTokens::XS))
-                        .rounded(px(RadiusTokens::CONTROL))
-                        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                        .text_color(theme.mockup_text)
+                        .gap(theme.space(SpaceTokens::XL))
+                        .px(theme.space(SpaceTokens::XL))
+                        .py(theme.space(SpaceTokens::LG))
+                        .when(position > 0, |row| {
+                            row.border_t_1().border_color(theme.mockup_border)
+                        })
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.mockup_row_hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.workbench.open_tab(WorkbenchTab::Files);
-                            this.open_workbench_file(path_for_click.clone(), cx);
-                        }))
-                        .child(
-                            icon_svg("file", IconSizeTokens::SM).text_color(theme.mockup_text_dim),
-                        )
-                        .child(div().min_w_0().truncate().child(path)),
-                );
-            }
-        }
-
-        if closed_limit > 0 {
-            column = column.child(section_label(theme, "Recently closed"));
-            for (index, title, url) in closed.into_iter().take(closed_limit) {
-                column = column.child(
-                    div()
-                        .id(SharedString::from(format!("workbench_closed_{index}")))
-                        .flex()
-                        .items_center()
-                        .gap(theme.space(SpaceTokens::SM))
-                        .px(theme.space(SpaceTokens::SM))
-                        .py(theme.space(SpaceTokens::XS))
-                        .rounded(px(RadiusTokens::CONTROL))
-                        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-                        .text_color(theme.mockup_text)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.mockup_row_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.workbench.browser.restore_closed_tab(index);
-                            this.workbench.open_tab(WorkbenchTab::Browser);
+                            if closed_list {
+                                this.workbench.browser.restore_closed_tab(index);
+                            } else {
+                                this.workbench.browser.open_in_active(&open_url);
+                            }
+                            this.workbench.input = WorkbenchInput::Terminal;
+                            this.watch_browser_load(cx);
                             cx.notify();
                         }))
-                        .child(
-                            icon_svg("browser", IconSizeTokens::SM)
-                                .text_color(theme.mockup_text_dim),
-                        )
-                        .child(div().min_w_0().truncate().child(title))
-                        .child(div().flex_1())
+                        .child(favicon_tile(theme, &host, 22.0))
                         .child(
                             div()
-                                .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
-                                .text_color(theme.mockup_text_dim)
-                                .child(url),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                                        .text_color(theme.mockup_text)
+                                        .child(label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                                        .text_color(theme.mockup_text_dim)
+                                        .child(format!("{host}{path}")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{id}_{index}_forget")))
+                                .flex_none()
+                                .size(px(22.0))
+                                .rounded(px(RadiusTokens::XS))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(theme.mockup_text_muted)
+                                .opacity(0.0)
+                                .group_hover(group, |style| style.opacity(1.0))
+                                .hover(|style| style.bg(theme.mockup_pill_hover))
+                                .tooltip(crate::ui::pill::text_tooltip(format!("Remove {label}")))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if closed_list {
+                                        this.workbench.browser.forget_closed(index);
+                                    } else if index < this.workbench.browser.visited.len() {
+                                        this.workbench.browser.visited.remove(index);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon_svg("x", IconSizeTokens::SM)),
                         ),
                 );
             }
-            if closed_total > CLOSED_TABS_COLLAPSED {
-                column = column.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme.space(SpaceTokens::LG))
+                .child(
                     div()
-                        .id("workbench_closed_show_more")
-                        .px(theme.space(SpaceTokens::SM))
-                        .py(theme.space(SpaceTokens::XS))
-                        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                        .text_color(theme.mockup_text_dim)
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(theme.mockup_text))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.workbench.browser.show_all_recent =
-                                !this.workbench.browser.show_all_recent;
-                            cx.notify();
-                        }))
-                        .child(if show_all {
-                            "Show less".to_string()
-                        } else {
-                            format!("Show more ({})", closed_total - CLOSED_TABS_COLLAPSED)
-                        }),
-                );
-            }
-        }
-
-        if self.workbench.browser.closed_tabs.is_empty() && !has_recent {
-            column = column.child(
-                div()
-                    .pt(theme.space(SpaceTokens::LG))
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child("Open a file, the terminal, or enter an address above."),
-            );
-        }
-
-        if !self.workbench.browser.host.borrow().available() {
-            column = column.child(
-                div()
-                    .text_size(theme.font(MockupTypeScale::HINT_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child("Embedded browser unavailable on this platform; addresses open in the system browser."),
-            );
-        }
+                        .flex()
+                        .items_center()
+                        .gap(theme.space(SpaceTokens::MD))
+                        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.mockup_text_muted)
+                        .child(icon_svg(icon, IconSizeTokens::MD))
+                        .child(title),
+                )
+                .child(if count == 0 {
+                    hint_line(theme, empty)
+                } else {
+                    list
+                })
+        };
 
         div()
             .size_full()
             .flex()
             .justify_center()
-            .py(theme.space(SpaceTokens::SECTION))
+            .py(theme.space(SpaceTokens::SECTION * 1.5))
+            .px(theme.space(SpaceTokens::SECTION))
             .child(
                 div()
                     .id("workbench_browser_landing")
+                    .debug_selector(|| "workbench_browser_landing".to_string())
+                    .w_full()
+                    .max_w(px(NEW_TAB_MAX_WIDTH))
                     .max_h_full()
                     .overflow_y_scroll()
-                    .child(column),
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(SpaceTokens::SECTION))
+                    .child(section(
+                        "workbench_closed",
+                        "Recently closed",
+                        "x",
+                        "Tabs you close show up here.",
+                        closed,
+                        true,
+                    ))
+                    .child(section(
+                        "workbench_visited",
+                        "Recently visited",
+                        "history",
+                        "Pages you open show up here.",
+                        visited,
+                        false,
+                    )),
             )
     }
 }
 
-fn section_label(theme: &HermesTheme, label: &str) -> Div {
-    div()
-        .px(theme.space(SpaceTokens::SM))
-        .pt(theme.space(SpaceTokens::SM))
-        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.mockup_text_dim)
-        .child(label.to_string())
+#[derive(Clone, Copy)]
+enum LauncherAction {
+    Open(WorkbenchTab),
+    Review,
 }
 
-fn icon_button(
+enum TabGlyph {
+    Icon(&'static str),
+    Favicon(String),
+}
+
+fn wb_icon_button(
     theme: &HermesTheme,
     id: &'static str,
     icon: &'static str,
-    active: bool,
+    pressed: bool,
+    enabled: bool,
+) -> Stateful<Div> {
+    let button = div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .size(px(26.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(RadiusTokens::CONTROL))
+        .text_color(if pressed {
+            theme.mockup_text_bright
+        } else {
+            theme.mockup_text_muted
+        })
+        .when(pressed, |button| button.bg(theme.mockup_pill))
+        .child(icon_svg(icon, IconSizeTokens::MD));
+    if enabled {
+        button.cursor_pointer().hover(|style| {
+            style
+                .bg(theme.mockup_row_hover)
+                .text_color(theme.mockup_text)
+        })
+    } else {
+        button.opacity(0.35).cursor_default()
+    }
+}
+
+fn text_button(
+    theme: &HermesTheme,
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(theme.space(SpaceTokens::XS))
-        .rounded(px(RadiusTokens::CONTROL))
-        .cursor_pointer()
-        .text_color(if active {
-            theme.accent_blue()
-        } else {
-            theme.mockup_text_dim
-        })
-        .hover(|style| style.bg(theme.mockup_row_hover))
-        .child(icon_svg(icon, IconSizeTokens::SM))
-}
-
-fn toolbar_button(
-    theme: &HermesTheme,
-    id: &'static str,
-    icon: &'static str,
-    enabled: bool,
-) -> Stateful<Div> {
-    let button = icon_button(theme, id, icon, false);
-    if enabled {
-        button
-    } else {
-        button.opacity(0.4).cursor_default()
-    }
-}
-
-fn quick_action(
-    theme: &HermesTheme,
-    id: &'static str,
-    label: &'static str,
-    icon: &'static str,
-    shortcut: Option<&'static str>,
-    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .w_full()
+        .h(px(26.0))
         .flex()
         .items_center()
         .gap(theme.space(SpaceTokens::SM))
-        .px(theme.space(SpaceTokens::SM))
-        .py(theme.space(SpaceTokens::SM))
-        .rounded(px(RadiusTokens::ROW))
-        .border_1()
-        .border_color(theme.mockup_border)
-        .bg(theme.mockup_canvas)
-        .text_size(theme.font(MockupTypeScale::ACTION_BAR_SIZE))
-        .text_color(theme.mockup_text)
+        .px(theme.space(SpaceTokens::MD))
+        .rounded(px(RadiusTokens::CONTROL))
+        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+        .text_color(theme.mockup_text_muted)
         .cursor_pointer()
-        .hover(|style| style.bg(theme.mockup_row_hover))
-        .on_click(listener)
-        .child(icon_svg(icon, IconSizeTokens::SM).text_color(theme.mockup_text_dim))
-        .child(div().flex_1().child(label))
-        .when_some(shortcut, |row, shortcut| {
-            row.child(
-                div()
-                    .px(theme.space(SpaceTokens::XS))
-                    .py(theme.space(SpaceTokens::XS))
-                    .rounded(px(RadiusTokens::XS))
-                    .bg(theme.mockup_pill)
-                    .font_family(theme.font_sans()[0].clone())
-                    .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
-                    .text_color(theme.mockup_text_dim)
-                    .child(shortcut),
-            )
+        .hover(|style| {
+            style
+                .bg(theme.mockup_row_hover)
+                .text_color(theme.mockup_text)
         })
+        .child(icon_svg(icon, IconSizeTokens::SM))
+        .child(label)
+}
+
+fn kbd(theme: &HermesTheme, key: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(theme.space(SpaceTokens::SM))
+        .rounded(px(RadiusTokens::SM))
+        .border_1()
+        .border_color(theme.mockup_border_strong)
+        .bg(theme.mockup_chip)
+        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+        .text_color(theme.mockup_text_muted)
+        .child(key)
+}
+
+fn hint_line(theme: &HermesTheme, text: &'static str) -> Div {
+    div()
+        .px(theme.space(SpaceTokens::MD))
+        .py(theme.space(SpaceTokens::XS))
+        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+        .text_color(theme.mockup_text_dim)
+        .child(text)
+}
+
+fn error_strip(theme: &HermesTheme, error: String) -> Div {
+    div()
+        .flex_none()
+        .px(theme.space(SpaceTokens::XL))
+        .py(theme.space(SpaceTokens::SM))
+        .bg(theme.rose_bg)
+        .text_size(theme.font(MockupTypeScale::HINT_SIZE))
+        .text_color(theme.rose_fg())
+        .child(error)
+}
+
+/// Letter tile standing in for a site's favicon.
+fn favicon_tile(theme: &HermesTheme, host: &str, size: f32) -> Div {
+    let palette = [
+        theme.accent_blue(),
+        theme.sage_fg(),
+        theme.warning_amber(),
+        theme.rose_fg(),
+    ];
+    let hash = host
+        .bytes()
+        .fold(0usize, |acc, byte| acc.wrapping_add(byte as usize));
+    let letter = host
+        .trim_start_matches("www.")
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or('•');
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(if size > 16.0 {
+            RadiusTokens::CONTROL
+        } else {
+            RadiusTokens::XS
+        }))
+        .bg(palette[hash % palette.len()])
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(theme.font(size * 0.6))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme.mockup_canvas)
+        .child(letter.to_string())
+}
+
+/// `https://host/path?q` → (`host`, `/path?q`), dropping a bare `/`.
+fn split_url(url: &str) -> (String, String) {
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    match rest.find('/') {
+        Some(slash) => {
+            let path = &rest[slash..];
+            (
+                rest[..slash].to_string(),
+                if path == "/" {
+                    String::new()
+                } else {
+                    path.to_string()
+                },
+            )
+        }
+        None => (rest.to_string(), String::new()),
+    }
+}
+
+fn extension_of(name: &str) -> String {
+    name.rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn file_tint(theme: &HermesTheme, name: &str) -> Rgba {
+    match extension_of(name).as_str() {
+        "rs" => theme.warning_amber(),
+        "md" | "mdx" | "markdown" => theme.accent_blue(),
+        "ts" | "tsx" | "js" | "jsx" | "json" => theme.accent_blue(),
+        "py" | "sh" | "zsh" => theme.sage_fg(),
+        "yml" | "yaml" | "lock" => theme.mockup_text_dim,
+        _ => theme.mockup_text_muted,
+    }
+}
+
+fn language_label(name: &str) -> &'static str {
+    match extension_of(name).as_str() {
+        "rs" => "Rust",
+        "md" | "mdx" | "markdown" => "Markdown",
+        "toml" | "lock" => "TOML",
+        "json" => "JSON",
+        "yml" | "yaml" => "YAML",
+        "ts" | "tsx" => "TypeScript",
+        "js" | "jsx" => "JavaScript",
+        "py" => "Python",
+        "sh" | "zsh" | "bash" => "Shell",
+        "svg" | "html" | "xml" => "Markup",
+        "css" => "CSS",
+        _ => "Plain text",
+    }
+}
+
+fn shell_name() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .and_then(|shell| shell.rsplit('/').next().map(str::to_string))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Terminal".to_string())
+}
+
+fn tilde_path(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().to_string();
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && text.starts_with(&home) => {
+            format!("~{}", &text[home.len()..])
+        }
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::{extension_of, language_label, split_url};
+
+    #[test]
+    fn urls_split_into_host_and_path() {
+        assert_eq!(
+            split_url("http://localhost:5173/settings/billing"),
+            (
+                "localhost:5173".to_string(),
+                "/settings/billing".to_string()
+            )
+        );
+        assert_eq!(
+            split_url("https://docs.rs/"),
+            ("docs.rs".to_string(), String::new())
+        );
+        assert_eq!(
+            split_url("example.com"),
+            ("example.com".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn languages_and_extensions_come_from_the_name() {
+        assert_eq!(language_label("workbench.rs"), "Rust");
+        assert_eq!(language_label("Cargo.lock"), "TOML");
+        assert_eq!(language_label("LICENSE"), "Plain text");
+        assert_eq!(extension_of(".gitignore"), "");
+    }
 }

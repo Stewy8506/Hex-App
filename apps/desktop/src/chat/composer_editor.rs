@@ -1452,7 +1452,7 @@ impl ChatView {
     ) {
         if self.workbench.open
             && self.workbench_focus_handle.is_focused(window)
-            && self.handle_workbench_key(event, cx)
+            && self.handle_workbench_key(event, window, cx)
         {
             cx.stop_propagation();
             return;

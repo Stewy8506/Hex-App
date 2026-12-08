@@ -29,6 +29,9 @@ pub struct WorkspaceEntry {
     pub path: String,
     pub name: String,
     pub is_dir: bool,
+    /// Matched by `.gitignore` (or is `.git`); shown dimmed. Only dot entries
+    /// can be ignored and still listed.
+    pub ignored: bool,
 }
 
 /// Lists files for the in-app file browser. Includes dotfiles. Respects
@@ -211,7 +214,15 @@ pub fn list_dir(workspace: &Path, relative: &str) -> Result<Vec<WorkspaceEntry>,
         } else {
             format!("{}/{}", relative.trim_end_matches('/'), name)
         };
-        out.push(WorkspaceEntry { path, name, is_dir });
+        // Dot entries skip the gitignore filter above, so the walker's verdict
+        // is what marks them as ignored.
+        let ignored = is_dot && (name == ".git" || !visible.contains(&name));
+        out.push(WorkspaceEntry {
+            path,
+            name,
+            is_dir,
+            ignored,
+        });
     }
     out.sort_by(|a, b| {
         b.is_dir
@@ -547,6 +558,10 @@ mod tests {
             !names.contains(&"target".to_string()),
             "gitignored heavy dir should be hidden: {names:?}"
         );
+        let ignored = |name: &str| entries.iter().find(|e| e.name == name).unwrap().ignored;
+        assert!(ignored(".hex"), "gitignored dot dir is flagged");
+        assert!(ignored(".git"), ".git is flagged");
+        assert!(!ignored(".github") && !ignored("src") && !ignored("README.md"));
         // dirs first
         let first_file = entries.iter().position(|e| !e.is_dir).unwrap();
         assert!(entries[..first_file].iter().all(|e| e.is_dir));

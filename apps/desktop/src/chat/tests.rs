@@ -2533,14 +2533,14 @@ fn workbench_terminal_input_accumulates_and_submits(cx: &mut gpui::TestAppContex
                     keystroke,
                     is_held: false,
                 };
-                assert!(chat.handle_workbench_key(&event, cx));
+                assert!(chat.handle_workbench_key(&event, window, cx));
             }
             assert_eq!(chat.workbench.terminal.input, "ls");
             let enter = KeyDownEvent {
                 keystroke: Keystroke::parse("enter").unwrap(),
                 is_held: false,
             };
-            assert!(chat.handle_workbench_key(&enter, cx));
+            assert!(chat.handle_workbench_key(&enter, window, cx));
             assert!(chat.workbench.terminal.input.is_empty());
         });
     });

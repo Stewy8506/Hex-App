@@ -15,11 +15,16 @@ pub const MIN_WIDTH: f32 = 360.0;
 /// Chat keeps at least this much room when the panel is open.
 pub const MIN_CHAT_WIDTH: f32 = 360.0;
 /// Default share of the viewport used until the divider is dragged once.
-pub const DEFAULT_FRACTION: f32 = 0.5;
+pub const DEFAULT_FRACTION: f32 = 0.46;
+/// Pages kept on the new-tab page's "Recently visited" list.
+pub const MAX_VISITED: usize = 8;
 /// File viewer refuses larger files instead of freezing the UI.
 pub const MAX_VIEW_BYTES: usize = 1024 * 1024;
 /// Closed browser tabs offered on the landing page.
 pub const MAX_CLOSED_TABS: usize = 8;
+/// Bounds for a dragged file-tree column.
+const TREE_MIN_WIDTH: f32 = 140.0;
+const TREE_MAX_WIDTH: f32 = 520.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkbenchTab {
@@ -61,6 +66,8 @@ impl WorkbenchTab {
 pub enum WorkbenchInput {
     Terminal,
     Address,
+    /// The Files tree's filter box.
+    Filter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +78,10 @@ pub struct FileTreeRow {
     pub is_dir: bool,
     pub expanded: bool,
     pub loading: bool,
+    /// Gitignored itself or inside a gitignored directory.
+    pub ignored: bool,
+    /// Parent folder, shown beside filter matches.
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +106,17 @@ pub struct FilesPane {
     pub error: Option<String>,
     /// "preview" or "raw" for markdown files.
     pub markdown_view_raw: bool,
+    /// Tree column folded away so the viewer gets the width.
+    pub tree_hidden: bool,
+    /// Filter typed above the tree.
+    pub filter: String,
+    /// Every visible workspace file, scanned once the filter is first used.
+    pub index: Option<Vec<String>>,
+    pub indexing: bool,
+    /// Soft-wrap long lines in the raw viewer.
+    pub wrap: bool,
+    /// Tree column width after a drag; `None` keeps the default.
+    pub tree_width: Option<f32>,
 }
 
 impl FilesPane {
@@ -123,17 +145,24 @@ impl FilesPane {
     /// Depth-first visible rows honoring expanded directories.
     pub fn rows(&self) -> Vec<FileTreeRow> {
         let mut rows = Vec::new();
-        self.push_rows("", 0, &mut rows);
+        self.push_rows("", 0, false, &mut rows);
         rows
     }
 
-    fn push_rows(&self, parent: &str, depth: usize, rows: &mut Vec<FileTreeRow>) {
+    fn push_rows(
+        &self,
+        parent: &str,
+        depth: usize,
+        parent_ignored: bool,
+        rows: &mut Vec<FileTreeRow>,
+    ) {
         let Some(children) = self.dirs.get(parent) else {
             return;
         };
         for entry in children {
             let expanded = entry.is_dir && self.expanded.contains(&entry.path);
             let loading = entry.is_dir && self.loading_dirs.contains(&entry.path);
+            let ignored = parent_ignored || entry.ignored;
             rows.push(FileTreeRow {
                 path: entry.path.clone(),
                 name: entry.name.clone(),
@@ -141,11 +170,80 @@ impl FilesPane {
                 is_dir: entry.is_dir,
                 expanded,
                 loading,
+                ignored,
+                parent: None,
             });
             if expanded {
-                self.push_rows(&entry.path, depth + 1, rows);
+                self.push_rows(&entry.path, depth + 1, ignored, rows);
             }
         }
+    }
+
+    /// Files whose name contains the filter, as a flat list. Uses the full
+    /// workspace index when it has been scanned, otherwise the loaded folders.
+    pub fn filtered_rows(&self) -> Vec<FileTreeRow> {
+        const LIMIT: usize = 200;
+        let query = self.filter.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let loaded: Vec<String>;
+        let paths: &[String] = match &self.index {
+            Some(index) => index,
+            None => {
+                loaded = self
+                    .dirs
+                    .values()
+                    .flatten()
+                    .filter(|entry| !entry.is_dir)
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                &loaded
+            }
+        };
+        let mut rows: Vec<FileTreeRow> = paths
+            .iter()
+            .filter_map(|path| {
+                let (parent, name) = match path.rsplit_once('/') {
+                    Some((parent, name)) => (Some(parent.to_string()), name.to_string()),
+                    None => (None, path.clone()),
+                };
+                name.to_lowercase().contains(&query).then(|| FileTreeRow {
+                    path: path.clone(),
+                    name,
+                    depth: 0,
+                    is_dir: false,
+                    expanded: false,
+                    loading: false,
+                    ignored: self.path_ignored(path),
+                    parent,
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then(a.path.cmp(&b.path)));
+        rows.truncate(LIMIT);
+        rows
+    }
+
+    /// Whether a loaded entry on the path is gitignored.
+    pub fn path_ignored(&self, path: &str) -> bool {
+        let mut prefix = String::new();
+        for part in path.split('/') {
+            let parent = prefix.clone();
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let ignored = self
+                .dirs
+                .get(&parent)
+                .and_then(|entries| entries.iter().find(|entry| entry.path == prefix))
+                .is_some_and(|entry| entry.ignored);
+            if ignored {
+                return true;
+            }
+        }
+        false
     }
 
     /// Returns true when the directory was just expanded and needs loading.
@@ -317,21 +415,24 @@ pub struct BrowserPane {
     pub visible: Rc<Cell<bool>>,
     /// Recently closed tabs, newest last, offered on the new-tab landing page.
     pub closed_tabs: Vec<BrowserTabState>,
-    /// Whether the landing page lists every closed tab.
-    pub show_all_recent: bool,
+    /// Pages opened this session, newest first, for the new-tab page.
+    pub visited: Vec<(String, String)>,
+    /// Bumped on every navigation so only the newest load poller runs.
+    pub load_generation: u64,
 }
 
 impl BrowserPane {
     pub fn new() -> Self {
         Self {
-            tabs: vec![BrowserTabState::default()],
+            tabs: Vec::new(),
             active: 0,
             address: String::new(),
             error: None,
             host: Rc::new(RefCell::new(new_host())),
             visible: Rc::new(Cell::new(false)),
             closed_tabs: Vec::new(),
-            show_all_recent: false,
+            visited: Vec::new(),
+            load_generation: 0,
         }
     }
 
@@ -350,21 +451,64 @@ impl BrowserPane {
     }
 
     pub fn close_active_tab(&mut self) {
-        if self.tabs.len() <= 1 {
-            let closed = std::mem::take(&mut self.tabs[0]);
-            if !closed.url.is_empty() {
-                self.remember_closed(closed);
-            }
-            self.tabs[0] = BrowserTabState::default();
-            self.active = 0;
-        } else {
-            let closed = self.tabs.remove(self.active);
-            if !closed.url.is_empty() {
-                self.remember_closed(closed);
-            }
-            self.active = self.active.min(self.tabs.len() - 1);
+        self.close_tab(self.active);
+    }
+
+    /// Closes one tab; the last one leaves the list empty.
+    pub fn close_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
         }
-        self.address.clear();
+        let closed = self.tabs.remove(index);
+        if !closed.url.is_empty() {
+            self.remember_closed(closed);
+        }
+        if index < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.address = self
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        self.show_active();
+    }
+
+    /// Makes a tab current and points the shared web view at it.
+    pub fn select_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.active = index;
+        self.address = self.tabs[index].url.clone();
+        self.show_active();
+    }
+
+    /// The single native web view follows whichever tab is active.
+    fn show_active(&mut self) {
+        let url = self
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        if !url.is_empty() {
+            let _ = self.host.borrow_mut().navigate(&url);
+        }
+    }
+
+    /// Records a finished page load for the new-tab page.
+    pub fn remember_visit(&mut self, url: &str, title: &str) {
+        if url.is_empty() {
+            return;
+        }
+        self.visited.retain(|(seen, _)| seen != url);
+        self.visited.insert(0, (url.to_string(), title.to_string()));
+        self.visited.truncate(MAX_VISITED);
+    }
+
+    /// Forgets one entry on the new-tab page.
+    pub fn forget_closed(&mut self, index: usize) {
+        if index < self.closed_tabs.len() {
+            self.closed_tabs.remove(index);
+        }
     }
 
     fn remember_closed(&mut self, tab: BrowserTabState) {
@@ -381,8 +525,25 @@ impl BrowserPane {
         }
         let tab = self.closed_tabs.remove(index);
         self.address = tab.url.clone();
-        self.tabs.push(tab);
-        self.active = self.tabs.len() - 1;
+        // Reuse an empty "New tab" in place, like a browser does.
+        if self
+            .active_tab()
+            .is_some_and(|active| active.url.is_empty())
+        {
+            self.tabs[self.active] = tab;
+        } else {
+            self.tabs.push(tab);
+            self.active = self.tabs.len() - 1;
+        }
+        self.show_active();
+    }
+
+    /// Opens a visited page from the new-tab page in the current tab.
+    pub fn open_in_active(&mut self, url: &str) {
+        if self.tabs.is_empty() {
+            self.new_tab();
+        }
+        self.navigate(url);
     }
 
     /// Normalizes the address box and navigates the shared model + host.
@@ -393,6 +554,7 @@ impl BrowserPane {
         }
         self.error = None;
         self.address = url.clone();
+        self.load_generation += 1;
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.navigate_to(url.clone());
         }
@@ -424,6 +586,10 @@ impl BrowserPane {
     }
 
     pub fn reload(&mut self) {
+        self.load_generation += 1;
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.loading = true;
+        }
         self.host.borrow_mut().reload();
     }
 }
@@ -458,11 +624,20 @@ pub fn normalize_address(input: &str) -> String {
 /// Right-side workbench panel state.
 pub struct WorkbenchState {
     pub open: bool,
+    /// Last surface shown. With no surfaces open the panel shows the launcher.
     pub tab: WorkbenchTab,
+    pub files_open: bool,
+    pub terminal_open: bool,
+    /// Panel takes the whole row and the chat card hides.
+    pub maximized: bool,
+    /// The "+" surface menu is showing.
+    pub menu_open: bool,
     pub input: WorkbenchInput,
     /// Live width after a resize; `None` until the divider is dragged.
     pub width: Option<f32>,
     resize: Option<(f32, f32)>,
+    /// Pointer x and tree width when a tree-divider drag began.
+    tree_resize: Option<(f32, f32)>,
     pub files: FilesPane,
     pub terminal: TerminalPane,
     pub browser: BrowserPane,
@@ -473,9 +648,14 @@ impl Default for WorkbenchState {
         Self {
             open: false,
             tab: WorkbenchTab::Files,
+            files_open: true,
+            terminal_open: false,
+            maximized: false,
+            menu_open: false,
             input: WorkbenchInput::Terminal,
             width: None,
             resize: None,
+            tree_resize: None,
             files: FilesPane::default(),
             terminal: TerminalPane::default(),
             browser: BrowserPane::default(),
@@ -494,9 +674,90 @@ impl WorkbenchState {
         }
         self.open = true;
         self.tab = tab;
+        self.menu_open = false;
+        match tab {
+            WorkbenchTab::Files => self.files_open = true,
+            WorkbenchTab::Terminal => self.terminal_open = true,
+            WorkbenchTab::Browser => {
+                if self.browser.tabs.is_empty() {
+                    self.browser.new_tab();
+                }
+            }
+            WorkbenchTab::Mobile => {}
+        }
+        // A blank browser tab starts in the address bar; a loaded page does not.
+        let blank_page = self
+            .browser
+            .tabs
+            .get(self.browser.active)
+            .is_none_or(|tab| tab.url.is_empty());
+        self.input = match tab {
+            WorkbenchTab::Browser if blank_page => WorkbenchInput::Address,
+            _ => WorkbenchInput::Terminal,
+        };
         if tab != WorkbenchTab::Browser {
-            self.browser.host.borrow_mut().set_visible(false);
-            self.browser.visible.set(false);
+            self.hide_browser();
+        }
+    }
+
+    /// A maximized, open workbench takes the chat card's place.
+    pub fn covers_chat(&self) -> bool {
+        self.open && self.maximized
+    }
+
+    pub fn hide_browser(&mut self) {
+        self.browser.host.borrow_mut().set_visible(false);
+        self.browser.visible.set(false);
+    }
+
+    pub fn surface_open(&self, tab: WorkbenchTab) -> bool {
+        match tab {
+            WorkbenchTab::Files => self.files_open,
+            WorkbenchTab::Terminal => self.terminal_open,
+            WorkbenchTab::Browser => !self.browser.tabs.is_empty(),
+            WorkbenchTab::Mobile => false,
+        }
+    }
+
+    /// The surface on screen, or `None` when the launcher shows.
+    pub fn active_surface(&self) -> Option<WorkbenchTab> {
+        self.surface_open(self.tab).then_some(self.tab)
+    }
+
+    /// Closes Files or the terminal (browser tabs close one by one) and moves
+    /// to the nearest surface still open.
+    pub fn close_surface(&mut self, tab: WorkbenchTab) {
+        match tab {
+            WorkbenchTab::Files => self.files_open = false,
+            WorkbenchTab::Terminal => {
+                self.terminal_open = false;
+                self.terminal = TerminalPane::default();
+            }
+            WorkbenchTab::Browser => self.browser.close_active_tab(),
+            WorkbenchTab::Mobile => {}
+        }
+        self.settle_after_close(tab);
+    }
+
+    pub fn close_browser_tab(&mut self, index: usize) {
+        self.browser.close_tab(index);
+        self.settle_after_close(WorkbenchTab::Browser);
+    }
+
+    fn settle_after_close(&mut self, closed: WorkbenchTab) {
+        if self.tab != closed || self.surface_open(self.tab) {
+            return;
+        }
+        let order = [
+            WorkbenchTab::Browser,
+            WorkbenchTab::Terminal,
+            WorkbenchTab::Files,
+        ];
+        if let Some(next) = order.into_iter().find(|tab| self.surface_open(*tab)) {
+            self.tab = next;
+        }
+        if self.tab != WorkbenchTab::Browser || !self.surface_open(WorkbenchTab::Browser) {
+            self.hide_browser();
         }
     }
 
@@ -534,7 +795,28 @@ impl WorkbenchState {
     }
 
     pub fn resizing(&self) -> bool {
-        self.resize.is_some()
+        self.resize.is_some() || self.tree_resize.is_some()
+    }
+
+    pub fn begin_tree_resize(&mut self, pointer_x: f32, width: f32) {
+        self.tree_resize = Some((pointer_x, width));
+    }
+
+    /// The tree divider moves with the pointer (dragging right widens it).
+    pub fn drag_tree(&mut self, pointer_x: f32) -> bool {
+        let Some((start_x, start_width)) = self.tree_resize else {
+            return false;
+        };
+        let next = (start_width + (pointer_x - start_x)).clamp(TREE_MIN_WIDTH, TREE_MAX_WIDTH);
+        if self.files.tree_width == Some(next) {
+            return false;
+        }
+        self.files.tree_width = Some(next);
+        true
+    }
+
+    pub fn end_tree_resize(&mut self) {
+        self.tree_resize = None;
     }
 
     pub fn reset_width(&mut self) {
@@ -548,9 +830,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn width_defaults_to_half_the_viewport_then_honors_resize() {
+    fn width_defaults_to_46_percent_then_honors_resize() {
         let mut state = WorkbenchState::default();
-        assert_eq!(state.effective_width(1600.0, None), 800.0);
+        assert!((state.effective_width(1600.0, None) - 736.0).abs() < 0.01);
         assert_eq!(state.effective_width(1600.0, Some(700)), 700.0);
 
         state.begin_resize(1000.0, 800.0);
@@ -587,11 +869,13 @@ mod tests {
                     path: "src".into(),
                     name: "src".into(),
                     is_dir: true,
+                    ignored: false,
                 },
                 WorkspaceEntry {
                     path: "README.md".into(),
                     name: "README.md".into(),
                     is_dir: false,
+                    ignored: false,
                 },
             ],
         );
@@ -611,11 +895,13 @@ mod tests {
                     path: "src/ui".into(),
                     name: "ui".into(),
                     is_dir: true,
+                    ignored: false,
                 },
                 WorkspaceEntry {
                     path: "src/main.rs".into(),
                     name: "main.rs".into(),
                     is_dir: false,
+                    ignored: false,
                 },
             ],
         );
@@ -691,6 +977,8 @@ mod tests {
     #[test]
     fn closed_browser_tabs_can_be_restored() {
         let mut pane = BrowserPane::new();
+        assert!(pane.tabs.is_empty(), "no browser tab until one is opened");
+        pane.new_tab();
         pane.tabs[0].navigate_to("https://a".into());
         pane.new_tab();
         pane.tabs[1].navigate_to("https://b".into());
@@ -701,5 +989,60 @@ mod tests {
         assert!(pane.closed_tabs.is_empty());
         assert_eq!(pane.active_tab().unwrap().url, "https://b");
         assert_eq!(pane.address, "https://b");
+
+        // Closing every tab leaves the list empty.
+        pane.close_active_tab();
+        pane.close_active_tab();
+        assert!(pane.tabs.is_empty());
+        assert_eq!(pane.closed_tabs.len(), 2);
+    }
+
+    #[test]
+    fn surfaces_close_to_the_next_open_one_then_the_launcher() {
+        let mut state = WorkbenchState::default();
+        assert_eq!(state.active_surface(), Some(WorkbenchTab::Files));
+        state.open_tab(WorkbenchTab::Terminal);
+        state.open_tab(WorkbenchTab::Browser);
+        assert_eq!(state.browser.tabs.len(), 1);
+        state.close_browser_tab(0);
+        assert_eq!(state.active_surface(), Some(WorkbenchTab::Terminal));
+        state.close_surface(WorkbenchTab::Terminal);
+        assert_eq!(state.active_surface(), Some(WorkbenchTab::Files));
+        state.close_surface(WorkbenchTab::Files);
+        assert_eq!(
+            state.active_surface(),
+            None,
+            "nothing open shows the launcher"
+        );
+        state.open_tab(WorkbenchTab::Mobile);
+        assert_eq!(state.active_surface(), None, "mobile stays disabled");
+    }
+
+    #[test]
+    fn ignored_folders_dim_their_children_and_the_filter_finds_files() {
+        use crate::workspace_files::WorkspaceEntry;
+        let entry = |path: &str, is_dir: bool, ignored: bool| WorkspaceEntry {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            is_dir,
+            ignored,
+        };
+        let mut pane = FilesPane::default();
+        pane.set_dir_entries(
+            String::new(),
+            vec![entry(".hex", true, true), entry("README.md", false, false)],
+        );
+        pane.toggle_directory(".hex");
+        pane.set_dir_entries(".hex".into(), vec![entry(".hex/state.json", false, false)]);
+        let rows = pane.rows();
+        assert!(rows
+            .iter()
+            .all(|row| row.ignored == row.path.starts_with(".hex")));
+
+        pane.filter = "STATE".into();
+        let found = pane.filtered_rows();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].parent.as_deref(), Some(".hex"));
+        assert!(found[0].ignored);
     }
 }

@@ -23,6 +23,18 @@ pub trait BrowserHost {
     fn reload(&mut self);
     /// Removes the native view from the window.
     fn close(&mut self);
+    /// Whether the current page is still loading.
+    fn is_loading(&self) -> bool {
+        false
+    }
+    /// The loaded page's `<title>`, if any.
+    fn page_title(&self) -> Option<String> {
+        None
+    }
+    /// Where the view ended up after redirects and in-page navigation.
+    fn current_url(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Creates the host for the current platform.
@@ -185,6 +197,24 @@ mod macos {
             if let Some(webview) = self.webview.take() {
                 webview.removeFromSuperview();
             }
+        }
+
+        fn is_loading(&self) -> bool {
+            self.webview
+                .as_ref()
+                .is_some_and(|webview| unsafe { webview.isLoading() })
+        }
+
+        fn page_title(&self) -> Option<String> {
+            let webview = self.webview.as_ref()?;
+            let title = unsafe { webview.title() }?.to_string();
+            (!title.trim().is_empty()).then_some(title)
+        }
+
+        fn current_url(&self) -> Option<String> {
+            let webview = self.webview.as_ref()?;
+            let url = unsafe { webview.URL() }?;
+            url.absoluteString().map(|text| text.to_string())
         }
     }
 }
