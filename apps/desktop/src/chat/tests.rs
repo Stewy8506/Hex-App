@@ -5504,3 +5504,152 @@ fn workbench_address_bar_edits_like_a_text_field(cx: &mut gpui::TestAppContext) 
         assert!(chat.workbench.browser.address.is_empty());
     });
 }
+
+#[gpui::test]
+fn workbench_files_tree_works_from_the_keyboard_and_menu(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    // The panel appears at once, so clicks land where rows are drawn.
+    cx.set_global(motion::MotionSystem::with_policy(
+        motion::MotionPolicy::new(true),
+    ));
+    let workspace = tempfile::tempdir().unwrap();
+    let src = workspace.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("main.rs"), "fn main() {\n    let x = 1;\n}\n").unwrap();
+    let util: String = (1..=40).map(|n| format!("// line {n}\n")).collect();
+    std::fs::write(src.join("util.rs"), util).unwrap();
+    std::fs::write(workspace.path().join("notes.txt"), "hello\n").unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    let wait_for = |vc: &mut gpui::VisualTestContext, check: &dyn Fn(&ChatView) -> bool| {
+        for _ in 0..400 {
+            vc.run_until_parked();
+            if vc.update(|_window, app| check(view.read(app))) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+    let open_path = |chat: &ChatView| {
+        chat.workbench
+            .files
+            .open
+            .as_ref()
+            .map(|open| open.path.clone())
+    };
+
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.show_home = false;
+            chat.open_workbench_path("src/main.rs", window, cx);
+        });
+    });
+    // The file opens, then its syntax colors arrive.
+    assert!(wait_for(vc, &|chat| chat
+        .workbench
+        .files
+        .open
+        .as_ref()
+        .is_some_and(
+            |open| open.path == "src/main.rs" && open.highlights.is_some()
+        )));
+
+    // Clicking a row hands the keys to the tree: ↓ then Enter opens the next file.
+    let row = vc
+        .debug_bounds("workbench_row_src_main_rs")
+        .expect("main.rs row");
+    vc.simulate_click(row.center(), gpui::Modifiers::none());
+    vc.simulate_keystrokes("down enter");
+    assert!(wait_for(vc, &|chat| open_path(chat).as_deref()
+        == Some("src/util.rs")));
+
+    // ⌃G jumps to a line.
+    vc.simulate_keystrokes("ctrl-g");
+    vc.simulate_input("30");
+    vc.simulate_keystrokes("enter");
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.workbench.files.target_line, Some(29));
+        assert!(
+            chat.composer_text().is_empty(),
+            "typing never reached the chat"
+        );
+    });
+
+    // Right-click offers the file actions.
+    let row = vc
+        .debug_bounds("workbench_row_src_util_rs")
+        .expect("util.rs row");
+    vc.simulate_mouse_down(row.center(), MouseButton::Right, gpui::Modifiers::none());
+    vc.simulate_mouse_up(row.center(), MouseButton::Right, gpui::Modifiers::none());
+    vc.update(|_window, app| {
+        let menu = view.read(app).context_menu.clone().expect("context menu");
+        let labels: Vec<String> = menu.items.iter().map(|item| item.label.clone()).collect();
+        for label in [
+            "Open",
+            "Add to Chat",
+            "Copy Path",
+            "New File…",
+            "Rename…",
+            "Move to Trash",
+        ] {
+            assert!(
+                labels.iter().any(|item| item == label),
+                "{label} in {labels:?}"
+            );
+        }
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.context_menu = None;
+            chat.begin_workbench_tree_edit(
+                crate::workbench::TreeEdit::NewFile("src".into()),
+                window,
+                cx,
+            );
+        });
+    });
+
+    // New file: named inline, created on disk and opened.
+    vc.simulate_input("added.rs");
+    vc.simulate_keystrokes("enter");
+    assert!(wait_for(vc, &|chat| open_path(chat).as_deref()
+        == Some("src/added.rs")));
+    assert!(src.join("added.rs").is_file());
+
+    // F2 renames the selection; the extension stays.
+    vc.simulate_keystrokes("f2");
+    vc.simulate_input("renamed");
+    vc.simulate_keystrokes("enter");
+    assert!(wait_for(vc, &|chat| open_path(chat).as_deref()
+        == Some("src/renamed.rs")));
+    assert!(src.join("renamed.rs").is_file() && !src.join("added.rs").exists());
+
+    // "Add to Chat" mentions the file in the message and attaches it.
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.add_workbench_path_to_chat("src/renamed.rs", false, window, cx);
+        });
+    });
+    vc.update(|_window, app| {
+        let chat = view.read(app);
+        assert_eq!(chat.composer_text(), "@src/renamed.rs ");
+        assert!(chat
+            .attachments
+            .iter()
+            .any(|path| path.ends_with("renamed.rs")));
+    });
+}

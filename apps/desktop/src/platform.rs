@@ -133,6 +133,101 @@ pub fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+/// A code editor found on this machine, for "Open in …".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeEditor {
+    pub name: &'static str,
+    /// macOS application name (opened with `open -a`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    app: &'static str,
+    /// Command-line launcher used elsewhere.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    cli: &'static str,
+}
+
+const CODE_EDITORS: [CodeEditor; 4] = [
+    CodeEditor {
+        name: "Zed",
+        app: "Zed",
+        cli: "zed",
+    },
+    CodeEditor {
+        name: "Cursor",
+        app: "Cursor",
+        cli: "cursor",
+    },
+    CodeEditor {
+        name: "VS Code",
+        app: "Visual Studio Code",
+        cli: "code",
+    },
+    CodeEditor {
+        name: "Xcode",
+        app: "Xcode",
+        cli: "xed",
+    },
+];
+
+/// The first installed editor among Zed, Cursor, VS Code and Xcode.
+pub fn code_editor() -> Option<CodeEditor> {
+    static FOUND: std::sync::OnceLock<Option<CodeEditor>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        CODE_EDITORS.into_iter().find(|editor| {
+            #[cfg(target_os = "macos")]
+            {
+                let bundle = format!("{}.app", editor.app);
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                std::path::Path::new("/Applications").join(&bundle).exists()
+                    || home.is_some_and(|home| home.join("Applications").join(&bundle).exists())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                std::env::var_os("PATH").is_some_and(|paths| {
+                    std::env::split_paths(&paths).any(|dir| {
+                        dir.join(editor.cli).is_file()
+                            || dir.join(format!("{}.cmd", editor.cli)).is_file()
+                            || dir.join(format!("{}.exe", editor.cli)).is_file()
+                    })
+                })
+            }
+        })
+    })
+}
+
+/// Opens `path` in `editor`.
+pub fn open_in_editor(editor: CodeEditor, path: &std::path::Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg("-a").arg(editor.app).arg(path);
+        command
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        let mut command = Command::new(editor.cli);
+        command.arg(path);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+/// What the OS calls revealing a file in its file manager.
+pub fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Show in Explorer"
+    } else {
+        "Open Containing Folder"
+    }
+}
+
 /// Install the embedded HEX Desktop icon onto `NSApplication` so `cargo run`
 /// shows the proper brand icon in the macOS Dock and Cmd+Tab switcher even
 /// without an `.app` bundle wrapper.

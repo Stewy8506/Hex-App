@@ -25,6 +25,7 @@ pub mod preferences;
 pub mod prompt_queue;
 pub mod session_fork;
 pub mod shortcuts;
+pub mod syntax_highlight;
 pub mod terminal;
 pub mod theme;
 pub mod turn_recovery;

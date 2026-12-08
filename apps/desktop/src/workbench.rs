@@ -68,6 +68,10 @@ pub enum WorkbenchInput {
     Address,
     /// The Files tree's filter box.
     Filter,
+    /// Naming a new or renamed entry inline in the tree.
+    TreeEdit,
+    /// The viewer's "go to line" box.
+    GoToLine,
 }
 
 /// How far a cursor move or delete reaches.
@@ -228,6 +232,8 @@ pub struct FileTreeRow {
     pub ignored: bool,
     /// Parent folder, shown beside filter matches.
     pub parent: Option<String>,
+    /// Being named inline (a rename, or the placeholder for a new entry).
+    pub editing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +246,8 @@ pub struct OpenFile {
     pub stamp: Option<FileStamp>,
     /// Index of the longest line, which sizes the unwrapped viewer's width.
     pub longest_line: usize,
+    /// Syntax colors per line, filled in after the text first shows.
+    pub highlights: Option<std::sync::Arc<Vec<crate::syntax_highlight::LineTokens>>>,
 }
 
 /// Variable-height list state for the wrapped code viewer, rebuilt when the
@@ -267,6 +275,85 @@ pub type FileStamp = (std::time::SystemTime, u64);
 pub fn file_stamp(workspace: &Path, relative: &str) -> Option<FileStamp> {
     let metadata = std::fs::metadata(workspace.join(relative)).ok()?;
     Some((metadata.modified().ok()?, metadata.len()))
+}
+
+/// Resolves a workspace-relative path whose parent folder must already
+/// exist inside the workspace (the entry itself may not exist yet).
+fn resolve_in_workspace(workspace: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
+    let root = workspace
+        .canonicalize()
+        .map_err(|error| format!("Workspace unavailable: {error}"))?;
+    let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+    validate_entry_name(name)?;
+    let parent = root
+        .join(parent)
+        .canonicalize()
+        .map_err(|error| format!("Folder unavailable: {error}"))?;
+    if !parent.starts_with(&root) {
+        return Err("Refusing to touch files outside the workspace.".to_string());
+    }
+    Ok(parent.join(name))
+}
+
+/// Creates an empty file or folder; never replaces an existing entry.
+pub fn create_entry(workspace: &Path, relative: &str, is_dir: bool) -> Result<(), String> {
+    let target = resolve_in_workspace(workspace, relative)?;
+    if target.symlink_metadata().is_ok() {
+        return Err(format!("“{relative}” already exists."));
+    }
+    let result = if is_dir {
+        std::fs::create_dir(&target)
+    } else {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map(|_| ())
+    };
+    result.map_err(|error| format!("Could not create {relative}: {error}"))
+}
+
+/// Renames an entry within its folder and returns its new relative path.
+pub fn rename_entry(workspace: &Path, relative: &str, new_name: &str) -> Result<String, String> {
+    let new_name = validate_entry_name(new_name)?;
+    let from = resolve_in_workspace(workspace, relative)?;
+    let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let renamed = join_rel(parent, new_name);
+    if renamed == relative {
+        return Ok(renamed);
+    }
+    let to = resolve_in_workspace(workspace, &renamed)?;
+    // A case-only rename on a case-insensitive disk finds the entry itself.
+    let same_entry = renamed.eq_ignore_ascii_case(relative);
+    if to.symlink_metadata().is_ok() && !same_entry {
+        return Err(format!("“{new_name}” already exists."));
+    }
+    std::fs::rename(&from, &to).map_err(|error| format!("Could not rename {relative}: {error}"))?;
+    Ok(renamed)
+}
+
+/// Moves an entry to the system Trash (recoverable, unlike deleting).
+pub fn trash_entry(workspace: &Path, relative: &str) -> Result<(), String> {
+    let target = resolve_in_workspace(workspace, relative)?;
+    trash::delete(&target)
+        .map_err(|error| format!("Could not move {relative} to the Trash: {error}"))
+}
+
+/// `git status` for the workspace: the workspace's path inside its
+/// repository and the changes git reports. `None` outside a repository.
+pub fn workspace_git_status(
+    workspace: &Path,
+) -> Option<(String, Vec<crate::git_review::FileChange>)> {
+    let repo = crate::git_checkpoints::repo_root(workspace).ok()?;
+    let repo = repo.canonicalize().ok()?;
+    let root = workspace.canonicalize().ok()?;
+    let prefix = root
+        .strip_prefix(&repo)
+        .ok()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let changes = crate::git_review::load_changes(&root).ok()?;
+    Some((prefix, changes))
 }
 
 #[derive(Debug, Default)]
@@ -304,6 +391,63 @@ pub struct FilesPane {
     pub wrapped: Option<WrappedLines>,
     /// A path to scroll into view in the tree once its row exists.
     pub reveal: Option<String>,
+    /// Inline naming in the tree (new file, new folder, rename).
+    pub tree_edit: Option<TreeEdit>,
+    /// Git status of changed files and of the folders that contain them.
+    pub git_marks: std::collections::HashMap<String, crate::git_review::ChangeKind>,
+    /// Line picked with "go to line", highlighted in the viewer.
+    pub target_line: Option<usize>,
+}
+
+/// What the inline tree editor is naming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeEdit {
+    Rename(String),
+    NewFile(String),
+    NewFolder(String),
+}
+
+impl TreeEdit {
+    /// Folder the new or renamed entry lives in (`""` = workspace root).
+    pub fn parent(&self) -> &str {
+        match self {
+            Self::Rename(path) => path.rsplit_once('/').map_or("", |(parent, _)| parent),
+            Self::NewFile(dir) | Self::NewFolder(dir) => dir,
+        }
+    }
+}
+
+/// Joins a folder and a name into a workspace-relative path.
+pub fn join_rel(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// Checks a name typed in the tree: one path segment, nothing special.
+pub fn validate_entry_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Type a name.".to_string());
+    }
+    if name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(format!("“{name}” isn't a valid name."));
+    }
+    Ok(name)
+}
+
+/// Ranks a git change so folders show their most important child.
+fn mark_rank(kind: crate::git_review::ChangeKind) -> u8 {
+    use crate::git_review::ChangeKind::*;
+    match kind {
+        Conflict => 5,
+        Modified | Renamed => 4,
+        Deleted => 3,
+        Added => 2,
+        Untracked => 1,
+    }
 }
 
 impl FilesPane {
@@ -386,6 +530,21 @@ impl FilesPane {
         parent_ignored: bool,
         rows: &mut Vec<FileTreeRow>,
     ) {
+        if let Some(TreeEdit::NewFile(dir) | TreeEdit::NewFolder(dir)) = &self.tree_edit {
+            if dir == parent {
+                rows.push(FileTreeRow {
+                    path: join_rel(parent, "\u{0}new"),
+                    name: String::new(),
+                    depth,
+                    is_dir: matches!(self.tree_edit, Some(TreeEdit::NewFolder(_))),
+                    expanded: false,
+                    loading: false,
+                    ignored: parent_ignored,
+                    parent: None,
+                    editing: true,
+                });
+            }
+        }
         let Some(children) = self.dirs.get(parent) else {
             return;
         };
@@ -402,6 +561,7 @@ impl FilesPane {
                 loading,
                 ignored,
                 parent: None,
+                editing: self.tree_edit == Some(TreeEdit::Rename(entry.path.clone())),
             });
             if expanded {
                 self.push_rows(&entry.path, depth + 1, ignored, rows);
@@ -409,12 +569,12 @@ impl FilesPane {
         }
     }
 
-    /// Files whose name contains the filter, as a flat list: the workspace
-    /// index (gitignored folders are not indexed) plus every loaded folder,
-    /// so files inside an opened ignored folder are found too.
+    /// Files fuzzy-matching the filter, best first, as a flat list: the
+    /// workspace index (gitignored folders are not indexed) plus every
+    /// loaded folder, so files inside an opened ignored folder are found too.
     pub fn filtered_rows(&self) -> Vec<FileTreeRow> {
         const LIMIT: usize = 200;
-        let query = self.filter.trim().to_lowercase();
+        let query = self.filter.trim();
         if query.is_empty() {
             return Vec::new();
         }
@@ -426,28 +586,113 @@ impl FilesPane {
             .map(|entry| &entry.path)
             .collect();
         paths.extend(self.index.iter().flatten());
-        let mut rows: Vec<FileTreeRow> = paths
+        let paths: Vec<String> = paths.into_iter().cloned().collect();
+        crate::workspace_files::rank(&paths, query, LIMIT)
             .into_iter()
-            .filter_map(|path| {
+            .map(|path| {
                 let (parent, name) = match path.rsplit_once('/') {
                     Some((parent, name)) => (Some(parent.to_string()), name.to_string()),
                     None => (None, path.clone()),
                 };
-                name.to_lowercase().contains(&query).then(|| FileTreeRow {
-                    path: path.clone(),
+                FileTreeRow {
+                    ignored: self.path_ignored(&path),
+                    path,
                     name,
                     depth: 0,
                     is_dir: false,
                     expanded: false,
                     loading: false,
-                    ignored: self.path_ignored(path),
                     parent,
-                })
+                    editing: false,
+                }
             })
-            .collect();
-        rows.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then(a.path.cmp(&b.path)));
-        rows.truncate(LIMIT);
-        rows
+            .collect()
+    }
+
+    /// What the tree shows now: filter matches, or the expanded tree.
+    pub fn visible_rows(&self) -> Vec<FileTreeRow> {
+        if self.filter.trim().is_empty() {
+            self.rows()
+        } else {
+            self.filtered_rows()
+        }
+    }
+
+    /// Moves the selection by `delta` rows (clamped). Returns its new index.
+    pub fn move_selection(&mut self, delta: isize) -> Option<usize> {
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            return None;
+        }
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|selected| rows.iter().position(|row| &row.path == selected));
+        let index = match current {
+            Some(index) => (index as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+            None if delta < 0 => rows.len() - 1,
+            None => 0,
+        };
+        self.selected = Some(rows[index].path.clone());
+        Some(index)
+    }
+
+    /// Left arrow: collapse the selected folder, else select its parent.
+    pub fn collapse_or_select_parent(&mut self) -> Option<usize> {
+        let selected = self.selected.clone()?;
+        if self.expanded.remove(&selected) {
+            return self
+                .visible_rows()
+                .iter()
+                .position(|row| row.path == selected);
+        }
+        let (parent, _) = selected.rsplit_once('/')?;
+        let parent = parent.to_string();
+        let index = self
+            .visible_rows()
+            .iter()
+            .position(|row| row.path == parent)?;
+        self.selected = Some(parent);
+        Some(index)
+    }
+
+    /// Records `git status` for the tree. `changes` are relative to the
+    /// repository root; `prefix` is the workspace's path inside it.
+    pub fn apply_git_status(
+        &mut self,
+        prefix: &str,
+        changes: Vec<crate::git_review::FileChange>,
+    ) -> bool {
+        let mut marks = std::collections::HashMap::new();
+        for change in changes {
+            let path = change.path.trim_end_matches('/');
+            let relative = if prefix.is_empty() {
+                path
+            } else {
+                match path
+                    .strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
+                    Some(rest) => rest,
+                    None => continue,
+                }
+            };
+            let mut upsert = |key: &str| {
+                let slot = marks.entry(key.to_string()).or_insert(change.kind);
+                if mark_rank(change.kind) > mark_rank(*slot) {
+                    *slot = change.kind;
+                }
+            };
+            upsert(relative);
+            let mut folder = relative;
+            while let Some((parent, _)) = folder.rsplit_once('/') {
+                upsert(parent);
+                folder = parent;
+            }
+        }
+        let changed = marks != self.git_marks;
+        self.git_marks = marks;
+        changed
     }
 
     /// Whether a loaded entry on the path is gitignored.
@@ -563,6 +808,7 @@ pub fn read_workspace_file(workspace: &Path, relative: &str) -> Result<OpenFile,
         binary,
         stamp: metadata.modified().ok().map(|time| (time, metadata.len())),
         longest_line,
+        highlights: None,
     })
 }
 
@@ -1111,8 +1357,37 @@ impl WorkbenchState {
         match input {
             WorkbenchInput::Address => self.field.set(&self.browser.address, true),
             WorkbenchInput::Filter => self.field.set(&self.files.filter, false),
-            WorkbenchInput::Terminal => {}
+            WorkbenchInput::GoToLine => self.field.set("", false),
+            WorkbenchInput::Terminal | WorkbenchInput::TreeEdit => {}
         }
+        if input != WorkbenchInput::TreeEdit {
+            self.files.tree_edit = None;
+        }
+    }
+
+    /// Starts naming an entry inline. A rename selects the name without its
+    /// extension, the way Finder does; a new entry opens its folder.
+    pub fn begin_tree_edit(&mut self, edit: TreeEdit) {
+        match &edit {
+            TreeEdit::Rename(path) => {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                self.field.set(name, false);
+                let stem = match name.rfind('.') {
+                    Some(dot) if dot > 0 => dot,
+                    _ => name.len(),
+                };
+                self.field.anchor = Some(0);
+                self.field.cursor = stem;
+            }
+            TreeEdit::NewFile(dir) | TreeEdit::NewFolder(dir) => {
+                if !dir.is_empty() {
+                    self.files.expanded.insert(dir.clone());
+                }
+                self.field.set("", false);
+            }
+        }
+        self.input = WorkbenchInput::TreeEdit;
+        self.files.tree_edit = Some(edit);
     }
 
     /// Copies the edited field back into what it edits.
@@ -1120,13 +1395,20 @@ impl WorkbenchState {
         match self.input {
             WorkbenchInput::Address => self.browser.address = self.field.text.clone(),
             WorkbenchInput::Filter => self.files.filter = self.field.text.clone(),
-            WorkbenchInput::Terminal => {}
+            WorkbenchInput::Terminal | WorkbenchInput::TreeEdit | WorkbenchInput::GoToLine => {}
         }
     }
 
     /// Whether a text field (not the terminal) is taking keys.
     pub fn editing_field(&self) -> bool {
-        self.open && matches!(self.input, WorkbenchInput::Address | WorkbenchInput::Filter)
+        self.open
+            && matches!(
+                self.input,
+                WorkbenchInput::Address
+                    | WorkbenchInput::Filter
+                    | WorkbenchInput::TreeEdit
+                    | WorkbenchInput::GoToLine
+            )
     }
 
     /// A maximized, open workbench takes the chat card's place.
@@ -1661,6 +1943,161 @@ mod tests {
         assert_eq!(browser.tabs.len(), 2);
         assert_eq!(browser.active, 1);
         assert_eq!(browser.active_tab().unwrap().url, "https://b.example/");
+    }
+
+    fn tree_fixture() -> FilesPane {
+        use crate::workspace_files::WorkspaceEntry;
+        let entry = |path: &str, is_dir: bool| WorkspaceEntry {
+            path: path.to_string(),
+            name: path.rsplit('/').next().unwrap().to_string(),
+            is_dir,
+            ignored: false,
+        };
+        let mut files = FilesPane::default();
+        files.set_dir_entries(
+            String::new(),
+            vec![entry("src", true), entry("README.md", false)],
+        );
+        files.set_dir_entries(
+            "src".into(),
+            vec![
+                entry("src/main.rs", false),
+                entry("src/workbench.rs", false),
+            ],
+        );
+        files
+    }
+
+    #[test]
+    fn arrows_move_through_the_tree_and_fold_folders() {
+        let mut files = tree_fixture();
+        files.expanded.insert("src".into());
+        let paths = |files: &FilesPane| -> Vec<String> {
+            files
+                .visible_rows()
+                .into_iter()
+                .map(|row| row.path)
+                .collect()
+        };
+        assert_eq!(
+            paths(&files),
+            ["src", "src/main.rs", "src/workbench.rs", "README.md"]
+        );
+
+        assert_eq!(
+            files.move_selection(1),
+            Some(0),
+            "nothing selected starts at the top"
+        );
+        assert_eq!(files.move_selection(2), Some(2));
+        assert_eq!(files.selected.as_deref(), Some("src/workbench.rs"));
+        assert_eq!(
+            files.move_selection(isize::MAX / 2),
+            Some(3),
+            "clamped to the end"
+        );
+
+        // Left on a file selects its folder; left on an open folder folds it.
+        files.selected = Some("src/main.rs".into());
+        assert_eq!(files.collapse_or_select_parent(), Some(0));
+        assert_eq!(files.selected.as_deref(), Some("src"));
+        assert_eq!(files.collapse_or_select_parent(), Some(0));
+        assert!(!files.is_expanded("src"));
+        assert_eq!(paths(&files), ["src", "README.md"]);
+    }
+
+    #[test]
+    fn the_filter_ranks_fuzzy_matches() {
+        let mut files = tree_fixture();
+        files.filter = "wbrs".into();
+        let rows = files.filtered_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "src/workbench.rs");
+        assert_eq!(rows[0].parent.as_deref(), Some("src"));
+        files.filter = "main".into();
+        assert_eq!(files.filtered_rows()[0].path, "src/main.rs");
+    }
+
+    #[test]
+    fn git_status_marks_files_and_their_folders() {
+        use crate::git_review::{ChangeKind, FileChange};
+        let change = |path: &str, kind| FileChange {
+            path: path.to_string(),
+            kind,
+            staged: false,
+        };
+        let mut files = FilesPane::default();
+        let changes = vec![
+            change("app/src/new.rs", ChangeKind::Untracked),
+            change("app/src/lib.rs", ChangeKind::Modified),
+            change("other/x.rs", ChangeKind::Modified),
+        ];
+        // The workspace is `app/` inside the repository.
+        assert!(files.apply_git_status("app", changes.clone()));
+        assert_eq!(
+            files.git_marks.get("src/new.rs"),
+            Some(&ChangeKind::Untracked)
+        );
+        assert_eq!(
+            files.git_marks.get("src/lib.rs"),
+            Some(&ChangeKind::Modified)
+        );
+        assert_eq!(
+            files.git_marks.get("src"),
+            Some(&ChangeKind::Modified),
+            "a folder shows its strongest change"
+        );
+        assert!(!files.git_marks.keys().any(|path| path.contains("x.rs")));
+        assert!(!files.apply_git_status("app", changes), "unchanged status");
+        assert!(files.apply_git_status("app", Vec::new()));
+        assert!(files.git_marks.is_empty());
+    }
+
+    #[test]
+    fn tree_edits_show_inline_and_touch_only_the_workspace() {
+        let mut state = WorkbenchState::default();
+        state.files = tree_fixture();
+        state.open = true;
+        state.begin_tree_edit(TreeEdit::NewFile("src".into()));
+        assert!(state.editing_field());
+        assert!(state.files.is_expanded("src"));
+        let rows = state.files.rows();
+        assert!(rows[1].editing && rows[1].name.is_empty() && rows[1].depth == 1);
+
+        state.begin_tree_edit(TreeEdit::Rename("src/main.rs".into()));
+        assert_eq!(
+            state.field.selected_text(),
+            "main",
+            "the extension stays unselected"
+        );
+        assert!(state
+            .files
+            .rows()
+            .iter()
+            .any(|row| row.editing && row.path == "src/main.rs"));
+        state.begin_edit(WorkbenchInput::Terminal);
+        assert!(state.files.tree_edit.is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        create_entry(root, "src/new.rs", false).unwrap();
+        assert!(
+            create_entry(root, "src/new.rs", false).is_err(),
+            "never overwrites"
+        );
+        create_entry(root, "docs", true).unwrap();
+        assert!(root.join("docs").is_dir());
+        assert_eq!(
+            rename_entry(root, "src/new.rs", "renamed.rs").unwrap(),
+            "src/renamed.rs"
+        );
+        assert!(root.join("src/renamed.rs").is_file());
+        assert!(rename_entry(root, "src/renamed.rs", "../escape.rs").is_err());
+        assert!(create_entry(root, "../outside.txt", false).is_err());
+        assert!(validate_entry_name("  ").is_err());
+        assert!(validate_entry_name("a/b").is_err());
+        assert_eq!(validate_entry_name(" ok.txt "), Ok("ok.txt"));
     }
 
     #[test]

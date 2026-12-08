@@ -145,8 +145,11 @@ impl ChatView {
         let workspace_key = files.loaded_workspace.clone();
         let workspace = self.workspace.clone();
         let rt = self.rt.clone();
+        self.refresh_workbench_git(cx);
+        let mut tick: u32 = 0;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(FILES_REFRESH_INTERVAL).await;
+            tick = tick.wrapping_add(1);
             let request = this
                 .update(cx, |view, _| {
                     let on_screen = view.workbench.open
@@ -188,20 +191,29 @@ impl ChatView {
                             None => Err(format!("{path} was deleted or moved.")),
                         })
                     });
-                    (listings, reread)
+                    // `git status` walks the whole repository: every other tick.
+                    let git = tick
+                        .is_multiple_of(2)
+                        .then(|| crate::workbench::workspace_git_status(&workspace));
+                    (listings, reread, git)
                 })
                 .await;
-            let Ok((listings, reread)) = scanned else {
+            let Ok((listings, reread, git)) = scanned else {
                 continue;
             };
             let alive = this.update(cx, |view, cx| {
                 let files = &mut view.workbench.files;
                 let mut changed = files.apply_refresh(listings);
+                if let Some(git) = git {
+                    let (prefix, changes) = git.unwrap_or_default();
+                    changed |= files.apply_git_status(&prefix, changes);
+                }
                 match reread {
                     Some(Ok(open)) => {
                         files.open = Some(open);
                         files.error = None;
                         changed = true;
+                        view.highlight_workbench_file(cx);
                     }
                     Some(Err(error)) => {
                         if let Some(open) = files.open.as_mut() {
@@ -254,6 +266,89 @@ impl ChatView {
         .detach();
     }
 
+    /// Re-lists a folder already shown (after a create, rename or trash).
+    fn refresh_workbench_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        if !self.workbench.files.dir_loaded(&dir) {
+            self.load_workbench_dir(dir, cx);
+            return;
+        }
+        let workspace = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let listing = rt
+                .spawn_blocking({
+                    let dir = dir.clone();
+                    move || crate::workspace_files::list_dir(&workspace, &dir)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Ok(listing) = listing {
+                    view.workbench.files.apply_refresh(vec![(dir, listing)]);
+                    view.workbench.files.index = None;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.refresh_workbench_git(cx);
+    }
+
+    fn refresh_workbench_git(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let status = rt
+                .spawn_blocking(move || crate::workbench::workspace_git_status(&workspace))
+                .await;
+            this.update(cx, |view, cx| {
+                if let Ok(status) = status {
+                    let (prefix, changes) = status.unwrap_or_default();
+                    if view.workbench.files.apply_git_status(&prefix, changes) {
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Colors the open file in the background; the text is already shown.
+    fn highlight_workbench_file(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.workbench.files.open.as_ref() else {
+            return;
+        };
+        if open.binary || open.highlights.is_some() {
+            return;
+        }
+        let path = open.path.clone();
+        let stamp = open.stamp;
+        let lines = open.lines.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let highlighted = rt
+                .spawn_blocking({
+                    let path = path.clone();
+                    move || crate::syntax_highlight::highlight(&path, &lines)
+                })
+                .await;
+            let Ok(Some(highlighted)) = highlighted else {
+                return;
+            };
+            this.update(cx, |view, cx| {
+                if let Some(open) = view.workbench.files.open.as_mut() {
+                    if open.path == path && open.stamp == stamp {
+                        open.highlights = Some(std::sync::Arc::new(highlighted));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn expand_ancestors_for_path(&mut self, path: &str, cx: &mut Context<Self>) {
         let mut parent = std::path::Path::new(path).parent();
         let mut ancestors = Vec::new();
@@ -298,6 +393,9 @@ impl ChatView {
         }
         // Default markdown files to rendered preview when opening a new file.
         self.workbench.files.markdown_view_raw = false;
+        if self.workbench.files.open.as_ref().map(|open| &open.path) != Some(&path) {
+            self.workbench.files.target_line = None;
+        }
         self.workbench.files.loading_file = true;
         let workspace = self.workspace.clone();
         let rt = self.rt.clone();
@@ -311,6 +409,7 @@ impl ChatView {
                     Ok(Ok(open)) => {
                         view.workbench.files.open = Some(open);
                         view.workbench.files.error = None;
+                        view.highlight_workbench_file(cx);
                     }
                     Ok(Err(error)) => view.workbench.files.error = Some(error),
                     Err(error) => {
@@ -378,6 +477,24 @@ impl ChatView {
         let command = event.keystroke.modifiers.platform || event.keystroke.modifiers.alt;
         let terminal_keys = self.workbench.active_surface() == Some(WorkbenchTab::Terminal)
             && !self.workbench.editing_field();
+        let tree_keys = self.workbench.active_surface() == Some(WorkbenchTab::Files)
+            && !self.workbench.editing_field();
+        if tree_keys {
+            let modifiers = &event.keystroke.modifiers;
+            let mut combo = String::new();
+            for (on, name) in [
+                (modifiers.platform, "cmd-"),
+                (modifiers.control, "ctrl-"),
+                (modifiers.alt, "alt-"),
+                (modifiers.shift, "shift-"),
+            ] {
+                if on {
+                    combo.push_str(name);
+                }
+            }
+            combo.push_str(key);
+            return self.handle_workbench_tree_key(&combo, typed.as_deref(), window, cx);
+        }
         if command && !self.workbench.editing_field() && !terminal_keys {
             return false;
         }
@@ -506,6 +623,155 @@ impl ChatView {
         true
     }
 
+    /// Keys while the Files tree (not a text field) has focus: arrows move
+    /// and fold, Enter opens, F2 renames, ⌘⌫ trashes, ⌃G goes to a line.
+    fn handle_workbench_tree_key(
+        &mut self,
+        key: &str,
+        typed: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let files = &mut self.workbench.files;
+        let selected = files.selected.clone();
+        let selected_row = selected.as_ref().and_then(|selected| {
+            files
+                .visible_rows()
+                .into_iter()
+                .find(|row| &row.path == selected)
+        });
+        let moved = match key {
+            "up" => files.move_selection(-1),
+            "down" => files.move_selection(1),
+            "home" | "cmd-up" => files.move_selection(isize::MIN / 2),
+            "end" | "cmd-down" => files.move_selection(isize::MAX / 2),
+            "pageup" => files.move_selection(-12),
+            "pagedown" => files.move_selection(12),
+            "left" => files.collapse_or_select_parent(),
+            "right" => match &selected_row {
+                Some(row) if row.is_dir && !row.expanded => {
+                    let path = row.path.clone();
+                    if files.toggle_directory(&path) {
+                        self.load_workbench_dir(path, cx);
+                    }
+                    None
+                }
+                Some(row) if row.is_dir => files.move_selection(1),
+                _ => None,
+            },
+            "enter" => {
+                match selected_row {
+                    Some(row) if row.is_dir => {
+                        if files.toggle_directory(&row.path) {
+                            self.load_workbench_dir(row.path, cx);
+                        }
+                    }
+                    Some(row) => self.open_workbench_file(row.path, cx),
+                    None => return false,
+                }
+                None
+            }
+            "f2" => {
+                let Some(row) = selected_row else {
+                    return false;
+                };
+                self.begin_workbench_tree_edit(
+                    crate::workbench::TreeEdit::Rename(row.path),
+                    window,
+                    cx,
+                );
+                return true;
+            }
+            "cmd-backspace" | "cmd-delete" => {
+                let Some(row) = selected_row else {
+                    return false;
+                };
+                self.trash_workbench_entry(row.path, cx);
+                return true;
+            }
+            "ctrl-g" => return self.begin_workbench_goto(window, cx),
+            "/" | "cmd-f" => {
+                self.workbench.begin_edit(WorkbenchInput::Filter);
+                self.ensure_workbench_index(cx);
+                cx.notify();
+                return true;
+            }
+            _ => {
+                // Launcher-style typing lands in the filter.
+                let printable = typed.is_some_and(|text| {
+                    !text.is_empty() && text.chars().all(|c| !c.is_control()) && !key.contains('-')
+                });
+                if !printable {
+                    return false;
+                }
+                self.workbench.begin_edit(WorkbenchInput::Filter);
+                self.workbench.field.set("", false);
+                self.workbench.field.insert(typed.unwrap_or_default());
+                self.workbench.commit_field();
+                self.ensure_workbench_index(cx);
+                cx.notify();
+                return true;
+            }
+        };
+        if let Some(index) = moved {
+            self.workbench
+                .files
+                .tree_scroll
+                .scroll_to_item(index, ScrollStrategy::Center);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Opens the viewer's "go to line" box for the open text file.
+    fn begin_workbench_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let text_file = self
+            .workbench
+            .files
+            .open
+            .as_ref()
+            .is_some_and(|open| !open.binary && !open.lines.is_empty());
+        if !text_file {
+            return false;
+        }
+        self.workbench.begin_edit(WorkbenchInput::GoToLine);
+        self.workbench_focus_handle.focus(window);
+        cx.notify();
+        true
+    }
+
+    /// Scrolls the viewer to a 1-based line typed as `N` or `N:column`.
+    fn go_to_workbench_line(&mut self, text: &str, cx: &mut Context<Self>) {
+        let number = text
+            .trim()
+            .split(':')
+            .next()
+            .and_then(|line| line.trim().parse::<usize>().ok());
+        let files = &mut self.workbench.files;
+        let Some(open) = files.open.as_ref() else {
+            return;
+        };
+        let Some(number) = number.filter(|number| *number >= 1) else {
+            self.show_toast_error("Type a line number.".to_string(), cx);
+            return;
+        };
+        let index = number.min(open.lines.len()).saturating_sub(1);
+        files.target_line = Some(index);
+        // Rendered markdown has no lines to jump to.
+        files.markdown_view_raw = true;
+        if files.wrap {
+            if let Some(wrapped) = files.wrapped.as_ref() {
+                wrapped.state.scroll_to_reveal_item(index);
+            }
+        } else {
+            files
+                .code_scroll
+                .scroll_to_item(index, ScrollStrategy::Center);
+        }
+        self.workbench.input = WorkbenchInput::Terminal;
+        cx.notify();
+    }
+
     /// Edits the address bar or the filter box. `key` names the key with
     /// its modifiers (`alt-shift-left`, `cmd-v`); `typed` is text to insert.
     fn handle_workbench_field_key(
@@ -515,7 +781,39 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::workbench::EditUnit::{Char, Line, Word};
-        let address = self.workbench.input == WorkbenchInput::Address;
+        let input = self.workbench.input;
+        let address = input == WorkbenchInput::Address;
+        match (input, key) {
+            (WorkbenchInput::TreeEdit, "enter") => {
+                self.commit_workbench_tree_edit(cx);
+                return true;
+            }
+            (WorkbenchInput::TreeEdit | WorkbenchInput::GoToLine, "escape") => {
+                self.workbench.begin_edit(WorkbenchInput::Terminal);
+                cx.notify();
+                return true;
+            }
+            (WorkbenchInput::GoToLine, "enter") => {
+                let text = self.workbench.field.text.clone();
+                self.go_to_workbench_line(&text, cx);
+                return true;
+            }
+            (WorkbenchInput::Filter, "up" | "down") => {
+                if let Some(index) =
+                    self.workbench
+                        .files
+                        .move_selection(if key == "up" { -1 } else { 1 })
+                {
+                    self.workbench
+                        .files
+                        .tree_scroll
+                        .scroll_to_item(index, ScrollStrategy::Center);
+                }
+                cx.notify();
+                return true;
+            }
+            _ => {}
+        }
         let field = &mut self.workbench.field;
         match key {
             "enter" => {
@@ -523,12 +821,14 @@ impl ChatView {
                     let text = field.text.clone();
                     self.navigate_workbench_browser(&text, cx);
                 } else {
-                    let first = self
-                        .workbench
-                        .files
-                        .filtered_rows()
-                        .into_iter()
-                        .find(|row| !row.is_dir);
+                    // The highlighted match, else the best one.
+                    let rows = self.workbench.files.filtered_rows();
+                    let selected = self.workbench.files.selected.clone();
+                    let first = rows
+                        .iter()
+                        .find(|row| Some(&row.path) == selected.as_ref())
+                        .or_else(|| rows.iter().find(|row| !row.is_dir))
+                        .cloned();
                     if let Some(row) = first {
                         self.expand_ancestors_for_path(&row.path, cx);
                         self.workbench.files.reveal = Some(row.path.clone());
@@ -596,7 +896,7 @@ impl ChatView {
             },
         }
         self.workbench.commit_field();
-        if !address {
+        if input == WorkbenchInput::Filter {
             self.ensure_workbench_index(cx);
         }
         cx.notify();
@@ -1635,6 +1935,12 @@ impl ChatView {
             }),
         )
         .debug_selector(|| "workbench_file_list".to_string())
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.open_workbench_file_menu(None, true, event.position, cx);
+            }),
+        )
         .track_scroll(self.workbench.files.tree_scroll.clone())
         .flex_1()
         .min_h_0()
@@ -1720,6 +2026,38 @@ impl ChatView {
         } else {
             icon_svg("file", IconSizeTokens::MD).text_color(file_tint(theme, &row.name))
         };
+        let mark = self.workbench.files.git_marks.get(&row.path).copied();
+        let mark_color = mark.map(|kind| git_mark_color(theme, kind));
+        let name_cell = if row.editing {
+            div()
+                .id("workbench_tree_edit")
+                .debug_selector(|| "workbench_tree_edit".to_string())
+                .flex_1()
+                .min_w_0()
+                .h(px(WORKBENCH_ROW_HEIGHT - 4.0))
+                .flex()
+                .items_center()
+                .px(theme.space(SpaceTokens::XS))
+                .rounded(px(RadiusTokens::CONTROL))
+                .bg(theme.mockup_surface)
+                .border_1()
+                .border_color(theme.mockup_accent_border)
+                .text_color(theme.mockup_text_bright)
+                .child(field_text(
+                    theme,
+                    &self.workbench.field,
+                    if is_dir { "Folder name" } else { "File name" },
+                ))
+        } else {
+            div()
+                .id(SharedString::from(format!("{selector}_name")))
+                .min_w_0()
+                .truncate()
+                .when_some(mark_color, |name, color| name.text_color(color))
+                .child(row.name.clone())
+        };
+        let menu_path = row.path.clone();
+        let editing = row.editing;
         div()
             .id(SharedString::from(selector))
             .debug_selector(move || debug_selector.clone())
@@ -1744,7 +2082,32 @@ impl ChatView {
             .when(row.ignored, |entry| {
                 entry.tooltip(crate::ui::pill::text_tooltip("Ignored by git"))
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if editing {
+                        return;
+                    }
+                    this.workbench.files.selected = Some(menu_path.clone());
+                    this.workbench.begin_edit(WorkbenchInput::Terminal);
+                    this.workbench_focus_handle.focus(window);
+                    this.open_workbench_file_menu(
+                        Some(menu_path.clone()),
+                        is_dir,
+                        event.position,
+                        cx,
+                    );
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if editing {
+                    return;
+                }
+                // The tree takes the keys: arrows, Enter, F2, ⌘⌫.
+                this.workbench.begin_edit(WorkbenchInput::Terminal);
+                this.workbench_focus_handle.focus(window);
+                this.workbench.files.selected = Some(path.clone());
                 if is_dir {
                     if this.workbench.files.toggle_directory(&path) {
                         this.load_workbench_dir(path.clone(), cx);
@@ -1763,8 +2126,19 @@ impl ChatView {
                     .children(chevron),
             )
             .child(icon.flex_none())
-            .child(div().min_w_0().truncate().child(row.name.clone()))
-            .when_some(row.parent, |entry, parent| {
+            .child(name_cell)
+            .when_some(mark.zip(mark_color), |entry, (kind, color)| {
+                entry.child(
+                    div()
+                        .ml_auto()
+                        .pl(theme.space(SpaceTokens::SM))
+                        .flex_none()
+                        .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
+                        .text_color(color)
+                        .child(if is_dir { "•" } else { kind.badge() }),
+                )
+            })
+            .when_some(row.parent.filter(|_| mark.is_none()), |entry, parent| {
                 entry.child(
                     div()
                         .ml_auto()
@@ -1782,8 +2156,11 @@ impl ChatView {
         // Raw text is built first: its virtualized list needs `&mut self`.
         let raw_view = self.workbench.files.open.as_ref().is_some_and(|open| {
             let name = open.path.rsplit('/').next().unwrap_or(&open.path);
-            let markdown = matches!(extension_of(name).as_str(), "md" | "markdown" | "mdx");
-            !open.binary && (!markdown || self.workbench.files.markdown_view_raw)
+            let previewable = matches!(
+                extension_of(name).as_str(),
+                "md" | "markdown" | "mdx" | "svg"
+            );
+            !open.binary && (!previewable || self.workbench.files.markdown_view_raw)
         });
         let wrap_lines = self.workbench.files.wrap;
         let code_lines = raw_view.then(|| self.render_code_lines(theme, wrap_lines, cx));
@@ -1853,7 +2230,9 @@ impl ChatView {
             .unwrap_or(&open.path)
             .to_string();
         let is_markdown = matches!(extension_of(&name).as_str(), "md" | "markdown" | "mdx");
-        let can_preview = is_markdown && !open.binary;
+        let is_image = is_image_name(&name);
+        let is_svg = extension_of(&name) == "svg";
+        let can_preview = (is_markdown || is_svg) && !open.binary;
         let show_raw = !can_preview || files.markdown_view_raw;
         let wrap = files.wrap;
 
@@ -1950,7 +2329,27 @@ impl ChatView {
             .overflow_scroll()
             .flex()
             .flex_col();
-        if open.binary {
+        let image_preview = (open.binary && is_image) || (is_svg && !show_raw);
+        if image_preview {
+            body = body.child(
+                div()
+                    .id("workbench_image_preview")
+                    .debug_selector(|| "workbench_image_preview".to_string())
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(theme.space(SpaceTokens::XXL))
+                    .bg(theme.mockup_canvas)
+                    .child(
+                        img(self.workspace.join(&open.path))
+                            .max_w_full()
+                            .max_h_full()
+                            .object_fit(ObjectFit::ScaleDown),
+                    ),
+            );
+        } else if open.binary {
             body = body.child(
                 div()
                     .flex_1()
@@ -1965,9 +2364,38 @@ impl ChatView {
         }
 
         let lang = language_label(&name);
-        let line_count = match open.lines.len() {
-            1 => "1 line".to_string(),
-            count => format!("{count} lines"),
+        let line_count = match (files.target_line, open.lines.len()) {
+            (Some(target), count) => format!("Ln {} of {count}", target + 1),
+            (None, 1) => "1 line".to_string(),
+            (None, count) => format!("{count} lines"),
+        };
+        let goto_open = self.workbench.input == WorkbenchInput::GoToLine;
+        let goto = if goto_open {
+            div()
+                .id("workbench_goto")
+                .debug_selector(|| "workbench_goto".to_string())
+                .w(px(150.0))
+                .h(px(20.0))
+                .flex()
+                .items_center()
+                .px(theme.space(SpaceTokens::SM))
+                .rounded(px(RadiusTokens::CONTROL))
+                .bg(theme.mockup_surface)
+                .border_1()
+                .border_color(theme.mockup_accent_border)
+                .text_color(theme.mockup_text)
+                .child(field_text(theme, &self.workbench.field, "Go to line"))
+        } else {
+            div()
+                .id("workbench_goto")
+                .debug_selector(|| "workbench_goto".to_string())
+                .cursor_pointer()
+                .hover(|label| label.text_color(theme.mockup_text))
+                .tooltip(crate::ui::pill::text_tooltip("Go to line (⌃G)"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.begin_workbench_goto(window, cx);
+                }))
+                .child(line_count)
         };
         let footer = div()
             .h(px(WORKBENCH_FOOTER_HEIGHT))
@@ -1981,7 +2409,7 @@ impl ChatView {
             .text_size(theme.font(MockupTypeScale::CHIP_SIZE))
             .text_color(theme.mockup_text_dim)
             .child(lang)
-            .when(!open.binary, |footer| footer.child(line_count));
+            .when(!open.binary, |footer| footer.child(goto));
 
         div()
             .flex_1()
@@ -2034,8 +2462,18 @@ impl ChatView {
         let longest = open.longest_line;
         let gutter_digits = count.max(1).to_string().len().max(3);
         let line_theme = theme.clone();
+        let palette = CodePalette::new(theme);
+        let target = self.workbench.files.target_line;
         let render_line = move |open: &crate::workbench::OpenFile, index: usize| {
-            code_line(&line_theme, open, index, gutter_digits, wrap)
+            code_line(
+                &line_theme,
+                &palette,
+                open,
+                index,
+                gutter_digits,
+                wrap,
+                target == Some(index),
+            )
         };
         let styled = |el: Div| {
             el.font_family(theme.font_code()[0].clone())
@@ -2167,6 +2605,337 @@ impl ChatView {
                     Some(&base_dir),
                 ),
             )
+    }
+
+    // ------------------------------------------------------------------
+    // Files: context menu and file actions
+    // ------------------------------------------------------------------
+
+    /// Right-click menu for a tree row, or for the tree's empty space when
+    /// `path` is `None` (acting on the workspace root).
+    fn open_workbench_file_menu(
+        &mut self,
+        path: Option<String>,
+        is_dir: bool,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        use super::{ContextMenuAction, ContextMenuState};
+        let item =
+            |label: String,
+             handler: Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>| {
+                ContextMenuAction {
+                    label,
+                    enabled: true,
+                    handler,
+                }
+            };
+        let rel = path.clone().unwrap_or_default();
+        let absolute = self.workspace.join(&rel);
+        // New entries go inside a folder, or beside a file.
+        let target_dir = if is_dir || path.is_none() {
+            rel.clone()
+        } else {
+            rel.rsplit_once('/')
+                .map_or(String::new(), |(parent, _)| parent.to_string())
+        };
+        let mut items = Vec::new();
+        if let Some(path) = path.clone().filter(|_| !is_dir) {
+            items.push(item(
+                "Open".to_string(),
+                Rc::new(move |view, _, cx| view.open_workbench_file(path.clone(), cx)),
+            ));
+        }
+        {
+            let absolute = absolute.clone();
+            items.push(item(
+                crate::platform::reveal_label().to_string(),
+                Rc::new(move |view, _, cx| {
+                    if let Err(error) = crate::platform::reveal_path(&absolute) {
+                        view.show_toast_error(format!("Could not reveal: {error}"), cx);
+                    }
+                }),
+            ));
+        }
+        if let Some(editor) = crate::platform::code_editor() {
+            let absolute = absolute.clone();
+            items.push(item(
+                format!("Open in {}", editor.name),
+                Rc::new(move |view, _, cx| {
+                    if let Err(error) = crate::platform::open_in_editor(editor, &absolute) {
+                        view.show_toast_error(
+                            format!("Could not open {}: {error}", editor.name),
+                            cx,
+                        );
+                    }
+                }),
+            ));
+        }
+        if path.is_some() && !is_dir {
+            let absolute = absolute.clone();
+            items.push(item(
+                "Open with Default App".to_string(),
+                Rc::new(move |view, _, cx| {
+                    if let Err(error) = crate::platform::open_path(&absolute) {
+                        view.show_toast_error(format!("Could not open file: {error}"), cx);
+                    }
+                }),
+            ));
+        }
+        if let Some(path) = path.clone() {
+            let copy = path.clone();
+            items.push(item(
+                "Add to Chat".to_string(),
+                Rc::new(move |view, window, cx| {
+                    view.add_workbench_path_to_chat(&path, is_dir, window, cx)
+                }),
+            ));
+            items.push(item(
+                "Copy Path".to_string(),
+                Rc::new(move |view, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    view.show_toast_info("Path copied", cx);
+                }),
+            ));
+        }
+        {
+            let copy = absolute.to_string_lossy().to_string();
+            items.push(item(
+                "Copy Absolute Path".to_string(),
+                Rc::new(move |view, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    view.show_toast_info("Path copied", cx);
+                }),
+            ));
+        }
+        for (label, folder) in [("New File…", false), ("New Folder…", true)] {
+            let dir = target_dir.clone();
+            items.push(item(
+                label.to_string(),
+                Rc::new(move |view, window, cx| {
+                    let edit = if folder {
+                        crate::workbench::TreeEdit::NewFolder(dir.clone())
+                    } else {
+                        crate::workbench::TreeEdit::NewFile(dir.clone())
+                    };
+                    view.begin_workbench_tree_edit(edit, window, cx);
+                }),
+            ));
+        }
+        if let Some(path) = path {
+            let rename = path.clone();
+            items.push(item(
+                "Rename…".to_string(),
+                Rc::new(move |view, window, cx| {
+                    view.begin_workbench_tree_edit(
+                        crate::workbench::TreeEdit::Rename(rename.clone()),
+                        window,
+                        cx,
+                    );
+                }),
+            ));
+            items.push(item(
+                "Move to Trash".to_string(),
+                Rc::new(move |view, _, cx| view.trash_workbench_entry(path.clone(), cx)),
+            ));
+        }
+        self.context_menu = Some(ContextMenuState { position, items });
+        cx.notify();
+    }
+
+    pub(super) fn begin_workbench_tree_edit(
+        &mut self,
+        edit: crate::workbench::TreeEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = edit.parent().to_string();
+        let filtering = !self.workbench.files.filter.trim().is_empty();
+        if filtering {
+            // The inline editor lives in the tree, not the match list.
+            self.workbench.files.filter.clear();
+        }
+        if let crate::workbench::TreeEdit::Rename(path) = &edit {
+            self.expand_ancestors_for_path(path, cx);
+            self.workbench.files.reveal = Some(path.clone());
+        } else {
+            self.expand_ancestors_for_path(&crate::workbench::join_rel(&dir, "x"), cx);
+            self.load_workbench_dir(dir.clone(), cx);
+            self.workbench.files.reveal = Some(crate::workbench::join_rel(&dir, "\u{0}new"));
+        }
+        self.workbench.files.tree_hidden = false;
+        self.workbench.begin_tree_edit(edit);
+        self.workbench_focus_handle.focus(window);
+        cx.notify();
+    }
+
+    /// Enter in the inline tree editor: create or rename on disk.
+    fn commit_workbench_tree_edit(&mut self, cx: &mut Context<Self>) {
+        use crate::workbench::TreeEdit;
+        let Some(edit) = self.workbench.files.tree_edit.clone() else {
+            return;
+        };
+        let name = self.workbench.field.text.trim().to_string();
+        if let Err(error) = crate::workbench::validate_entry_name(&name) {
+            self.show_toast_error(error, cx);
+            return;
+        }
+        let workspace = self.workspace.clone();
+        let rt = self.rt.clone();
+        let task_edit = edit.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn_blocking(move || match &task_edit {
+                    TreeEdit::Rename(path) => {
+                        crate::workbench::rename_entry(&workspace, path, &name)
+                    }
+                    TreeEdit::NewFile(dir) | TreeEdit::NewFolder(dir) => {
+                        let path = crate::workbench::join_rel(dir, &name);
+                        let folder = matches!(task_edit, TreeEdit::NewFolder(_));
+                        crate::workbench::create_entry(&workspace, &path, folder).map(|_| path)
+                    }
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(path) => view.finish_workbench_tree_edit(edit, path, cx),
+                    Err(error) => view.show_toast_error(error, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_workbench_tree_edit(
+        &mut self,
+        edit: crate::workbench::TreeEdit,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::workbench::TreeEdit;
+        let files = &mut self.workbench.files;
+        files.tree_edit = None;
+        self.workbench.input = WorkbenchInput::Terminal;
+        let files = &mut self.workbench.files;
+        match &edit {
+            TreeEdit::Rename(old) => {
+                // Carry selection, open file and expanded folders along.
+                let moved = |item: &str| -> Option<String> {
+                    if item == old {
+                        Some(path.clone())
+                    } else {
+                        item.strip_prefix(&format!("{old}/"))
+                            .map(|rest| format!("{path}/{rest}"))
+                    }
+                };
+                files.expanded = files
+                    .expanded
+                    .iter()
+                    .map(|dir| moved(dir).unwrap_or_else(|| dir.clone()))
+                    .collect();
+                files.dirs.retain(|dir, _| moved(dir).is_none());
+                if let Some(selected) = files.selected.as_deref().and_then(moved) {
+                    files.selected = Some(selected);
+                }
+                let reopen = files.open.as_ref().and_then(|open| moved(&open.path));
+                files.reveal = Some(path.clone());
+                if let Some(reopen) = reopen {
+                    self.open_workbench_file(reopen, cx);
+                }
+            }
+            TreeEdit::NewFile(_) => {
+                files.reveal = Some(path.clone());
+                self.open_workbench_file(path.clone(), cx);
+            }
+            TreeEdit::NewFolder(_) => {
+                files.expanded.insert(path.clone());
+                files.selected = Some(path.clone());
+                files.reveal = Some(path.clone());
+            }
+        }
+        self.refresh_workbench_dir(edit.parent().to_string(), cx);
+    }
+
+    fn trash_workbench_entry(&mut self, path: String, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        let rt = self.rt.clone();
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn_blocking({
+                    let path = path.clone();
+                    move || crate::workbench::trash_entry(&workspace, &path)
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => {
+                        let inside =
+                            |item: &str| item == path || item.starts_with(&format!("{path}/"));
+                        let files = &mut view.workbench.files;
+                        files.expanded.retain(|dir| !inside(dir));
+                        files.dirs.retain(|dir, _| !inside(dir));
+                        if files.selected.as_deref().is_some_and(inside) {
+                            files.selected = None;
+                        }
+                        if files.open.as_ref().is_some_and(|open| inside(&open.path)) {
+                            files.open = None;
+                        }
+                        let parent = path
+                            .rsplit_once('/')
+                            .map_or("", |(parent, _)| parent)
+                            .to_string();
+                        view.refresh_workbench_dir(parent, cx);
+                        view.show_toast_info(format!("Moved “{name}” to the Trash"), cx);
+                    }
+                    Err(error) => view.show_toast_error(error, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Mentions a file or folder in the message being written; files are
+    /// attached too, as picking them from the @ menu does.
+    pub(super) fn add_workbench_path_to_chat(
+        &mut self,
+        path: &str,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let token = if is_dir {
+            format!("@{}/ ", path.trim_end_matches('/'))
+        } else {
+            format!("@{path} ")
+        };
+        let cursor = self.cursor_offset().min(self.content.len());
+        let spaced = cursor > 0 && !self.content[..cursor].ends_with(char::is_whitespace);
+        let insert = if spaced { format!(" {token}") } else { token };
+        self.content.insert_str(cursor, &insert);
+        let position = cursor + insert.len();
+        self.selected_range = position..position;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.composer_undo_break = true;
+        if !is_dir {
+            let absolute = self.workspace.join(path).to_string_lossy().to_string();
+            self.stage_attachment(absolute, window, cx);
+        }
+        if self.workbench.covers_chat() {
+            self.show_toast_info(format!("Added @{path} to your message"), cx);
+        } else {
+            self.focus_handle.focus(window);
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -3211,6 +3980,16 @@ fn hint_line(theme: &HermesTheme, text: &'static str) -> Div {
         .child(text)
 }
 
+/// Tree color for a git change, like editors show them.
+fn git_mark_color(theme: &HermesTheme, kind: crate::git_review::ChangeKind) -> Rgba {
+    use crate::git_review::ChangeKind::*;
+    match kind {
+        Modified | Renamed => theme.warning_amber(),
+        Added | Untracked => theme.sage_fg(),
+        Deleted | Conflict => theme.rose_fg(),
+    }
+}
+
 /// The 16 ANSI colors for the current theme, plus the xterm 256-color cube.
 struct TerminalPalette {
     ansi: [Rgba; 16],
@@ -3502,20 +4281,46 @@ fn field_text(
 /// One viewer line: right-aligned number in the gutter, then the text.
 fn code_line(
     theme: &HermesTheme,
+    palette: &CodePalette,
     open: &crate::workbench::OpenFile,
     index: usize,
     gutter_digits: usize,
     wrap: bool,
+    target: bool,
 ) -> Div {
     let line = &open.lines[index];
+    let tokens = open
+        .highlights
+        .as_ref()
+        .and_then(|highlights| highlights.get(index))
+        .filter(|tokens| !tokens.is_empty());
+    let text: AnyElement = match tokens {
+        Some(tokens) if !line.is_empty() => StyledText::new(line.clone())
+            .with_highlights(tokens.iter().filter_map(|(range, kind)| {
+                let range = range.start.min(line.len())..range.end.min(line.len());
+                (!range.is_empty()).then(|| (range, palette.style(*kind)))
+            }))
+            .into_any_element(),
+        _ => if line.is_empty() {
+            " ".to_string()
+        } else {
+            line.clone()
+        }
+        .into_any_element(),
+    };
     div()
         .flex()
+        .when(target, |row| row.bg(theme.selection_tint()))
         .child(
             div()
                 .flex_none()
                 .pl(theme.space(SpaceTokens::LG))
                 .pr(theme.space(SpaceTokens::XL))
-                .text_color(theme.mockup_text_dim)
+                .text_color(if target {
+                    theme.mockup_text
+                } else {
+                    theme.mockup_text_dim
+                })
                 .child(format!("{:>gutter_digits$}", index + 1)),
         )
         .child(
@@ -3524,12 +4329,79 @@ fn code_line(
                 .text_color(theme.mockup_text)
                 .when(wrap, |text| text.flex_1().min_w_0().whitespace_normal())
                 .when(!wrap, |text| text.flex_none().whitespace_nowrap())
-                .child(if line.is_empty() {
-                    " ".to_string()
-                } else {
-                    line.clone()
-                }),
+                .child(text),
         )
+}
+
+/// Syntax colors for the file viewer, tuned for light and dark themes.
+#[derive(Clone, Copy)]
+struct CodePalette {
+    comment: Rgba,
+    string: Rgba,
+    number: Rgba,
+    keyword: Rgba,
+    function: Rgba,
+    kind: Rgba,
+    tag: Rgba,
+    attribute: Rgba,
+}
+
+impl CodePalette {
+    fn new(theme: &HermesTheme) -> Self {
+        let canvas = theme.mockup_canvas;
+        let dark = canvas.r * 0.299 + canvas.g * 0.587 + canvas.b * 0.114 < 0.5;
+        let hex = gpui::rgb;
+        if dark {
+            Self {
+                comment: theme.mockup_text_dim,
+                string: hex(0x98c379),
+                number: hex(0xd19a66),
+                keyword: hex(0xc678dd),
+                function: hex(0x61afef),
+                kind: hex(0xe5c07b),
+                tag: hex(0xe06c75),
+                attribute: hex(0xd19a66),
+            }
+        } else {
+            Self {
+                comment: theme.mockup_text_dim,
+                string: hex(0x2e7d32),
+                number: hex(0xb35c00),
+                keyword: hex(0x8e3fa8),
+                function: hex(0x1f5fbf),
+                kind: hex(0x9a6b00),
+                tag: hex(0xc0392b),
+                attribute: hex(0xb35c00),
+            }
+        }
+    }
+
+    fn style(&self, kind: crate::syntax_highlight::TokenKind) -> HighlightStyle {
+        use crate::syntax_highlight::TokenKind;
+        let color = match kind {
+            TokenKind::Comment => self.comment,
+            TokenKind::String => self.string,
+            TokenKind::Number | TokenKind::Constant => self.number,
+            TokenKind::Keyword => self.keyword,
+            TokenKind::Function => self.function,
+            TokenKind::Type => self.kind,
+            TokenKind::Tag => self.tag,
+            TokenKind::Attribute => self.attribute,
+        };
+        HighlightStyle {
+            color: Some(color.into()),
+            font_style: (kind == TokenKind::Comment).then_some(FontStyle::Italic),
+            ..Default::default()
+        }
+    }
+}
+
+/// Images the viewer can show (GPUI decodes these).
+fn is_image_name(name: &str) -> bool {
+    matches!(
+        extension_of(name).as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "svg"
+    )
 }
 
 fn shell_name() -> String {
