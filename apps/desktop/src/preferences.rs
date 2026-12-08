@@ -85,6 +85,9 @@ pub struct DesktopPreferences {
     pub changes_panel_width: Option<u32>,
     /// Optional user-resized workbench panel width in logical pixels.
     pub workbench_width: Option<u32>,
+    /// Workbench panel share of the window width after a resize, per mille.
+    /// Supersedes `workbench_width`, which did not scale with the window.
+    pub workbench_share: Option<u32>,
     /// Render code surfaces in the mono stack (`false` uses the sans stack).
     pub monospace_code: bool,
     /// Keep the docked Changes panel open when it would otherwise dismiss.
@@ -164,6 +167,7 @@ impl Default for DesktopPreferences {
             right_sidebar_width: None,
             changes_panel_width: None,
             workbench_width: None,
+            workbench_share: None,
             monospace_code: true,
             changes_panel_pinned: false,
             changes_panel_collapsed: false,

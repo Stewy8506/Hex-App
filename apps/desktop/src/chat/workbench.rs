@@ -642,6 +642,7 @@ impl ChatView {
     /// popup, or a toast while the page fills the window.
     fn browser_covered(&self) -> bool {
         self.workbench.menu_open
+            || self.workbench.resizing()
             || self.shell.active_modal.is_open()
             || self.context_menu.is_some()
             || self.connection_popup_mounted
@@ -679,9 +680,11 @@ impl ChatView {
         &mut self,
         theme: &HermesTheme,
         shell_bg: gpui::Hsla,
+        reserved_left: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        self.workbench.reserved_left = reserved_left;
         let workspace_view = !self.show_home
             && !self.show_extensions
             && !self.show_teams
@@ -708,7 +711,7 @@ impl ChatView {
         let viewport_width = f32::from(window.viewport_size().width);
         let target_width = self
             .workbench
-            .effective_width(viewport_width, self.preferences.workbench_width);
+            .effective_width(viewport_width, self.preferences.workbench_share);
         let width = target_width * panel_progress;
         let surface = self.workbench.active_surface();
         let surface_progress = match surface {
@@ -769,35 +772,21 @@ impl ChatView {
                 .pb(theme.space(SpaceTokens::MD))
                 .flex()
                 .flex_col()
-                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                    let x = f32::from(event.position.x);
-                    let viewport = f32::from(window.viewport_size().width);
-                    if this.workbench.drag_resize(x, viewport) || this.workbench.drag_tree(x) {
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                        this.finish_workbench_resize(cx);
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                        this.finish_workbench_resize(cx);
-                    }),
-                )
+                .when(dragging, |panel| {
+                    panel.child(self.workbench_drag_tracker(cx))
+                })
                 .when(!maximized, |panel| {
                     panel.child(
                         div()
                             .id("workbench_resize_handle")
                             .debug_selector(|| "workbench_resize_handle".to_string())
+                            // Centered on the gap between the chat card and the
+                            // panel, reaching a little into each for an easy grab.
                             .absolute()
-                            .left_0()
+                            .left(-theme.space(SpaceTokens::MD + SpaceTokens::XS))
                             .top_0()
                             .bottom_0()
-                            .w(theme.space(SpaceTokens::MD))
+                            .w(theme.space(SpaceTokens::MD + 2.0 * SpaceTokens::XS))
                             .cursor(CursorStyle::ResizeLeftRight)
                             .flex()
                             .justify_center()
@@ -807,12 +796,12 @@ impl ChatView {
                                     let viewport = f32::from(window.viewport_size().width);
                                     if event.click_count >= 2 {
                                         this.workbench.reset_width();
-                                        this.preferences.workbench_width = None;
+                                        this.preferences.workbench_share = None;
                                         let _ = this.save_desktop_preferences();
                                     } else {
                                         let width = this.workbench.effective_width(
                                             viewport,
-                                            this.preferences.workbench_width,
+                                            this.preferences.workbench_share,
                                         );
                                         this.workbench
                                             .begin_resize(f32::from(event.position.x), width);
@@ -856,10 +845,48 @@ impl ChatView {
         )
     }
 
+    /// While a divider is dragged, follows the pointer anywhere in the window:
+    /// over the chat, past the window edge, until the button comes up. The
+    /// listeners live for one frame and are re-registered while dragging.
+    fn workbench_drag_tracker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moving = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let x = f32::from(event.position.x);
+                    let viewport = f32::from(window.viewport_size().width);
+                    let _ = moving.update(cx, |this, cx| {
+                        if !event.dragging() {
+                            // The button came up outside the window.
+                            this.finish_workbench_resize(cx);
+                        } else if this.workbench.drag_resize(x, viewport)
+                            || this.workbench.drag_tree(x)
+                        {
+                            cx.notify();
+                        }
+                    });
+                });
+                let releasing = view.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = releasing.update(cx, |this, cx| this.finish_workbench_resize(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     fn finish_workbench_resize(&mut self, cx: &mut Context<Self>) {
         self.workbench.end_tree_resize();
-        if let Some(width) = self.workbench.end_resize() {
-            self.preferences.workbench_width = Some(width.round() as u32);
+        if let Some(share) = self.workbench.end_resize() {
+            self.preferences.workbench_share = Some(share);
             let _ = self.save_desktop_preferences();
         }
         cx.notify();

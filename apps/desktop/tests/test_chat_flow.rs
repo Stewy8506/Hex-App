@@ -6352,6 +6352,34 @@ async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppCo
         "workbench card should sit on the right: {:?}",
         panel.origin
     );
+    // Dragging the divider left widens the panel even though the pointer
+    // immediately leaves it for the chat card.
+    let handle = vc
+        .debug_bounds("workbench_resize_handle")
+        .expect("resize handle");
+    let grab = handle.center();
+    let drop = point(grab.x - px(120.0), grab.y);
+    vc.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    vc.simulate_mouse_move(
+        point(grab.x - px(60.0), grab.y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    vc.simulate_mouse_move(drop, Some(MouseButton::Left), Modifiers::none());
+    vc.simulate_mouse_up(drop, MouseButton::Left, Modifiers::none());
+    finish_motion(vc, &view);
+    let widened = vc.debug_bounds("workbench_panel").expect("workbench card");
+    assert!(
+        (f32::from(widened.size.width) - panel_width - 120.0).abs() < 2.0,
+        "dragging left should widen the panel by the drag distance: {panel_width} -> {widened:?}"
+    );
+    // A later move without the button does nothing: the drag ended.
+    vc.simulate_mouse_move(grab, None, Modifiers::none());
+    finish_motion(vc, &view);
+    let settled = vc.debug_bounds("workbench_panel").expect("workbench card");
+    assert_eq!(settled.size.width, widened.size.width);
+    let panel_width = f32::from(settled.size.width);
+
     let chat_card = vc
         .debug_bounds("main_surface_card")
         .expect("chat surface card");

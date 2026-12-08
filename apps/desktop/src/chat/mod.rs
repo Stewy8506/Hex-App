@@ -8968,8 +8968,13 @@ impl Render for ChatView {
             .child(main_surface);
 
         workspace_row = workspace_row.when(!self.workbench.covers_chat(), |r| r.child(card_frame));
-        workspace_row =
-            workspace_row.children(self.render_workbench_panel(&theme, shell_bg, window, cx));
+        workspace_row = workspace_row.children(self.render_workbench_panel(
+            &theme,
+            shell_bg,
+            visible_sidebar,
+            window,
+            cx,
+        ));
 
         root = root.child(
             self.render_app_titlebar(&theme, drawer_visible, visible_sidebar, shell_bg, cx)

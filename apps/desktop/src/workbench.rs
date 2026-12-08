@@ -839,8 +839,12 @@ pub struct WorkbenchState {
     /// The "+" surface menu is showing.
     pub menu_open: bool,
     pub input: WorkbenchInput,
-    /// Live width after a resize; `None` until the divider is dragged.
-    pub width: Option<f32>,
+    /// Live share of the window width after a resize; `None` until the
+    /// divider is dragged, then it scales with the window.
+    pub share: Option<f32>,
+    /// Width left of the chat (rail and navigation drawer) at the last render,
+    /// so the chat keeps its minimum beside both side panels.
+    pub reserved_left: f32,
     resize: Option<(f32, f32)>,
     /// Pointer x and tree width when a tree-divider drag began.
     tree_resize: Option<(f32, f32)>,
@@ -859,7 +863,8 @@ impl Default for WorkbenchState {
             maximized: false,
             menu_open: false,
             input: WorkbenchInput::Terminal,
-            width: None,
+            share: None,
+            reserved_left: 0.0,
             resize: None,
             tree_resize: None,
             files: FilesPane::default(),
@@ -968,37 +973,57 @@ impl WorkbenchState {
         }
     }
 
-    /// 50% of the viewport until resized once, then the persisted/live width.
-    pub fn effective_width(&self, viewport_width: f32, persisted: Option<u32>) -> f32 {
-        let default = viewport_width * DEFAULT_FRACTION;
-        let desired = self
-            .width
-            .or_else(|| persisted.map(|width| width as f32))
-            .unwrap_or(default);
-        let maximum = (viewport_width - MIN_CHAT_WIDTH).max(MIN_WIDTH);
-        desired.clamp(MIN_WIDTH, maximum)
+    /// The narrowest and widest the panel may be in this window: the chat
+    /// keeps `MIN_CHAT_WIDTH` beside the left drawer and the panel keeps
+    /// `MIN_WIDTH`; when both cannot fit they split the room evenly.
+    fn width_bounds(&self, viewport_width: f32) -> (f32, f32) {
+        let available = (viewport_width - self.reserved_left).max(0.0);
+        let maximum = available - MIN_CHAT_WIDTH;
+        if maximum < MIN_WIDTH {
+            let even = available / 2.0;
+            (even, even)
+        } else {
+            (MIN_WIDTH, maximum)
+        }
+    }
+
+    /// 46% of the window until resized, then the live or saved share
+    /// (per mille of the window width), so it scales with the window.
+    pub fn effective_width(&self, viewport_width: f32, persisted_share: Option<u32>) -> f32 {
+        let share = self
+            .share
+            .or_else(|| persisted_share.map(|share| share as f32 / 1000.0))
+            .unwrap_or(DEFAULT_FRACTION);
+        let (minimum, maximum) = self.width_bounds(viewport_width);
+        (viewport_width * share).clamp(minimum, maximum)
     }
 
     pub fn begin_resize(&mut self, pointer_x: f32, width: f32) {
         self.resize = Some((pointer_x, width));
     }
 
+    /// Moves the divider with the pointer (dragging left widens the panel).
     pub fn drag_resize(&mut self, pointer_x: f32, viewport_width: f32) -> bool {
         let Some((start_x, start_width)) = self.resize else {
             return false;
         };
-        let maximum = (viewport_width - MIN_CHAT_WIDTH).max(MIN_WIDTH);
-        let next = (start_width - (pointer_x - start_x)).clamp(MIN_WIDTH, maximum);
-        if self.width == Some(next) {
+        if viewport_width <= 0.0 {
             return false;
         }
-        self.width = Some(next);
+        let (minimum, maximum) = self.width_bounds(viewport_width);
+        let next = (start_width - (pointer_x - start_x)).clamp(minimum, maximum);
+        let share = next / viewport_width;
+        if self.share == Some(share) {
+            return false;
+        }
+        self.share = Some(share);
         true
     }
 
-    pub fn end_resize(&mut self) -> Option<f32> {
+    /// Ends a divider drag; returns the share to save, in per mille.
+    pub fn end_resize(&mut self) -> Option<u32> {
         self.resize.take()?;
-        self.width
+        self.share.map(|share| (share * 1000.0).round() as u32)
     }
 
     pub fn resizing(&self) -> bool {
@@ -1027,7 +1052,7 @@ impl WorkbenchState {
     }
 
     pub fn reset_width(&mut self) {
-        self.width = None;
+        self.share = None;
         self.resize = None;
     }
 }
@@ -1040,29 +1065,41 @@ mod tests {
     fn width_defaults_to_46_percent_then_honors_resize() {
         let mut state = WorkbenchState::default();
         assert!((state.effective_width(1600.0, None) - 736.0).abs() < 0.01);
-        assert_eq!(state.effective_width(1600.0, Some(700)), 700.0);
+        assert_eq!(state.effective_width(1600.0, Some(500)), 800.0);
 
         state.begin_resize(1000.0, 800.0);
-        assert!(state.drag_resize(900.0, 1600.0));
+        assert!(state.drag_resize(900.0, 1600.0), "dragging left widens");
         assert_eq!(state.effective_width(1600.0, None), 900.0);
-        assert_eq!(state.end_resize(), Some(900.0));
+        assert_eq!(state.end_resize(), Some(563));
 
-        // Live width beats the persisted fallback.
-        assert_eq!(state.effective_width(1600.0, Some(700)), 900.0);
+        // The share scales with the window.
+        assert!((state.effective_width(2000.0, None) - 1125.0).abs() < 0.01);
+        // Live share beats the saved one until reset.
+        assert!((state.effective_width(1600.0, Some(400)) - 900.0).abs() < 0.01);
         state.reset_width();
-        assert_eq!(state.effective_width(1600.0, Some(700)), 700.0);
+        assert_eq!(state.effective_width(1600.0, Some(400)), 640.0);
     }
 
     #[test]
-    fn width_is_clamped_to_minimum_and_chat_floor() {
+    fn width_keeps_both_minimums_beside_the_drawer() {
         let mut state = WorkbenchState::default();
-        assert_eq!(state.effective_width(600.0, None), MIN_WIDTH);
-        state.begin_resize(100.0, 500.0);
-        state.drag_resize(-10_000.0, 1600.0);
-        assert_eq!(state.width, Some(1600.0 - MIN_CHAT_WIDTH));
+        assert_eq!(
+            state.effective_width(1600.0, Some(950)),
+            1600.0 - MIN_CHAT_WIDTH
+        );
         state.begin_resize(100.0, 500.0);
         state.drag_resize(10_000.0, 1600.0);
-        assert_eq!(state.width, Some(MIN_WIDTH));
+        assert_eq!(state.effective_width(1600.0, None), MIN_WIDTH);
+
+        // An open drawer takes room from the panel, not from the chat's floor.
+        state.reset_width();
+        state.reserved_left = 300.0;
+        assert_eq!(
+            state.effective_width(1600.0, Some(950)),
+            1600.0 - 300.0 - MIN_CHAT_WIDTH
+        );
+        // Too narrow for both minimums: an even split.
+        assert_eq!(state.effective_width(800.0, Some(950)), 250.0);
     }
 
     #[test]
