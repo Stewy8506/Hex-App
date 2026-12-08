@@ -179,30 +179,25 @@ impl FilesPane {
         }
     }
 
-    /// Files whose name contains the filter, as a flat list. Uses the full
-    /// workspace index when it has been scanned, otherwise the loaded folders.
+    /// Files whose name contains the filter, as a flat list: the workspace
+    /// index (gitignored folders are not indexed) plus every loaded folder,
+    /// so files inside an opened ignored folder are found too.
     pub fn filtered_rows(&self) -> Vec<FileTreeRow> {
         const LIMIT: usize = 200;
         let query = self.filter.trim().to_lowercase();
         if query.is_empty() {
             return Vec::new();
         }
-        let loaded: Vec<String>;
-        let paths: &[String] = match &self.index {
-            Some(index) => index,
-            None => {
-                loaded = self
-                    .dirs
-                    .values()
-                    .flatten()
-                    .filter(|entry| !entry.is_dir)
-                    .map(|entry| entry.path.clone())
-                    .collect();
-                &loaded
-            }
-        };
+        let mut paths: std::collections::BTreeSet<&String> = self
+            .dirs
+            .values()
+            .flatten()
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| &entry.path)
+            .collect();
+        paths.extend(self.index.iter().flatten());
         let mut rows: Vec<FileTreeRow> = paths
-            .iter()
+            .into_iter()
             .filter_map(|path| {
                 let (parent, name) = match path.rsplit_once('/') {
                     Some((parent, name)) => (Some(parent.to_string()), name.to_string()),
@@ -377,6 +372,26 @@ impl BrowserTabState {
         self.loading = true;
     }
 
+    /// Records a URL the web view reached on its own. Matching the previous or
+    /// next history entry means the view went back or forward (swipe, page
+    /// script); during a load it is a redirect and replaces the entry;
+    /// anything else is a new page.
+    pub fn adopt_url(&mut self, url: String) {
+        if self.loading && !self.history.is_empty() {
+            self.history[self.index] = url.clone();
+            self.history.truncate(self.index + 1);
+            self.url = url;
+        } else if self.index > 0 && self.history.get(self.index - 1) == Some(&url) {
+            self.index -= 1;
+            self.url = url;
+        } else if self.history.get(self.index + 1) == Some(&url) {
+            self.index += 1;
+            self.url = url;
+        } else {
+            self.navigate_to(url);
+        }
+    }
+
     pub fn back(&mut self) -> Option<String> {
         if self.index == 0 {
             return None;
@@ -417,9 +432,18 @@ pub struct BrowserPane {
     pub closed_tabs: Vec<BrowserTabState>,
     /// Pages opened this session, newest first, for the new-tab page.
     pub visited: Vec<(String, String)>,
-    /// Bumped on every navigation so only the newest load poller runs.
+    /// Bumped on every navigation the app starts.
     pub load_generation: u64,
+    /// Whether the host sync loop is running.
+    pub syncing: bool,
+    /// The web view's URL just before the app asked it to load another page,
+    /// with the polls since. Until the view moves on, reports of this URL are
+    /// stale and must not be recorded as a link click.
+    stale_url: Option<(String, u8)>,
 }
+
+/// Polls a stale URL is ignored for before it is trusted again.
+const STALE_URL_POLLS: u8 = 12;
 
 impl BrowserPane {
     pub fn new() -> Self {
@@ -433,6 +457,8 @@ impl BrowserPane {
             closed_tabs: Vec::new(),
             visited: Vec::new(),
             load_generation: 0,
+            syncing: false,
+            stale_url: None,
         }
     }
 
@@ -490,7 +516,7 @@ impl BrowserPane {
             .map(|tab| tab.url.clone())
             .unwrap_or_default();
         if !url.is_empty() {
-            let _ = self.host.borrow_mut().navigate(&url);
+            let _ = self.load_in_host(&url);
         }
     }
 
@@ -558,9 +584,62 @@ impl BrowserPane {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.navigate_to(url.clone());
         }
-        if let Err(error) = self.host.borrow_mut().navigate(&url) {
+        if let Err(error) = self.load_in_host(&url) {
             self.error = Some(error);
         }
+    }
+
+    /// Loads `url` in the shared web view, remembering what it showed before so
+    /// the sync loop does not mistake the old page for a link click.
+    fn load_in_host(&mut self, url: &str) -> Result<(), String> {
+        let previous = self.host.borrow().current_url();
+        self.stale_url = previous.filter(|previous| previous != url).map(|p| (p, 0));
+        self.host.borrow_mut().navigate(url)
+    }
+
+    /// Pulls title, URL and loading state from the web view so link clicks,
+    /// redirects, in-page navigation and the view's own back/forward show up
+    /// in the tab and the address bar. Returns whether anything changed.
+    pub fn sync_from_host(&mut self, editing: bool) -> bool {
+        let (loading, title, url) = {
+            let host = self.host.borrow();
+            (host.is_loading(), host.page_title(), host.current_url())
+        };
+        let url = url.filter(|url| !url.is_empty() && url != "about:blank");
+        if let Some((stale, polls)) = self.stale_url.as_mut() {
+            *polls += 1;
+            let still_stale = url.as_ref().is_none_or(|url| url == stale);
+            if still_stale && *polls < STALE_URL_POLLS {
+                return false;
+            }
+            self.stale_url = None;
+        }
+        // A blank tab shows the new-tab page over whatever the view last held.
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active)
+            .filter(|tab| !tab.url.is_empty())
+        else {
+            return false;
+        };
+        let before = (tab.url.clone(), tab.title.clone(), tab.loading);
+        if let Some(url) = url.filter(|url| *url != tab.url) {
+            tab.adopt_url(url);
+        }
+        if let Some(title) = title {
+            tab.title = title;
+        }
+        let finished = tab.loading && !loading;
+        tab.loading = loading;
+        let changed = before != (tab.url.clone(), tab.title.clone(), tab.loading);
+        let (url, title) = (tab.url.clone(), tab.title.clone());
+        if !editing && self.address != url {
+            self.address = url.clone();
+        }
+        if finished {
+            self.remember_visit(&url, &title);
+        }
+        changed || finished
     }
 
     pub fn go_back(&mut self) {
@@ -570,7 +649,7 @@ impl BrowserPane {
             .and_then(BrowserTabState::back)
         {
             self.address = url.clone();
-            let _ = self.host.borrow_mut().navigate(&url);
+            let _ = self.load_in_host(&url);
         }
     }
 
@@ -581,7 +660,7 @@ impl BrowserPane {
             .and_then(BrowserTabState::forward)
         {
             self.address = url.clone();
-            let _ = self.host.borrow_mut().navigate(&url);
+            let _ = self.load_in_host(&url);
         }
     }
 
@@ -1044,5 +1123,119 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].parent.as_deref(), Some(".hex"));
         assert!(found[0].ignored);
+    }
+
+    /// Stands in for the web view: the test sets what it reports.
+    #[derive(Default)]
+    struct FakeView {
+        state: Rc<RefCell<(bool, Option<String>, Option<String>)>>,
+    }
+
+    impl BrowserHost for FakeView {
+        fn available(&self) -> bool {
+            true
+        }
+        fn show(&mut self, _window: &mut gpui::Window) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_visible(&mut self, _visible: bool) {}
+        fn set_bounds(&mut self, _bounds: gpui::Bounds<gpui::Pixels>) {}
+        fn navigate(&mut self, url: &str) -> Result<(), String> {
+            let mut state = self.state.borrow_mut();
+            // Like WKWebView, the URL only changes once the load commits.
+            state.0 = true;
+            let _ = url;
+            Ok(())
+        }
+        fn go_back(&mut self) {}
+        fn go_forward(&mut self) {}
+        fn reload(&mut self) {}
+        fn close(&mut self) {}
+        fn is_loading(&self) -> bool {
+            self.state.borrow().0
+        }
+        fn page_title(&self) -> Option<String> {
+            self.state.borrow().1.clone()
+        }
+        fn current_url(&self) -> Option<String> {
+            self.state.borrow().2.clone()
+        }
+    }
+
+    #[test]
+    fn link_clicks_and_page_history_follow_the_web_view() {
+        let view = FakeView::default();
+        let state = view.state.clone();
+        let mut browser = BrowserPane::new();
+        browser.host = Rc::new(RefCell::new(Box::new(view)));
+        browser.new_tab();
+        browser.navigate("example.com");
+        *state.borrow_mut() = (
+            false,
+            Some("Example".into()),
+            Some("https://example.com/".into()),
+        );
+        assert!(browser.sync_from_host(false));
+        let tab = browser.active_tab().unwrap();
+        assert_eq!(tab.url, "https://example.com/", "redirects are adopted");
+        assert_eq!(tab.title, "Example");
+        assert!(!tab.loading);
+        assert_eq!(browser.visited.len(), 1);
+
+        // A link click inside the page.
+        *state.borrow_mut() = (
+            false,
+            Some("Docs".into()),
+            Some("https://example.com/docs".into()),
+        );
+        assert!(browser.sync_from_host(false));
+        assert_eq!(browser.address, "https://example.com/docs");
+        assert_eq!(browser.active_tab().unwrap().title, "Docs");
+        assert!(browser.active_tab().unwrap().can_back());
+
+        // The page goes back on its own (swipe or script): no new entry.
+        *state.borrow_mut() = (
+            false,
+            Some("Example".into()),
+            Some("https://example.com/".into()),
+        );
+        browser.sync_from_host(false);
+        let tab = browser.active_tab().unwrap();
+        assert!(!tab.can_back() && tab.can_forward());
+
+        // Typing in the address bar is not overwritten.
+        *state.borrow_mut() = (false, None, Some("https://example.com/x".into()));
+        browser.address = "rust-l".into();
+        browser.sync_from_host(true);
+        assert_eq!(browser.address, "rust-l");
+    }
+
+    #[test]
+    fn the_old_page_is_not_recorded_while_a_new_one_starts() {
+        let view = FakeView::default();
+        let state = view.state.clone();
+        let mut browser = BrowserPane::new();
+        browser.host = Rc::new(RefCell::new(Box::new(view)));
+        browser.new_tab();
+        *state.borrow_mut() = (false, Some("A".into()), Some("https://a.example/".into()));
+        browser.navigate("https://a.example/");
+        browser.sync_from_host(false);
+
+        browser.navigate("https://b.example/");
+        // The view still reports the old page until the new load commits.
+        assert!(!browser.sync_from_host(false));
+        assert_eq!(browser.active_tab().unwrap().url, "https://b.example/");
+        *state.borrow_mut() = (false, Some("B".into()), Some("https://b.example/".into()));
+        browser.sync_from_host(false);
+        let tab = browser.active_tab().unwrap();
+        assert_eq!(
+            tab.history,
+            vec!["https://a.example/", "https://b.example/"]
+        );
+
+        // A blank tab never takes over the page the view last showed.
+        browser.new_tab();
+        assert!(!browser.sync_from_host(false));
+        assert!(browser.active_tab().unwrap().url.is_empty());
     }
 }

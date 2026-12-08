@@ -534,10 +534,7 @@ fn parse_inline_styled(input: &str, bold: bool, italic: bool) -> Vec<InlineToken
                 flush_plain();
                 let is_safe_web =
                     safe_link_url(&url).is_some() || safe_citation_url(&url).is_some();
-                let is_relative_file = !is_safe_web && {
-                    let t = url.trim();
-                    !t.is_empty() && !t.starts_with("mailto:") && !t.starts_with('#')
-                };
+                let is_relative_file = !is_safe_web && is_relative_file_link(&url);
                 if is_safe_web || is_relative_file {
                     let mut linked = parse_inline_styled(label, bold, italic);
                     if linked.is_empty() {
@@ -822,6 +819,28 @@ pub fn safe_link_url(url: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// A workspace-relative path such as `docs/readme.md#setup`. Anything that
+/// carries a URI scheme (`javascript:`, `data:`, `mailto:` …), is
+/// protocol-relative, or is only a fragment is not a file link.
+pub fn is_relative_file_link(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty()
+        || url.starts_with('#')
+        || url.starts_with("//")
+        || url.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let has_scheme = url.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    });
+    !has_scheme
+}
+
 /// Validates internal notebook citation links (`hex-cite://<number>`).
 pub fn safe_citation_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
@@ -894,6 +913,14 @@ mod tests {
             .iter()
             .any(|token| token.link.as_deref() == Some("https://example.com/a.png")));
         assert_eq!(safe_link_url("javascript:alert(1)"), None);
+        assert!(!is_relative_file_link("javascript:alert(1)"));
+        assert!(!is_relative_file_link("JavaScript:alert(1)"));
+        assert!(!is_relative_file_link("data:text/html,x"));
+        assert!(!is_relative_file_link("mailto:me@example.com"));
+        assert!(!is_relative_file_link("//evil.example/x"));
+        assert!(!is_relative_file_link("#heading"));
+        assert!(is_relative_file_link("docs/readme.md#setup"));
+        assert!(is_relative_file_link("./images/a.png"));
         assert_eq!(safe_link_url("file:///tmp/secret"), None);
         assert_eq!(safe_link_url("https://exa mple.com"), None);
         assert_eq!(

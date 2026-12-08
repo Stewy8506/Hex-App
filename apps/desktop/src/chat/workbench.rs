@@ -30,8 +30,9 @@ const IGNORED_OPACITY: f32 = 0.6;
 const NEW_TAB_MAX_WIDTH: f32 = 440.0;
 /// How often a loading page is polled for title, URL and progress.
 const BROWSER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
-/// Upper bound on polls per navigation (30 s).
-const BROWSER_POLL_TICKS: usize = 200;
+/// Poll rate once a page has settled; catches link clicks and in-page
+/// (pushState) navigation.
+const BROWSER_IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl ChatView {
     // ------------------------------------------------------------------
@@ -113,7 +114,8 @@ impl ChatView {
         match self.workbench.active_surface() {
             Some(WorkbenchTab::Files) => self.ensure_workbench_files(cx),
             Some(WorkbenchTab::Terminal) => self.ensure_workbench_terminal(cx),
-            Some(WorkbenchTab::Browser | WorkbenchTab::Mobile) | None => {}
+            Some(WorkbenchTab::Browser) => self.watch_browser_load(cx),
+            Some(WorkbenchTab::Mobile) | None => {}
         }
     }
 
@@ -490,58 +492,47 @@ impl ChatView {
         .detach();
     }
 
-    /// Follows the web view while a page loads: progress bar, title, and the
-    /// final URL after redirects. Stops when the load settles or a newer
-    /// navigation starts its own watcher.
+    /// Keeps the browser tab in step with the web view while the browser
+    /// surface is on screen: title, URL after redirects and link clicks, and
+    /// loading progress. Polls quickly while a page loads, slowly otherwise,
+    /// and stops when the surface is hidden.
     pub(super) fn watch_browser_load(&mut self, cx: &mut Context<Self>) {
-        if self.workbench.browser.tabs.is_empty() {
+        let browser = &mut self.workbench.browser;
+        if browser.syncing || browser.tabs.is_empty() || !browser.host.borrow().available() {
             return;
         }
-        let generation = self.workbench.browser.load_generation;
-        cx.spawn(async move |this, cx| {
-            for tick in 0..BROWSER_POLL_TICKS {
-                cx.background_executor().timer(BROWSER_POLL_INTERVAL).await;
-                let keep_going = this
-                    .update(cx, |view, cx| {
-                        let editing = view.workbench.input == WorkbenchInput::Address;
-                        let browser = &mut view.workbench.browser;
-                        if browser.load_generation != generation {
-                            return false;
-                        }
-                        let (loading, title, url) = {
-                            let host = browser.host.borrow();
-                            (host.is_loading(), host.page_title(), host.current_url())
-                        };
-                        let active = browser.active;
-                        let Some(tab) = browser.tabs.get_mut(active) else {
-                            return false;
-                        };
-                        if let Some(url) = url.filter(|url| {
-                            !url.is_empty() && url != "about:blank" && *url != tab.url
-                        }) {
-                            tab.navigate_to(url);
-                        }
-                        if let Some(title) = title {
-                            tab.title = title;
-                        }
-                        tab.loading = loading;
-                        let finished =
-                            (!loading && tick > 0).then(|| (tab.url.clone(), tab.title.clone()));
-                        let url = tab.url.clone();
-                        if !editing {
-                            browser.address = url;
-                        }
-                        if let Some((url, title)) = &finished {
-                            browser.remember_visit(url, title);
-                        }
+        browser.syncing = true;
+        cx.spawn(async move |this, cx| loop {
+            let loading = this
+                .update(cx, |view, cx| {
+                    let on_screen = view.workbench.open
+                        && view.workbench.active_surface() == Some(WorkbenchTab::Browser);
+                    if !on_screen {
+                        view.workbench.browser.syncing = false;
+                        return None;
+                    }
+                    let editing = view.workbench.input == WorkbenchInput::Address;
+                    if view.workbench.browser.sync_from_host(editing) {
                         cx.notify();
-                        finished.is_none()
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
+                    }
+                    Some(
+                        view.workbench
+                            .browser
+                            .active_tab()
+                            .is_some_and(|tab| tab.loading),
+                    )
+                })
+                .ok()
+                .flatten();
+            let Some(loading) = loading else {
+                break;
+            };
+            let interval = if loading {
+                BROWSER_POLL_INTERVAL
+            } else {
+                BROWSER_IDLE_POLL_INTERVAL
+            };
+            cx.background_executor().timer(interval).await;
         })
         .detach();
     }

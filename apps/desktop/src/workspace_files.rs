@@ -29,8 +29,8 @@ pub struct WorkspaceEntry {
     pub path: String,
     pub name: String,
     pub is_dir: bool,
-    /// Matched by `.gitignore` (or is `.git`); shown dimmed. Only dot entries
-    /// can be ignored and still listed.
+    /// Matched by `.gitignore` (or is `.git`); listed like everything else
+    /// but shown dimmed, the way native file browsers show hidden items.
     pub ignored: bool,
 }
 
@@ -161,7 +161,7 @@ pub fn list_dir(workspace: &Path, relative: &str) -> Result<Vec<WorkspaceEntry>,
         return Err(format!("{relative} is not a directory."));
     }
 
-    // Visible non-dot names per gitignore/heavy-dir rules.
+    // Names the gitignore rules keep; everything else is listed but dimmed.
     let mut visible: std::collections::HashSet<String> = std::collections::HashSet::new();
     let walker = ignore::WalkBuilder::new(&dir)
         .hidden(false)
@@ -171,14 +171,6 @@ pub fn list_dir(workspace: &Path, relative: &str) -> Result<Vec<WorkspaceEntry>,
         .require_git(false)
         .parents(true)
         .max_depth(Some(1))
-        .filter_entry(|entry| {
-            let name = entry.file_name().to_string_lossy();
-            let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
-            if !is_dir || name.starts_with('.') {
-                return true;
-            }
-            !SKIP_DIRS.contains(&name.as_ref())
-        })
         .build();
     for entry in walker.flatten() {
         if entry.path() == dir || entry.depth() != 1 {
@@ -198,15 +190,16 @@ pub fn list_dir(workspace: &Path, relative: &str) -> Result<Vec<WorkspaceEntry>,
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        let is_dir = file_type.is_dir();
-        if !is_dir && !file_type.is_file() {
-            continue;
-        }
-        let is_dot = name.starts_with('.');
-        if !is_dot && !visible.contains(&name) {
-            continue;
-        }
-        if !is_dot && is_dir && SKIP_DIRS.contains(&name.as_str()) {
+        // Symlinks list as whatever they point at; dangling ones are skipped.
+        let (is_dir, is_file) = if file_type.is_symlink() {
+            match std::fs::metadata(entry.path()) {
+                Ok(target) => (target.is_dir(), target.is_file()),
+                Err(_) => continue,
+            }
+        } else {
+            (file_type.is_dir(), file_type.is_file())
+        };
+        if !is_dir && !is_file {
             continue;
         }
         let path = if relative.is_empty() {
@@ -214,9 +207,7 @@ pub fn list_dir(workspace: &Path, relative: &str) -> Result<Vec<WorkspaceEntry>,
         } else {
             format!("{}/{}", relative.trim_end_matches('/'), name)
         };
-        // Dot entries skip the gitignore filter above, so the walker's verdict
-        // is what marks them as ignored.
-        let ignored = is_dot && (name == ".git" || !visible.contains(&name));
+        let ignored = name == ".git" || !visible.contains(&name);
         out.push(WorkspaceEntry {
             path,
             name,
@@ -519,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn list_dir_shows_dot_entries_empty_dirs_and_hides_gitignored_non_dot() {
+    fn list_dir_shows_every_entry_and_flags_gitignored_ones() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join(".cargo")).unwrap();
@@ -555,12 +546,13 @@ mod tests {
             );
         }
         assert!(
-            !names.contains(&"target".to_string()),
-            "gitignored heavy dir should be hidden: {names:?}"
+            names.contains(&"target".to_string()),
+            "gitignored dirs are listed like a native browser: {names:?}"
         );
         let ignored = |name: &str| entries.iter().find(|e| e.name == name).unwrap().ignored;
         assert!(ignored(".hex"), "gitignored dot dir is flagged");
         assert!(ignored(".git"), ".git is flagged");
+        assert!(ignored("target"), "gitignored dirs are dimmed");
         assert!(!ignored(".github") && !ignored("src") && !ignored("README.md"));
         // dirs first
         let first_file = entries.iter().position(|e| !e.is_dir).unwrap();

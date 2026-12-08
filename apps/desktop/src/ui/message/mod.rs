@@ -1118,7 +1118,7 @@ fn render_markdown_block(
                         div()
                             .w(px(16.0))
                             .h(px(16.0))
-                            .mt(px(3.0))
+                            .mt(theme.space(crate::theme::SpaceTokens::XS * 0.75))
                             .flex_none()
                             .rounded(px(crate::theme::RadiusTokens::XS))
                             .border_1()
