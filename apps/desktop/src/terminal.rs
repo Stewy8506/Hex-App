@@ -164,6 +164,7 @@ pub struct TerminalSession {
     master: Box<dyn MasterPty + Send>,
     writer: SharedWriter,
     child: Option<Box<dyn Child + Send + Sync>>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     child_pid: Option<u32>,
     term: Arc<Mutex<Term<Listener>>>,
     title: Arc<Mutex<Option<String>>>,
@@ -453,11 +454,19 @@ impl TerminalSession {
         if self.exited() {
             return None;
         }
-        let leader = self.master.process_group_leader()?;
-        if leader <= 0 || Some(leader as u32) == self.child_pid {
-            return None;
+        #[cfg(unix)]
+        {
+            let leader = self.master.process_group_leader()?;
+            if leader <= 0 || Some(leader as u32) == self.child_pid {
+                return None;
+            }
+            Some(process_name(leader).unwrap_or_else(|| format!("process {leader}")))
         }
-        Some(process_name(leader).unwrap_or_else(|| format!("process {leader}")))
+        // ConPTY has no foreground process group to ask about.
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     pub fn kill(&mut self) {
@@ -780,6 +789,7 @@ pub fn encode_key(
     Some(bytes)
 }
 
+#[cfg(unix)]
 fn process_name(pid: i32) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
