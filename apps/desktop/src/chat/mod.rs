@@ -982,6 +982,9 @@ pub struct ChatView {
     /// selection updates that backend's default instead of the HEX session.
     /// Model catalogs already loaded from non-HEX agents, by instance id.
     agent_model_cache: HashMap<String, Vec<ModelEntry>>,
+    /// Agents in `agent_model_cache` whose lists come from the previous run's
+    /// `model-cache.json` and haven't been refreshed yet.
+    stale_model_agents: HashSet<String>,
     claude_auth_status: Option<crate::harness::claude::ClaudeAuthStatus>,
     /// When the cached auth status was captured; older than
     /// `CLAUDE_AUTH_PROBE_TTL` triggers a fresh probe.
@@ -1625,6 +1628,13 @@ impl ChatView {
                 }),
             }
         };
+        // Show last run's model lists at once; each refreshes when its tab opens.
+        let agent_model_cache = if persist_preferences {
+            crate::model_cache::load()
+        } else {
+            HashMap::new()
+        };
+        let stale_model_agents = agent_model_cache.keys().cloned().collect();
         let (restored_tabs, restored_active_tab, next_tab_id, pending_restore_session) =
             if persist_preferences && !preferences.open_tabs.is_empty() {
                 let mut tabs = Vec::with_capacity(preferences.open_tabs.len());
@@ -1755,7 +1765,8 @@ impl ChatView {
             session_load_generation: 0,
             session_list_generation: 0,
             model_picker_generation: 0,
-            agent_model_cache: HashMap::new(),
+            agent_model_cache,
+            stale_model_agents,
             claude_auth_status: None,
             claude_auth_probed_at: None,
             claude_auth_probe_in_flight: false,

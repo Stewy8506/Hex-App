@@ -515,7 +515,11 @@ impl ChatView {
             }
             for (agent, models) in &self.agent_model_cache {
                 if agents.iter().any(|a| &a.id == agent && a.installed) {
-                    picker.set_agent_catalog(agent, models.clone(), None);
+                    if self.stale_model_agents.contains(agent) {
+                        picker.set_agent_catalog_cached(agent, models.clone());
+                    } else {
+                        picker.set_agent_catalog(agent, models.clone(), None);
+                    }
                 }
             }
         }
@@ -1039,7 +1043,7 @@ impl ChatView {
     fn cache_agent_models(&mut self, request_id: u64, agent_id: &str) {
         let loaded = self
             .model_picker_mut(request_id)
-            .filter(|picker| picker.agent_ready(agent_id))
+            .filter(|picker| picker.agent_fresh(agent_id))
             .map(|picker| {
                 picker
                     .models
@@ -1049,8 +1053,25 @@ impl ChatView {
                     .collect::<Vec<_>>()
             });
         if let Some(models) = loaded {
+            self.stale_model_agents.remove(agent_id);
             self.agent_model_cache.insert(agent_id.to_string(), models);
+            self.save_model_cache();
         }
+    }
+
+    /// Write every agent's model list to `model-cache.json` off the UI thread.
+    fn save_model_cache(&self) {
+        if !self.persist_preferences {
+            return;
+        }
+        let agents = self.agent_model_cache.clone();
+        let lock = std::sync::Arc::clone(&self.prefs_save_lock);
+        self.rt.spawn_blocking(move || {
+            let _guard = lock.lock();
+            if let Err(error) = crate::model_cache::save(&agents) {
+                log::warn!("failed to save the model cache: {error}");
+            }
+        });
     }
 
     pub(super) fn load_agent_models(
@@ -1125,7 +1146,7 @@ impl ChatView {
                         }
                         Err(err) => {
                             if let Some(picker) = view.model_picker_mut(request_id) {
-                                picker.set_agent_error(&agent_id, format!("Auth check aborted: {err}"));
+                                picker.set_agent_refresh_failed(&agent_id, format!("Auth check aborted: {err}"));
                             }
                         }
                     }
@@ -1231,12 +1252,12 @@ impl ChatView {
                             "Check sign-in again",
                         );
                     }
-                    Ok(Err(err)) => picker.set_agent_error(
+                    Ok(Err(err)) => picker.set_agent_refresh_failed(
                         &agent_id,
                         format!("{model_name} has no model catalog: {}", err.detail()),
                     ),
                     Err(err) => picker
-                        .set_agent_error(&agent_id, format!("Model catalog task aborted: {err}")),
+                        .set_agent_refresh_failed(&agent_id, format!("Model catalog task aborted: {err}")),
                 }
                 view.cache_agent_models(request_id, &agent_id);
                 cx.notify();

@@ -20,6 +20,7 @@ pub mod git_checkpoints;
 pub mod git_review;
 pub mod harness;
 pub mod menu;
+pub mod model_cache;
 pub mod platform;
 pub mod preferences;
 pub mod prompt_queue;

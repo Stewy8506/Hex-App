@@ -330,6 +330,8 @@ pub struct PickerAgent {
     pub warning: Option<String>,
     /// A catalog load has been started for this agent.
     pub requested: bool,
+    /// The models on show were saved by an earlier run and still need a refresh.
+    pub stale: bool,
 }
 
 impl PickerAgent {
@@ -343,6 +345,7 @@ impl PickerAgent {
             status: ModelPickerStatus::Loading,
             warning: None,
             requested: false,
+            stale: false,
         }
     }
 
@@ -670,6 +673,12 @@ impl ModelPickerModal {
             .is_some_and(|a| a.status == ModelPickerStatus::Ready)
     }
 
+    /// Ready with models confirmed by this run (not just saved ones).
+    pub fn agent_fresh(&self, agent: &str) -> bool {
+        self.agent(agent)
+            .is_some_and(|a| a.status == ModelPickerStatus::Ready && !a.stale)
+    }
+
     /// Record that `agent`'s catalog is being loaded.
     pub fn mark_requested(&mut self, agent: &str) {
         self.agent_mut(agent).requested = true;
@@ -697,7 +706,7 @@ impl ModelPickerModal {
             if wanted
                 && agent.installed
                 && !agent.requested
-                && agent.status == ModelPickerStatus::Loading
+                && (agent.status == ModelPickerStatus::Loading || agent.stale)
             {
                 agent.requested = true;
                 load.push(agent.id.clone());
@@ -721,7 +730,32 @@ impl ModelPickerModal {
         let entry = self.agent_mut(agent);
         entry.status = ModelPickerStatus::Ready;
         entry.warning = warning;
+        entry.stale = false;
         self.recompute_highlight();
+    }
+
+    /// Show models saved by an earlier run at once; the agent still refreshes
+    /// them when its tab opens.
+    pub fn set_agent_catalog_cached(&mut self, agent: &str, models: Vec<ModelEntry>) {
+        self.set_agent_catalog(agent, models, None);
+        self.agent_mut(agent).stale = true;
+    }
+
+    /// A refresh failed. Saved models stay on show, with a warning; without
+    /// any, the failure is the tab's message.
+    pub fn set_agent_refresh_failed(&mut self, agent: &str, message: impl Into<String>) {
+        let message = message.into();
+        let has_saved = self.agent(agent).is_some_and(|a| a.stale)
+            && self.models.iter().any(|m| m.agent == agent);
+        if !has_saved {
+            self.set_agent_error(agent, message);
+            return;
+        }
+        // Still stale: the next picker tries again, this one doesn't.
+        let entry = self.agent_mut(agent);
+        entry.requested = true;
+        entry.warning = Some(format!("Showing saved models. Couldn't refresh: {message}"));
+        self.is_refreshing = false;
     }
 
     pub fn set_agent_error(&mut self, agent: &str, message: impl Into<String>) {
@@ -729,6 +763,7 @@ impl ModelPickerModal {
         let entry = self.agent_mut(agent);
         entry.status = ModelPickerStatus::Error(message.into());
         entry.warning = None;
+        entry.stale = false;
         self.recompute_highlight();
     }
 
@@ -747,6 +782,7 @@ impl ModelPickerModal {
             retry_label: retry_label.into(),
         };
         entry.warning = None;
+        entry.stale = false;
         self.recompute_highlight();
     }
 
@@ -2812,6 +2848,42 @@ mod tests {
             "claude-native".into(),
         )));
         assert_eq!(picker.reasoning_levels().unwrap().current, "medium");
+    }
+
+    #[test]
+    fn saved_models_show_at_once_then_refresh_in_the_background() {
+        let mut picker = multi_agent(false);
+        picker.set_agent_catalog_cached(
+            "qoder",
+            vec![ModelEntry::new("kmodel", "Kimi", "Qoder", false)],
+        );
+        assert!(!picker.take_agents_to_load().contains(&"qoder".to_string()));
+
+        // Opening its tab shows the saved list and asks for a refresh once.
+        picker.interact(PickerInteraction::Rail(PickerRail::Agent("qoder".into())));
+        assert_eq!(picker.filtered_models().len(), 1);
+        assert_eq!(picker.take_agents_to_load(), vec!["qoder".to_string()]);
+        assert!(picker.take_agents_to_load().is_empty());
+
+        // A failed refresh keeps the saved list and says so.
+        picker.set_agent_refresh_failed("qoder", "timed out");
+        assert_eq!(picker.filtered_models().len(), 1);
+        assert!(picker.warning().unwrap().contains("timed out"));
+
+        // Without saved models, the failure is the tab's message.
+        picker.set_agent_refresh_failed("codex", "boom");
+        assert!(matches!(
+            picker.agent("codex").unwrap().status,
+            ModelPickerStatus::Error(_)
+        ));
+
+        // A successful refresh replaces the list and clears the flag.
+        picker.set_agent_catalog_cached(
+            "qoder",
+            vec![ModelEntry::new("kmodel", "Kimi", "Qoder", false)],
+        );
+        picker.set_agent_catalog("qoder", Vec::new(), None);
+        assert!(!picker.agent("qoder").unwrap().stale);
     }
 
     #[test]
