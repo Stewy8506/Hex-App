@@ -911,11 +911,7 @@ impl ChatView {
                 .filter(|s| self.shell.sidebar.session_list.harness_allows(s))
                 .collect();
             let total = recent.len();
-            let limit = if self.home_continue_expanded {
-                total
-            } else {
-                home::CONTINUE_DEFAULT_LIMIT
-            };
+            let limit = home::continue_visible_count(total, self.home_continue_expanded);
             let cmp_session =
                 |a: &&crate::ui::session_list::SessionItem,
                  b: &&crate::ui::session_list::SessionItem| {
@@ -930,7 +926,8 @@ impl ChatView {
             } else {
                 recent.sort_by(cmp_session);
             }
-            let hidden = total.saturating_sub(limit);
+            // What "+ N more" reveals (never more than the expanded cap shows).
+            let hidden = home::continue_visible_count(total, true).saturating_sub(limit);
             let rows: Vec<ContinueRow> = recent
                 .into_iter()
                 .take(limit)
@@ -954,6 +951,8 @@ impl ChatView {
         };
         let show_continue_toggle = hidden_recent > 0
             || (self.home_continue_expanded && total_recent > home::CONTINUE_DEFAULT_LIMIT);
+        let show_search_all =
+            self.home_continue_expanded && total_recent > home::CONTINUE_EXPANDED_LIMIT;
 
         let (dock_retract, dock_visible) = self.home_dock_retract_state(cx);
         let effective_dock_opacity = (dock_opacity * dock_retract).clamp(0.0, 1.0);
@@ -1378,6 +1377,16 @@ impl ChatView {
                                                 this.home_continue_expanded =
                                                     !this.home_continue_expanded;
                                                 cx.notify();
+                                            }),
+                                        ))
+                                    })
+                                    .when(show_search_all, |c| {
+                                        c.child(crate::ui::home::render_continue_footer(
+                                            theme,
+                                            "continue_search_all",
+                                            crate::ui::home::continue_search_label(total_recent),
+                                            cx.listener(|this, _, _, cx| {
+                                                this.open_session_search(cx);
                                             }),
                                         ))
                                     }),
