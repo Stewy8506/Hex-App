@@ -813,13 +813,13 @@ impl ChatView {
     pub(super) fn on_review_changes(
         &mut self,
         _: &shortcuts::ReviewChanges,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.shell.active_modal.is_open() {
             return;
         }
-        self.open_changes_modal(cx);
+        self.open_review(window, cx);
     }
 
     pub(super) fn on_open_checkpoints(
@@ -2164,7 +2164,6 @@ impl ChatView {
             | ActiveModal::SessionSearch(_) => true,
             ActiveModal::ProjectPicker(_) | ActiveModal::CreateProject(_) => true,
             ActiveModal::Shortcuts(_) => true,
-            ActiveModal::Changes(_) => true,
             ActiveModal::Account(modal) => modal.accepts_text_edit(),
             ActiveModal::SessionAction(modal) => modal.accepts_text_edit(),
             ActiveModal::Extensions(modal) => modal.accepts_text_edit(),
@@ -2182,7 +2181,6 @@ impl ChatView {
             ActiveModal::CreateProject(modal) => Some(modal.selected_text()),
             ActiveModal::ModelPicker(modal) => Some(modal.selected_search_text()),
             ActiveModal::SessionSearch(modal) => Some(modal.selected_text()),
-            ActiveModal::Changes(modal) => Some(modal.selected_text()),
             ActiveModal::Worktrees(modal) => Some(modal.selected_text()),
             ActiveModal::Account(modal) => modal.selected_text(),
             ActiveModal::SessionAction(modal) => modal.selected_text(),
@@ -2237,9 +2235,6 @@ impl ChatView {
             )),
             ActiveModal::SessionSearch(modal) => {
                 Some((modal.query.clone().into(), modal.cursor, modal.anchor))
-            }
-            ActiveModal::Changes(modal) => {
-                Some((modal.message.clone().into(), modal.cursor, modal.anchor))
             }
             ActiveModal::Account(modal) => {
                 if modal.focus_password() {
@@ -2309,11 +2304,6 @@ impl ChatView {
                 modal.move_cursor_to(end, true);
                 modal.push_char(text);
             }
-            ActiveModal::Changes(modal) => {
-                modal.move_cursor_to(start, false);
-                modal.move_cursor_to(end, true);
-                modal.push_char(text);
-            }
             ActiveModal::Account(modal) => {
                 modal.move_cursor_to(start, false);
                 modal.move_cursor_to(end, true);
@@ -2365,10 +2355,6 @@ impl ChatView {
                 modal.move_cursor_to(range.start, false);
                 modal.move_cursor_to(range.end, true);
             }
-            ActiveModal::Changes(modal) => {
-                modal.move_cursor_to(range.start, false);
-                modal.move_cursor_to(range.end, true);
-            }
             ActiveModal::Account(modal) => {
                 modal.move_cursor_to(range.start, false);
                 modal.move_cursor_to(range.end, true);
@@ -2394,7 +2380,6 @@ impl ChatView {
             ActiveModal::CreateProject(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::ModelPicker(modal) => modal.move_search_cursor_to(offset, selecting),
             ActiveModal::SessionSearch(modal) => modal.move_cursor_to(offset, selecting),
-            ActiveModal::Changes(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Worktrees(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::Account(modal) => modal.move_cursor_to(offset, selecting),
             ActiveModal::SessionAction(modal) => modal.move_cursor_to(offset, selecting),
@@ -2492,7 +2477,6 @@ impl ChatView {
             ActiveModal::BranchPicker(modal) => modal.push_char(text),
             ActiveModal::ModelPicker(modal) => modal.push_search_char(text),
             ActiveModal::SessionSearch(modal) => modal.push_char(text),
-            ActiveModal::Changes(modal) => modal.push_char(text),
             ActiveModal::Worktrees(modal) => modal.push_char(text),
             ActiveModal::Account(modal) => modal.push_char(text),
             ActiveModal::SessionAction(modal) => modal.push_char(text),
@@ -2515,7 +2499,6 @@ impl ChatView {
             ActiveModal::BranchPicker(modal) => modal.select_all_text(),
             ActiveModal::ModelPicker(modal) => modal.select_all_search(),
             ActiveModal::SessionSearch(modal) => modal.select_all_text(),
-            ActiveModal::Changes(modal) => modal.select_all_text(),
             ActiveModal::Worktrees(modal) => modal.select_all_text(),
             ActiveModal::Account(modal) => modal.select_all_text(),
             ActiveModal::SessionAction(modal) => modal.select_all_text(),

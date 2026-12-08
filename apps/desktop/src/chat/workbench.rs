@@ -51,9 +51,6 @@ impl ChatView {
     pub(super) fn toggle_workbench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench.toggle();
         if self.workbench.open {
-            if matches!(self.shell.active_modal, ActiveModal::Changes(_)) {
-                self.shell.dismiss_modal();
-            }
             // The workbench owns the right side; give it the width by folding
             // the left navigation away.
             self.shell.set_sidebar_collapsed(true);
@@ -77,13 +74,14 @@ impl ChatView {
                 WorkbenchTab::Files => "workbench_surface_files",
                 WorkbenchTab::Terminal => "workbench_surface_terminal",
                 WorkbenchTab::Browser => "workbench_surface_browser",
+                WorkbenchTab::Review => "workbench_surface_review",
                 WorkbenchTab::Mobile => "workbench_surface_mobile",
             },
         )
     }
 
     /// Retargets the existing spring engine for the dock and the active surface.
-    fn sync_workbench_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_workbench_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.workbench_panel_key(cx);
         if !motion::MotionSystem::has(&*cx, panel) {
             motion::MotionSystem::snap(window, cx, panel, 0.0, motion::SMOOTH);
@@ -115,6 +113,14 @@ impl ChatView {
             Some(WorkbenchTab::Files) => self.ensure_workbench_files(cx),
             Some(WorkbenchTab::Terminal) => self.ensure_workbench_terminal(cx),
             Some(WorkbenchTab::Browser) => self.watch_browser_load(cx),
+            Some(WorkbenchTab::Review) => {
+                // Read the tree the first time the surface shows; after that
+                // only on open, refresh, or a commit.
+                let review = &self.workbench.review;
+                if !review.loaded && !review.loading {
+                    self.reload_review(cx);
+                }
+            }
             Some(WorkbenchTab::Mobile) | None => {}
         }
     }
@@ -551,6 +557,10 @@ impl ChatView {
                     "f" => WorkbenchTab::Files,
                     "t" => WorkbenchTab::Terminal,
                     "b" => WorkbenchTab::Browser,
+                    "r" => {
+                        self.open_review(window, cx);
+                        return true;
+                    }
                     _ => return false,
                 };
                 self.open_workbench_surface(tab, window, cx);
@@ -585,7 +595,16 @@ impl ChatView {
                 cx.notify();
                 true
             }
-            Some(WorkbenchTab::Browser | WorkbenchTab::Files) => {
+            Some(WorkbenchTab::Review) if !self.workbench.editing_field() => {
+                if event.keystroke.modifiers.platform
+                    || event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                {
+                    return false;
+                }
+                self.handle_review_key(key, window, cx)
+            }
+            Some(WorkbenchTab::Browser | WorkbenchTab::Files | WorkbenchTab::Review) => {
                 if !self.workbench.editing_field() {
                     return false;
                 }
@@ -877,6 +896,15 @@ impl ChatView {
             }
             (WorkbenchInput::Find, "escape") => {
                 self.workbench.browser.close_find();
+                self.workbench.begin_edit(WorkbenchInput::Terminal);
+                cx.notify();
+                return true;
+            }
+            (WorkbenchInput::CommitMessage, "enter" | "cmd-enter") => {
+                self.commit_review(cx);
+                return true;
+            }
+            (WorkbenchInput::CommitMessage, "escape") => {
                 self.workbench.begin_edit(WorkbenchInput::Terminal);
                 cx.notify();
                 return true;
@@ -1320,6 +1348,15 @@ impl ChatView {
             Some(WorkbenchTab::Browser) => self
                 .render_browser_surface(theme, window, cx)
                 .into_any_element(),
+            Some(WorkbenchTab::Review) => {
+                let panel_width = if maximized {
+                    viewport_width
+                } else {
+                    target_width
+                };
+                self.render_review_surface(theme, panel_width, window, cx)
+                    .into_any_element()
+            }
             Some(WorkbenchTab::Mobile) | None => {
                 self.render_workbench_launcher(theme, cx).into_any_element()
             }
@@ -1343,7 +1380,8 @@ impl ChatView {
                 // The chat card contributes the shared gap on the left unless
                 // the panel has the row to itself.
                 .when(maximized, |panel| panel.pl(theme.space(SpaceTokens::MD)))
-                .pt(theme.space(SpaceTokens::MD))
+                // No top inset, like the chat card: the titlebar already
+                // spaces both, so their top edges line up.
                 .pr(theme.space(SpaceTokens::MD))
                 .pb(theme.space(SpaceTokens::MD))
                 .flex()
@@ -1402,11 +1440,12 @@ impl ChatView {
                         .w_full()
                         .h_full()
                         .min_h_0()
-                        .rounded(px(RadiusTokens::PANEL))
+                        // Same frame as the chat card beside it.
+                        .rounded(px(RadiusTokens::CARD))
                         .border_1()
-                        .border_color(theme.mockup_border)
+                        .border_color(gpui::Hsla::from(theme.mockup_text).opacity(0.055))
                         .shadow(crate::theme::ElevationTokens::dock_shadow(theme))
-                        .bg(theme.mockup_surface)
+                        .bg(theme.mockup_canvas)
                         .relative()
                         .overflow_hidden()
                         .flex()
@@ -1414,7 +1453,7 @@ impl ChatView {
                         .child(header)
                         .child(content)
                         .children(super::tabs::rounded_corner_masks(
-                            RadiusTokens::PANEL,
+                            RadiusTokens::CARD,
                             shell_bg,
                         )),
                 ),
@@ -1502,6 +1541,24 @@ impl ChatView {
                 TabGlyph::Icon("terminal"),
                 shell_name().into(),
                 active == Some(WorkbenchTab::Terminal),
+                cx,
+            ));
+        }
+        if self.workbench.review_open {
+            let count = self.workbench.review.entries.len();
+            let title = if count == 0 {
+                "Changes".to_string()
+            } else {
+                format!("Changes · {count}")
+            };
+            strip = strip.child(self.render_surface_tab(
+                theme,
+                "review",
+                WorkbenchTab::Review,
+                None,
+                TabGlyph::Icon("git-branch"),
+                title.into(),
+                active == Some(WorkbenchTab::Review),
                 cx,
             ));
         }
@@ -1749,6 +1806,12 @@ impl ChatView {
                 "Browser",
                 "B",
             ))
+            .child(row(
+                "workbench_menu_review",
+                WorkbenchTab::Review,
+                "Review changes",
+                "R",
+            ))
             .child(
                 div()
                     .id("workbench_tab_mobile")
@@ -1807,7 +1870,7 @@ impl ChatView {
                 .hover(|style| style.bg(theme.mockup_row_hover))
                 .on_click(cx.listener(move |this, _, window, cx| match action {
                     LauncherAction::Open(tab) => this.open_workbench_surface(tab, window, cx),
-                    LauncherAction::Review => this.open_changes_modal(cx),
+                    LauncherAction::Review => this.open_review(window, cx),
                 }))
                 .child(icon_svg(icon, IconSizeTokens::LG).text_color(theme.mockup_text_muted))
                 .child(div().flex_1().child(label))
@@ -1863,7 +1926,7 @@ impl ChatView {
                         "workbench_launch_review",
                         "git-branch",
                         "Review changes",
-                        crate::shortcuts::display_keystroke("secondary-shift-g").into(),
+                        "R".into(),
                         LauncherAction::Review,
                     ))
                     .child(
@@ -1962,7 +2025,12 @@ impl ChatView {
             .flex_col();
 
         let filter_text = if filter_focused {
-            field_text(theme, &self.workbench.field, "Filter files")
+            field_text(
+                theme,
+                &self.workbench.field,
+                &self.workbench.field_scroll,
+                "Filter files",
+            )
         } else {
             div()
                 .flex_1()
@@ -2202,6 +2270,7 @@ impl ChatView {
                 .child(field_text(
                     theme,
                     &self.workbench.field,
+                    &self.workbench.field_scroll,
                     if is_dir { "Folder name" } else { "File name" },
                 ))
         } else {
@@ -2540,7 +2609,12 @@ impl ChatView {
                 .border_1()
                 .border_color(theme.mockup_accent_border)
                 .text_color(theme.mockup_text)
-                .child(field_text(theme, &self.workbench.field, "Go to line"))
+                .child(field_text(
+                    theme,
+                    &self.workbench.field,
+                    &self.workbench.field_scroll,
+                    "Go to line",
+                ))
         } else {
             div()
                 .id("workbench_goto")
@@ -3554,7 +3628,12 @@ impl ChatView {
         };
 
         let address_body = if editing {
-            field_text(theme, &self.workbench.field, "Search or enter address")
+            field_text(
+                theme,
+                &self.workbench.field,
+                &self.workbench.field_scroll,
+                "Search or enter address",
+            )
         } else if !has_url {
             let text = &self.workbench.browser.address;
             div()
@@ -3674,7 +3753,8 @@ impl ChatView {
                     .gap(theme.space(SpaceTokens::SM))
                     .px(theme.space(SpaceTokens::LG))
                     .rounded(px(RadiusTokens::CONTROL))
-                    .bg(theme.mockup_canvas)
+                    // One step up from the panel's canvas fill.
+                    .bg(theme.mockup_surface)
                     .border_1()
                     .border_color(if editing {
                         theme.mockup_accent_border
@@ -3864,7 +3944,12 @@ impl ChatView {
         let focused = self.workbench_focus_handle.is_focused(window)
             && self.workbench.input == WorkbenchInput::Find;
         let text = if focused {
-            field_text(theme, &self.workbench.field, "Find in page")
+            field_text(
+                theme,
+                &self.workbench.field,
+                &self.workbench.field_scroll,
+                "Find in page",
+            )
         } else {
             div()
                 .flex_1()
@@ -4230,7 +4315,7 @@ enum TabGlyph {
     Favicon(String),
 }
 
-fn wb_icon_button(
+pub(super) fn wb_icon_button(
     theme: &HermesTheme,
     id: &'static str,
     icon: &'static str,
@@ -4292,7 +4377,7 @@ fn text_button(
         .child(label)
 }
 
-fn kbd(theme: &HermesTheme, key: impl Into<SharedString>) -> Div {
+pub(super) fn kbd(theme: &HermesTheme, key: impl Into<SharedString>) -> Div {
     let key: SharedString = key.into();
     div()
         .flex_none()
@@ -4563,10 +4648,12 @@ fn language_label(name: &str) -> &'static str {
 }
 
 /// A focused single-line field: the text with a caret, or the selection
-/// highlighted. Long text keeps the caret's end of the text in view.
-fn field_text(
+/// highlighted. Text starts at the left edge; only when it overflows does the
+/// field scroll, just far enough to keep the caret in view.
+pub(super) fn field_text(
     theme: &HermesTheme,
     field: &crate::workbench::LineEdit,
+    scroll: &gpui::ScrollHandle,
     placeholder: &'static str,
 ) -> Div {
     let range = field.selection();
@@ -4577,40 +4664,61 @@ fn field_text(
             .h(px(WORKBENCH_CODE_LINE_HEIGHT - 4.0))
             .bg(theme.accent_blue())
     };
+    // Zero-width stand-in for the caret while a selection is showing.
+    let marker = || div().flex_none().w(px(0.0)).h(px(1.0));
     let piece = |text: &str| div().flex_none().child(text.to_string());
     let row = div()
+        .id("workbench_field_scroll")
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_x_scroll()
+        .track_scroll(scroll)
+        .whitespace_nowrap()
+        .text_color(theme.mockup_text);
+    // The child index of the caret (or marker), scrolled into view in
+    // prepaint. When everything fits this is a no-op.
+    let row = if field.text.is_empty() {
+        row.child(caret()).child(
+            div()
+                .flex_none()
+                .text_color(theme.mockup_text_dim)
+                .child(placeholder),
+        )
+    } else {
+        let before = &field.text[..range.start];
+        let selected = &field.text[range.clone()];
+        let after = &field.text[range.end..];
+        if selected.is_empty() {
+            scroll.scroll_to_item(1);
+            row.child(piece(before)).child(caret()).child(piece(after))
+        } else {
+            let selection = piece(selected)
+                .bg(theme.selection_tint())
+                .rounded(px(RadiusTokens::XS));
+            if field.cursor == range.start {
+                scroll.scroll_to_item(1);
+                row.child(piece(before))
+                    .child(marker())
+                    .child(selection)
+                    .child(piece(after))
+            } else {
+                scroll.scroll_to_item(2);
+                row.child(piece(before))
+                    .child(selection)
+                    .child(marker())
+                    .child(piece(after))
+            }
+        }
+    };
+    div()
         .debug_selector(|| "workbench_field_text".to_string())
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
-        .overflow_x_hidden()
-        .whitespace_nowrap()
-        .text_color(theme.mockup_text)
-        // Past the middle, pin the end so the caret stays visible.
-        .when(field.cursor * 2 > field.text.len(), |row| row.justify_end());
-    if field.text.is_empty() {
-        return row.justify_start().child(caret()).child(
-            div()
-                .flex_none()
-                .text_color(theme.mockup_text_dim)
-                .child(placeholder),
-        );
-    }
-    let before = &field.text[..range.start];
-    let selected = &field.text[range.clone()];
-    let after = &field.text[range.end..];
-    if selected.is_empty() {
-        row.child(piece(before)).child(caret()).child(piece(after))
-    } else {
-        row.child(piece(before))
-            .child(
-                piece(selected)
-                    .bg(theme.selection_tint())
-                    .rounded(px(RadiusTokens::XS)),
-            )
-            .child(piece(after))
-    }
+        .child(row)
 }
 
 /// One viewer line: right-aligned number in the gutter, then the text.
@@ -4670,7 +4778,7 @@ fn code_line(
 
 /// Syntax colors for the file viewer, tuned for light and dark themes.
 #[derive(Clone, Copy)]
-struct CodePalette {
+pub(super) struct CodePalette {
     comment: Rgba,
     string: Rgba,
     number: Rgba,
@@ -4682,7 +4790,7 @@ struct CodePalette {
 }
 
 impl CodePalette {
-    fn new(theme: &HermesTheme) -> Self {
+    pub(super) fn new(theme: &HermesTheme) -> Self {
         let canvas = theme.mockup_canvas;
         let dark = canvas.r * 0.299 + canvas.g * 0.587 + canvas.b * 0.114 < 0.5;
         let hex = gpui::rgb;
@@ -4711,7 +4819,7 @@ impl CodePalette {
         }
     }
 
-    fn style(&self, kind: crate::syntax_highlight::TokenKind) -> HighlightStyle {
+    pub(super) fn style(&self, kind: crate::syntax_highlight::TokenKind) -> HighlightStyle {
         use crate::syntax_highlight::TokenKind;
         let color = match kind {
             TokenKind::Comment => self.comment,

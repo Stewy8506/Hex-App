@@ -31,17 +31,26 @@ pub enum WorkbenchTab {
     Files,
     Terminal,
     Browser,
+    /// Changed files, their diffs, and committing them.
+    Review,
     Mobile,
 }
 
 impl WorkbenchTab {
-    pub const ALL: [Self; 4] = [Self::Files, Self::Terminal, Self::Browser, Self::Mobile];
+    pub const ALL: [Self; 5] = [
+        Self::Files,
+        Self::Terminal,
+        Self::Browser,
+        Self::Review,
+        Self::Mobile,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Files => "Files",
             Self::Terminal => "Terminal",
             Self::Browser => "Browser",
+            Self::Review => "Changes",
             Self::Mobile => "Mobile",
         }
     }
@@ -51,6 +60,7 @@ impl WorkbenchTab {
             Self::Files => "files",
             Self::Terminal => "terminal",
             Self::Browser => "browser",
+            Self::Review => "git-branch",
             Self::Mobile => "device",
         }
     }
@@ -74,6 +84,8 @@ pub enum WorkbenchInput {
     GoToLine,
     /// The browser's find-in-page bar.
     Find,
+    /// The Review surface's commit message.
+    CommitMessage,
 }
 
 /// How far a cursor move or delete reaches.
@@ -1457,6 +1469,12 @@ pub struct WorkbenchState {
     pub input: WorkbenchInput,
     /// The address bar or filter box being edited (see `input`).
     pub field: LineEdit,
+    /// Horizontal scroll of `field`: it stays at the start until the text
+    /// overflows, then follows the caret.
+    pub field_scroll: gpui::ScrollHandle,
+    /// The Review surface is open (it has a tab).
+    pub review_open: bool,
+    pub review: crate::review::ReviewState,
     /// Live share of the window width after a resize; `None` until the
     /// divider is dragged, then it scales with the window.
     pub share: Option<f32>,
@@ -1482,6 +1500,9 @@ impl Default for WorkbenchState {
             menu_open: false,
             input: WorkbenchInput::Terminal,
             field: LineEdit::default(),
+            field_scroll: gpui::ScrollHandle::new(),
+            review_open: false,
+            review: crate::review::ReviewState::default(),
             share: None,
             reserved_left: 0.0,
             resize: None,
@@ -1504,7 +1525,7 @@ impl WorkbenchState {
     pub fn save_into(&self, saved: &mut crate::preferences::SavedWorkbench, workspace: &str) {
         saved.surface = Some(
             match self.tab {
-                WorkbenchTab::Files => "files",
+                WorkbenchTab::Files | WorkbenchTab::Review => "files",
                 WorkbenchTab::Terminal => "terminal",
                 WorkbenchTab::Browser | WorkbenchTab::Mobile => "browser",
             }
@@ -1596,6 +1617,7 @@ impl WorkbenchState {
                     self.browser.new_tab();
                 }
             }
+            WorkbenchTab::Review => self.review_open = true,
             WorkbenchTab::Mobile => {}
         }
         // A blank browser tab starts in the address bar; a loaded page does not.
@@ -1617,6 +1639,7 @@ impl WorkbenchState {
     /// at the end of the filter; `Terminal` leaves both fields.
     pub fn begin_edit(&mut self, input: WorkbenchInput) {
         self.input = input;
+        self.field_scroll.set_offset(gpui::Point::default());
         match input {
             WorkbenchInput::Address => self.field.set(&self.browser.address, true),
             WorkbenchInput::Filter => self.field.set(&self.files.filter, false),
@@ -1631,6 +1654,7 @@ impl WorkbenchState {
                     .unwrap_or_default();
                 self.field.set(&query, true);
             }
+            WorkbenchInput::CommitMessage => self.field.set(&self.review.message, false),
             WorkbenchInput::Terminal | WorkbenchInput::TreeEdit => {}
         }
         if input != WorkbenchInput::TreeEdit {
@@ -1672,6 +1696,11 @@ impl WorkbenchState {
                 let query = self.field.text.clone();
                 self.browser.set_find_query(&query);
             }
+            WorkbenchInput::CommitMessage => {
+                self.review.message = self.field.text.clone();
+                self.review.error = None;
+                self.review.notice = None;
+            }
             WorkbenchInput::Terminal | WorkbenchInput::TreeEdit | WorkbenchInput::GoToLine => {}
         }
     }
@@ -1686,6 +1715,7 @@ impl WorkbenchState {
                     | WorkbenchInput::TreeEdit
                     | WorkbenchInput::GoToLine
                     | WorkbenchInput::Find
+                    | WorkbenchInput::CommitMessage
             )
     }
 
@@ -1705,6 +1735,7 @@ impl WorkbenchState {
             WorkbenchTab::Files => self.files_open,
             WorkbenchTab::Terminal => self.terminal_open,
             WorkbenchTab::Browser => !self.browser.tabs.is_empty(),
+            WorkbenchTab::Review => self.review_open,
             WorkbenchTab::Mobile => false,
         }
     }
@@ -1724,6 +1755,12 @@ impl WorkbenchState {
                 self.terminal = TerminalPane::default();
             }
             WorkbenchTab::Browser => self.browser.close_active_tab(),
+            WorkbenchTab::Review => {
+                self.review_open = false;
+                if self.input == WorkbenchInput::CommitMessage {
+                    self.input = WorkbenchInput::Terminal;
+                }
+            }
             WorkbenchTab::Mobile => {}
         }
         self.settle_after_close(tab);
@@ -1739,6 +1776,7 @@ impl WorkbenchState {
             return;
         }
         let order = [
+            WorkbenchTab::Review,
             WorkbenchTab::Browser,
             WorkbenchTab::Terminal,
             WorkbenchTab::Files,

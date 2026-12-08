@@ -6204,28 +6204,49 @@ async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppCont
         )
     });
 
+    vc.simulate_resize(size(px(1600.0), px(1000.0)));
     vc.dispatch_action(ReviewChanges);
-    pump_until(vc, &view, "changes modal loaded", |view| {
-        matches!(
-            &view.shell.active_modal,
-            ActiveModal::Changes(modal)
-                if !modal.loading
-                    && modal.entries.len() == 1
-                    && modal.entries[0].path == "notes.txt"
-                    && modal.diff.as_deref().is_some_and(|diff| diff.contains("hello world"))
-        )
+    pump_until(vc, &view, "review loaded", |view| {
+        view.review_for_test().is_some_and(|review| {
+            !review.loading
+                && review.entries.len() == 1
+                && review.entries[0].path == "notes.txt"
+                && review.files[0]
+                    .diff
+                    .as_ref()
+                    .is_some_and(|diff| diff.lines.iter().any(|line| line.text == "hello world"))
+        })
     });
-    assert!(snap(vc, &view, |view| match &view.shell.active_modal {
-        ActiveModal::Changes(modal) => modal.included_paths() == vec!["notes.txt".to_string()],
-        _ => false,
-    }));
+    assert!(snap(vc, &view, |view| view.review_for_test().is_some_and(
+        |review| review.included_paths() == vec!["notes.txt".to_string()]
+    )));
+    // The review lives in the workbench, not in a modal over the chat.
+    assert!(snap(vc, &view, |view| matches!(
+        view.shell.active_modal,
+        ActiveModal::None
+    )));
+    finish_motion(vc, &view);
+    assert!(vc.debug_bounds("main_surface_card").is_some(), "chat stays");
+    assert!(vc.debug_bounds("review_page").is_some(), "diff page shows");
+    assert!(
+        vc.debug_bounds("review_file_notes.txt").is_some(),
+        "the file has its own header"
+    );
 
-    finish_motion(vc, &view);
+    click_debug_element(vc, "review_message");
     vc.simulate_input("add notes file");
-    finish_motion(vc, &view);
-    click_debug_element(vc, "changes_commit");
+    vc.simulate_keystrokes("enter");
     pump_until(vc, &view, "commit lands", |view| {
-        matches!(view.shell.active_modal, ActiveModal::None) && has_notice(view, "Committed ")
+        view.review_for_test().is_some_and(|review| {
+            !review.busy
+                && review
+                    .notice
+                    .as_deref()
+                    .is_some_and(|notice| notice.starts_with("Committed "))
+                && review.message.is_empty()
+                && !review.loading
+                && review.entries.is_empty()
+        })
     });
 
     let log = git(&["log", "--format=%s"]);
@@ -6235,82 +6256,6 @@ async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppCont
     );
     let status = git(&["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "working tree should be clean");
-}
-
-#[gpui::test]
-async fn test_review_changes_pin_and_collapse_controls(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        init_app(cx);
-        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
-    });
-
-    let repo = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?} failed");
-        output
-    };
-    git(&["init", "-q"]);
-    git(&["config", "user.name", "Hex Test"]);
-    git(&["config", "user.email", "hex@test.local"]);
-    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
-
-    let (view, vc) = cx.add_window_view(|_, cx| {
-        ChatView::new(
-            AcpBridge::new(),
-            app_runtime().handle().clone(),
-            repo.path().to_path_buf(),
-            cx,
-        )
-    });
-
-    vc.dispatch_action(ReviewChanges);
-    pump_until(vc, &view, "changes modal loaded", |view| {
-        matches!(
-            &view.shell.active_modal,
-            ActiveModal::Changes(modal) if !modal.loading && modal.entries.len() == 1
-        )
-    });
-    finish_motion(vc, &view);
-
-    // Collapse keeps the dock mounted but hides the body/footer.
-    click_debug_element(vc, "changes_toggle_collapse");
-    finish_motion(vc, &view);
-    assert!(snap(vc, &view, |view| matches!(
-        &view.shell.active_modal,
-        ActiveModal::Changes(modal) if modal.collapsed
-    )));
-
-    click_debug_element(vc, "changes_toggle_collapse");
-    finish_motion(vc, &view);
-    assert!(snap(vc, &view, |view| matches!(
-        &view.shell.active_modal,
-        ActiveModal::Changes(modal) if !modal.collapsed
-    )));
-
-    // Pinned: Escape collapses instead of closing the panel.
-    click_debug_element(vc, "changes_toggle_pin");
-    finish_motion(vc, &view);
-    vc.simulate_keystrokes("escape");
-    finish_motion(vc, &view);
-    assert!(snap(vc, &view, |view| matches!(
-        &view.shell.active_modal,
-        ActiveModal::Changes(modal) if modal.pinned && modal.collapsed
-    )));
-
-    // Unpinned: Escape closes it.
-    click_debug_element(vc, "changes_toggle_pin");
-    finish_motion(vc, &view);
-    vc.simulate_keystrokes("escape");
-    finish_motion(vc, &view);
-    assert!(snap(vc, &view, |view| matches!(
-        view.shell.active_modal,
-        ActiveModal::None
-    )));
 }
 
 #[gpui::test]
@@ -6410,68 +6355,6 @@ async fn test_workbench_opens_with_shortcut_and_switches_tabs(cx: &mut TestAppCo
 
     click_debug_element(vc, "workbench_close");
     finish_motion(vc, &view);
-}
-
-#[gpui::test]
-async fn test_review_changes_stages_and_unstages_files(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        init_app(cx);
-        cx.set_global(MotionSystem::with_policy(MotionPolicy::new(true)));
-    });
-
-    let repo = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?} failed");
-        String::from_utf8_lossy(&output.stdout).to_string()
-    };
-    git(&["init", "-q"]);
-    git(&["config", "user.name", "Hex Test"]);
-    git(&["config", "user.email", "hex@test.local"]);
-    std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
-
-    let (view, vc) = cx.add_window_view(|_, cx| {
-        ChatView::new(
-            AcpBridge::new(),
-            app_runtime().handle().clone(),
-            repo.path().to_path_buf(),
-            cx,
-        )
-    });
-
-    vc.dispatch_action(ReviewChanges);
-    pump_until(vc, &view, "changes modal loaded", |view| {
-        matches!(
-            &view.shell.active_modal,
-            ActiveModal::Changes(modal) if !modal.loading && modal.entries.len() == 1
-        )
-    });
-    finish_motion(vc, &view);
-
-    click_debug_element(vc, "changes_stage_file");
-    pump_until(vc, &view, "file staged", |view| {
-        matches!(
-            &view.shell.active_modal,
-            ActiveModal::Changes(modal)
-                if !modal.busy && modal.entries.iter().any(|entry| entry.staged)
-        )
-    });
-    assert!(git(&["status", "--porcelain"]).starts_with("A  notes.txt"));
-    finish_motion(vc, &view);
-
-    click_debug_element(vc, "changes_unstage_file");
-    pump_until(vc, &view, "file unstaged", |view| {
-        matches!(
-            &view.shell.active_modal,
-            ActiveModal::Changes(modal)
-                if !modal.busy && modal.entries.iter().any(|entry| !entry.staged)
-        )
-    });
-    assert!(git(&["status", "--porcelain"]).starts_with("?? notes.txt"));
 }
 
 #[gpui::test]

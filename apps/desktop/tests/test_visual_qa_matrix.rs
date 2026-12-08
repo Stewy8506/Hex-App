@@ -11,7 +11,7 @@ use hex_desktop::theme::{HermesTheme, InterfaceDensity, InterfaceTextSize, Theme
 use hex_desktop::ui::feed::{ApprovalCard, ApprovalCardState, EmptyStateContext, MessageItem};
 use hex_desktop::ui::message::AssistantMessageView;
 use hex_desktop::ui::modals::{
-    ActiveModal, AgentPickerModal, ChangesModal, CheckpointsModal, ModelEntry, ModelPickerModal,
+    ActiveModal, AgentPickerModal, CheckpointsModal, ModelEntry, ModelPickerModal,
     ProjectPickerModal, SettingsModal, ShortcutsModal,
 };
 use hex_desktop::ui::motion::{MotionLevel, MotionPolicy, MotionPreference, MotionSystem};
@@ -266,7 +266,6 @@ async fn test_qa_matrix_themes_density_and_large_text_variants(cx: &mut TestAppC
                     ActiveModal::Palette(p)
                 },
                 ActiveModal::Settings(SettingsModal::loading()),
-                ActiveModal::Changes(ChangesModal::loading("main")),
                 ActiveModal::Checkpoints(CheckpointsModal::loading("ses_qa")),
                 ActiveModal::Shortcuts(ShortcutsModal::new(Vec::new())),
                 ActiveModal::About,

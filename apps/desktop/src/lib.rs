@@ -23,6 +23,7 @@ pub mod menu;
 pub mod platform;
 pub mod preferences;
 pub mod prompt_queue;
+pub mod review;
 pub mod session_fork;
 pub mod shortcuts;
 pub mod syntax_highlight;

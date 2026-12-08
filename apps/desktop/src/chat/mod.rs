@@ -31,6 +31,7 @@ mod modals;
 #[path = "../notebook_controller.rs"]
 mod notebook_controller;
 mod render_surfaces;
+mod review;
 mod sessions;
 mod sidebar_search;
 mod tabs;
@@ -59,7 +60,6 @@ use crate::acp_bridge::{AcpBridge, AcpEvent};
 use crate::drafts::DraftStore;
 use crate::fonts;
 use crate::git_checkpoints;
-use crate::git_review;
 use crate::menu::init_menus;
 use crate::platform;
 use crate::preferences::DesktopPreferences;
@@ -84,7 +84,6 @@ use crate::ui::modals::agent_picker::{
 use crate::ui::modals::approval::{
     ApprovalHandler, ApprovalInteraction, ToolApprovalChoice, ToolApprovalResult,
 };
-use crate::ui::modals::changes::{ChangesKey, ChangesModal};
 use crate::ui::modals::checkpoints::{CheckpointsInteraction, CheckpointsKey, CheckpointsModal};
 use crate::ui::modals::model_picker::{
     model_display_name, ModelEffortDragStartHandler, ModelEffortHoverHandler, ModelPickerActions,
@@ -2648,6 +2647,14 @@ impl ChatView {
     #[doc(hidden)]
     pub fn show_tasks_for_test(&self) -> bool {
         self.show_tasks
+    }
+
+    /// The Review surface's state while it is the workbench's active surface.
+    #[doc(hidden)]
+    pub fn review_for_test(&self) -> Option<&crate::review::ReviewState> {
+        (self.workbench.open
+            && self.workbench.active_surface() == Some(crate::workbench::WorkbenchTab::Review))
+        .then_some(&self.workbench.review)
     }
 
     #[doc(hidden)]
@@ -8432,9 +8439,9 @@ impl ChatView {
             },
             on_review_changes: {
                 let weak_review = weak.clone();
-                Some(Rc::new(move |_window, cx| {
+                Some(Rc::new(move |window, cx| {
                     weak_review
-                        .update(cx, |this, cx| this.open_changes_modal(cx))
+                        .update(cx, |this, cx| this.open_review(window, cx))
                         .ok();
                 }))
             },
@@ -8951,7 +8958,6 @@ impl Render for ChatView {
             main_body = main_body.child(self.render_main_pane(&theme, window, cx));
         }
 
-        main_body = main_body.children(self.render_docked_changes_panel(&theme, window, cx));
         // The workbench replaces the context rail while it is open.
         let mut right_resize_handle = None;
         if !self.workbench.open {
@@ -10274,24 +10280,6 @@ impl ChatView {
                     crate::ui::modals::settings_panel_width(px(viewport_width)),
                 )
             }
-            ActiveModal::Changes(modal) => {
-                let view = cx.entity().downgrade();
-                let on_action: crate::ui::modals::ChangesHandler =
-                    std::rc::Rc::new(move |interaction, _event, _window, cx| {
-                        view.update(cx, |this, cx| {
-                            if matches!(this.shell.active_modal, ActiveModal::Changes(_)) {
-                                this.execute_changes_interaction(interaction, cx);
-                            }
-                        })
-                        .ok();
-                    });
-                modal.render(
-                    theme,
-                    motion,
-                    on_action,
-                    Some(&self.modal_close_focus_handle),
-                )
-            }
             ActiveModal::Checkpoints(modal) => {
                 let view = cx.entity().downgrade();
                 let on_action: crate::ui::modals::CheckpointsHandler =
@@ -10475,12 +10463,8 @@ impl ChatView {
         self.sync_modal_motion(window, cx);
 
         let mut modals = self.outgoing_modals.clone();
-        // Docked Changes is rendered in the main layout, never as an overlay.
-        modals.retain(|(_, modal)| !matches!(modal, ActiveModal::Changes(_)));
         if let Some(active) = self.rendered_modal.clone() {
-            if !matches!(active.1, ActiveModal::Changes(_)) {
-                modals.push(active);
-            }
+            modals.push(active);
         }
         if modals.is_empty() {
             return None;

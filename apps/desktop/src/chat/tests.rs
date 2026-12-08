@@ -3065,43 +3065,6 @@ fn workspace_affinity_keys_are_canonical() {
 }
 
 #[gpui::test]
-fn pinned_changes_panel_collapses_instead_of_closing(cx: &mut gpui::TestAppContext) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    cx.update(init_app);
-    let workspace = std::env::temp_dir();
-    let (view, vc) = cx.add_window_view(|_window, cx| {
-        ChatView::new(AcpBridge::new(), rt.handle().clone(), workspace.clone(), cx)
-    });
-    vc.update(|_, app| {
-        view.update(app, |chat, cx| {
-            chat.persist_preferences = false;
-            let mut modal = ChangesModal::loading("main");
-            modal.pinned = true;
-            chat.shell.open_changes(modal);
-
-            chat.close_changes_panel(cx);
-            match &chat.shell.active_modal {
-                ActiveModal::Changes(modal) => {
-                    assert!(modal.pinned);
-                    assert!(modal.collapsed, "pinned panel collapses instead of closing");
-                }
-                _ => panic!("expected the pinned changes panel to stay docked"),
-            }
-
-            if let ActiveModal::Changes(modal) = &mut chat.shell.active_modal {
-                modal.pinned = false;
-            }
-            chat.close_changes_panel(cx);
-            assert!(matches!(chat.shell.active_modal, ActiveModal::None));
-        });
-    });
-}
-
-#[gpui::test]
 fn cached_catalog_opens_model_picker_immediately(cx: &mut gpui::TestAppContext) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -5495,6 +5458,97 @@ fn workbench_builds_only_visible_rows_for_huge_folders_and_files(cx: &mut gpui::
             50_000
         );
     });
+}
+
+#[gpui::test]
+fn workbench_panel_top_lines_up_with_chat_card(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.simulate_resize(gpui::size(gpui::px(2400.0), gpui::px(1000.0)));
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.show_home = false;
+            chat.open_workbench_surface(crate::workbench::WorkbenchTab::Browser, window, cx);
+        });
+    });
+    vc.run_until_parked();
+    let card = vc.debug_bounds("main_surface_card").expect("chat card");
+    let panel = vc.debug_bounds("workbench_panel").expect("workbench panel");
+    assert_eq!(
+        card.origin.y, panel.origin.y,
+        "card {card:?} panel {panel:?}"
+    );
+    assert_eq!(
+        card.bottom(),
+        panel.bottom(),
+        "card {card:?} panel {panel:?}"
+    );
+}
+
+#[gpui::test]
+fn workbench_field_scrolls_only_when_text_overflows(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    cx.update(init_app);
+    let workspace = tempfile::tempdir().unwrap();
+    let (view, vc) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            AcpBridge::new(),
+            rt.handle().clone(),
+            workspace.path().to_path_buf(),
+            cx,
+        )
+    });
+    vc.update(|window, app| {
+        view.update(app, |chat, cx| {
+            chat.persist_preferences = false;
+            chat.show_home = false;
+            chat.open_workbench_surface(crate::workbench::WorkbenchTab::Browser, window, cx);
+            // Full width, so the address bar is laid out on screen.
+            chat.workbench.maximized = true;
+        });
+    });
+    // A laptop-sized window, so the address bar has real width.
+    vc.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(1000.0)));
+    vc.run_until_parked();
+    let scroll_x = |vc: &mut gpui::VisualTestContext| {
+        vc.run_until_parked();
+        vc.update(|_window, app| view.read(app).workbench.field_scroll.offset().x)
+    };
+
+    // A short address, all selected with the caret at the end, stays put
+    // at the left edge instead of being pinned to the right.
+    vc.simulate_input("https://google.com/");
+    vc.simulate_keystrokes("secondary-a");
+    assert_eq!(scroll_x(vc), gpui::px(0.0));
+    let field = vc.debug_bounds("workbench_field_text").unwrap();
+    assert!(field.size.width > gpui::px(200.0), "field is {field:?}");
+
+    // Text wider than the field scrolls to keep the caret visible.
+    vc.simulate_input(&"a".repeat(400));
+    assert!(scroll_x(vc) < gpui::px(0.0), "long text follows the caret");
+
+    // Replacing it with something short scrolls back to the start.
+    vc.simulate_keystrokes("secondary-a");
+    vc.simulate_input("docs.rs");
+    assert_eq!(scroll_x(vc), gpui::px(0.0));
 }
 
 #[gpui::test]

@@ -15,7 +15,6 @@ pub mod account;
 pub mod agent_picker;
 pub mod approval;
 pub mod branch_picker;
-pub mod changes;
 pub mod checkpoints;
 pub mod create_project;
 pub mod extensions;
@@ -35,7 +34,6 @@ pub use agent_picker::{
 };
 pub use approval::{ToolApprovalChoice, ToolApprovalModal, ToolApprovalResult};
 pub use branch_picker::{BranchAction, BranchActionHandler, BranchPickerModal};
-pub use changes::{ChangesHandler, ChangesInteraction, ChangesKey, ChangesModal};
 pub use checkpoints::{
     CheckpointsHandler, CheckpointsInteraction, CheckpointsKey, CheckpointsModal,
 };
@@ -85,7 +83,6 @@ pub enum ActiveModal {
     /// Git branch switcher & creator opened from the Home dock.
     BranchPicker(BranchPickerModal),
     /// Working-tree review and in-app commit surface.
-    Changes(ChangesModal),
     /// Spotlight-style quick ask overlay answered by a throwaway session.
     QuickAsk(QuickAskModal),
     /// Background process supervisor: list, tail, and stop runtime PTY sessions.

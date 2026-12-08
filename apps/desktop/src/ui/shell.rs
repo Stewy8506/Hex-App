@@ -158,23 +158,6 @@ impl AppShell {
         }
     }
 
-    /// Open (or refresh) the working-tree review panel (docked, not modal).
-    pub fn open_changes(&mut self, modal: crate::ui::modals::ChangesModal) {
-        self.modal_queue
-            .retain(|m| !matches!(m, ActiveModal::Changes(_)));
-        if matches!(self.active_modal, ActiveModal::Changes(_)) {
-            self.active_modal = ActiveModal::Changes(modal);
-        } else if self.active_modal.is_open() {
-            // Keep existing modal active; dock changes as a special active slot by swapping.
-            // Store previous modal in queue and make changes active (docked render handles it).
-            let previous = std::mem::take(&mut self.active_modal);
-            self.modal_queue.push_front(previous);
-            self.active_modal = ActiveModal::Changes(modal);
-        } else {
-            self.active_modal = ActiveModal::Changes(modal);
-        }
-    }
-
     /// Open (or refresh) the workspace checkpoint browser.
     pub fn open_checkpoints(&mut self, modal: crate::ui::modals::CheckpointsModal) {
         self.modal_queue
