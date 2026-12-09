@@ -2132,7 +2132,9 @@ async fn live_team_selection_routes_chat_prompts_to_its_project_session(cx: &mut
     vc.run_until_parked();
     assert!(snap(vc, &view, |view| view.shell.sidebar.team_active));
     finish_motion(vc, &view);
-    click_debug_element(vc, "modal_button_start_session");
+    vc.update(|_, app| {
+        view.update(app, |view, cx| view.run_team_command(TeamAction::Start, cx));
+    });
     pump_until(vc, &view, "Team runtime start", |_| {
         state.team_starts.lock().unwrap().len() == 1
     });
@@ -5760,10 +5762,17 @@ async fn test_notebooks_sidebar_placement_navigation_and_responsive_panes(cx: &m
         "Notebooks ({nb_btn:?}) must sit above Teams ({teams_btn:?})"
     );
 
-    // 2. Clicking Notebooks opens the 3-pane workspace on wide viewports even with no active project.
+    // 2. Clicking Notebooks opens the empty state first (no notebook is made
+    // until asked); creating one opens the 3-pane workspace, even with no
+    // active project.
     click_debug_element(vc, "feature_notebooks");
     finish_motion(vc, &view);
     assert!(snap(vc, &view, |v| v.shell.sidebar.notebooks_active));
+    assert!(vc.debug_bounds("nb_empty_create").is_some());
+    assert!(vc.debug_bounds("nb_sources_pane").is_none());
+    assert!(!nb_tmp.path().join("index.json").is_file());
+    click_debug_element(vc, "nb_empty_create");
+    finish_motion(vc, &view);
     let sources_b = vc
         .debug_bounds("nb_sources_pane")
         .expect("Sources pane rendered");
@@ -5808,6 +5817,9 @@ async fn test_notebooks_grounded_chat_citations_save_note_and_shell_cell(cx: &mu
     pump_until(vc, &view, "backend connected", |_| {
         state.list_requests.load(Ordering::SeqCst) >= 1
     });
+    finish_motion(vc, &view);
+
+    click_debug_element(vc, "nb_empty_create");
     finish_motion(vc, &view);
 
     // 1. Add a pasted text source via Notebook UI and verify source appears.
@@ -6781,4 +6793,97 @@ async fn test_settings_rows_stay_inside_their_cards(cx: &mut TestAppContext) {
         }
     }
     assert!(midnight.right() <= list.right());
+}
+
+fn signed_in_cloud_status() -> hex_protocol::models::CloudAuthStatus {
+    hex_protocol::models::CloudAuthStatus {
+        base_url: "http://localhost".into(),
+        logged_in: true,
+        email: Some("dev@example.test".into()),
+        user_id: None,
+        device_record_id: Some("device_local".into()),
+        device_enrolled: true,
+        platform: None,
+    }
+}
+
+#[gpui::test]
+async fn teams_empty_state_walks_through_sign_in_then_join(cx: &mut TestAppContext) {
+    let (_rt, view, vc, state) = launch_connected_chat_with_state(cx);
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.set_cloud_status_for_test(None);
+            view.select_team_session("teamalpha", "");
+            view.open_teams(cx);
+        });
+    });
+    finish_motion(vc, &view);
+
+    // Signed out: sign-in is the next step and joining waits for it.
+    assert!(vc.debug_bounds("modal_button_sign_in").is_some());
+    assert!(vc.debug_bounds("modal_button_join_session").is_some());
+    click_debug_element(vc, "modal_button_join_session");
+    vc.run_until_parked();
+    assert!(state.team_starts.lock().unwrap().is_empty());
+
+    click_debug_element(vc, "modal_button_sign_in");
+    finish_motion(vc, &view);
+    snap(vc, &view, |view| {
+        assert!(matches!(view.shell.active_modal, ActiveModal::Account(_)));
+    });
+
+    // Signed in: the sign-in step is done and the join step is live.
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.shell.active_modal = ActiveModal::None;
+            view.set_cloud_status_for_test(Some(signed_in_cloud_status()));
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.select_team_session("teamalpha", "projectalpha");
+            cx.notify();
+        });
+    });
+    finish_motion(vc, &view);
+    click_debug_element(vc, "modal_button_join_session");
+    pump_until(vc, &view, "Team runtime start", |_| {
+        state.team_starts.lock().unwrap().len() == 1
+    });
+}
+
+#[gpui::test]
+async fn notebooks_empty_state_quick_starts_create_then_open_the_source(cx: &mut TestAppContext) {
+    let (_rt, view, vc) = launch_connected_chat(cx);
+    let nb_tmp = tempfile::TempDir::new().unwrap();
+    vc.simulate_resize(size(px(1440.0), px(900.0)));
+    vc.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.shell.sidebar.has_active_project = false;
+            view.set_notebooks_root_for_test(nb_tmp.path().to_path_buf(), cx);
+            view.open_notebooks(cx);
+        });
+    });
+    finish_motion(vc, &view);
+    for id in [
+        "nb_empty_files",
+        "nb_empty_pdf",
+        "nb_empty_url",
+        "nb_empty_search",
+    ] {
+        assert!(vc.debug_bounds(id).is_some(), "{id} quick start rendered");
+    }
+    assert!(snap(vc, &view, |v| v
+        .active_notebook_id_for_test()
+        .is_none()));
+
+    click_debug_element(vc, "nb_empty_url");
+    finish_motion(vc, &view);
+    assert!(snap(vc, &view, |v| v
+        .active_notebook_id_for_test()
+        .is_some()));
+    assert!(vc.debug_bounds("nb_submit_url").is_some());
 }

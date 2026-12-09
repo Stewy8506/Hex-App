@@ -164,21 +164,50 @@ pub fn create_notebook(
     Ok(notebook)
 }
 
-/// Ensure the standalone notebooks root has at least one notebook loaded on open.
-pub fn open_or_create_active(root: &Path) -> Result<(NotebookIndex, Notebook)> {
+/// Title older builds gave the notebook they created on first open.
+const LEGACY_AUTO_TITLE: &str = "Untitled Notebook";
+
+/// True for a notebook older builds created on their own and nobody used:
+/// default title and no sources, chat, notes, cells or agent session.
+fn is_unused_auto_notebook(notebook: &Notebook) -> bool {
+    notebook.title == LEGACY_AUTO_TITLE
+        && notebook.acp_session_id.is_none()
+        && notebook.sources.is_empty()
+        && notebook.turns.is_empty()
+        && notebook.notes.is_empty()
+        && notebook.cells.is_empty()
+}
+
+/// Open the last active notebook, if any. With none, Notebooks shows its
+/// empty state; nothing is created until the user asks.
+pub fn open_active(root: &Path) -> Result<(NotebookIndex, Option<Notebook>)> {
     let mut index = load_index(root);
-    if let Some(target_id) = index
+    // Older builds made an "Untitled Notebook" on first open. Drop the ones
+    // that were never used so the empty state shows instead.
+    let unused = index
+        .notebooks
+        .iter()
+        .filter(|meta| {
+            meta.title == LEGACY_AUTO_TITLE
+                && meta.source_count == 0
+                && meta.note_count == 0
+                && meta.cell_count == 0
+        })
+        .filter_map(|meta| load_notebook(root, &meta.id).ok())
+        .filter(is_unused_auto_notebook)
+        .map(|notebook| notebook.id)
+        .collect::<Vec<_>>();
+    for id in unused {
+        delete_notebook(root, &mut index, &id)?;
+    }
+    let notebook = index
         .last_active_notebook_id
         .clone()
         .filter(|id| index.notebooks.iter().any(|m| &m.id == id))
-        .or_else(|| index.notebooks.first().map(|m| m.id.clone()))
-    {
-        if let Ok(nb) = load_notebook(root, &target_id) {
-            return Ok((index, nb));
-        }
-    }
-    let nb = create_notebook(root, &mut index, "Untitled Notebook")?;
-    Ok((index, nb))
+        .into_iter()
+        .chain(index.notebooks.iter().map(|m| m.id.clone()))
+        .find_map(|id| load_notebook(root, &id).ok());
+    Ok((index, notebook))
 }
 
 /// Duplicate a notebook with fresh IDs and copied source text blobs.
@@ -446,9 +475,30 @@ mod tests {
         let recovered = load_index(dir.path());
         assert!(recovered.notebooks.is_empty());
 
-        let (idx, nb) = open_or_create_active(dir.path()).unwrap();
-        assert_eq!(idx.notebooks.len(), 1);
-        assert_eq!(nb.title, "Untitled Notebook");
+        let (idx, nb) = open_active(dir.path()).unwrap();
+        assert!(idx.notebooks.is_empty());
+        assert!(nb.is_none(), "a fresh store opens on the empty state");
+    }
+
+    #[test]
+    fn open_active_drops_unused_auto_notebooks_but_keeps_used_ones() {
+        let dir = TempDir::new().expect("tempdir");
+        let mut index = NotebookIndex::default();
+        let blank = create_notebook(dir.path(), &mut index, "Untitled Notebook").unwrap();
+        let (idx, nb) = open_active(dir.path()).unwrap();
+        assert!(idx.notebooks.is_empty());
+        assert!(nb.is_none());
+        assert!(!notebook_dir(dir.path(), &blank.id).exists());
+
+        let mut index = load_index(dir.path());
+        let mut used = create_notebook(dir.path(), &mut index, "Untitled Notebook").unwrap();
+        used.acp_session_id = Some("acp_used".into());
+        save_notebook(dir.path(), &mut index, &used).unwrap();
+        let renamed = create_notebook(dir.path(), &mut index, "Research").unwrap();
+        let (idx, nb) = open_active(dir.path()).unwrap();
+        assert_eq!(idx.notebooks.len(), 2);
+        assert!(nb.is_some());
+        assert!(idx.notebooks.iter().any(|m| m.id == renamed.id));
     }
 
     #[test]

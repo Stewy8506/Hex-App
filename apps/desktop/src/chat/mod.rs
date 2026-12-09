@@ -2266,15 +2266,20 @@ impl ChatView {
                 .map(PreparedTeamRequest::VaultPull),
             TeamAction::VaultActivate(provider) => Ok(PreparedTeamRequest::VaultActivate(provider)),
             TeamAction::CheckConflicts => Ok(PreparedTeamRequest::Conflicts),
-            TeamAction::TogglePin | TeamAction::ToggleBlackboard | TeamAction::Open => {
-                Err("This Teams action is handled locally.".into())
-            }
+            TeamAction::TogglePin
+            | TeamAction::ToggleBlackboard
+            | TeamAction::Open
+            | TeamAction::SignIn => Err("This Teams action is handled locally.".into()),
         }
     }
 
     pub fn run_team_command(&mut self, action: TeamAction, cx: &mut Context<Self>) {
         if matches!(action, TeamAction::Open) {
             self.open_teams(cx);
+            return;
+        }
+        if matches!(action, TeamAction::SignIn) {
+            self.open_account_modal(cx);
             return;
         }
         if self.team_workspace.busy {
@@ -2638,6 +2643,11 @@ impl ChatView {
         self.shell.sidebar.tasks_active = false;
         self.show_home = self.shell.active_session_id.is_none();
         cx.notify();
+    }
+
+    #[doc(hidden)]
+    pub fn set_cloud_status_for_test(&mut self, status: Option<CloudAuthStatus>) {
+        self.cloud_status = status;
     }
 
     #[doc(hidden)]
@@ -9686,7 +9696,8 @@ impl ChatView {
                 .ok();
             },
         );
-        self.team_workspace.render(theme, on_action, on_field)
+        self.team_workspace
+            .render(theme, self.cloud_status.as_ref(), on_action, on_field)
     }
 
     fn render_extensions(

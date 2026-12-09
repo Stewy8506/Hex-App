@@ -5,11 +5,11 @@ use std::rc::Rc;
 use gpui::prelude::{FluentBuilder, InteractiveElement, Styled};
 use gpui::*;
 use hex_protocol::models::{
-    TeamActivityEvent, TeamActivityStatus, TeamBlackboardNoteParams, TeamConflictReport,
-    TeamContractChangeParams, TeamEvent, TeamPeerQueryParams, TeamPeerQueryResult,
-    TeamRuntimeStatus, TeamScopeClaimParams, TeamScopeLock, TeamScopeRenewParams,
-    TeamTaskClaimParams, TeamTaskClaimResult, TeamTaskOffer, TeamTaskOfferParams, VaultStatus,
-    VaultTransferParams, VaultTransferResult,
+    CloudAuthStatus, TeamActivityEvent, TeamActivityStatus, TeamBlackboardNoteParams,
+    TeamConflictReport, TeamContractChangeParams, TeamEvent, TeamPeerQueryParams,
+    TeamPeerQueryResult, TeamRuntimeStatus, TeamScopeClaimParams, TeamScopeLock,
+    TeamScopeRenewParams, TeamTaskClaimParams, TeamTaskClaimResult, TeamTaskOffer,
+    TeamTaskOfferParams, VaultStatus, VaultTransferParams, VaultTransferResult,
 };
 
 use crate::theme::HermesTheme;
@@ -96,6 +96,7 @@ pub enum TeamAction {
     Query,
     QueryPeer(String),
     ToggleBlackboard,
+    SignIn,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +113,13 @@ pub enum TeamCommandResult {
     Claim(TeamTaskClaimResult),
     Transfer(VaultTransferResult),
     Conflicts(TeamConflictReport),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetupStepState {
+    Done,
+    Current,
+    Locked,
 }
 
 pub type TeamActionHandler = Rc<dyn Fn(TeamAction, &ClickEvent, &mut Window, &mut App)>;
@@ -583,9 +591,13 @@ impl TeamWorkspace {
     pub fn render(
         &self,
         theme: &HermesTheme,
+        cloud: Option<&CloudAuthStatus>,
         on_action: TeamActionHandler,
         on_field: TeamFieldHandler,
     ) -> Div {
+        if !self.selected_status().is_some_and(|status| status.running) {
+            return self.render_empty_state(theme, cloud, &on_action, &on_field);
+        }
         let mut content = div()
             .id("teams_workspace_scroll")
             .size_full()
@@ -617,6 +629,384 @@ impl TeamWorkspace {
         div()
             .size_full()
             .child(content.child(self.render_activity(theme)))
+    }
+
+    /// What Teams shows before a project session is joined: what the
+    /// feature is for, and a checklist that walks through joining one.
+    fn render_empty_state(
+        &self,
+        theme: &HermesTheme,
+        cloud: Option<&CloudAuthStatus>,
+        on_action: &TeamActionHandler,
+        on_field: &TeamFieldHandler,
+    ) -> Div {
+        let pitch = div()
+            .flex_1()
+            .min_w(px(280.0))
+            .max_w(px(440.0))
+            .flex()
+            .flex_col()
+            .gap(theme.space(16.0))
+            .child(Self::avatar_cluster(theme))
+            .child(
+                div()
+                    .text_size(theme.font(24.0))
+                    .font_weight(theme.title_weight())
+                    .line_height(relative(1.25))
+                    .text_color(theme.mockup_text_bright)
+                    .child("Build with your team, each on your own machine"),
+            )
+            .child(
+                div()
+                    .text_size(theme.font(14.0))
+                    .line_height(relative(1.5))
+                    .text_color(theme.mockup_text_muted)
+                    .child(
+                        "Everyone runs their own agent locally. HEX keeps the whole team's \
+                         turns in order, so you see each other's work as it lands.",
+                    ),
+            )
+            .child(
+                div()
+                    .pt(theme.space(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(14.0))
+                    .child(Self::benefit(
+                        "workflow",
+                        "One shared session",
+                        "Every verified turn syncs to the whole team.",
+                        theme,
+                    ))
+                    .child(Self::benefit(
+                        "team",
+                        "Split the work",
+                        "Offer tasks, claim files, and ask a peer's agent questions.",
+                        theme,
+                    ))
+                    .child(Self::benefit(
+                        "shield",
+                        "Code and keys stay put",
+                        "Source and credentials are never stored on HEX servers.",
+                        theme,
+                    )),
+            );
+
+        let mut columns = div()
+            .w_full()
+            .max_w(px(960.0))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_start()
+            .justify_center()
+            .gap(theme.space(40.0))
+            .child(pitch)
+            .child(self.render_setup_card(theme, cloud, on_action, on_field));
+        if let Some(error) = &self.error {
+            columns = columns.child(
+                div()
+                    .w_full()
+                    .p(theme.space(12.0))
+                    .rounded(px(crate::theme::RadiusTokens::ROW))
+                    .border_1()
+                    .border_color(theme.rose_fg())
+                    .text_color(theme.rose_fg())
+                    .text_size(theme.font(13.0))
+                    .child(error.clone()),
+            );
+        }
+        div().size_full().child(
+            div()
+                .id("teams_workspace_scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .bg(theme.mockup_canvas)
+                .p(theme.space(32.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(columns),
+        )
+    }
+
+    fn render_setup_card(
+        &self,
+        theme: &HermesTheme,
+        cloud: Option<&CloudAuthStatus>,
+        on_action: &TeamActionHandler,
+        on_field: &TeamFieldHandler,
+    ) -> Div {
+        let signed_in = cloud.is_some_and(|status| status.logged_in);
+        let trusted = signed_in && cloud.is_some_and(|status| status.device_enrolled);
+        let ids_ready =
+            !self.team_id.trim().is_empty() && !self.project_session_id.trim().is_empty();
+
+        let account = if signed_in {
+            Self::setup_step(
+                SetupStepState::Done,
+                "1",
+                "Signed in",
+                cloud
+                    .and_then(|status| status.email.clone())
+                    .unwrap_or_else(|| "Your HEX account is connected.".into()),
+                None,
+                theme,
+            )
+        } else {
+            Self::setup_step(
+                SetupStepState::Current,
+                "1",
+                "Sign in to HEX",
+                "Teammates find each other through your HEX account.".into(),
+                Some(Self::action_button(
+                    on_action,
+                    TeamAction::SignIn,
+                    "Sign in",
+                    ButtonTone::Accent,
+                    true,
+                    theme,
+                )),
+                theme,
+            )
+        };
+        let device = Self::setup_step(
+            if trusted {
+                SetupStepState::Done
+            } else if signed_in {
+                SetupStepState::Current
+            } else {
+                SetupStepState::Locked
+            },
+            "2",
+            "This device is trusted",
+            if trusted {
+                "Peers can verify turns that come from this machine.".into()
+            } else if signed_in {
+                "It's enrolled when you start or join a session.".into()
+            } else {
+                "Happens automatically after you sign in.".into()
+            },
+            None,
+            theme,
+        );
+
+        let rejoin_hint = (!self.team_id.trim().is_empty()
+            && self.project_session_id.trim().is_empty())
+        .then_some("Your last team is filled in. Add the session ID to rejoin.");
+        let join_body = div()
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(self.render_field(theme, SetupField::Team, "Team ID", "team_…", on_field))
+            .child(self.render_field(
+                theme,
+                SetupField::Session,
+                "Project session ID",
+                "proj_…",
+                on_field,
+            ))
+            .when_some(rejoin_hint, |body, hint| {
+                body.child(
+                    div()
+                        .text_size(theme.font(12.0))
+                        .text_color(theme.mockup_text_dim)
+                        .child(hint),
+                )
+            })
+            .child(div().flex().justify_end().child(Self::action_button(
+                on_action,
+                TeamAction::Start,
+                "Join session",
+                ButtonTone::Accent,
+                signed_in && !self.busy && ids_ready,
+                theme,
+            )));
+        let join = Self::setup_step(
+            if signed_in {
+                SetupStepState::Current
+            } else {
+                SetupStepState::Locked
+            },
+            "3",
+            "Join a project session",
+            "Your team owner can share these two IDs.".into(),
+            None,
+            theme,
+        )
+        .child(
+            div()
+                .pl(theme.space(34.0))
+                .when(!signed_in, |body| body.opacity(0.5))
+                .child(join_body),
+        );
+
+        div()
+            .flex_1()
+            .min_w(px(300.0))
+            .max_w(px(420.0))
+            .p(theme.space(20.0))
+            .rounded(px(crate::theme::RadiusTokens::PANEL))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(18.0))
+            .child(
+                div()
+                    .text_size(theme.font(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.mockup_text_dim)
+                    .child("GET SET UP"),
+            )
+            .child(account)
+            .child(device)
+            .child(join)
+    }
+
+    fn setup_step(
+        state: SetupStepState,
+        number: &str,
+        title: &str,
+        detail: String,
+        action: Option<Stateful<Div>>,
+        theme: &HermesTheme,
+    ) -> Div {
+        let badge = div()
+            .size(px(22.0))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(theme.font(11.0))
+            .font_weight(FontWeight::SEMIBOLD);
+        let badge = match state {
+            SetupStepState::Done => badge
+                .bg(theme.sage_bg())
+                .text_color(theme.sage_fg())
+                .child(icon_svg("check", 12.0).text_color(theme.sage_fg())),
+            SetupStepState::Current => badge
+                .bg(theme.accent_tint_soft())
+                .text_color(theme.accent_blue)
+                .child(number.to_string()),
+            SetupStepState::Locked => badge
+                .border_1()
+                .border_color(theme.mockup_border_strong)
+                .text_color(theme.mockup_text_dim)
+                .child(number.to_string()),
+        };
+        let locked = state == SetupStepState::Locked;
+        div().flex().flex_col().gap(theme.space(10.0)).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(theme.space(12.0))
+                .child(badge)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(theme.space(2.0))
+                        .child(
+                            div()
+                                .text_size(theme.font(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if locked {
+                                    theme.mockup_text_dim
+                                } else {
+                                    theme.mockup_text
+                                })
+                                .child(title.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.font(12.0))
+                                .text_color(if locked {
+                                    theme.mockup_text_dim
+                                } else {
+                                    theme.mockup_text_muted
+                                })
+                                .truncate()
+                                .child(detail),
+                        ),
+                )
+                .when_some(action, |row, action| row.child(action)),
+        )
+    }
+
+    fn benefit(icon: &str, title: &str, detail: &str, theme: &HermesTheme) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(theme.space(12.0))
+            .child(
+                div()
+                    .size(px(28.0))
+                    .flex_none()
+                    .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                    .bg(theme.mockup_chip)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_svg(icon, 14.0).text_color(theme.mockup_text_muted)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space(2.0))
+                    .child(
+                        div()
+                            .text_size(theme.font(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font(13.0))
+                            .text_color(theme.mockup_text_muted)
+                            .child(detail.to_string()),
+                    ),
+            )
+    }
+
+    fn avatar_cluster(theme: &HermesTheme) -> Div {
+        let colors = [theme.accent_blue, theme.sage_fg(), theme.warning_amber()];
+        let mut row = div().flex().flex_row().items_center();
+        for (index, color) in colors.into_iter().enumerate() {
+            row = row.child(
+                div()
+                    .size(px(36.0))
+                    .when(index > 0, |avatar| avatar.ml(-theme.space(10.0)))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme.mockup_canvas)
+                    .bg(theme.mockup_surface_raised)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_svg("device", 16.0).text_color(color)),
+            );
+        }
+        row.child(
+            div()
+                .ml(theme.space(12.0))
+                .px(theme.space(8.0))
+                .py(theme.space(3.0))
+                .rounded(px(crate::theme::RadiusTokens::CONTROL))
+                .bg(theme.mockup_chip)
+                .text_size(theme.font(11.0))
+                .text_color(theme.mockup_text_muted)
+                .child("Teams"),
+        )
     }
 
     pub fn render_session_header(
@@ -2765,7 +3155,12 @@ mod tests {
             }),
         });
         let theme = HermesTheme::default();
-        let _ = workspace.render(&theme, Rc::new(|_, _, _, _| {}), Rc::new(|_, _, _, _| {}));
+        let _ = workspace.render(
+            &theme,
+            None,
+            Rc::new(|_, _, _, _| {}),
+            Rc::new(|_, _, _, _| {}),
+        );
     }
 
     #[test]
@@ -2897,7 +3292,12 @@ mod tests {
             }],
         });
         let theme = HermesTheme::default();
-        let _ = workspace.render(&theme, Rc::new(|_, _, _, _| {}), Rc::new(|_, _, _, _| {}));
+        let _ = workspace.render(
+            &theme,
+            None,
+            Rc::new(|_, _, _, _| {}),
+            Rc::new(|_, _, _, _| {}),
+        );
     }
 
     fn status_with_peer(signing_key: &str) -> TeamRuntimeStatus {

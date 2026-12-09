@@ -77,7 +77,7 @@ impl ChatView {
         self.notebooks_workspace.inspector = None;
         self.notebooks_workspace.add_source_mode = None;
         self.notebooks_workspace.switcher_open = false;
-        let loaded = store::open_or_create_active(&root);
+        let loaded = store::open_active(&root);
         self.apply_notebooks_load(loaded, cx);
     }
 
@@ -96,9 +96,7 @@ impl ChatView {
         self.notebooks_workspace.switcher_open = false;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let loaded = rt
-                .spawn(async move { store::open_or_create_active(&root) })
-                .await;
+            let loaded = rt.spawn(async move { store::open_active(&root) }).await;
             _ = this.update(cx, |view, cx| {
                 if view.notebooks_load_generation != generation {
                     return;
@@ -117,14 +115,15 @@ impl ChatView {
 
     fn apply_notebooks_load(
         &mut self,
-        loaded: anyhow::Result<(NotebookIndex, Notebook)>,
+        loaded: anyhow::Result<(NotebookIndex, Option<Notebook>)>,
         cx: &mut Context<Self>,
     ) {
         match loaded {
             Ok((index, notebook)) => {
-                self.notebooks_workspace.active_acp_session_id = notebook.acp_session_id.clone();
+                self.notebooks_workspace.active_acp_session_id =
+                    notebook.as_ref().and_then(|nb| nb.acp_session_id.clone());
                 self.notebooks_workspace.index = index;
-                self.notebooks_workspace.active_notebook = Some(notebook);
+                self.notebooks_workspace.active_notebook = notebook;
                 self.notebooks_workspace.source_texts.clear();
                 self.notebooks_workspace.error_message = None;
                 self.shell.sidebar.notebooks_count = self.notebooks_workspace.index.notebooks.len();
@@ -245,6 +244,14 @@ impl ChatView {
                     }
                 }
                 cx.notify();
+            }
+            NotebookAction::CreateNotebookThen(next) => {
+                self.handle_notebook_action(NotebookAction::CreateNotebook, cx);
+                if self.notebooks_workspace.active_notebook.is_some()
+                    && self.notebooks_workspace.error_message.is_none()
+                {
+                    self.handle_notebook_action(*next, cx);
+                }
             }
             NotebookAction::SelectNotebook(id) => {
                 self.persist_active_notebook();

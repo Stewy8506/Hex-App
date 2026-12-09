@@ -332,47 +332,153 @@ impl NotebookWorkspace {
         on_action: &NotebookActionHandler,
     ) -> Div {
         let on_create = on_action.clone();
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(theme.space(24.0))
-            .child(
-                div()
-                    .max_w(px(380.0))
-                    .p(theme.space(20.0))
-                    .rounded(px(crate::theme::RadiusTokens::PANEL))
-                    .bg(theme.mockup_surface)
-                    .border_1()
-                    .border_color(theme.mockup_border)
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(theme.space(12.0))
-                    .child(
-                        div()
-                            .text_size(theme.font(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.mockup_text_bright)
-                            .child("Create your first notebook"),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.font(13.0))
-                            .text_color(theme.mockup_text_muted)
-                            .child("Gather local files, AST slices, PDFs, and web docs into one standalone grounded research space."),
-                    )
-                    .child(action_pill(
-                        "nb_empty_create",
-                        "+ New Notebook",
-                        None,
-                        true,
-                        true,
-                        theme,
-                        move |ev, w, cx| on_create(NotebookAction::CreateNotebook, ev, w, cx),
-                    )),
-            )
+        let quick_start =
+            |id: &'static str, icon: &'static str, label: &'static str, next: NotebookAction| {
+                let on_action = on_action.clone();
+                action_pill(
+                    id,
+                    label,
+                    Some(icon),
+                    false,
+                    true,
+                    theme,
+                    move |ev, w, cx| {
+                        on_action(
+                            NotebookAction::CreateNotebookThen(Box::new(next.clone())),
+                            ev,
+                            w,
+                            cx,
+                        )
+                    },
+                )
+            };
+        let storage = self
+            .storage_root
+            .as_deref()
+            .map(display_storage_path)
+            .unwrap_or_else(|| "~/.hex/notebooks".into());
+
+        div().flex_1().min_h_0().flex().flex_col().child(
+            div()
+                .id("nb_empty_scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .p(theme.space(32.0))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(640.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(theme.space(20.0))
+                        .child(render_workflow_strip(theme))
+                        .child(
+                            div()
+                                .pt(theme.space(8.0))
+                                .text_size(theme.font(24.0))
+                                .font_weight(theme.title_weight())
+                                .text_color(theme.mockup_text_bright)
+                                .text_center()
+                                .child("Research anything, with answers you can check"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(520.0))
+                                .text_size(theme.font(14.0))
+                                .line_height(relative(1.5))
+                                .text_color(theme.mockup_text_muted)
+                                .text_center()
+                                .child(
+                                    "Collect files, PDFs, and web pages in one notebook. Every \
+                                 answer cites the exact passage it came from, and Studio \
+                                 turns them into docs you keep.",
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("nb_empty_create")
+                                .debug_selector(|| "nb_empty_create".into())
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(theme.space(6.0))
+                                .px(theme.space(16.0))
+                                .py(theme.space(8.0))
+                                .rounded(px(crate::theme::RadiusTokens::ROW))
+                                .bg(theme.accent_blue())
+                                .text_color(theme.accent_contrast_fg())
+                                .text_size(theme.font(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .hover(|style| style.opacity(0.9))
+                                .child(
+                                    icon_svg("plus", 14.0).text_color(theme.accent_contrast_fg()),
+                                )
+                                .child("New notebook")
+                                .on_click(move |ev, w, cx| {
+                                    on_create(NotebookAction::CreateNotebook, ev, w, cx)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .pt(theme.space(8.0))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(theme.space(10.0))
+                                .child(
+                                    div()
+                                        .text_size(theme.font(12.0))
+                                        .text_color(theme.mockup_text_dim)
+                                        .child("Or start from a source"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .justify_center()
+                                        .gap(theme.space(8.0))
+                                        .child(quick_start(
+                                            "nb_empty_files",
+                                            "folder",
+                                            "Repo files",
+                                            NotebookAction::PickWorkspaceFiles,
+                                        ))
+                                        .child(quick_start(
+                                            "nb_empty_pdf",
+                                            "file",
+                                            "A PDF",
+                                            NotebookAction::PickPdfFile,
+                                        ))
+                                        .child(quick_start(
+                                            "nb_empty_url",
+                                            "browser",
+                                            "A web page",
+                                            NotebookAction::OpenAddSource(AddSourceMode::Url),
+                                        ))
+                                        .child(quick_start(
+                                            "nb_empty_search",
+                                            "search",
+                                            "Web search",
+                                            NotebookAction::OpenAddSource(AddSourceMode::WebSearch),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(theme.space(12.0))
+                                .text_size(theme.font(11.0))
+                                .text_color(theme.mockup_text_dim)
+                                .child(format!("Saved on this device in {storage}")),
+                        ),
+                ),
+        )
     }
 
     fn render_top_bar(
@@ -2844,4 +2950,125 @@ fn make_citation_link_handler(
         }
         cx.open_url(url);
     })
+}
+
+/// The storage folder with the home directory shortened to `~`.
+fn display_storage_path(path: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home.and_then(|home| path.strip_prefix(home).ok().map(|rest| rest.to_owned())) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// Sources → Ask → Studio: a small picture of how a notebook works.
+fn render_workflow_strip(theme: &HermesTheme) -> Div {
+    let card = |icon: &'static str, title: &'static str, body: Div| {
+        div()
+            .flex_1()
+            .min_w(px(150.0))
+            .p(theme.space(12.0))
+            .rounded(px(crate::theme::RadiusTokens::ROW))
+            .bg(theme.mockup_surface)
+            .border_1()
+            .border_color(theme.mockup_border)
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(theme.space(6.0))
+                    .child(icon_svg(icon, 12.0).text_color(theme.mockup_text_muted))
+                    .child(
+                        div()
+                            .text_size(theme.font(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.mockup_text_muted)
+                            .child(title),
+                    ),
+            )
+            .child(body)
+    };
+    let line = |icon: &'static str, label: &'static str| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(theme.space(6.0))
+            .child(icon_svg(icon, 12.0).text_color(theme.mockup_text_dim))
+            .child(
+                div()
+                    .text_size(theme.font(11.0))
+                    .text_color(theme.mockup_text)
+                    .truncate()
+                    .child(label),
+            )
+    };
+    let cite = |n: &'static str| {
+        div()
+            .px(theme.space(4.0))
+            .rounded(px(crate::theme::RadiusTokens::XS))
+            .bg(theme.mockup_accent_chip_bg)
+            .text_size(theme.font(11.0))
+            .text_color(theme.accent_blue())
+            .child(n)
+    };
+    let arrow = || {
+        div()
+            .flex_none()
+            .child(icon_svg("arrow-right", 12.0).text_color(theme.mockup_text_dim))
+    };
+    let column = || div().flex().flex_col().gap(theme.space(6.0));
+
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(theme.space(8.0))
+        .child(card(
+            "files",
+            "Sources",
+            column()
+                .child(line("file", "auth.rs"))
+                .child(line("file", "design-spec.pdf"))
+                .child(line("browser", "docs.rs/tokio")),
+        ))
+        .child(arrow())
+        .child(card(
+            "chat",
+            "Ask",
+            column()
+                .child(
+                    div()
+                        .text_size(theme.font(11.0))
+                        .text_color(theme.mockup_text_muted)
+                        .child("How are sessions refreshed?"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(theme.space(4.0))
+                        .text_size(theme.font(11.0))
+                        .text_color(theme.mockup_text)
+                        .child("A timer renews the token")
+                        .child(cite("1"))
+                        .child(cite("2")),
+                ),
+        ))
+        .child(arrow())
+        .child(card(
+            "sparkles",
+            "Studio",
+            column()
+                .child(line("file", "Briefing doc"))
+                .child(line("info", "FAQ"))
+                .child(line("terminal", "Python cell")),
+        ))
 }

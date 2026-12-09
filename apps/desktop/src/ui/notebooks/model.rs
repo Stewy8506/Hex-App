@@ -502,6 +502,9 @@ pub struct NotebookTextState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotebookAction {
     CreateNotebook,
+    /// Creates a notebook, then runs the given action in it (the empty
+    /// state's "start from a source" shortcuts).
+    CreateNotebookThen(Box<NotebookAction>),
     SelectNotebook(String),
     ToggleSwitcher,
     StartRenameNotebook,
