@@ -466,7 +466,7 @@ impl ChatView {
             return;
         }
         self.workbench.terminal.starting = true;
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+        let shell = crate::terminal::default_shell();
         let workspace = self.workspace.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {

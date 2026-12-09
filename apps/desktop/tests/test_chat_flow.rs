@@ -6200,6 +6200,8 @@ async fn test_review_changes_lists_and_commits_working_tree(cx: &mut TestAppCont
     git(&["init", "-q"]);
     git(&["config", "user.name", "Hex Test"]);
     git(&["config", "user.email", "hex@test.local"]);
+    // Keep LF fixtures byte-exact on Windows runners with autocrlf on.
+    git(&["config", "core.autocrlf", "false"]);
     std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
 
     let (view, vc) = cx.add_window_view(|_, cx| {
@@ -6384,6 +6386,8 @@ async fn test_checkpoints_capture_and_restore_working_tree(cx: &mut TestAppConte
     git(&["init", "-q"]);
     git(&["config", "user.name", "Hex Test"]);
     git(&["config", "user.email", "hex@test.local"]);
+    // Keep LF fixtures byte-exact on Windows runners with autocrlf on.
+    git(&["config", "core.autocrlf", "false"]);
     std::fs::write(repo.path().join("notes.txt"), "hello world\n").unwrap();
 
     let (view, vc) = cx.add_window_view(|_, cx| {

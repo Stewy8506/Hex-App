@@ -598,6 +598,8 @@ mod tests {
         assert!(dirty.is_empty());
     }
 
+    // Windows does not allow `:` in file names.
+    #[cfg(unix)]
     #[test]
     fn colon_prefixed_paths_commit_as_literals() {
         if !git_available() {

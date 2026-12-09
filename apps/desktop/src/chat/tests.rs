@@ -2519,7 +2519,8 @@ fn workbench_loads_files_and_starts_a_terminal(cx: &mut gpui::TestAppContext) {
     vc.update(|_window, app| {
         view.update(app, |chat, _cx| {
             let session = chat.workbench.terminal.session.as_mut().unwrap();
-            session.write("printf workbench-ok\n").unwrap();
+            // `\r` is what Enter sends; every shell (sh, PowerShell) accepts it.
+            session.write("echo workbench-ok\r").unwrap();
         });
     });
     let mut output = false;

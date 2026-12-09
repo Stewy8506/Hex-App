@@ -179,6 +179,18 @@ pub struct SpawnedTerminal {
     pub output: tokio::sync::mpsc::UnboundedReceiver<()>,
 }
 
+/// The interactive shell a new terminal starts: `$SHELL` on Unix, PowerShell on Windows.
+pub fn default_shell() -> String {
+    #[cfg(windows)]
+    {
+        "powershell.exe".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
+    }
+}
+
 impl TerminalSession {
     /// Spawns `shell` in `cwd` and starts parsing its output.
     pub fn spawn(shell: &str, cwd: &Path) -> Result<SpawnedTerminal, String> {

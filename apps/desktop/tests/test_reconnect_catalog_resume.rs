@@ -881,6 +881,15 @@ async fn test_model_catalog_fetch_and_confirmed_switch(cx: &mut TestAppContext) 
         .lock()
         .unwrap()
         .insert(1, catalog_gate.clone());
+    // Hold the startup identity fetch too: if it answered before the first
+    // session existed it would fill the HEX catalog and the picker would open
+    // ready, not loading.
+    let identity_gate = Arc::new(Notify::new());
+    state
+        .identity_gates
+        .lock()
+        .unwrap()
+        .insert(1, identity_gate.clone());
     *state.catalog_models.lock().unwrap() = vec![
         catalog_model("gpt-4o", "GPT-4o", "OpenAI", false),
         catalog_model("o3-mini", "o3-mini", "OpenAI", false),
@@ -918,6 +927,8 @@ async fn test_model_catalog_fetch_and_confirmed_switch(cx: &mut TestAppContext) 
         assert!(p.models.is_empty());
         assert_eq!(p.session_id.as_deref(), Some("ses_test_1"));
     });
+    // The session now exists, so the startup identity reply is discarded.
+    identity_gate.notify_one();
     pump_until(&mut vc, &view, "catalog request started", |_| {
         state.catalog_started.load(Ordering::SeqCst) == 1
     });

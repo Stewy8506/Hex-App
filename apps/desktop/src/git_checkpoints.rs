@@ -326,6 +326,8 @@ mod tests {
             assert!(output.status.success(), "git {args:?} failed");
         };
         run(&["init", "-q"]);
+        // Keep LF fixtures byte-exact on Windows runners with autocrlf on.
+        run(&["config", "core.autocrlf", "false"]);
         run(&["config", "user.name", "Hex Test"]);
         run(&["config", "user.email", "hex@test.local"]);
         run(&["commit", "-q", "--allow-empty", "-m", "base"]);

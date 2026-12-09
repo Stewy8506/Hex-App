@@ -82,6 +82,25 @@ fn resolve_python_binary(workspace: &Path) -> PathBuf {
     PathBuf::from("python3")
 }
 
+/// The shell that runs Shell cells, reading the script from stdin.
+#[cfg(windows)]
+fn shell_cell_command() -> (&'static str, &'static [&'static str]) {
+    (
+        "powershell.exe",
+        &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
+    )
+}
+
+/// The shell that runs Shell cells, reading the script from stdin.
+#[cfg(not(windows))]
+fn shell_cell_command() -> (&'static str, &'static [&'static str]) {
+    if Path::new("/bin/zsh").exists() {
+        ("/bin/zsh", &["-s"])
+    } else {
+        ("/bin/sh", &["-s"])
+    }
+}
+
 /// Execute a Shell cell inside `workspace` with timeout, cancellation, and bounded logs.
 pub async fn execute_shell_cell(
     workspace: &Path,
@@ -89,19 +108,9 @@ pub async fn execute_shell_cell(
     timeout: Duration,
     cancel_rx: watch::Receiver<bool>,
 ) -> CellExecutionOutput {
-    let shell_bin = if Path::new("/bin/zsh").exists() {
-        "/bin/zsh"
-    } else {
-        "/bin/sh"
-    };
+    let (shell_bin, shell_args) = shell_cell_command();
     run_subprocess_script(
-        workspace,
-        shell_bin,
-        &["-s"],
-        code,
-        "Shell",
-        timeout,
-        cancel_rx,
+        workspace, shell_bin, shell_args, code, "Shell", timeout, cancel_rx,
     )
     .await
 }
