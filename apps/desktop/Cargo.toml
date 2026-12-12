@@ -80,7 +80,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 # libc::ENOATTR, which libc removed in 0.2.190. Pin until the upstream xattr
 # dependency is fixed; otherwise the Linux CI check fails to compile.
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.189"
+libc = "=0.2.191"
 
 [dev-dependencies]
 tempfile = "3.8"
